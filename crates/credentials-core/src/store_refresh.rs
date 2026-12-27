@@ -207,7 +207,6 @@ struct RefreshRow {
     sign_in_id: String,
     version: u64,
     active: bool,
-    blocked: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -228,10 +227,9 @@ pub(crate) enum StartupIntentAction {
 impl RefreshRow {
     fn read(tx: &rusqlite::Transaction<'_>, credential_id: &str) -> rusqlite::Result<Option<Self>> {
         let sign_in_id = super::login_moves::SIGN_IN_ID;
-        let blocked = super::replacement::blocked_column(REPLACEMENT_SCHEMA_VERSION);
         tx.query_row(
             &format!(
-                "SELECT incarnation, {sign_in_id}, record_version, state = 'active', {blocked} \
+                "SELECT incarnation, {sign_in_id}, record_version, state = 'active' \
              FROM credentials WHERE credential_id = ?1"
             ),
             [credential_id],
@@ -241,7 +239,6 @@ impl RefreshRow {
                     sign_in_id: row.get(1)?,
                     version: get_sql_uint(row, 2)?,
                     active: row.get(3)?,
-                    blocked: row.get(4)?,
                 })
             },
         )
@@ -255,22 +252,18 @@ impl RefreshRow {
     fn needs_reauth(
         &self,
         tx: &rusqlite::Transaction<'_>,
-        audit_key: &[u8; 32],
+        store: &EncryptedStore,
         previous: Option<&VaultRecord>,
     ) -> rusqlite::Result<bool> {
         let Some(previous) = previous else {
             // An unreadable row could be either a GitHub App or a blocked provider login.
-            return Ok(self.blocked);
+            return store.replacement_blocks_tx(tx, Some(&self.sign_in_id), None);
         };
-        let Some(fingerprint) = super::replacement::login_fingerprint(audit_key, previous) else {
+        let Some(fingerprint) = super::replacement::login_fingerprint(&store.audit_key, previous)
+        else {
             return Ok(false);
         };
-        let fenced_token: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM replacement_token_fence WHERE fingerprint = ?1)",
-            [fingerprint.as_slice()],
-            |row| row.get(0),
-        )?;
-        Ok(self.blocked || fenced_token)
+        store.replacement_blocks_tx(tx, Some(&self.sign_in_id), Some(&fingerprint))
     }
 }
 
@@ -362,10 +355,10 @@ impl EncryptedStore {
                 // A probe never holds a store transaction. Recheck replacement state before
                 // acting on its result, but don't depend on the ledger for keys or Apps.
                 let blocked = if let Some(fingerprint) = &fingerprint {
-                    match super::replacement::committed_replacement_blocks(
+                    match self.committed_replacement_blocks_tx(
                         tx,
                         Some(sign_in_id),
-                        fingerprint,
+                        Some(fingerprint),
                     ) {
                         Ok(blocked) => blocked,
                         Err(_) => return Ok((Ok(Retained), false)),
@@ -447,7 +440,7 @@ impl EncryptedStore {
                 Err(error) => return Ok(Err(StoreOpError::Corrupt(error.to_string()))),
             };
             if let Some(fingerprint) = super::replacement::login_fingerprint(&self.audit_key, &record) {
-                if super::replacement::committed_replacement_blocks(tx, Some(&sign_in_id), &fingerprint)? {
+                if self.replacement_blocks_tx(tx, Some(&sign_in_id), Some(&fingerprint))? {
                     return Ok(Err(StoreOpError::NeedsReauth));
                 }
             }
@@ -486,7 +479,7 @@ impl EncryptedStore {
             else {
                 return Ok(Err(StoreOpError::CasMismatch));
             };
-            if row.needs_reauth(tx, &self.audit_key, Some(&snapshot.record))? {
+            if row.needs_reauth(tx, self, Some(&snapshot.record))? {
                 return Ok(Err(StoreOpError::NeedsReauth));
             }
             if !row.active
@@ -647,7 +640,7 @@ impl EncryptedStore {
                 .and_then(|plain| VaultRecord::decode(&plain).ok());
                 opened.as_ref()
             };
-            if row.needs_reauth(tx, &self.audit_key, previous)? {
+            if row.needs_reauth(tx, self, previous)? {
                 return Ok(Err(StoreOpError::NeedsReauth));
             }
             if !row.active || row.version != expected_version {
@@ -775,7 +768,7 @@ impl EncryptedStore {
             else {
                 return Ok(Ok((false, false)));
             };
-            if row.needs_reauth(tx, &self.audit_key, Some(&snapshot.record))? {
+            if row.needs_reauth(tx, self, Some(&snapshot.record))? {
                 // Replacement owns the state change and its audit. Commit only the
                 // intent clear before reporting the refusal to the calling flight.
                 clear_flight_intent_tx(tx, intent)?;

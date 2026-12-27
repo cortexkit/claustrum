@@ -1726,6 +1726,9 @@ impl EncryptedStore {
             }
             return Ok(Ok(()));
         }
+        if previous.is_none_or(|record| check_movable(record).is_ok()) {
+            self.require_replacement_capture()?;
+        }
         let retained_id = if retains_sign_in_id(previous, next) {
             self.replacement_sign_in_id(tx, credential_id)?
         } else {
@@ -2131,6 +2134,7 @@ impl EncryptedStore {
         expected_version: Option<u64>,
         retained_intent_version: Option<u64>,
     ) -> Result<CredentialSnapshot, StoreOpError> {
+        let pending_at_start = self.replacement_pending();
         let (row, replacement_read_error) = self
             .store
             .with_read(|c| {
@@ -2144,7 +2148,7 @@ impl EncryptedStore {
                 };
                 // Reconciliation checks the durable hold only after checking the intent's
                 // token hash. It must still be able to open the record if that check fails.
-                let replacement_blocked = if retained_intent_version.is_some() {
+                let replacement_blocked = if retained_intent_version.is_some() || pending_at_start {
                     "0".into()
                 } else {
                     super::replacement::blocked_column(schema)
@@ -2180,7 +2184,7 @@ impl EncryptedStore {
                     other => Err(other),
                 });
                 match read(&replacement_blocked) {
-                    Err(error) if retained_intent_version.is_none() && schema >= REPLACEMENT_SCHEMA_VERSION => {
+                    Err(error) if retained_intent_version.is_none() && !pending_at_start && schema >= REPLACEMENT_SCHEMA_VERSION => {
                         // Recover the row without the replacement projection only on error.
                         // The opened record can distinguish an unaffected key or App from a login.
                         read("0").map(|row| (row, Some(error)))
@@ -2223,7 +2227,11 @@ impl EncryptedStore {
             &blob,
         )?;
         if super::login_moves::check_movable(&record).is_ok() {
-            if replacement_blocked || (replacement_read_error.is_some() && has_refresh_intent) {
+            if replacement_blocked
+                || (retained_intent_version.is_none()
+                    && (pending_at_start || self.replacement_pending()))
+                || (replacement_read_error.is_some() && has_refresh_intent)
+            {
                 return Err(StoreOpError::NeedsReauth);
             }
             if let Some(error) = replacement_read_error {

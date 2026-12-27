@@ -628,6 +628,10 @@ impl EncryptedStore {
             if let Err(refusal) = check_movable(&login.record) {
                 return Ok(Err(StoreOpError::LoginMove(refusal)));
             }
+            let fingerprint = super::replacement::login_fingerprint(&self.audit_key, &login.record);
+            if self.replacement_blocks_tx(tx, Some(&login.sign_in_id), fingerprint.as_ref())? {
+                return Ok(Err(StoreOpError::NeedsReauth));
+            }
             let unresolved: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1)",
                 [id],

@@ -1,10 +1,11 @@
-//! Connected Devices' committed replacement ledger and the independent sign-in fence.
+//! Connected Devices' replacement ledger, pending hold and independent sign-in fence.
 
 use super::credentials::{
     finish_invalidation_tx, mark_active_needs_reauth_tx, open_credential_read_only,
 };
 use super::login_moves::{check_movable, SIGN_IN_ID};
 use super::*;
+use std::collections::{BTreeSet, VecDeque};
 
 pub(super) const COMMITTED_HOLD: &str = "COALESCE((SELECT state = 'replaced' \
     FROM replacement_ledger ORDER BY at_ms DESC LIMIT 1), 0)";
@@ -86,7 +87,7 @@ pub(super) enum ReplacementDecision {
     Transition,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ReplacementLedger {
     effective: Option<ReplacementEvent>,
     known_times: BTreeMap<String, i64>,
@@ -132,9 +133,114 @@ impl ReplacementLedger {
         }
         ReplacementDecision::Ignore
     }
+
+    fn held(&self) -> bool {
+        self.effective
+            .as_ref()
+            .is_some_and(|event| event.state == ReplacementState::Replaced)
+    }
+
+    fn remember(&mut self, event: &ReplacementEvent) {
+        self.known_times.insert(event.id.clone(), event.at_ms);
+        self.effective = Some(event.clone());
+    }
 }
 
+#[derive(Default)]
+pub(super) struct ReplacementRuntime {
+    // Order notice acceptance with the transactions that admit or remove a login.
+    pub(super) write_order: Mutex<()>,
+    drain: Mutex<()>,
+    pending: AtomicBool,
+    queue: Mutex<NoticeQueue>,
+    #[cfg(test)]
+    before_notification: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    capture_fault: AtomicBool,
+}
+
+#[derive(Default)]
+struct NoticeQueue {
+    committed: Option<ReplacementLedger>,
+    entries: VecDeque<PendingNotice>,
+}
+
+struct PendingNotice {
+    event: ReplacementEvent,
+    captured: Option<BTreeSet<CapturedIdentity>>,
+    warned: bool,
+}
+
+type CapturedIdentity = (String, Option<[u8; 32]>);
+
 impl EncryptedStore {
+    pub(super) fn replacement_pending(&self) -> bool {
+        self.replacement.pending.load(Ordering::Acquire)
+    }
+
+    fn read_replacement_ledger_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+    ) -> rusqlite::Result<ReplacementLedger> {
+        let durable = ReplacementLedger::read(tx)?;
+        let mut queue = self.replacement.queue.lock().unwrap();
+        if queue.committed.as_ref().is_none_or(|cached| {
+            durable
+                .effective
+                .as_ref()
+                .is_some_and(|event| cached.classify(event) == ReplacementDecision::Transition)
+        }) {
+            queue.committed = Some(durable.clone());
+        }
+        Ok(durable)
+    }
+
+    /// Check a movable provider login (or an unreadable prior row) in the transaction
+    /// that would admit it. A classified notice can block even if SQLite fails.
+    pub(super) fn replacement_blocks_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sign_in_id: Option<&str>,
+        fingerprint: Option<&[u8; 32]>,
+    ) -> rusqlite::Result<bool> {
+        if self.replacement_pending() {
+            return Ok(true);
+        }
+        self.committed_replacement_blocks_tx(tx, sign_in_id, fingerprint)
+    }
+
+    pub(super) fn committed_replacement_blocks_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        sign_in_id: Option<&str>,
+        fingerprint: Option<&[u8; 32]>,
+    ) -> rusqlite::Result<bool> {
+        let held = self.read_replacement_ledger_tx(tx)?.held();
+        let fenced: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM replacement_sign_in_fence WHERE sign_in_id = ?1) \
+                 OR EXISTS(SELECT 1 FROM replacement_token_fence WHERE fingerprint = ?2)",
+            rusqlite::params![sign_in_id, fingerprint.map(|fp| fp.as_slice())],
+            |row| row.get(0),
+        )?;
+        Ok(held || fenced)
+    }
+
+    pub(super) fn require_replacement_capture(&self) -> rusqlite::Result<()> {
+        if self.replacement_pending()
+            && self
+                .replacement
+                .queue
+                .lock()
+                .unwrap()
+                .entries
+                .front()
+                .is_none_or(|entry| entry.captured.is_none())
+        {
+            return Err(rusqlite_err("replacement sign-in capture is not ready"));
+        }
+        Ok(())
+    }
+
     /// Recover token matches from rows that could not be opened when Connected Devices
     /// fenced their sign-in identities.
     /// A caller must do this inside its write transaction so a refusal rolls the
@@ -146,6 +252,21 @@ impl EncryptedStore {
     ) -> rusqlite::Result<()> {
         if read_schema_version(tx)? < REPLACEMENT_SCHEMA_VERSION {
             return Ok(());
+        }
+        if let Some(id) = disappearing_id.filter(|_| self.replacement_pending()) {
+            let mut queue = self.replacement.queue.lock().unwrap();
+            let captured = queue
+                .entries
+                .front_mut()
+                .and_then(|entry| entry.captured.as_mut())
+                .ok_or_else(|| rusqlite_err("replacement sign-in capture is not ready"))?;
+            // A previously unreadable row may have opened since capture. Save what
+            // we can recover before its envelope can disappear from the store.
+            captured.extend(
+                self.capture_replacement_rows(tx, Some(id))?
+                    .iter()
+                    .map(CapturedLogin::identity),
+            );
         }
         let mut stmt = tx.prepare(&format!(
             "SELECT credential_id, record_version, {SIGN_IN_ID}, envelope FROM credentials \
@@ -202,12 +323,15 @@ impl EncryptedStore {
         let Some(fingerprint) = login_fingerprint(&self.audit_key, record) else {
             return Ok(Ok(()));
         };
+        if self.replacement_pending() {
+            return Ok(Err(StoreOpError::NeedsReauth));
+        }
         if read_schema_version(tx)? < REPLACEMENT_SCHEMA_VERSION {
             return Ok(Ok(()));
         }
         self.backfill_replacement_fingerprints_tx(tx, None)?;
         Ok(
-            if committed_replacement_blocks(tx, sign_in_id, &fingerprint)? {
+            if self.replacement_blocks_tx(tx, sign_in_id, Some(&fingerprint))? {
                 Err(StoreOpError::NeedsReauth)
             } else {
                 Ok(())
@@ -239,33 +363,181 @@ impl EncryptedStore {
         let Some(event) = event else {
             return Ok(ReplacementOutcome::Ignored);
         };
-        let (outcome, _) = self.fenced_write_after_commit(
-            |tx| {
-                let ledger = ReplacementLedger::read(tx)?;
-                match ledger.classify(event) {
-                    ReplacementDecision::Ignore => Ok((ReplacementOutcome::Ignored, Vec::new())),
-                    ReplacementDecision::Inconsistent => {
-                        Ok((ReplacementOutcome::Inconsistent, Vec::new()))
-                    }
-                    ReplacementDecision::Transition => {
-                        let parked = self.apply_replacement_tx(tx, event)?;
-                        Ok((ReplacementOutcome::Applied, parked))
-                    }
+        if let Some(outcome) = self.enqueue_replacement(event)? {
+            return Ok(outcome);
+        }
+        self.retry_replacement()
+    }
+
+    fn enqueue_replacement(
+        &self,
+        event: &ReplacementEvent,
+    ) -> Result<Option<ReplacementOutcome>, StoreOpError> {
+        let _order = self.replacement.write_order.lock().unwrap();
+        self.check_replacement_lease()?;
+        let mut queue = self.replacement.queue.lock().unwrap();
+        if queue.entries.is_empty() {
+            if let Some(decision) = queue
+                .committed
+                .as_ref()
+                .map(|ledger| ledger.classify(event))
+            {
+                if let Some(outcome) = unchanged_notice(decision) {
+                    return Ok(Some(outcome));
                 }
-            },
-            |(_, parked)| {
-                for id in parked {
-                    self.prune_token_key_runtime(id);
+                self.replacement.pending.store(true, Ordering::Release);
+            }
+        }
+        queue.entries.push_back(PendingNotice {
+            event: event.clone(),
+            captured: None,
+            warned: false,
+        });
+        Ok(None)
+    }
+
+    /// Drain accepted notices in arrival order, returning the last settled outcome
+    /// (or `Ignored` if empty). On error the front and its capture remain queued.
+    /// The watch retries without submitting another notice, except after `Fenced`.
+    #[allow(dead_code, reason = "the Connected Devices watch drives retries")]
+    pub(crate) fn retry_replacement(&self) -> Result<ReplacementOutcome, StoreOpError> {
+        let _drain = self.replacement.drain.lock().unwrap();
+        let mut outcome = ReplacementOutcome::Ignored;
+        loop {
+            let event = {
+                let _order = self.replacement.write_order.lock().unwrap();
+                self.check_replacement_lease()?;
+                let mut queue = self.replacement.queue.lock().unwrap();
+                let Some(entry) = queue.entries.front() else {
+                    return Ok(outcome);
+                };
+                if let Some(ledger) = &queue.committed {
+                    if let Some(settled) = unchanged_notice(ledger.classify(&entry.event)) {
+                        outcome = settled;
+                        self.finish_replacement_front(&mut queue);
+                        continue;
+                    }
+                    self.replacement.pending.store(true, Ordering::Release);
                 }
-            },
-        )?;
-        Ok(outcome)
+                entry.event.clone()
+            };
+            let result = self.fenced_write_after_commit(
+                |tx| self.try_replacement_tx(tx, &event),
+                |(outcome, parked)| {
+                    if *outcome == ReplacementOutcome::Applied {
+                        let mut queue = self.replacement.queue.lock().unwrap();
+                        let ledger = queue
+                            .committed
+                            .as_mut()
+                            .expect("the transition read the ledger");
+                        if ledger.classify(&event) == ReplacementDecision::Transition {
+                            ledger.remember(&event);
+                        }
+                    }
+                    for id in parked {
+                        self.prune_token_key_runtime(id);
+                    }
+                    #[cfg(test)]
+                    if *outcome == ReplacementOutcome::Applied {
+                        let hook = self.replacement.before_notification.lock().unwrap().take();
+                        if let Some(hook) = hook {
+                            hook();
+                        }
+                    }
+                },
+            );
+            outcome = match result {
+                Ok((outcome, _)) => outcome,
+                Err(error @ StoreError::Fenced { .. }) => return Err(error.into()),
+                Err(error) => {
+                    let mut queue = self.replacement.queue.lock().unwrap();
+                    let entry = queue
+                        .entries
+                        .front_mut()
+                        .expect("only the drain removes notices");
+                    if !entry.warned {
+                        entry.warned = true;
+                        tracing::warn!(target: "claustrum.replacement", "Could not save the computer replacement; will retry");
+                    }
+                    return Err(error.into());
+                }
+            };
+
+            // Keep the hold across the write notification and between queued notices.
+            let _order = self.replacement.write_order.lock().unwrap();
+            self.check_replacement_lease()?;
+            let mut queue = self.replacement.queue.lock().unwrap();
+            self.finish_replacement_front(&mut queue);
+        }
+    }
+
+    fn finish_replacement_front(&self, queue: &mut NoticeQueue) {
+        queue.entries.pop_front();
+        if queue.entries.is_empty() {
+            self.replacement.pending.store(false, Ordering::Release);
+        }
+    }
+
+    fn check_replacement_lease(&self) -> Result<(), StoreOpError> {
+        let db_epoch = self.fenced_out_epoch.load(Ordering::Relaxed);
+        if db_epoch == 0 {
+            return Ok(());
+        }
+        Err(StoreOpError::Fenced {
+            holder_epoch: self.store.epoch(),
+            db_epoch,
+        })
+    }
+
+    fn try_replacement_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        event: &ReplacementEvent,
+    ) -> rusqlite::Result<(ReplacementOutcome, Vec<String>)> {
+        let cached = self
+            .replacement
+            .queue
+            .lock()
+            .unwrap()
+            .committed
+            .as_ref()
+            .map(|ledger| ledger.classify(event));
+        if let Some(outcome) = cached.and_then(unchanged_notice) {
+            return Ok((outcome, Vec::new()));
+        }
+        // A classified transition can still capture without the ledger.
+        let durable = if cached.is_none() {
+            Ok(self.read_replacement_ledger_tx(tx)?)
+        } else {
+            self.read_replacement_ledger_tx(tx)
+        };
+        if let Ok(ledger) = &durable {
+            if let Some(outcome) = unchanged_notice(ledger.classify(event)) {
+                return Ok((outcome, Vec::new()));
+            }
+        }
+        self.replacement.pending.store(true, Ordering::Release);
+        let live = self.capture_replacement_rows(tx, None)?;
+        {
+            let mut queue = self.replacement.queue.lock().unwrap();
+            let captured = queue
+                .entries
+                .front_mut()
+                .expect("the front is being retried")
+                .captured
+                .get_or_insert_with(BTreeSet::new);
+            captured.extend(live.iter().map(CapturedLogin::identity));
+        }
+        durable?;
+        let parked = self.apply_replacement_tx(tx, event, live)?;
+        Ok((ReplacementOutcome::Applied, parked))
     }
 
     fn apply_replacement_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
         event: &ReplacementEvent,
+        live: Vec<CapturedLogin>,
     ) -> rusqlite::Result<Vec<String>> {
         tx.execute(
             "INSERT INTO replacement_ledger (id, at_ms, original_state, state) VALUES (?1, ?2, ?3, ?3) \
@@ -288,37 +560,38 @@ impl EncryptedStore {
                 alarm: None,
             },
         )?;
-        self.fence_and_park_logins_tx(tx)
+        {
+            let queue = self.replacement.queue.lock().unwrap();
+            let captured = queue
+                .entries
+                .front()
+                .and_then(|entry| entry.captured.as_ref())
+                .expect("a transition has captured the sign-ins");
+            for (id, fingerprint) in captured {
+                write_replacement_fence(tx, id, fingerprint.as_ref())?;
+            }
+        }
+        self.park_logins_tx(tx, live)
     }
 
-    fn fence_and_park_logins_tx(
+    fn park_logins_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
+        live: Vec<CapturedLogin>,
     ) -> rusqlite::Result<Vec<String>> {
-        let captured = self.capture_replacement_rows(tx)?;
         let mut parked = Vec::new();
         let now = now_ms();
-        for row in captured {
-            tx.execute(
-                "INSERT INTO replacement_sign_in_fence (sign_in_id) VALUES (?1) \
-                 ON CONFLICT(sign_in_id) DO NOTHING",
-                [&row.sign_in_id],
-            )?;
-            if let Some(fingerprint) = row.fingerprint {
-                tx.execute(
-                    "INSERT INTO replacement_token_fence (sign_in_id, fingerprint) VALUES (?1, ?2) \
-                     ON CONFLICT(sign_in_id, fingerprint) DO NOTHING",
-                    rusqlite::params![row.sign_in_id, fingerprint.as_slice()],
+        for row in live {
+            if row.fingerprint.is_some()
+                && mark_active_needs_reauth_tx(tx, &row.id, row.version, now)?
+            {
+                finish_invalidation_tx(
+                    tx,
+                    &row.id,
+                    &self.audit_key,
+                    AuditCtx::vault(AuditOp::Invalidate),
                 )?;
-                if mark_active_needs_reauth_tx(tx, &row.id, row.version, now)? {
-                    finish_invalidation_tx(
-                        tx,
-                        &row.id,
-                        &self.audit_key,
-                        AuditCtx::vault(AuditOp::Invalidate),
-                    )?;
-                    parked.push(row.id);
-                }
+                parked.push(row.id);
             }
         }
         Ok(parked)
@@ -327,11 +600,17 @@ impl EncryptedStore {
     fn capture_replacement_rows(
         &self,
         tx: &rusqlite::Transaction<'_>,
+        id: Option<&str>,
     ) -> rusqlite::Result<Vec<CapturedLogin>> {
+        #[cfg(test)]
+        if self.replacement.capture_fault.load(Ordering::Relaxed) {
+            return Err(rusqlite_err("fixture replacement capture failure"));
+        }
         let mut stmt = tx.prepare(&format!(
-            "SELECT credential_id, record_version, {SIGN_IN_ID}, envelope FROM credentials ORDER BY credential_id"
+            "SELECT credential_id, record_version, {SIGN_IN_ID}, envelope FROM credentials \
+             WHERE (?1 IS NULL OR credential_id = ?1) ORDER BY credential_id"
         ))?;
-        let mut rows = stmt.query([])?;
+        let mut rows = stmt.query([id])?;
         let mut captured = Vec::new();
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
@@ -362,19 +641,35 @@ impl EncryptedStore {
     }
 }
 
-pub(super) fn committed_replacement_blocks(
+fn unchanged_notice(decision: ReplacementDecision) -> Option<ReplacementOutcome> {
+    match decision {
+        ReplacementDecision::Ignore => Some(ReplacementOutcome::Ignored),
+        ReplacementDecision::Inconsistent => {
+            tracing::warn!(target: "claustrum.replacement", "Ignored an out-of-order computer replacement notice");
+            Some(ReplacementOutcome::Inconsistent)
+        }
+        ReplacementDecision::Transition => None,
+    }
+}
+
+fn write_replacement_fence(
     tx: &rusqlite::Transaction<'_>,
-    sign_in_id: Option<&str>,
-    fingerprint: &[u8; 32],
-) -> rusqlite::Result<bool> {
-    let held: bool = tx.query_row(&format!("SELECT {COMMITTED_HOLD}"), [], |row| row.get(0))?;
-    let fenced: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM replacement_sign_in_fence WHERE sign_in_id = ?1) \
-             OR EXISTS(SELECT 1 FROM replacement_token_fence WHERE fingerprint = ?2)",
-        rusqlite::params![sign_in_id, fingerprint.as_slice()],
-        |row| row.get(0),
+    sign_in_id: &str,
+    fingerprint: Option<&[u8; 32]>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO replacement_sign_in_fence (sign_in_id) VALUES (?1) \
+         ON CONFLICT(sign_in_id) DO NOTHING",
+        [sign_in_id],
     )?;
-    Ok(held || fenced)
+    if let Some(fingerprint) = fingerprint {
+        tx.execute(
+            "INSERT INTO replacement_token_fence (sign_in_id, fingerprint) VALUES (?1, ?2) \
+             ON CONFLICT(sign_in_id, fingerprint) DO NOTHING",
+            rusqlite::params![sign_in_id, fingerprint.as_slice()],
+        )?;
+    }
+    Ok(())
 }
 
 // Hold only the identity and the keyed fingerprint after opening each row.
@@ -383,6 +678,12 @@ struct CapturedLogin {
     version: i64,
     sign_in_id: String,
     fingerprint: Option<[u8; 32]>,
+}
+
+impl CapturedLogin {
+    fn identity(&self) -> CapturedIdentity {
+        (self.sign_in_id.clone(), self.fingerprint)
+    }
 }
 
 pub(super) fn login_fingerprint(audit_key: &[u8; 32], record: &VaultRecord) -> Option<[u8; 32]> {

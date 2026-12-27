@@ -1,3 +1,4 @@
+use super::super::pending_tests::{allow_ledger_writes, fail_ledger_writes, failed_notice};
 use super::*;
 use crate::engine::RefreshEngine;
 use crate::engine_tests::{queue_get_for_refresh, reached};
@@ -211,6 +212,90 @@ fn assert_needs_reauth(result: ReadResult, reply: Reply) {
         matches!(result, Err(EngineError::Store(StoreOpError::NeedsReauth))),
         "expected NeedsReauth after {reply:?}, got {result:?}"
     );
+}
+
+#[tokio::test]
+async fn pending_replacement_refuses_late_success_without_changing_the_open_intent() {
+    let mut flight = Flight::pause(Reply::Success, false).await;
+    let engine = flight.engine.clone();
+    let store = engine.store();
+    fail_ledger_writes(store);
+    failed_notice(store, A, 10, Replaced);
+    let before = write_state(store);
+    assert_needs_reauth(flight.finish().await, Reply::Success);
+    assert_eq!(flight.calls.load(Ordering::SeqCst), 1);
+    assert!(store.read_intent(ID).unwrap().is_some());
+    assert_eq!(write_state(store), before);
+    allow_ledger_writes(store);
+    assert_eq!(store.retry_replacement().unwrap(), Applied);
+    assert!(store.read_intent(ID).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn pending_replacement_owns_parking_after_invalid_grant_or_missing_subscription() {
+    for (reply, error) in [
+        (
+            Reply::InvalidGrant,
+            RefreshError::InvalidGrant("fixture declined".into()),
+        ),
+        (
+            Reply::MissingSubscription,
+            RefreshError::SubscriptionRequired,
+        ),
+    ] {
+        let mut flight = Flight::pause(reply, false).await;
+        let engine = flight.engine.clone();
+        let store = engine.store();
+        let snapshot = store.get_with_stale_pending_and_digest(ID).unwrap();
+        let original_intent = store.read_intent(ID).unwrap().unwrap();
+        store
+            .create(
+                "oauth:other",
+                &login("stub", "other-access", "other-refresh"),
+            )
+            .unwrap();
+        open_fixture_intent(store, "oauth:other", "other-refresh");
+        let other_intent = store.read_intent("oauth:other").unwrap().unwrap();
+        let sealed = saved_bytes(store, ID);
+        let audit = store.read_audit(None).unwrap();
+        fail_ledger_writes(store);
+        failed_notice(store, A, 10, Replaced);
+
+        let mut mismatch = original_intent.clone();
+        mismatch.started_at_ms += 1;
+        assert!(matches!(
+            store.record_refresh_failure(&snapshot, &mismatch, &error, 100),
+            Err(StoreOpError::NeedsReauth)
+        ));
+        assert_eq!(store.read_intent(ID).unwrap(), Some(original_intent));
+        assert_needs_reauth(flight.finish().await, reply);
+        assert_eq!(flight.calls.load(Ordering::SeqCst), 1);
+        assert!(store.read_intent(ID).unwrap().is_none());
+        assert_eq!(
+            store.read_intent("oauth:other").unwrap(),
+            Some(other_intent)
+        );
+        assert_eq!(store.meta(ID).unwrap().state, RecordState::Active);
+        assert_eq!(saved_bytes(store, ID), sealed);
+        assert_eq!(store.read_audit(None).unwrap(), audit);
+        assert!(ledger_rows(store).is_empty());
+
+        allow_ledger_writes(store);
+        assert_eq!(store.retry_replacement().unwrap(), Applied);
+        assert_eq!(store.meta(ID).unwrap().state, RecordState::NeedsReauth);
+        assert_eq!(saved_bytes(store, ID), sealed);
+        assert!(store.read_intent(ID).unwrap().is_none());
+        assert_ledger_audit(store, &[("computer_replaced", A, "replaced")]);
+        assert_eq!(
+            store
+                .read_audit(None)
+                .unwrap()
+                .iter()
+                .filter(|row| row.op == "invalidate" && row.credential_id.as_deref() == Some(ID))
+                .count(),
+            1
+        );
+    }
 }
 
 #[tokio::test]

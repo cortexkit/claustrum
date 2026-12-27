@@ -37,7 +37,7 @@ pub(crate) enum UsageAttempt {
 
 impl EncryptedStore {
     pub fn copilot_usage_target(&self, id: &str) -> Result<CopilotUsageTarget, StoreOpError> {
-        if !login_id_is_valid(COPILOT_ID, id) {
+        if !login_id_is_valid(COPILOT_ID, id) || self.replacement_pending() {
             return Err(StoreOpError::NotFound);
         }
         self.store
@@ -58,6 +58,7 @@ impl EncryptedStore {
                 )
                 .optional()
             })?
+            .filter(|_| !self.replacement_pending())
             .ok_or(StoreOpError::NotFound)
     }
 
@@ -66,6 +67,9 @@ impl EncryptedStore {
         target: &CopilotUsageTarget,
         clock: impl FnOnce() -> i64,
     ) -> Result<UsageAttempt, StoreOpError> {
+        if self.replacement_pending() {
+            return Err(StoreOpError::NotFound);
+        }
         let CopilotUsageTarget {
             id,
             incarnation,
@@ -110,6 +114,9 @@ impl EncryptedStore {
         // identity and eligibility in the transaction that records the attempt.
         self.fenced_write_with_change_count(
             |tx| {
+                if self.replacement_pending() {
+                    return Ok((Err(StoreOpError::NotFound), false));
+                }
                 let exact_row = exact_row(tx)?;
                 let last: Option<Option<i64>> = tx
                     .query_row(

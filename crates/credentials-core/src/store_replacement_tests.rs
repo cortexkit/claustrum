@@ -7,6 +7,8 @@ use cortexkit_store::{StorageBackend, StorageDescriptor};
 use ReplacementOutcome::{Applied, Ignored, Inconsistent};
 use ReplacementState::{Kept, Replaced};
 
+#[path = "store_replacement_pending_tests.rs"]
+mod pending_tests;
 #[path = "store_replacement_refresh_tests.rs"]
 mod refresh_tests;
 #[path = "store_replacement_startup_tests.rs"]
@@ -773,7 +775,7 @@ fn replacement_failure_rolls_back_ledger_fence_parking_intents_and_audit() {
     store
         .with_raw_conn(|conn| conn.execute_batch("DROP TRIGGER stop_second_parking"))
         .unwrap();
-    assert_eq!(apply(&store, A, 10, Replaced), Applied);
+    assert_eq!(store.retry_replacement().unwrap(), Applied);
     assert!(writes.has_changed().unwrap());
     assert_eq!(store.read_audit(None).unwrap().len(), before.len() + 3);
     assert_ledger_audit(&store, &[("computer_replaced", A, "replaced")]);

@@ -53,6 +53,9 @@ impl EncryptedStore {
         credential_id: &str,
     ) -> Result<Option<ClaudeProfileProbe>, StoreOpError> {
         // Only provider logins are eligible for a Claude profile probe.
+        if self.replacement_pending() {
+            return Ok(None);
+        }
         let row: Option<(String, u64, Vec<u8>)> = self.store.with_read(|conn| {
             let blocked = super::replacement::blocked_column(read_schema_version(conn)?);
             conn.query_row(
@@ -80,11 +83,12 @@ impl EncryptedStore {
             return Err(StoreOpError::Corrupt("credential version mismatch".into()));
         }
         Ok(
-            (record.is_claude_login() && record.oauth.is_some()).then(|| ClaudeProfileProbe {
-                credential_id: credential_id.into(),
-                incarnation,
-                record,
-            }),
+            (record.is_claude_login() && record.oauth.is_some() && !self.replacement_pending())
+                .then(|| ClaudeProfileProbe {
+                    credential_id: credential_id.into(),
+                    incarnation,
+                    record,
+                }),
         )
     }
 

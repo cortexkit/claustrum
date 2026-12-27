@@ -2437,8 +2437,9 @@ in the lists, because other programs know only the id.
 A saved key switched off with `logout` stays off on this computer when another of your
 computers changes it, even to a new value.
 
-A retired credential does not degrade health. `login --replace` or `reactivate` brings it
-back; consumers need freshly minted handles because `logout` revoked theirs.
+A retired credential does not degrade health. `login --replace` or `reactivate` normally
+brings it back; consumers need freshly minted handles because `logout` revoked theirs.
+For a sign-in blocked by computer replacement, follow the steps below instead.
 
 At a terminal, `ck auth logout` without flags offers a searchable picker of active and
 `needs_reauth` credentials, then asks for confirmation (default No). The picker leaves out
@@ -2446,6 +2447,53 @@ retired or corrupt records and vault-held signing and key encapsulation mechanis
 keys; use `--id` to log out a key deliberately. `--id <id>` or `--provider <name>` logs out
 without prompting, including at a terminal. Without a terminal, one of those flags is
 required.
+
+### This computer was replaced
+
+When Connected Devices reports that this computer was replaced, the vault stops serving
+and renewing its local provider sign-ins, even ones that cannot renew. It also refuses new
+provider sign-ins, imports, pastes and reactivation while the hold lasts. Saved static keys,
+account-machine keys and GitHub App mints keep working. Ordinary removal from an account
+is not replacement. Restarting, signing back into the account or changing accounts does not
+clear a hold the vault has saved.
+
+If the vault says “This computer was replaced. Keep it as a new computer before signing in
+again.”, open Connected Devices on **this computer**. If it offers to keep this computer
+as a new one, choose that option and complete the identity check. That allows new sign-ins
+here; it does not re-enable the old ones. For a blocked old sign-in the vault then says
+“Sign in again on this computer.” Do not use `ck auth reactivate` to try to bring back the
+old token.
+
+If that option is unavailable, the alternative is to restore portable contents through
+the supported restore flow on a fresh computer **once that separate feature ships**. Do not
+reuse the held store. The portable flow will not bring over the old vault database, the
+hold ledger, permissions or identities. A database copied by hand still belongs to the
+original vault; wherever it opens, its hold and old-sign-in fence still apply.
+
+**Limits to know:**
+
+- An offline computer, or one that has not learned that it was replaced, has no protection
+  against that replacement. This includes the time before first contact while Connected
+  Devices is temporarily unavailable. The vault learns from the running Connected Devices
+  module when it advertises `replacement/v1`, even with login sharing off.
+- A pending hold is lost if the vault process ends before its write succeeds. Only committed
+  holds survive a restart; the vault needs the next snapshot to learn the unsaved state again.
+- If the first notice already says the computer was kept, the vault still parks the sign-ins
+  it finds, including valid ones made since the replacement. Sign in again to get a new
+  token. If the provider returns the identical old token, the vault refuses it until the
+  provider issues a different one.
+- The account service guarantees strictly increasing replacement times (`at_ms`) per
+  account and computer key, not across accounts or after a service rollback.
+- If you import or paste a token the provider issued later to another computer, the vault
+  cannot recognize it as belonging to the old sign-in without its old identity. Nor can
+  it recognize the token of a sign-in that was never readable before its row was removed.
+- If the vault cannot read the hold ledger at startup, a sign-in whose renewal was
+  interrupted answers `needs_reauth` until a later start can read the ledger. If newly
+  renewed tokens cannot be saved within the vault's retry window (up to 10 seconds), they
+  are lost; sign in again to get new tokens once the hold permits it.
+
+See also [whole-store restore](#verify-the-restored-vault) and
+[what happens to an open move](#move-a-sign-in-to-another-computer).
 
 ### A consumer report put a credential in `needs_reauth`: try `reactivate` first
 
@@ -3330,7 +3378,10 @@ ck auth usable             # stranded: 0
 
 A whole-store restore brings back the snapshot's state wholesale: every capability handle
 that was live then (including ones revoked since, because revocation lives in the same
-table), its open refresh intents, and older key versions. Revoke the handles that should stay
+table), its open refresh intents, older key versions, and the replacement hold ledger and
+old-sign-in fence as they were then. An older copy from before a hold has no hold on the same
+computer until the Connected Devices watch answers. This is not the portable recovery flow
+for a [replaced computer](#this-computer-was-replaced). Revoke the handles that should stay
 dead rather than deleting rows, and re-check keys other machines remember
 ([section 11](#keys-other-machines-see-rotate-with---replace)).
 
@@ -3754,8 +3805,10 @@ one is off. The end date goes along, and the other computer warns before it. A s
 has ended needs a new sign-in before it can move.
 
 If the other computer doesn't answer in the middle, the vault keeps trying, also after a
-restart. `ck auth status` names the sign-in and says why it waits (`moving` with `--json`).
-Until it has arrived, this computer serves the access it still has, then `credential_moving`.
+restart, unless the [replacement hold or fence](#this-computer-was-replaced) blocks the
+sign-in. `ck auth status` names the sign-in and says why it waits (`moving` with `--json`).
+Without a replacement block, this computer serves the access it still has until it expires,
+then answers `credential_moving` until the move is settled.
 Wait for the move to finish or cancel it before editing the plan or clearing a sign-in problem.
 
 ```sh
@@ -3763,9 +3816,11 @@ ck auth move --cancel --id <id>
 ```
 
 stops a move that hasn't arrived. Once something was sent, only the other computer knows
-whether it has the sign-in, so the command needs its answer. If that computer never comes
-back, sign in again here with `ck auth login --provider <provider> --id <id> --replace`. That
-is a new sign-in, which the other computer can't disturb.
+whether it has the sign-in, so the command needs its answer. A delivered move can't be
+recalled. A replaced vault does not send the sign-in again; cancel or the answer to an
+earlier delivery ends the move. If the other computer never comes back and you can sign in
+here, run `ck auth login --provider <provider> --id <id> --replace`. That is a new sign-in,
+which the other computer can't disturb.
 
 **A backup from before a move** still has the old sign-in. As soon as the restored vault
 reads the other computer's list, it turns that sign-in into a copy. If it renews first, the

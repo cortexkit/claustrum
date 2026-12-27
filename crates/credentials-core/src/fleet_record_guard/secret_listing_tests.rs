@@ -27,7 +27,7 @@ fn page(store: &EncryptedStore, reports: &GrantStateReports) -> Value {
             FleetPageInputs {
                 machine: Some(MACHINE),
                 reports: Some(reports),
-                paired: None,
+                ..Default::default()
             },
             || PAGE_NOW,
         )
@@ -611,8 +611,8 @@ async fn copies_list_one_entry_per_digest_sorted_by_computer_name_id_and_digest(
         .secret_desktop_list_with(
             FleetPageInputs {
                 machine: Some(MACHINE),
-                reports: None,
                 paired: Some(&paired),
+                ..Default::default()
             },
             || PAGE_NOW,
         )

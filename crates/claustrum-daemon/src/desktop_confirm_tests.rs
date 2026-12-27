@@ -30,6 +30,651 @@ const DEV_FP: &str = "00000000000000000000000000000000";
 const NAME: &str = "operations-key";
 const AGENT: &str = "agent_4444444444444444";
 
+mod delete_elsewhere_routes {
+    use super::*;
+    use crate::secret_phone::{APPROVAL_TEST_CLOCK_MS, DELETE_OP, LIST_OP};
+    use crate::tests::federation_fixture_support::{self as support, Reply, SharedCallosumStandIn};
+    use credentials_core::{
+        agent_secret::SecretError,
+        federation::ApproverClass,
+        store::{SyncApplyOutcome, SyncReadContext},
+        test_support::secret_page as seed,
+    };
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+
+    const OWN_BOX: &str = "00000000000000000000000000000040";
+    const TARGET_BOX: &str = "00000000000000000000000000000041";
+    const STORED_FP: &str = "00000000000000000000000000000042";
+    const ROSTER_FP: &str = "00000000000000000000000000000043";
+    const APP_FP: &str = "00000000000000000000000000000044";
+    const FLEET: &str = "00000000000000000000000000000045";
+    const ROSTER: &str = "callosum.peer_keys_read";
+    const PAIRING: &str = "callosum.paired_devices_read";
+    const V3: &str = "ck-secret-delete-statement/v3";
+
+    fn computer(fp: &str) -> String {
+        format!("fed-computer:{fp}")
+    }
+
+    fn publish(rig: &Rig) {
+        publish_named(rig, "sudo");
+    }
+
+    fn publish_named(rig: &Rig, name: &str) {
+        publish_generation(rig, name, 1, 2);
+    }
+
+    fn publish_generation(rig: &Rig, name: &str, generation: u64, last_version: u64) {
+        use base64::engine::general_purpose::STANDARD;
+        let password = SecretMaterial::LocalProgram("fixture-password".to_owned().into());
+        let api = SecretMaterial::ApiKey(b"fixture-key".to_vec().into());
+        let sudo = |id: u8, version| {
+            json!({
+                "item_id": format!("{id:032x}"), "owner":TARGET_BOX, "created_at_ms":NOW,
+                "name":{"domain":"secret","id":format!("{name}@{TARGET_BOX}")}, "version":version,
+                "value":{"kind":"local_program","scope":{"program":"sudo","use":"sudo_password","targets":[{"user":"root"}]},
+                    "material":STANDARD.encode(agent_secret::deposit_plaintext(&password).expose())},
+            })
+        };
+        let list = json!({"kind":"list","generation":generation.to_string(),"items":[sudo(1,1), sudo(2,last_version), {
+            "item_id":format!("{:032x}",3), "owner":TARGET_BOX, "created_at_ms":NOW,
+            "name":{"domain":"secret","id":"synced-key"}, "version":1,
+            "value":{"kind":"agent_api_key","scope":{"host":api_host(),"path_prefix":"/demo","location":"authorization_bearer"},
+                "material":STANDARD.encode(agent_secret::deposit_plaintext(&api).expose())},
+        }],"notes":[],"for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+        if generation == 1 {
+            rig.store.settle_local_programs(Some(OWN_BOX)).unwrap();
+        }
+        let outcome = rig
+            .store
+            .apply_verified_sync_list(
+                &SyncReadContext {
+                    fingerprint: STORED_FP,
+                    stream_key: "fixture",
+                    writer_box: TARGET_BOX,
+                    own_box: OWN_BOX,
+                    generation,
+                },
+                &serde_json::to_vec(&list).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(outcome, SyncApplyOutcome::Applied);
+    }
+
+    fn add_fresh_copy(rig: &Rig) {
+        use credentials_core::store::fleet_records::{
+            CopyKey, GrantStateReport, ReportedGrantState,
+        };
+        let scope = SecretScope::ApiKey {
+            host: api_host(),
+            path_prefix: None,
+            location: "authorization_bearer".into(),
+        };
+        let input = seed::agent_grant_input(
+            &format!("{:032x}", 1),
+            TARGET_BOX,
+            "other-key",
+            &scope,
+            "agent_a",
+            false,
+            None,
+        );
+        let key = seed::keep_inert_copy(&rig.store, FLEET, input, 1);
+        rig.admin.grant_states().insert_for_test(
+            CopyKey {
+                computer: TARGET_BOX.into(),
+                key,
+            },
+            GrantStateReport {
+                state: ReportedGrantState::Live,
+                local: false,
+                sync: None,
+                received_at_ms: NOW,
+            },
+        );
+    }
+
+    fn signing_key() -> SigningKey {
+        SigningKey::from_slice(&[21; 32]).unwrap()
+    }
+
+    fn device_roster() -> Value {
+        let proof = sc_sha256_hex(
+            signing_key()
+                .verifying_key()
+                .to_encoded_point(false)
+                .as_bytes(),
+        );
+        json!({"devices":[
+            {"class":"phone", "fingerprint":PHONE_FP, "pairing_id":"pair-home", "attested_by":"android_key", "approval_key_fingerprint":proof},
+            {"class":"app", "fingerprint":APP_FP, "pairing_id":"pair-app", "approval_key_fingerprint":proof},
+        ]})
+    }
+
+    fn answer(outbound: &SharedCallosumStandIn, method: &str, reply: Reply) {
+        outbound.answer(support::TARGET_MODULE, method, reply);
+    }
+
+    async fn callosum(
+        rig: &Rig,
+    ) -> (
+        SharedCallosumStandIn,
+        credentials_core::test_support::TestTempDir,
+    ) {
+        let root = support::temp_root("delete-elsewhere-routes");
+        let outbound = SharedCallosumStandIn::start(&root).await;
+        assert!(rig
+            .admin
+            .home()
+            .attach_outbound(federation::OutboundClient::for_daemon(
+                outbound.connection_file(),
+                "claustrum",
+                Some("delete-elsewhere-routes"),
+            )));
+        answer(&outbound, PAIRING, Reply::Ok(device_roster()));
+        answer(
+            &outbound,
+            ROSTER,
+            Reply::Ok(json!({"peers":[{
+                "class":"computer", "fingerprint":ROSTER_FP, "machine_id":TARGET_BOX,
+            }]})),
+        );
+        let key = signing_key();
+        for (fingerprint, pairing_id) in [(PHONE_FP, "pair-home"), (APP_FP, "pair-app")] {
+            db(rig).execute(
+                "INSERT INTO secret_phone_keys (fingerprint,pairing_id,deposit_pub,approval_pub,created_at_ms)
+                 VALUES (?1,?2,zeroblob(32),?3,0)",
+                rusqlite::params![fingerprint, pairing_id, key.verifying_key().to_encoded_point(false).as_bytes()],
+            ).unwrap();
+        }
+        (outbound, root)
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Route {
+        Phone,
+        App,
+        Trusted,
+    }
+
+    impl Route {
+        fn fingerprint(self) -> &'static str {
+            match self {
+                Self::Phone => PHONE_FP,
+                Self::App => APP_FP,
+                Self::Trusted => COMPUTER_FP,
+            }
+        }
+
+        fn caller(self, production: bool) -> federation::RouteCaller {
+            federation::RouteCaller::Phone(federation::ingress::PhoneCaller {
+                class: match self {
+                    Self::Phone => ApproverClass::Phone,
+                    Self::App => ApproverClass::App,
+                    Self::Trusted => unreachable!("trusted desktop uses its bound route"),
+                },
+                fingerprint: self.fingerprint().into(),
+                peer_build: production.then(|| "production".into()),
+            })
+        }
+
+        async fn frame(self, rig: &Rig, method: &str, params: Value) -> (FrameType, Value) {
+            let (kind, body) = if matches!(self, Self::Trusted) {
+                let reply = route_frame(rig, method, params).await;
+                (reply.header.ty, reply.body)
+            } else {
+                let old = APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
+                let reply = sc_dispatch(
+                    &rig.surface,
+                    &rig.admin,
+                    self.caller(matches!(self, Self::Phone)),
+                    method,
+                    params,
+                )
+                .await;
+                APPROVAL_TEST_CLOCK_MS.set(old);
+                reply
+            };
+            (kind, serde_json::from_slice(&body).unwrap())
+        }
+
+        async fn ask(self, rig: &Rig, method: &str, params: Value) -> Value {
+            let (kind, body) = self.frame(rig, method, params).await;
+            assert_eq!(kind, FrameType::Response, "{self:?}: {body}");
+            body["result"].clone()
+        }
+
+        fn commit(self, requests: &[&Value]) -> Value {
+            let mut items: Vec<_> = requests.iter().map(|request| {
+                let statement = sc_unb64(request["statement_b64url"].as_str().unwrap());
+                json!({"request_id":request["request_id"],"statement_sha256":sc_sha256_hex(&statement)})
+            }).collect();
+            items.sort_by_cached_key(|item| item["request_id"].as_str().unwrap().to_owned());
+            let mut call = params(json!({"v":"ck-secret-use-envelope/v1","decision":"delete",
+                "duration":"none", "device_fingerprint":self.fingerprint(),"issued_at_ms":NOW,
+                "grant_expires_at_ms":requests[0]["expires_at_ms"],"items":items}));
+            if !matches!(self, Self::Trusted) {
+                let bytes = sc_unb64(call["envelope_b64url"].as_str().unwrap());
+                let signature: Signature = signing_key().sign(&bytes);
+                call["signature_b64url"] = json!(sc_b64(signature.to_der().as_bytes()));
+            }
+            call
+        }
+    }
+
+    fn reviewed(list: &Value, expected_fp: &str) -> Value {
+        reviewed_name(list, expected_fp, "sudo")
+    }
+
+    fn reviewed_name(list: &Value, expected_fp: &str, name: &str) -> Value {
+        let group = &list["programs_elsewhere"][0];
+        assert_eq!(group["computer"], computer(expected_fp), "{list}");
+        let listed = &group["secrets"][0];
+        assert_eq!(listed["name"], name);
+        let items: Vec<_> = listed["sync"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|item| json!({"item_id":item["item_id"],"version":item["version"]}))
+            .collect();
+        assert_eq!(items.len(), 2);
+        json!({"name":listed["name"],"computer":group["computer"],"items":items})
+    }
+
+    #[track_caller]
+    fn statement(request: &Value, tag: &str) -> Value {
+        assert_eq!(request["status"], "approval_required", "{tag}: {request}");
+        let statement: Value =
+            serde_json::from_slice(&sc_unb64(request["statement_b64url"].as_str().unwrap()))
+                .unwrap();
+        assert_eq!(statement["v"], tag);
+        assert_eq!(statement["member_id"], SELF_MEMBER);
+        statement
+    }
+
+    fn assert_granted(reply: &Value, request: &Value) {
+        assert_eq!(
+            reply,
+            &json!({"results":[{"request_id":request["request_id"],"outcome":"granted"}]})
+        );
+    }
+
+    mod names {
+        use super::*;
+        include!("secret_delete_elsewhere_tests.rs");
+    }
+
+    fn roster_reads(outbound: &SharedCallosumStandIn) -> usize {
+        outbound
+            .methods("callosum")
+            .iter()
+            .filter(|method| *method == ROSTER)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn both_steps_and_local_controls_use_each_app_route_in_both_list_modes() {
+        for fleet in [false, true] {
+            for app in [Route::Phone, Route::App, Route::Trusted] {
+                let (rig, confirmation) = setup(true, true, confirmed()).await;
+                let (outbound, _root) = callosum(&rig).await;
+                publish(&rig);
+                seed_api(&rig, "sudo", 7);
+                if fleet {
+                    seed::switched(&rig.store, FLEET, true);
+                    add_fresh_copy(&rig);
+                }
+                let list = app.ask(&rig, LIST_OP, json!({})).await;
+                assert_eq!(list["mode"] == "fleet", fleet);
+                for name in ["sudo", "synced-key"] {
+                    assert!(
+                        list["secrets"].as_array().unwrap().iter().any(|entry| entry["name"] == name),
+                        "{app:?}/{fleet}: missing {name} in {list}"
+                    );
+                }
+                let fp = if fleet { ROSTER_FP } else { STORED_FP };
+                let reviewed = reviewed(&list, fp);
+                let request = app.ask(&rig, DELETE_OP, reviewed.clone()).await;
+                let signed = statement(&request, V3);
+                assert_eq!(
+                    signed["secret"],
+                    json!({"computer":computer(fp),"kind":"local_program","name":"sudo"})
+                );
+                assert_eq!(
+                    signed["items"],
+                    json!([reviewed["items"][1], reviewed["items"][0]])
+                );
+                let local = app.ask(&rig, DELETE_OP, json!({"name":"sudo"})).await;
+                statement(&local, "ck-secret-delete-statement/v1");
+                let synced = app.ask(&rig, DELETE_OP, json!({"name":"synced-key"})).await;
+                statement(&synced, agent_secret::SYNC_DELETE_STATEMENT_TAG);
+                assert_eq!(roster_reads(&outbound), if fleet { 2 } else { 0 });
+                no_prompt(&confirmation);
+                let commit = app.commit(&[&request]);
+                let reply = app.ask(&rig, DELETE_OP, commit.clone()).await;
+                assert_granted(&reply, &request);
+                assert_eq!(app.ask(&rig, DELETE_OP, commit).await, reply);
+                assert_eq!(roster_reads(&outbound), if fleet { 2 } else { 0 });
+                if matches!(app, Route::Trusted) {
+                    assert_eq!(
+                        one_summary(&confirmation),
+                        format!(
+                            "Delete all synced copies of the saved password sudo for {}?",
+                            computer(fp)
+                        )
+                    );
+                    confirmation.requests.lock().unwrap().clear();
+                } else {
+                    no_prompt(&confirmation);
+                }
+                let after = app.ask(&rig, LIST_OP, json!({})).await;
+                assert!(after.get("programs_elsewhere").is_none(), "{after}");
+                assert!(after["secrets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["name"] == "sudo"));
+                let target = federation::remote_read::fed_provider_module(&computer(fp));
+                assert!(outbound.methods(&target).is_empty());
+                for local in [&local, &synced] {
+                    let reply = app.ask(&rig, DELETE_OP, app.commit(&[local])).await;
+                    assert_granted(&reply, local);
+                }
+                assert_eq!(
+                    confirmation.requests.lock().unwrap().len(),
+                    if matches!(app, Route::Trusted) { 2 } else { 0 }
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_prepares_never_start_local_delete_and_admission_precedes_grammar() {
+        let (rig, confirmation) = setup(true, true, confirmed()).await;
+        seed_api(&rig, "sudo", 7);
+        let fp = computer(STORED_FP);
+        let id = format!("{:032x}", 1);
+        let item = json!({"item_id":id,"version":1});
+        let valid = json!({"name":"sudo","computer":fp,"items":[item]});
+        let before = snapshot(&rig);
+        let changed = |key: &str, value: Value| {
+            let mut params = valid.clone();
+            params[key] = value;
+            params
+        };
+        let mut malformed = vec![
+            json!({"name":"sudo","computer":fp}),
+            json!({"name":"sudo","items":[item]}),
+            changed("name", Value::Null),
+            changed("name", json!("bad name")),
+            changed("extra", json!(false)),
+            changed("computer", Value::Null),
+            changed("computer", json!(STORED_FP)),
+            changed("computer", json!(computer(&"A".repeat(32)))),
+            changed("items", Value::Null),
+            changed("items", json!({"item_id":id,"version":1})),
+            changed("items", json!([])),
+            changed("items", json!([item, item])),
+            changed("items", json!([[id, 1]])),
+            changed(
+                "items",
+                json!([{"item_id":id,"version":1,"owner":TARGET_BOX}]),
+            ),
+            changed("items", json!([{"item_id":id}])),
+            changed("items", json!([{"item_id":"bad","version":1}])),
+        ];
+        for version in [
+            json!(0),
+            json!(-1),
+            json!(1.0),
+            json!("1"),
+            json!(null),
+            json!(9_007_199_254_740_992u64),
+        ] {
+            malformed.push(changed("items", json!([{"item_id":id,"version":version}])));
+        }
+        let items: Vec<_> = (0..=256)
+            .map(|id| json!({"item_id":format!("{id:032x}"),"version":9_007_199_254_740_991u64}))
+            .collect();
+        malformed.push(changed("items", json!(items)));
+        for app in [Route::Phone, Route::App, Route::Trusted] {
+            for params in &malformed {
+                let (kind, body) = app.frame(&rig, DELETE_OP, params.clone()).await;
+                assert_eq!(kind, FrameType::Error, "{app:?}: {params}");
+                assert_eq!(body["code"], "invalid_params", "{app:?}: {params}");
+            }
+            let long = changed(
+                "name",
+                json!("x".repeat(agent_secret::MAX_SECRET_NAME_BYTES + 1)),
+            );
+            assert_eq!(
+                app.ask(&rig, DELETE_OP, long).await,
+                SecretError::LimitExceeded.body()
+            );
+        }
+        let admitted = changed("items", json!(items[..256]));
+        assert!(matches!(
+            crate::secret_phone::parse(DELETE_OP, &admitted, false),
+            Ok(PhoneOperation::DeleteElsewhereRequest { .. })
+        ));
+        let (kind, body) = sc_dispatch(
+            &rig.surface,
+            &rig.admin,
+            Route::Phone.caller(false),
+            DELETE_OP,
+            malformed[0].clone(),
+        )
+        .await;
+        assert_eq!(kind, FrameType::Response);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["result"],
+            SecretError::PhoneNotAttested.body()
+        );
+        let direct = rig
+            .route(PRINCIPAL_CHANNEL, DELETE_OP, malformed[0].clone())
+            .await;
+        assert_operator_carrier_required(direct.header.ty, &direct.body, DELETE_OP);
+        rig.bind_direct_at(None, CONFIRM_EPOCH + 1).await;
+        for request in [malformed[0].clone(), valid] {
+            let direct = rig
+                .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH + 1, DELETE_OP, request)
+                .await;
+            assert_operator_carrier_required(direct.header.ty, &direct.body, DELETE_OP);
+        }
+        assert_eq!(snapshot(&rig), before);
+        no_prompt(&confirmation);
+    }
+
+    #[tokio::test]
+    async fn sealed_copies_alone_use_stored_pairings_even_in_fleet_mode() {
+        let rig = unasked_rig(true, true).await;
+        let (outbound, _root) = callosum(&rig).await;
+        publish(&rig);
+        seed::switched(&rig.store, FLEET, true);
+        let app = Route::App;
+        let list = app.ask(&rig, LIST_OP, json!({})).await;
+        assert_eq!(list["mode"], "fleet");
+        let request = app.ask(&rig, DELETE_OP, reviewed(&list, STORED_FP)).await;
+        assert_eq!(
+            statement(&request, V3)["secret"]["computer"],
+            computer(STORED_FP)
+        );
+        assert_eq!(roster_reads(&outbound), 0);
+    }
+
+    #[tokio::test]
+    async fn target_roster_failure_falls_back_but_calling_device_pairing_is_required_twice() {
+        let rig = unasked_rig(true, true).await;
+        let (outbound, _root) = callosum(&rig).await;
+        publish(&rig);
+        seed::switched(&rig.store, FLEET, true);
+        add_fresh_copy(&rig);
+        answer(&outbound, ROSTER, Reply::RouteRefusal("unavailable".into()));
+        let list = Route::Trusted.ask(&rig, LIST_OP, json!({})).await;
+        let reviewed = reviewed(&list, STORED_FP);
+        for app in [Route::Phone, Route::App] {
+            answer(
+                &outbound,
+                PAIRING,
+                Reply::RouteRefusal("unavailable".into()),
+            );
+            let n = roster_reads(&outbound);
+            assert_eq!(
+                app.ask(&rig, DELETE_OP, reviewed.clone()).await,
+                SecretError::PairingUnavailable.body()
+            );
+            assert_eq!(roster_reads(&outbound), n);
+            let mut unproven = device_roster();
+            for row in unproven["devices"].as_array_mut().unwrap() {
+                row["approval_key_fingerprint"] = json!("0".repeat(64));
+            }
+            answer(&outbound, PAIRING, Reply::Ok(unproven));
+            assert_eq!(
+                app.ask(&rig, DELETE_OP, reviewed.clone()).await,
+                SecretError::ApprovalKeyUnproven.body()
+            );
+            let n = roster_reads(&outbound);
+            answer(&outbound, PAIRING, Reply::Ok(device_roster()));
+            let request = app.ask(&rig, DELETE_OP, reviewed.clone()).await;
+            assert_eq!(
+                statement(&request, V3)["secret"]["computer"],
+                computer(STORED_FP)
+            );
+            assert_eq!(roster_reads(&outbound), n + 1);
+            answer(
+                &outbound,
+                PAIRING,
+                Reply::RouteRefusal("unavailable".into()),
+            );
+            let before = snapshot(&rig);
+            assert_eq!(
+                app.ask(&rig, DELETE_OP, app.commit(&[&request])).await,
+                SecretError::PairingUnavailable.body()
+            );
+            assert_eq!(snapshot(&rig), before);
+            assert_eq!(roster_reads(&outbound), n + 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn target_roster_timeout_does_not_spend_paired_admission_or_hold_the_store() {
+        let rig = unasked_rig(true, true).await;
+        let (outbound, _root) = support::wait_for_signal(callosum(&rig)).await;
+        publish(&rig);
+        seed::switched(&rig.store, FLEET, true);
+        add_fresh_copy(&rig);
+        let list = rig.store.secret_desktop_list(|| NOW).unwrap();
+        let held = support::Held::new();
+        answer(&outbound, ROSTER, Reply::Hold(held.clone()));
+        let mut call = std::pin::pin!(Route::App.ask(&rig, DELETE_OP, reviewed(&list, STORED_FP)));
+        held.arrived_before(&mut call).await;
+        let store = Arc::clone(&rig.store);
+        // The list opens a write transaction and must finish while the roster read waits.
+        let during = support::wait_for_signal(tokio::task::spawn_blocking(move || {
+            store.secret_desktop_list(|| NOW)
+        }))
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(during, list);
+        let wait = crate::federation::secret_grant_states::GRANT_STATE_WAIT_LIMIT_MS;
+        tokio::time::advance(std::time::Duration::from_millis(wait + 1)).await;
+        let request = support::wait_for_signal(call).await;
+        assert_eq!(
+            statement(&request, V3)["secret"]["computer"],
+            computer(STORED_FP)
+        );
+        held.release(Reply::Ok(json!({"peers":[]})));
+        assert_eq!(roster_reads(&outbound), 1);
+    }
+
+    #[tokio::test]
+    async fn trusted_confirmation_decline_timeout_off_and_mixed_envelopes_do_not_delete() {
+        let (rig, confirmation) = setup(true, false, confirmed()).await;
+        seed_api(&rig, "sudo", 7);
+        publish(&rig);
+        let app = Route::Trusted;
+        let list = app.ask(&rig, LIST_OP, json!({})).await;
+        let request = app.ask(&rig, DELETE_OP, reviewed(&list, STORED_FP)).await;
+        let local = app.ask(&rig, DELETE_OP, json!({"name":"sudo"})).await;
+        let single = app.commit(&[&request]);
+        let before = snapshot(&rig);
+        assert_eq!(
+            app.ask(&rig, DELETE_OP, single.clone()).await,
+            SecretError::NotFound.body()
+        );
+        assert_eq!(snapshot(&rig), before);
+        no_prompt(&confirmation);
+
+        rig.set_desktop_confirm(true);
+        let before = snapshot(&rig);
+        let reply = app
+            .ask(&rig, DELETE_OP, app.commit(&[&request, &local]))
+            .await;
+        let mut ids = [
+            request["request_id"].as_str().unwrap(),
+            local["request_id"].as_str().unwrap(),
+        ];
+        ids.sort_unstable();
+        assert_eq!(
+            reply,
+            json!({"results":ids.map(|id| json!({"request_id":id,"outcome":"refused","code":"approval_invalid"}))})
+        );
+        assert_eq!(snapshot(&rig), before);
+        no_prompt(&confirmation);
+
+        for (answer, expected) in [
+            (
+                Ok(refused("operator_declined", json!({"reason":"person"}))),
+                json!({"code":"approval_declined","class":"permanent","reason":"person",
+                    "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}),
+            ),
+            (
+                Err("timeout"),
+                json!({"code":"approval_unavailable","class":"transient","reason":"timeout",
+                    "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}),
+            ),
+        ] {
+            confirmation.set_reply(answer);
+            assert_eq!(
+                app.ask(&rig, DELETE_OP, single.clone()).await["error"],
+                expected
+            );
+            one_summary(&confirmation);
+            confirmation.requests.lock().unwrap().clear();
+            assert_eq!(snapshot(&rig), before);
+            assert_eq!(app.ask(&rig, LIST_OP, json!({})).await, list);
+        }
+
+        // The same reviewed address can have another outstanding request if its listed id changes.
+        let (_outbound, _root) = callosum(&rig).await;
+        seed::switched(&rig.store, FLEET, true);
+        add_fresh_copy(&rig);
+        let now_listed = app.ask(&rig, LIST_OP, json!({})).await;
+        let second = app
+            .ask(&rig, DELETE_OP, reviewed(&now_listed, ROSTER_FP))
+            .await;
+        statement(&second, V3);
+        assert_ne!(second["request_id"], request["request_id"]);
+        let before = snapshot(&rig);
+        let reply = app
+            .ask(&rig, DELETE_OP, app.commit(&[&request, &second]))
+            .await;
+        let mut ids = [
+            request["request_id"].as_str().unwrap(),
+            second["request_id"].as_str().unwrap(),
+        ];
+        ids.sort_unstable();
+        assert_eq!(
+            reply,
+            json!({"results":ids.map(|id| json!({"request_id":id,"outcome":"refused","code":"approval_invalid"}))})
+        );
+        assert_eq!(snapshot(&rig), before);
+        no_prompt(&confirmation);
+    }
+}
+
 async fn setup(stamped: bool, enabled: bool, reply: Value) -> (Rig, Arc<StandIn>) {
     setup_with_hook(stamped, enabled, reply, None).await
 }
@@ -572,7 +1217,8 @@ async fn assert_daemon_refusal(daemon: Value, expected: Value, vector: Option<&s
 async fn desktop_confirm_declined_person_writes_nothing() {
     assert_daemon_refusal(
         refused("operator_declined", json!({"reason":"person"})),
-        json!({"code":"approval_declined","class":"permanent","reason":"person"}),
+        json!({"code":"approval_declined","class":"permanent","reason":"person",
+            "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}),
         Some("allow.declined"),
     )
     .await;
@@ -594,7 +1240,8 @@ async fn desktop_confirm_no_presence_writes_nothing() {
             "operator_presence_unavailable",
             json!({"reason":"no_presence"}),
         ),
-        json!({"code":"approval_unavailable","class":"transient","reason":"no_presence"}),
+        json!({"code":"approval_unavailable","class":"transient","reason":"no_presence",
+            "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}),
         Some("allow.unavailable"),
     )
     .await;
@@ -604,9 +1251,15 @@ macro_rules! refusal_case {
     ($name:ident, $op:literal, $reason:literal, $code:literal, $class:literal) => {
         #[tokio::test]
         async fn $name() {
+            let mut expected = json!({"code":$code,"class":$class,"reason":$reason});
+            if $code == "approval_unavailable" {
+                expected["detail"] = json!({"causes":[
+                    {"code":"approval_unavailable","group":"wait","started":"no"}
+                ]});
+            }
             assert_daemon_refusal(
                 refused($op, json!({"reason":$reason})),
-                json!({"code":$code,"class":$class,"reason":$reason}),
+                expected,
                 None,
             ).await;
         }
@@ -710,7 +1363,8 @@ async fn desktop_confirm_not_permitted_is_store_error() {
 async fn desktop_confirm_unknown_outcome_is_not_confirmation() {
     assert_daemon_refusal(
         json!({"op":"operator.confirm","outcome":"not-confirmed"}),
-        json!({"code":"approval_unavailable","class":"transient","reason":"provider_error"}),
+        json!({"code":"approval_unavailable","class":"transient","reason":"provider_error",
+            "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}),
         None,
     )
     .await;
@@ -1310,7 +1964,8 @@ async fn desktop_approval_batch_off_and_declined_write_nothing() {
     let items = [batch_flow(flow_item(&rig, NAME, &long, 1))];
     let before = snapshot(&rig);
     let reply = batch(&rig, &items).await;
-    assert_eq!(result(&reply), json!({"error":{"code":"approval_declined","class":"permanent","reason":"person"}}));
+    assert_eq!(result(&reply), json!({"error":{"code":"approval_declined","class":"permanent","reason":"person",
+        "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}}));
     let summary = one_summary(&stand);
     assert_eq!(summary.chars().count(), 200);
     assert_eq!(summary, format!("Approve 1 vault permission for {}…", "a".repeat(168)));

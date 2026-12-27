@@ -185,6 +185,104 @@ async fn sync_change_sets_login_without_items_asks_for_an_update() {
     assert_eq!(reviewed["mode"], "key", "{reviewed}");
 }
 
+#[tokio::test]
+async fn login_sync_update_terminal_distinguishes_key_save_from_provider_sign_in() {
+    use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
+
+    let mut device = DeviceRig::new().await;
+    let rig = &device.rig;
+    let original =
+        VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"old".to_vec(), None);
+    // OAuth records do not sync. Put a syncable key under the browser provider's id:
+    // replacement checks whether the name needs an update before checking its kind.
+    for name in [KEY_ID, BROWSER_ID] {
+        rig.store
+            .create_audited(
+                name,
+                &original,
+                AuditCtx::route_admin(AuditOp::Put, "fixture"),
+            )
+            .unwrap();
+    }
+    let key = start_unchecked(rig, true).await;
+    assert_eq!(key["mode"], "key");
+    let browser = call(
+        rig,
+        "login.start",
+        json!({"provider":"openai","replace":true}),
+    )
+    .await;
+    let mut key_watch = watch_waiting(rig, id(&key), 45).await;
+    let mut browser_watch = watch_waiting(rig, id(&browser), 46).await;
+    let callback = format!("{CODE}#{}", browser_state(&browser));
+    assert_eq!(
+        call(
+            rig,
+            "login.complete",
+            json!({"session":id(&browser),"callback":callback})
+        )
+        .await,
+        json!({})
+    );
+    let exchange = device
+        .next_outbound("token exchange before the sync refusal")
+        .await;
+
+    // Both names get a newer vault's unreadable item after the sessions start.
+    let rig = &device.rig;
+    let owner = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let item = |name, item_id| {
+        json!({"item_id":item_id,"owner":owner,
+        "name":{"domain":"credential","id":name},"version":1,"created_at_ms":1700000000000i64,
+        "value":{"kind":"future_credential"}})
+    };
+    let list = json!({"kind":"list","generation":"1","items":[
+        item(KEY_ID, "11111111111111111111111111111111"),
+        item(BROWSER_ID, "22222222222222222222222222222222")
+    ],"notes":[],"for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+    assert_eq!(
+        rig.store
+            .apply_verified_sync_list(
+                &SyncReadContext {
+                    fingerprint: owner,
+                    stream_key: "fixture",
+                    writer_box: owner,
+                    own_box: "cccccccccccccccccccccccccccccccc",
+                    generation: 1,
+                },
+                &serde_json::to_vec(&list).unwrap()
+            )
+            .unwrap(),
+        SyncApplyOutcome::Applied
+    );
+
+    let audit = rig.store.audit_tip().unwrap();
+    assert_eq!(complete_key(rig, &key).await, json!({}));
+    respond(exchange, 200, browser_tokens());
+    for (watch, corr, started) in [(&mut key_watch, 45, "no"), (&mut browser_watch, 46, "yes")] {
+        watch_event(
+            watch,
+            corr,
+            json!({"event":"failed","reason":"sync_update_needed","causes":[
+                {"code":"sync_update_needed","group":"update","started":started}
+            ]}),
+        )
+        .await;
+        watch_end(watch, corr).await;
+    }
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    for name in [KEY_ID, BROWSER_ID] {
+        assert_eq!(rig.store.get(name).unwrap().payload.expose(), b"old");
+    }
+    assert_eq!(
+        start_unchecked(rig, true).await,
+        json!({"error":{
+            "code":"sync_update_needed","class":"permanent",
+            "message":credentials_core::agent_secret::SYNC_UPDATE_NEEDED_MESSAGE
+        }})
+    );
+}
+
 fn browser_tokens() -> Value {
     json!({"access_token": ACCESS, "refresh_token": REFRESH})
 }

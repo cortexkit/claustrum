@@ -26,7 +26,7 @@ use crate::{
 #[path = "approver_key_samples.rs"]
 mod samples;
 
-const DESKTOP: u16 = 90;
+pub(crate) const DESKTOP: u16 = 90;
 const UNMARKED: u16 = 91;
 const PAIRED_APP: u16 = 92;
 const PHONE: u16 = 93;
@@ -131,8 +131,8 @@ struct Service {
     held: Mutex<Option<mpsc::UnboundedSender<Held>>>,
 }
 
-struct Held {
-    answer: oneshot::Sender<()>,
+pub(crate) struct Held {
+    pub(crate) answer: oneshot::Sender<()>,
     /// Closes when the vault takes the question back.
     withdrawn: oneshot::Receiver<()>,
 }
@@ -178,10 +178,10 @@ fn no_answer(code: &str, reason: &str) -> Value {
     json!({"code":code, "message":"test refusal", "detail":{"reason":reason}})
 }
 
-struct Rig {
+pub(crate) struct Rig {
     surface: Arc<ReadSurface>,
-    admin: Arc<AdminSurface>,
-    store: Arc<EncryptedStore>,
+    pub(crate) admin: Arc<AdminSurface>,
+    pub(crate) store: Arc<EncryptedStore>,
     routes: Arc<RouteEpochs>,
     egress: Egress,
     replies: mpsc::Receiver<Frame>,
@@ -193,7 +193,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(seed: u8) -> Self {
+    pub(crate) fn new(seed: u8) -> Self {
         let rig = Self::without_service(seed);
         rig.admin
             .attach_desktop_confirmation(Arc::clone(&rig.service) as Arc<dyn OperatorConfirmation>);
@@ -364,7 +364,12 @@ impl Rig {
         (frame.header.ty, body)
     }
 
-    async fn call_on(&mut self, channel: u16, method: &str, params: Value) -> (FrameType, Value) {
+    pub(crate) async fn call_on(
+        &mut self,
+        channel: u16,
+        method: &str,
+        params: Value,
+    ) -> (FrameType, Value) {
         self.request(channel, 1, method, &params).await;
         self.reply().await
     }
@@ -375,7 +380,7 @@ impl Rig {
         body["result"].clone()
     }
 
-    async fn create(&mut self) -> Vec<u8> {
+    pub(crate) async fn create(&mut self) -> Vec<u8> {
         let held = self.call(CREATE, json!({})).await;
         assert_eq!(held["state"], "held", "{held}");
         URL_SAFE_NO_PAD
@@ -395,7 +400,7 @@ impl Rig {
         self.call(SIGN, params(text)).await
     }
 
-    fn asked(&self) -> Vec<Value> {
+    pub(crate) fn asked(&self) -> Vec<Value> {
         std::mem::take(&mut self.service.asked.lock().unwrap())
     }
 
@@ -422,13 +427,13 @@ impl Rig {
             .unwrap();
     }
 
-    fn hold(&self) -> mpsc::UnboundedReceiver<Held> {
+    pub(crate) fn hold(&self) -> mpsc::UnboundedReceiver<Held> {
         let (held, questions) = mpsc::unbounded_channel();
         *self.service.held.lock().unwrap() = Some(held);
         questions
     }
 
-    fn signatures(&self) -> Vec<AuditEntry> {
+    pub(crate) fn signatures(&self) -> Vec<AuditEntry> {
         self.audited("approver_key_sign")
     }
 

@@ -1,6 +1,7 @@
 //! Read grants, scoped coverage, and credential taxonomy mutations.
 
 use super::*;
+use crate::federation::{is_vault_transfer_id, valid_member_id, SELF_MEMBER_SETTING};
 
 #[cfg(test)]
 thread_local! {
@@ -24,6 +25,38 @@ fn record_state(state: crate::federation::RemoteHomeState) -> RecordState {
         crate::federation::RemoteHomeState::NeedsReauth => RecordState::NeedsReauth,
         crate::federation::RemoteHomeState::Corrupt => RecordState::Corrupt,
     }
+}
+
+fn same_key_digest(parts: &[&[u8]]) -> String {
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update(part);
+    }
+    let bytes = digest.finalize();
+    format!(
+        "{:032x}",
+        u128::from_be_bytes(bytes[..16].try_into().unwrap())
+    )
+}
+
+fn is_github_app(id: &str, adapter: Option<&str>) -> bool {
+    id.starts_with("github_app:")
+        || adapter == Some(crate::refresh_adapters::github_app::ADAPTER_NAME)
+}
+
+fn login_same_key(home_member: &str, credential_id: &str) -> Option<String> {
+    // Both sides use the full id the borrower sends to the home, not a local label.
+    (valid_member_id(home_member)
+        && !credential_id.is_empty()
+        && !is_vault_transfer_id(credential_id))
+    .then(|| {
+        same_key_digest(&[
+            b"ck-list-same-key/login/v1\0",
+            home_member.as_bytes(),
+            b"\0",
+            credential_id.as_bytes(),
+        ])
+    })
 }
 
 /// The scoped-listing rows for every remote record `grants` reach, built from this
@@ -84,6 +117,15 @@ fn scoped_remote_rows(
             detected_plan.as_ref(),
         );
         rows.push(ScopedListRow {
+            same_key: if disclose
+                && record.last_home_version != 0
+                && record_state(record.last_home_state) != RecordState::Corrupt
+                && !is_github_app(&record.credential_id, record.refresh_adapter.as_deref())
+            {
+                login_same_key(&record.home_member, &record.credential_id)
+            } else {
+                None
+            },
             github_app: None,
             scopes: None,
             signed_in_at_ms: None,
@@ -1246,6 +1288,17 @@ impl EncryptedStore {
                 let gateways = if covered.is_empty() {
                     Default::default()
                 } else {
+                let can_list_identity = covered.values().any(|ops| {
+                    ops.contains(&GrantOperation::Read) || ops.contains(&GrantOperation::List)
+                });
+                let (credential_backings, self_member) = if can_list_identity {
+                    (
+                        sync::scoped_credential_backings(conn, schema_version)?,
+                        federation_store::read_setting(conn, SELF_MEMBER_SETTING)?,
+                    )
+                } else {
+                    (BTreeMap::new(), None)
+                };
                 let gateways = gateway::scoped_settings(conn, schema_version, |id| {
                     covered.get(id).is_some_and(|ops| ops.contains(&GrantOperation::Read) || ops.contains(&GrantOperation::List))
                 })?;
@@ -1353,6 +1406,7 @@ impl EncryptedStore {
                         false
                     };
                     let mut state = state;
+                    let mut same_key = None;
                     let decoded_record = if state != RecordState::Corrupt
                         && (include_keys || disclose_identity)
                     {
@@ -1393,6 +1447,22 @@ impl EncryptedStore {
                         if disclose_identity {
                             state = crate::health::state_by_clock(state, metadata::over_from_ms(&record), now);
                         }
+                        if disclose_identity && github_app.is_none()
+                            && !is_github_app(&id, record.refresh_adapter.as_deref())
+                        {
+                            if record.is_refreshable()
+                                && matches!(state, RecordState::Active | RecordState::NeedsReauth)
+                            {
+                                same_key = self_member.as_deref().and_then(|home| login_same_key(home, &id));
+                            } else if state != RecordState::Retired
+                                && record.kind.payload_gettable()
+                                && sync_local::credential_syncs(&id, &record, false)
+                            {
+                                same_key = credential_backings.get(&id).map(|item_id| {
+                                    same_key_digest(&[b"ck-list-same-key/item/v1\0", item_id.as_bytes()])
+                                });
+                            }
+                        }
                         let resource = crate::refresh_adapters::mcp::record_resource(&id, &record).map(str::to_owned);
                         let scopes = crate::granted_scopes::for_record(&record);
                         // ChatGPT identity is read from the current access token, just as
@@ -1419,6 +1489,7 @@ impl EncryptedStore {
                         identity.as_ref().and(plan_tier), detected_plan.as_ref(),
                     );
                      rows.push(ScopedListRow {
+                        same_key,
                          github_app,
                          resource,
                          scopes,

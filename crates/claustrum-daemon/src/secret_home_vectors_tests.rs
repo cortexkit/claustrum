@@ -781,13 +781,14 @@ mod secret_home_vectors {
 
     fn key_refusal_cases() -> [(&'static str, &'static [u8], serde_json::Value); 3] {
         [
-            ("too_short", SHORT_KEY, json!({"min_length":16})),
-            ("placeholder_text", b"test-{{ck-secret:foreign}}", json!({})),
-            ("unsendable_character", NON_ASCII_KEY, json!({})),
-        ].map(|(reason, key, mut error)| {
+            ("too_short", SHORT_KEY, json!({"min_length":16}), "secret_key_too_short"),
+            ("placeholder_text", b"test-{{ck-secret:foreign}}", json!({}), "secret_key_placeholder"),
+            ("unsendable_character", NON_ASCII_KEY, json!({}), "secret_key_unsendable"),
+        ].map(|(reason, key, mut error, cause)| {
             error["code"] = json!("secret_key_unusable");
             error["class"] = json!("permanent");
             error["reason"] = json!(reason);
+            error["detail"] = json!({"causes":[{"code":cause,"group":"input","started":"no"}]});
             (reason, key, json!({"error":error}))
         })
     }

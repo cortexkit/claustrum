@@ -9,7 +9,10 @@ use crate::{
         SecretSender, SecretUse, UseTarget,
     },
     store::{
-        sync_local::tests::{count, item_meta},
+        store_agent_secrets::delete_elsewhere::{
+            check_pinned_elsewhere_domain, ElsewhereDeleteBinding,
+        },
+        sync_local::tests::{count, item_meta, item_value},
         taxonomy_tests::rig,
         ReviewedRow,
     },
@@ -20,10 +23,12 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
 };
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const C: &str = "cccccccccccccccccccccccccccccccc";
 const STREAM: &str = "pair";
 const NOW: i64 = 1_700_000_000_000;
 
@@ -419,7 +424,7 @@ fn a_password_without_a_permission_adds_nothing_to_other_computers() {
             crate::store::FleetPageInputs {
                 machine: Some(B),
                 paired: Some(&paired),
-                reports: None,
+                ..Default::default()
             },
             || NOW,
         )
@@ -790,4 +795,964 @@ fn a_backup_from_before_the_update_keeps_the_computer_it_was_made_on() {
     vault.store.settle_local_programs(Some(B)).unwrap();
     assert_eq!(vault.ask("sudo"), Err(SecretError::NotFound));
     assert_eq!(vault.elsewhere(), [(computer(A), "sudo".to_owned())]);
+}
+
+fn addr(name: &str, machine: &str) -> String {
+    format!("{name}@{machine}")
+}
+
+fn peer_password_item(
+    id_n: u32,
+    owner: &str,
+    address: &str,
+    version: u64,
+    password: &str,
+) -> Value {
+    let material = SecretMaterial::LocalProgram(crate::secret::Secret::new(password.to_owned()));
+    json!({
+        "item_id": format!("{id_n:032x}"),
+        "owner": owner,
+        "name": {"domain":"secret","id":address},
+        "version": version,
+        "created_at_ms": 100 + i64::from(id_n),
+        "value": {
+            "kind": "local_program",
+            "scope": {"program":"sudo","use":"sudo_password","targets":[{"user":"root"}]},
+            "material": STANDARD.encode(deposit_plaintext(&material).expose()),
+        },
+    })
+}
+
+fn receive_peer_items(vault: &Vault, writer: &str, generation: u64, items: Vec<Value>) {
+    let list = json!({"kind":"list","generation":generation.to_string(),"notes":[],"items":items,
+        "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+    vault.receive(writer, generation, &serde_json::to_vec(&list).unwrap());
+}
+
+fn listed_entry(vault: &Vault, computer_id: &str, name: &str) -> Option<Value> {
+    let list = vault.list();
+    list.get("programs_elsewhere")?
+        .as_array()?
+        .iter()
+        .find(|entry| entry["computer"] == computer_id)?
+        .get("secrets")?
+        .as_array()?
+        .iter()
+        .find(|secret| secret["name"] == name)
+        .cloned()
+}
+
+fn candidates_of(entry: &Value) -> Vec<SyncResolveCandidate> {
+    let mut items: Vec<_> = entry["sync"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| SyncResolveCandidate {
+            item_id: item["item_id"].as_str().unwrap().to_owned(),
+            version: item["version"].as_u64().unwrap(),
+        })
+        .collect();
+    items.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+    items
+}
+
+fn sql_i64(vault: &Vault, sql: &str, params: &[&str]) -> i64 {
+    vault
+        .store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                sql,
+                rusqlite::params_from_iter(params.iter().copied()),
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
+}
+
+fn pending_consumed(vault: &Vault, request_id: &str) -> Option<i64> {
+    vault
+        .store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT consumed FROM secret_pending_requests WHERE request_id=?1",
+                [request_id],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .unwrap()
+}
+
+fn pending_summary(vault: &Vault) -> Vec<(String, String, String, String, i64, i64)> {
+    vault
+        .store
+        .with_raw_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT request_id, request_kind, secret_name, incarnation, request_expires_at_ms, consumed \
+                 FROM secret_pending_requests ORDER BY request_id",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap()
+}
+
+fn secret_delete_audits(vault: &Vault) -> Vec<(Option<String>, Option<String>, String)> {
+    vault
+        .store
+        .with_raw_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT credential_id, payload_hash, actor FROM audit_log \
+                 WHERE op='secret_delete' ORDER BY rowid",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap()
+}
+
+fn table_rows(vault: &Vault, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    vault
+        .store
+        .with_raw_conn(|conn| {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))?;
+            let columns = stmt.column_count();
+            let rows = stmt
+                .query_map([], |row| {
+                    (0..columns)
+                        .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap()
+}
+
+const APPROVER_ACTOR: &str = "approver:device-1";
+const ENVELOPE_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const OTHER_PENDING_ID: &str = "other-elsewhere-request";
+
+struct ElsewhereFixture {
+    a: Vault,
+    b: Vault,
+    address: String,
+    binding: ElsewhereDeleteBinding,
+    reviewed: Vec<SyncResolveCandidate>,
+    peer_notes: Vec<(String, i64, String)>,
+    own_healthy_id: String,
+    own_damaged_id: String,
+    local_item: Option<(String, i64)>,
+    local_request_id: String,
+    v3_request_id: String,
+}
+
+/// Two peer items from different writers at `sudo@A` (one from C, a writer other than
+/// the target machine A), a healthy and a damaged owned item of this vault at the same
+/// address (backing points at the damaged one), plus this vault's own local `sudo` with
+/// a grant and its own pending local delete request. Pending rows also include a second
+/// delete request for `sudo@A` and a v3 request for the target.
+fn elsewhere_fixture(label: &str) -> ElsewhereFixture {
+    let (a, b) = pair(label);
+    a.put("sudo", "password of a");
+    b.put("sudo", "password of b");
+    a.put("deploy", "deploy of a");
+    a.send(&b).unwrap();
+
+    let address = addr("sudo", A);
+    let c_item = peer_password_item(0x501, C, &address, 4, "writer c value at a");
+    receive_peer_items(&b, C, 1, vec![c_item]);
+
+    let value_bytes =
+        serde_json::to_vec(&item_value(&a.store, SyncName::Secret(&address))).unwrap();
+    let (own_healthy_id, own_damaged_id) = b
+        .store
+        .fenced_write(|tx| {
+            let healthy = insert_owned_item_tx(
+                tx,
+                &b.store.key,
+                SyncName::Secret(&address),
+                NOW,
+                None,
+                &value_bytes,
+            )?;
+            let damaged = insert_owned_item_tx(
+                tx,
+                &b.store.key,
+                SyncName::Secret(&address),
+                NOW + 1,
+                None,
+                &value_bytes,
+            )?;
+            tx.execute(
+                "UPDATE sync_owned_items SET corrupt=1 WHERE item_id=?1",
+                [&damaged],
+            )?;
+            associate_backing_tx(tx, SyncName::Secret(&address), &damaged)?;
+            Ok((healthy, damaged))
+        })
+        .unwrap();
+
+    let entry = listed_entry(&b, &computer(A), "sudo").expect("sudo@A is listed");
+    assert_ne!(entry["sync"]["update_needed"], json!(true));
+    let reviewed = candidates_of(&entry);
+    assert_eq!(
+        reviewed.len(),
+        3,
+        "readable healthy owned item and two peer items"
+    );
+    assert!(reviewed.iter().any(|item| item.item_id == own_healthy_id));
+    assert!(
+        !reviewed.iter().any(|item| item.item_id == own_damaged_id),
+        "the damaged item is in Live::unavailable, never in sync.items"
+    );
+
+    let mut peer_notes: Vec<(String, i64, String)> = entry["sync"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["item_id"] != own_healthy_id)
+        .map(|item| {
+            (
+                item["item_id"].as_str().unwrap().to_owned(),
+                item["version"].as_i64().unwrap(),
+                item["owner"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    peer_notes.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(peer_notes.len(), 2);
+    assert!(peer_notes.iter().any(|(_, _, owner)| owner == A));
+    assert!(peer_notes.iter().any(|(_, _, owner)| owner == C));
+
+    b.allow_once("sudo");
+    let local_item = item_meta(&b.store, SyncName::Secret(&addr("sudo", B)));
+    assert!(local_item.is_some());
+    let local_incarnation: String = b
+        .store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT incarnation FROM agent_secrets WHERE name='sudo'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert!(!local_incarnation.contains('@'));
+
+    let local_request = b
+        .store
+        .secret_desktop_delete_request("sudo", || NOW)
+        .unwrap();
+    let local_request_id = local_request["request_id"].as_str().unwrap().to_owned();
+
+    let v3_request = b
+        .store
+        .secret_desktop_delete_elsewhere_request("sudo", &computer(A), &reviewed, None, || NOW + 1)
+        .unwrap();
+    let v3_request_id = v3_request["request_id"].as_str().unwrap().to_owned();
+
+    b.store
+        .fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,statement_bytes,statement_sha256,request_expires_at_ms) \
+                 SELECT ?1,request_kind,secret_name,incarnation,member_id,statement_bytes,statement_sha256,request_expires_at_ms \
+                 FROM secret_pending_requests WHERE request_id=?2",
+                rusqlite::params![OTHER_PENDING_ID, v3_request_id],
+            )?;
+            tx.execute(
+                "INSERT INTO secret_approval_replies (envelope_sha256,fingerprint,delete_op,reply,expires_at_ms) \
+                 VALUES (?1,'unrelated-route',1,'{\"kept\":\"before\"}',?2)",
+                rusqlite::params!["ff".repeat(32), NOW + 100_000],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let binding = ElsewhereDeleteBinding::new("sudo", A).unwrap();
+    assert_eq!(binding.address(), address);
+    assert_eq!(count(&b.store, "secret_pending_requests"), 3);
+    assert!(secret_delete_audits(&b).is_empty());
+
+    ElsewhereFixture {
+        a,
+        b,
+        address,
+        binding,
+        reviewed,
+        peer_notes,
+        own_healthy_id,
+        own_damaged_id,
+        local_item,
+        local_request_id,
+        v3_request_id,
+    }
+}
+
+fn assert_local_namesake_untouched(
+    f: &ElsewhereFixture,
+    grants_before: &[Vec<rusqlite::types::Value>],
+    secrets_before: &[Vec<rusqlite::types::Value>],
+) {
+    assert_eq!(
+        table_rows(&f.b, "agent_secrets"),
+        secrets_before,
+        "no row in agent_secrets is added, changed or removed"
+    );
+    assert_eq!(
+        table_rows(&f.b, "secret_grants"),
+        grants_before,
+        "the local namesake's grants stay byte-identical"
+    );
+    assert_eq!(
+        item_meta(&f.b.store, SyncName::Secret(&addr("sudo", B))),
+        f.local_item,
+        "the local namesake's own sync item and backing stay"
+    );
+    assert_eq!(
+        pending_consumed(&f.b, &f.local_request_id),
+        Some(0),
+        "the local namesake's pending delete request stays pending"
+    );
+}
+
+#[test]
+fn shared_elsewhere_tx_binds_address_audit_and_only_its_request() {
+    let f = elsewhere_fixture("shared-approved");
+    let grants_before = table_rows(&f.b, "secret_grants");
+    assert!(!grants_before.is_empty());
+    let secrets_before = table_rows(&f.b, "agent_secrets");
+    let replies_before = table_rows(&f.b, "secret_approval_replies");
+    let pending_before = pending_summary(&f.b);
+    let a_own_before = f.a.own();
+
+    let mut writes = f.b.store.subscribe_writes();
+    writes.borrow_and_update();
+
+    // Run inside an outer fenced transaction, as the v3 commit does: domain check and
+    // shared helper on the same `tx`, with no nested transaction or top-level call.
+    f.b.store
+        .fenced_write(|tx| {
+            let domain = check_pinned_elsewhere_domain(
+                tx,
+                &f.b.store.key,
+                &f.binding,
+                &computer(A),
+                &f.reviewed,
+            )?;
+            assert_eq!(domain, Ok(()));
+            f.b.store.delete_elsewhere_address_tx(
+                tx,
+                &f.binding,
+                APPROVER_ACTOR,
+                Some((ENVELOPE_HASH, &f.v3_request_id)),
+            )
+        })
+        .unwrap();
+
+    assert!(
+        writes.has_changed().unwrap(),
+        "commit notifies sync writers"
+    );
+    writes.borrow_and_update();
+
+    assert!(listed_entry(&f.b, &computer(A), "sudo").is_none());
+    assert_eq!(
+        f.b.elsewhere(),
+        [(computer(A), "deploy".to_owned())],
+        "the other elsewhere password on the same machine stays"
+    );
+    assert_eq!(
+        f.a.own(),
+        a_own_before,
+        "deleting B's copies does not itself touch machine A's store"
+    );
+
+    assert_eq!(
+        sql_i64(
+            &f.b,
+            "SELECT COUNT(*) FROM sync_owned_items WHERE domain='secret' AND name=?1",
+            &[&f.address],
+        ),
+        0
+    );
+    assert_eq!(
+        sql_i64(
+            &f.b,
+            "SELECT COUNT(*) FROM sync_name_backing WHERE domain='secret' AND name=?1",
+            &[&f.address],
+        ),
+        0
+    );
+    assert_eq!(
+        sql_i64(
+            &f.b,
+            "SELECT COUNT(*) FROM sync_live_peer_refs WHERE domain='secret' AND name=?1",
+            &[&f.address],
+        ),
+        0,
+        "rebuilt peer refs are consumed into notes"
+    );
+    for item_id in [&f.own_healthy_id, &f.own_damaged_id] {
+        assert_eq!(
+            sql_i64(
+                &f.b,
+                "SELECT COUNT(*) FROM sync_retired_items WHERE item_id=?1 AND version=1",
+                &[item_id.as_str()],
+            ),
+            1,
+            "owned item {item_id} (healthy or damaged) is retired at its version"
+        );
+        assert_eq!(
+            sql_i64(
+                &f.b,
+                "SELECT COUNT(*) FROM sync_replace_notes WHERE item_id=?1",
+                &[item_id.as_str()],
+            ),
+            0,
+            "retired owned items do not write peer replacement notes"
+        );
+    }
+
+    for (item_id, version, owner) in &f.peer_notes {
+        let note =
+            f.b.store
+                .with_raw_conn(|conn| {
+                    conn.query_row(
+                        "SELECT item_id, version, owner FROM sync_replace_notes WHERE item_id=?1",
+                        [item_id.as_str()],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                })
+                .unwrap();
+        assert_eq!(&note, &(item_id.clone(), *version, owner.clone()));
+        let version_str = version.to_string();
+        assert_eq!(
+            sql_i64(
+                &f.b,
+                "SELECT COUNT(*) FROM sync_deletion_memory WHERE item_id=?1 AND version=?2 AND cause='note'",
+                &[item_id.as_str(), version_str.as_str()],
+            ),
+            1,
+            "versioned deletion memory is recorded for peer item {item_id}"
+        );
+    }
+
+    assert_local_namesake_untouched(&f, &grants_before, &secrets_before);
+    assert_eq!(pending_consumed(&f.b, &f.v3_request_id), Some(1));
+    assert_eq!(pending_consumed(&f.b, OTHER_PENDING_ID), Some(0));
+    assert_eq!(count(&f.b.store, "secret_pending_requests"), 3);
+    let mut expected_pending = pending_before;
+    for row in &mut expected_pending {
+        if row.0 == f.v3_request_id {
+            row.5 = 1;
+        }
+    }
+    assert_eq!(
+        pending_summary(&f.b),
+        expected_pending,
+        "only the target request's consumed flag changes"
+    );
+
+    assert_eq!(
+        secret_delete_audits(&f.b),
+        vec![(
+            Some(format!("secret|{}", f.address)),
+            Some(ENVELOPE_HASH.to_owned()),
+            APPROVER_ACTOR.to_owned(),
+        )],
+        "exactly one SecretDelete audit bound to actor, address and envelope hash"
+    );
+    assert_eq!(
+        table_rows(&f.b, "secret_approval_replies"),
+        replies_before,
+        "the shared helper never writes or clears kept replies itself"
+    );
+
+    // The local namesake's own grant still releases its password.
+    assert_eq!(f.b.ask("sudo"), Ok(Some("password of b".to_owned())));
+}
+
+#[test]
+fn shared_elsewhere_tx_late_audit_failure_rolls_back_and_retry_succeeds() {
+    let f = elsewhere_fixture("shared-rollback");
+    let tables = [
+        "agent_secrets",
+        "secret_grants",
+        "secret_pending_requests",
+        "secret_approval_replies",
+        "sync_owned_items",
+        "sync_retired_items",
+        "sync_replace_notes",
+        "sync_deletion_memory",
+        "sync_live_peer_refs",
+        "sync_name_backing",
+        "sync_held_rows",
+        "audit_log",
+    ];
+    let before: Vec<_> = tables.iter().map(|t| table_rows(&f.b, t)).collect();
+    let audit_tip = f.b.store.audit_tip().unwrap();
+
+    let mut writes = f.b.store.subscribe_writes();
+    writes.borrow_and_update();
+
+    f.b.store
+        .fenced_write(|tx| {
+            tx.execute_batch(
+                "CREATE TRIGGER stop_elsewhere_delete_audit BEFORE INSERT ON audit_log \
+                 WHEN NEW.op = 'secret_delete' BEGIN \
+                 SELECT RAISE(ABORT, 'stop elsewhere delete audit'); END;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    writes.borrow_and_update();
+
+    let failed = f.b.store.fenced_write(|tx| {
+        let domain = check_pinned_elsewhere_domain(
+            tx,
+            &f.b.store.key,
+            &f.binding,
+            &computer(A),
+            &f.reviewed,
+        )?;
+        assert_eq!(domain, Ok(()));
+        f.b.store.delete_elsewhere_address_tx(
+            tx,
+            &f.binding,
+            APPROVER_ACTOR,
+            Some((ENVELOPE_HASH, &f.v3_request_id)),
+        )
+    });
+    assert!(
+        failed.is_err(),
+        "a failing audit write fails the store write"
+    );
+    assert!(
+        !writes.has_changed().unwrap(),
+        "a rolled-back transaction sends no sync notification"
+    );
+
+    f.b.store
+        .fenced_write(|tx| {
+            tx.execute_batch("DROP TRIGGER stop_elsewhere_delete_audit")?;
+            Ok(())
+        })
+        .unwrap();
+
+    for (table, snapshot) in tables.iter().zip(&before) {
+        assert_eq!(
+            &table_rows(&f.b, table),
+            snapshot,
+            "table {table} is unchanged after late audit failure"
+        );
+    }
+    assert_eq!(f.b.store.audit_tip().unwrap(), audit_tip);
+
+    // Retry with the same request, reviewed set, actor and envelope succeeds and also
+    // records the caller's kept reply in the same transaction.
+    let kept_reply = json!({"results":[{"request_id":f.v3_request_id,"outcome":"granted"}]});
+    f.b.store
+        .fenced_write(|tx| {
+            let domain = check_pinned_elsewhere_domain(
+                tx,
+                &f.b.store.key,
+                &f.binding,
+                &computer(A),
+                &f.reviewed,
+            )?;
+            assert_eq!(domain, Ok(()));
+            f.b.store.delete_elsewhere_address_tx(
+                tx,
+                &f.binding,
+                APPROVER_ACTOR,
+                Some((ENVELOPE_HASH, &f.v3_request_id)),
+            )?;
+            tx.execute(
+                "INSERT INTO secret_approval_replies (envelope_sha256,fingerprint,delete_op,reply,expires_at_ms) \
+                 VALUES (?1,'approver-route',1,?2,?3)",
+                rusqlite::params![ENVELOPE_HASH, kept_reply.to_string(), NOW + 60_000],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(writes.has_changed().unwrap());
+    assert_eq!(pending_consumed(&f.b, &f.v3_request_id), Some(1));
+    assert_eq!(pending_consumed(&f.b, OTHER_PENDING_ID), Some(0));
+    assert_eq!(pending_consumed(&f.b, &f.local_request_id), Some(0));
+    assert_eq!(
+        secret_delete_audits(&f.b),
+        vec![(
+            Some(format!("secret|{}", f.address)),
+            Some(ENVELOPE_HASH.to_owned()),
+            APPROVER_ACTOR.to_owned(),
+        )]
+    );
+    assert_eq!(
+        table_rows(&f.b, "sync_replace_notes").len(),
+        f.peer_notes.len(),
+        "notes are written once despite the rolled-back first attempt"
+    );
+
+    // Running the mutation again for the now-consumed request fails and leaves sync,
+    // request, reply and audit state unchanged.
+    let after_success = [
+        "secret_pending_requests",
+        "secret_approval_replies",
+        "sync_retired_items",
+        "sync_replace_notes",
+        "audit_log",
+    ]
+    .map(|t| table_rows(&f.b, t));
+    let again = f.b.store.fenced_write(|tx| {
+        f.b.store.delete_elsewhere_address_tx(
+            tx,
+            &f.binding,
+            APPROVER_ACTOR,
+            Some((ENVELOPE_HASH, &f.v3_request_id)),
+        )
+    });
+    assert!(
+        again.is_err(),
+        "an already-consumed request cannot delete again"
+    );
+    for (table, snapshot) in [
+        "secret_pending_requests",
+        "secret_approval_replies",
+        "sync_retired_items",
+        "sync_replace_notes",
+        "audit_log",
+    ]
+    .iter()
+    .zip(&after_success)
+    {
+        assert_eq!(&table_rows(&f.b, table), snapshot, "{table} unchanged");
+    }
+    assert_eq!(secret_delete_audits(&f.b).len(), 1);
+}
+
+#[test]
+fn shared_elsewhere_tx_guards_local_addresses_and_non_delete_requests() {
+    let f = elsewhere_fixture("shared-guards");
+    assert!(ElsewhereDeleteBinding::from_address("sudo").is_none());
+    assert!(ElsewhereDeleteBinding::new("sudo", "short").is_none());
+
+    let secrets_before = table_rows(&f.b, "agent_secrets");
+    let grants_before = table_rows(&f.b, "secret_grants");
+    let audit_before = secret_delete_audits(&f.b);
+
+    // A binding for this computer's own address (which has a local row here) is
+    // refused before any write under either audit mode.
+    let own_binding = ElsewhereDeleteBinding::new("sudo", B).unwrap();
+    for envelope in [None, Some((ENVELOPE_HASH, f.local_request_id.as_str()))] {
+        let actor = if envelope.is_some() {
+            APPROVER_ACTOR
+        } else {
+            "offline-cli"
+        };
+        let result = f.b.store.fenced_write(|tx| {
+            f.b.store
+                .delete_elsewhere_address_tx(tx, &own_binding, actor, envelope)
+        });
+        assert!(result.is_err(), "an address with a local row is refused");
+    }
+    assert_eq!(table_rows(&f.b, "agent_secrets"), secrets_before);
+    assert_eq!(table_rows(&f.b, "secret_grants"), grants_before);
+    assert_eq!(pending_consumed(&f.b, &f.local_request_id), Some(0));
+    assert!(listed_entry(&f.b, &computer(B), "sudo").is_none());
+    assert_eq!(
+        item_meta(&f.b.store, SyncName::Secret(&addr("sudo", B))),
+        f.local_item
+    );
+
+    // An unknown request id or a non-delete pending request cannot authorize the
+    // shared approved mutation, and failure rolls back all sync changes.
+    f.b.store
+        .fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,statement_bytes,statement_sha256,request_expires_at_ms) \
+                 VALUES ('approve-kind-row','approve','sudo',?1,?2,X'03',?3,?4)",
+                rusqlite::params![f.address, computer(B), "ab".repeat(32), NOW + 60_000],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // The local password has the same name and a valid open delete request,
+    // but that request cannot authorize a deletion on another computer.
+    for bad_request in [
+        "missing-request-row",
+        "approve-kind-row",
+        &f.local_request_id,
+    ] {
+        let retired_before = table_rows(&f.b, "sync_retired_items");
+        let notes_before = table_rows(&f.b, "sync_replace_notes");
+        let result = f.b.store.fenced_write(|tx| {
+            f.b.store.delete_elsewhere_address_tx(
+                tx,
+                &f.binding,
+                APPROVER_ACTOR,
+                Some((ENVELOPE_HASH, bad_request)),
+            )
+        });
+        assert!(result.is_err(), "{bad_request} must be refused");
+        assert_eq!(table_rows(&f.b, "sync_retired_items"), retired_before);
+        assert_eq!(table_rows(&f.b, "sync_replace_notes"), notes_before);
+        assert_eq!(table_rows(&f.b, "agent_secrets"), secrets_before);
+        assert_eq!(secret_delete_audits(&f.b), audit_before);
+        assert!(listed_entry(&f.b, &computer(A), "sudo").is_some());
+    }
+    assert_eq!(pending_consumed(&f.b, "approve-kind-row"), Some(0));
+}
+
+#[test]
+fn shared_elsewhere_tx_notifies_the_owner_of_a_peer_only_password() {
+    let (a, b) = pair("peer-only");
+    a.put("sudo", "password of a");
+    a.send(&b).unwrap();
+    let items = b.copy_items();
+    assert_eq!(items.len(), 1);
+    let address = addr("sudo", A);
+    assert_eq!(
+        sql_i64(
+            &b,
+            "SELECT COUNT(*) FROM sync_name_backing WHERE domain='secret' AND name=?1",
+            &[&address],
+        ),
+        1
+    );
+    b.store
+        .delete_other_computers_secret("sudo", &computer(A), Some(&items), "cli-actor")
+        .unwrap();
+    assert!(b.elsewhere().is_empty());
+    assert_eq!(a.own().len(), 1);
+    b.send(&a).unwrap();
+    assert!(a.own().is_empty());
+}
+
+#[test]
+fn a_delayed_delete_spares_a_newer_version_even_under_the_same_item_id() {
+    let (a, b) = pair("delayed-delete");
+    a.put("sudo", "password of a");
+    a.send(&b).unwrap();
+    let reviewed = b.copy_items();
+    assert_eq!(reviewed.len(), 1);
+    let first = &reviewed[0];
+    b.store
+        .delete_other_computers_secret("sudo", &computer(A), Some(&reviewed), "fixture")
+        .unwrap();
+    assert!(b.elsewhere().is_empty());
+
+    // Model an offline save under the original id, not a deletion followed by a new id.
+    // Even identical bytes belong to a version the person has not reviewed.
+    let address = addr("sudo", A);
+    let name = SyncName::Secret(&address);
+    let value = serde_json::to_vec(&item_value(&a.store, name)).unwrap();
+    a.store
+        .fenced_write(|tx| {
+            crate::store::sync_local::raise_owned_item_tx(
+                tx,
+                &a.store.key,
+                name,
+                &first.item_id,
+                first.version,
+                &value,
+            )
+        })
+        .unwrap();
+    a.allow_once("sudo");
+    b.send(&a).unwrap();
+    assert_eq!(a.ask("sudo").unwrap().as_deref(), Some("password of a"));
+    a.send(&b).unwrap();
+    let current = b.copy_items();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].item_id, first.item_id);
+    assert_eq!(current[0].version, first.version + 1);
+}
+
+#[test]
+fn cli_other_computers_delete_contract_and_check_order_are_unchanged() {
+    let (a, b) = pair("cli-contract");
+    a.put("sudo", "password of a");
+    b.put("sudo", "password of b");
+    a.send(&b).unwrap();
+    b.allow_once("sudo");
+    let local_incarnation: String = b
+        .store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT incarnation FROM agent_secrets WHERE name='sudo'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    let local_request = b
+        .store
+        .secret_desktop_delete_request("sudo", || NOW)
+        .unwrap()["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let local_item = item_meta(&b.store, SyncName::Secret(&addr("sudo", B)));
+    let items = b.copy_items();
+
+    let mut writes = b.store.subscribe_writes();
+    writes.borrow_and_update();
+
+    // Refusal order: target selection before missing reviewed set, then missing set
+    // before stale set. Refusals change nothing and notify nobody.
+    let wrong_target_none =
+        b.store
+            .delete_other_computers_secret("sudo", &computer(B), None, "cli-actor");
+    assert!(matches!(wrong_target_none, Err(StoreOpError::NotFound)));
+
+    let right_target_none =
+        b.store
+            .delete_other_computers_secret("sudo", &computer(A), None, "cli-actor");
+    assert!(matches!(
+        right_target_none,
+        Err(StoreOpError::SyncChangeOutdated)
+    ));
+    assert_eq!(
+        right_target_none.unwrap_err().wire_code(),
+        Some("statement_outdated")
+    );
+
+    let mut stale = items.clone();
+    stale[0].version += 1;
+    assert!(matches!(
+        b.store
+            .delete_other_computers_secret("sudo", &computer(B), Some(&stale), "cli-actor"),
+        Err(StoreOpError::NotFound)
+    ));
+    let stale_refusal =
+        b.store
+            .delete_other_computers_secret("sudo", &computer(A), Some(&stale), "cli-actor");
+    assert!(matches!(stale_refusal, Err(StoreOpError::SyncChangeStale)));
+    assert_eq!(stale_refusal.unwrap_err().wire_code(), Some("not_found"));
+
+    assert!(
+        !writes.has_changed().unwrap(),
+        "refusals do not notify sync"
+    );
+    assert_eq!(b.elsewhere(), [(computer(A), "sudo".to_owned())]);
+    assert_eq!(b.copy_items(), items);
+    assert!(secret_delete_audits(&b).is_empty());
+    assert_eq!(pending_consumed(&b, &local_request), Some(0));
+
+    let result = b
+        .store
+        .delete_other_computers_secret("sudo", &computer(A), Some(&items), "cli-actor")
+        .unwrap();
+    assert_eq!(result, json!({"status":"deleted"}));
+    assert!(
+        writes.has_changed().unwrap(),
+        "committed delete notifies sync"
+    );
+    assert!(b.elsewhere().is_empty());
+    assert_eq!(b.own().len(), 1);
+    assert_eq!(
+        item_meta(&b.store, SyncName::Secret(&addr("sudo", B))),
+        local_item
+    );
+    assert_eq!(pending_consumed(&b, &local_request), Some(0));
+    assert_eq!(
+        sql_i64(
+            &b,
+            "SELECT COUNT(*) FROM secret_grants WHERE incarnation=?1",
+            &[local_incarnation.as_str()],
+        ),
+        1,
+        "the local namesake's grant row remains"
+    );
+
+    let audits = secret_delete_audits(&b);
+    assert_eq!(audits.len(), 1);
+    let expected_target = format!("secret|sudo@{A}");
+    assert_eq!(audits[0].0.as_deref(), Some(expected_target.as_str()));
+    assert_eq!(audits[0].2, "cli-actor");
+    let hash = audits[0].1.as_deref().unwrap();
+    assert_eq!(hash.len(), 64);
+    assert!(hash
+        .bytes()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+
+    assert_eq!(b.ask("sudo"), Ok(Some("password of b".to_owned())));
+    b.send(&a).unwrap();
+    assert!(
+        a.own().is_empty(),
+        "the reviewed note removes A's own password"
+    );
+    assert_eq!(a.ask("sudo"), Err(SecretError::NotFound));
+}
+
+#[test]
+fn cli_other_computers_delete_checks_stale_set_before_update_needed() {
+    let (a, b) = pair("cli-update-order");
+    a.put("sudo", "password of a");
+    a.send(&b).unwrap();
+    let items = b.copy_items();
+    assert_eq!(items.len(), 1);
+
+    // A newer member from writer C at address `sudo@A` beside A's readable version
+    // makes `sync.update_needed` true while `sync.items` still holds only the readable
+    // version. `Live::needs_update` keys on the address, not the writer.
+    let mut waiting = peer_password_item(0x601, C, &addr("sudo", A), 1, "unread newer value");
+    waiting["value"]["newer_member"] = json!(true);
+    receive_peer_items(&b, C, 1, vec![waiting]);
+
+    assert_eq!(b.copy_items(), items);
+    assert_eq!(b.copy()["sync"]["update_needed"], json!(true));
+
+    let mut writes = b.store.subscribe_writes();
+    writes.borrow_and_update();
+
+    let mut stale = items.clone();
+    stale[0].version += 1;
+    let stale_refusal =
+        b.store
+            .delete_other_computers_secret("sudo", &computer(A), Some(&stale), "cli-actor");
+    assert!(
+        matches!(stale_refusal, Err(StoreOpError::SyncChangeStale)),
+        "a mismatched set is stale before the update-needed check"
+    );
+    assert_eq!(stale_refusal.unwrap_err().wire_code(), Some("not_found"));
+
+    let update_refusal =
+        b.store
+            .delete_other_computers_secret("sudo", &computer(A), Some(&items), "cli-actor");
+    assert!(matches!(
+        update_refusal,
+        Err(StoreOpError::SyncUpdateNeeded)
+    ));
+    assert_eq!(
+        update_refusal.unwrap_err().wire_code(),
+        Some(crate::store::SYNC_UPDATE_NEEDED)
+    );
+
+    assert!(
+        !writes.has_changed().unwrap(),
+        "refusals do not notify sync"
+    );
+    assert_eq!(b.copy_items(), items);
+    assert!(secret_delete_audits(&b).is_empty());
 }

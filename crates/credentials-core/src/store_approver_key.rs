@@ -520,27 +520,42 @@ impl EncryptedStore {
         machine: &str,
         text: SignableText,
     ) -> Result<Option<ApproverSignatures>, StoreOpError> {
+        self.sign_approver_text_while_live(machine, text, || true)
+            .map(|signed| signed.unwrap_or(None))
+    }
+
+    /// A time-limited answer must still count after acquiring the write fence, just before
+    /// signing. If it is late, there is no signature or success audit.
+    pub fn sign_approver_text_while_live(
+        &self,
+        machine: &str,
+        text: SignableText,
+        still_live: impl FnOnce() -> bool,
+    ) -> Result<Result<Option<ApproverSignatures>, TextNotSignable>, StoreOpError> {
         self.fenced_write(|tx| {
             let Some(row) = read_row(tx, Purpose::Check)? else {
-                return Ok(None);
+                return Ok(Ok(None));
             };
             let Some(key) = row
                 .open(&self.key, machine)
                 .filter(|_| fingerprint(&row.public_key) == text.key_fingerprint())
             else {
-                return Ok(None);
+                return Ok(Ok(None));
             };
             if !listed(tx, &row.public_key)? {
-                return Ok(None);
+                return Ok(Ok(None));
             }
             if let Some(named) = text.tap_key() {
                 if self.usable_tap_key(tx, machine)?.as_deref() != Some(named) {
-                    return Ok(None);
+                    return Ok(Ok(None));
                 }
             }
             let Some((input, tap_statement)) = text.confirmed() else {
-                return Ok(None);
+                return Ok(Ok(None));
             };
+            if !still_live() {
+                return Ok(Err(TextNotSignable::default()));
+            }
             let sign = |text: &[u8]| -> rusqlite::Result<Vec<u8>> {
                 let signature: Signature = key.sign(text);
                 append_audit_tx(
@@ -550,10 +565,10 @@ impl EncryptedStore {
                 )?;
                 Ok(signature.to_der().as_bytes().to_vec())
             };
-            Ok(Some(ApproverSignatures {
+            Ok(Ok(Some(ApproverSignatures {
                 input: sign(input)?,
                 tap_statement: tap_statement.map(sign).transpose()?,
-            }))
+            })))
         })
         .map_err(Into::into)
     }

@@ -1,5 +1,5 @@
-//! The Permissions page's own row for starting test runs and releases, and the recorded
-//! lists and removals that Approvals replays.
+//! The Permissions page's separate bot permission rows, and the lists and removals
+//! that Approvals replays.
 
 use std::{fs, path::Path};
 
@@ -15,6 +15,8 @@ const MAIN: &str =
 const MAIN_KEY: &str =
     "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha";
 const START_ID: &str = "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.start_runs";
+const DELETE_ID: &str = "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.delete_comments";
+const DELETE: &str = "Delete harmful comments from strangers";
 
 /// A removal that Approvals sends over the message bus.
 #[derive(Clone, Copy)]
@@ -255,13 +257,21 @@ async fn removing_the_permissions_main_row_by_event_ends_every_grant_accepted_be
 
 /// Records requests and replies. Random ids and the digests that depend on them become
 /// counters, and the wall-clock time of applying an event becomes a fixed one.
-#[derive(Default)]
 struct Recorder {
     cases: Vec<Value>,
     fixed: Vec<(String, String)>,
+    removal_at_ms: i64,
 }
 
 impl Recorder {
+    fn after(approval_ms: i64) -> Self {
+        Self {
+            cases: Vec::new(),
+            fixed: Vec::new(),
+            removal_at_ms: approval_ms + 1_000,
+        }
+    }
+
     async fn list(&mut self, rig: &Rig, case: &str) {
         self.provider_call(rig, case, "permissions.list", json!({}))
             .await;
@@ -287,15 +297,18 @@ impl Recorder {
 
     fn event(&mut self, rig: &Rig, case: &str, event: Event<'_>) {
         let (mut confirmation, removals) = rig.event_and_removals(event);
-        confirmation["applied_at_ms"] = json!(LATER + 1_000);
+        confirmation["applied_at_ms"] = json!(self.removal_at_ms);
         self.push(json!({"case":case, "event":event.body(), "confirmation":confirmation}));
         self.sign(removals);
     }
 
     /// Add the removals that the vault hands to Connected Devices for signing.
     fn sign(&mut self, mut removals: Vec<Value>) {
+        // Two actions of the same grant have random record ids. Compare by
+        // action within a grant, not by the order the ids happened to get.
+        removals.sort_by_key(|r| r["cancels"][0]["action_id"].as_str().map(str::to_owned));
         for removal in &mut removals {
-            removal["issued_at_ms"] = json!(LATER + 1_000);
+            removal["issued_at_ms"] = json!(self.removal_at_ms);
         }
         let mut last = self.cases.pop().unwrap();
         last["signed_removals"] = json!(removals);
@@ -335,7 +348,7 @@ impl Recorder {
 
 #[tokio::test]
 async fn permissions_start_row_samples_are_pinned() {
-    let mut record = Recorder::default();
+    let mut record = Recorder::after(LATER);
     let rig = Rig::with_both_grants().await;
     record.list(&rig, "list-before").await;
     record.remove(&rig, "remove-start-row", START_ID).await;
@@ -405,15 +418,165 @@ async fn permissions_start_row_samples_are_pinned() {
         .list(&rig, "list-after-event-asked-before-the-second-approval")
         .await;
 
-    pin(&record.cases);
+    pin("permissions-start-row-v1", &record.cases);
 }
 
-fn pin(cases: &[Value]) {
+#[tokio::test]
+async fn six_groups_fill_the_first_card_by_size_before_the_row_limit() {
+    let rig = Rig::new().await;
+    let repos = long_names(65);
+    rig.install(&repos);
+    rig.github.change(ONE, |app| {
+        for scope in ["issues", "pull_requests", "actions"] {
+            app.permissions[scope] = json!("write");
+        }
+    });
+    let asked = rig.look_at(&repos).await;
+    assert_eq!(statuses(&asked), ["pending"; 65]);
+    let labels = rig.labels("card-1");
+    let count = labels.len();
+    assert!((33..64).contains(&count));
+    assert_eq!(rig.open_cards(), [long_card("card-1", &repos[..count])]);
+    // These names are all the same length. One more row must cross the actual
+    // byte limit; a smaller fixed cap would make people answer extra cards.
+    let payload = URL_SAFE_NO_PAD
+        .decode(&rig.approvals.lock().unwrap().card("card-1").payload)
+        .unwrap();
+    let decoded: Value = serde_json::from_slice(&payload).unwrap();
+    let one_more = 1 + serde_json::to_vec(&decoded["rows"][0]).unwrap().len();
+    assert!(payload.len() <= 65_536 && payload.len() + one_more > 65_536);
+    for (_, groups) in labels {
+        assert_eq!(groups, ["Change", DELETE, "Read", "Send", START, RUNS]);
+    }
+    assert_eq!(rig.look_at(&repos).await, asked);
+    assert_eq!(rig.open_cards(), [long_card("card-1", &repos[..count])]);
+    rig.approve("card-1").await;
+    let rest = rig.look_at(&repos).await;
+    assert_eq!(statuses(&rest)[..count], vec!["already_bound"; count]);
+    assert_eq!(statuses(&rest)[count..], vec!["pending"; 65 - count]);
+    assert_eq!(rig.open_cards(), [long_card("card-2", &repos[count..])]);
+    rig.approve("card-2").await;
+    assert_eq!(statuses(&rig.look_at(&repos).await), ["already_bound"; 65]);
+    assert!(rig.open_cards().is_empty());
+}
+
+#[tokio::test]
+async fn the_first_bot_card_shows_comment_deletion_only_with_both_writes() {
+    for (issues, pulls) in [("write", "read"), ("read", "write"), ("write", "write")] {
+        let rig = Rig::new().await;
+        rig.github.change(ONE, |app| {
+            app.permissions["issues"] = json!(issues);
+            app.permissions["pull_requests"] = json!(pulls);
+            app.permissions["actions"] = json!("write");
+        });
+        rig.look(ONE, &[ALPHA]).await;
+        let mut labels = vec!["Change", "Read", "Send", START, RUNS];
+        let can_delete = issues == "write" && pulls == "write";
+        if can_delete {
+            labels.insert(1, DELETE);
+        }
+        assert_eq!(
+            rig.labels("card-1"),
+            [(
+                ALPHA.into(),
+                labels.into_iter().map(str::to_owned).collect()
+            )]
+        );
+        rig.approve("card-1").await;
+        assert_eq!(
+            rig.permissions()
+                .await
+                .iter()
+                .any(|row| row["id"] == DELETE_ID),
+            can_delete
+        );
+        assert_eq!(rig.groups().await, none());
+    }
+}
+
+#[tokio::test]
+async fn permissions_delete_comments_row_samples_are_pinned() {
+    let mut record = Recorder::after(LATER + 3 * HOUR_MS);
+    for event in [false, true] {
+        let rig = Rig::with_both_grants().await;
+        let before = rig.permissions().await;
+        let mut at = LATER;
+        for (issues, pulls) in [("read", "write"), ("write", "read"), ("write", "write")] {
+            at += HOUR_MS;
+            rig.at(at);
+            rig.github.change(ONE, |app| {
+                app.permissions["issues"] = json!(issues);
+                app.permissions["pull_requests"] = json!(pulls);
+            });
+            if issues == "read" || pulls == "read" {
+                assert_eq!(rig.groups().await, none());
+            }
+        }
+        assert_eq!(rig.groups().await, pending("card-3", 1));
+        assert_eq!(rig.labels("card-3"), [(ALPHA.into(), vec![DELETE.into()])]);
+        assert_eq!(rig.permissions().await, before);
+        rig.approve("card-3").await;
+        let rows = rig.permissions().await;
+        assert_eq!(rows.len(), 3);
+        let separate = rows.iter().find(|row| row["id"] == DELETE_ID).unwrap();
+        assert_eq!(separate["granted_at_ms"], at);
+        assert!(separate.get("fleet").is_none());
+        assert_eq!(
+            separate["subject_label"],
+            format!("example-one-alfonso in {ALPHA}")
+        );
+        assert_eq!(separate["scope_label"], DELETE);
+        assert_eq!(rig.groups().await, none());
+        if event {
+            record.list(&rig, "before-event").await;
+            record.event(
+                &rig,
+                "event-delete-comments",
+                Event {
+                    revoke_id: "rvk_comments",
+                    id: DELETE_ID,
+                    requested_at_ms: at + 1,
+                    all_computers: None,
+                },
+            );
+        } else {
+            record.list(&rig, "before-remove").await;
+            record
+                .remove(&rig, "remove-delete-comments", DELETE_ID)
+                .await;
+        }
+        let removals = record.cases.last().unwrap()["signed_removals"]
+            .as_array()
+            .unwrap();
+        assert_eq!(removals.len(), 2);
+        for (removal, action) in removals
+            .iter()
+            .zip(["comment_delete", "review_comment_delete"])
+        {
+            assert_eq!(removal["cancels"].as_array().unwrap().len(), 1);
+            assert_eq!(removal["cancels"][0]["action_id"], action);
+            assert_eq!(removal["cancels"][0]["row_key"], MAIN_KEY);
+        }
+        assert_eq!(rig.permissions().await, before);
+        assert_eq!(
+            rig.groups().await,
+            none(),
+            "removal must not refile the card"
+        );
+        record
+            .list(&rig, if event { "after-event" } else { "after-remove" })
+            .await;
+    }
+    pin("permissions-delete-comments-v1", &record.cases);
+}
+
+fn pin(directory: &str, cases: &[Value]) {
     let dir = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../credentials-module"
     ))
-    .join("tests/fixtures/permissions-start-row-v1");
+    .join("tests/fixtures")
+    .join(directory);
     let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
     let sums = format!(
         "{}  cases.json\n",

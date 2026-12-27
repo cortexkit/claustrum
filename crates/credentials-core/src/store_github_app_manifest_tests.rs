@@ -122,7 +122,7 @@ fn name_fleet(store: &EncryptedStore) {
 fn github_app_manifest_prepare_pins_permissions_from_newest_rules_release() {
     let (_dir, store) = taxonomy_tests::rig("github-app-prepare-newest", 77);
     name_fleet(&store);
-    let rules = crate::agent_policy::github_rule_set_for_test("cortexkit-defaults-2026.12.9");
+    let rules = crate::agent_policy::github_rule_set_for_test("cortexkit-defaults-2026.12.10");
     store
         .with_raw_conn(|conn| {
             raw_manifest(conn, 41)?;

@@ -878,7 +878,10 @@ async fn passkey_seal_claims_requests_once_even_before_confirmation() {
     let reply = daemon.seal(desktop, declined.clone(), false).await;
     assert!(
         reply
-            == json!({"error": {"code": "approval_declined", "class": "permanent", "reason": "person"}}),
+            == json!({"error": {
+                "code": "approval_declined", "class": "permanent", "reason": "person",
+                "detail": {"causes": [{"code": "approval_declined", "group": "permission", "started": "no"}]}
+            }}),
         "decline must return only the refusal, not a file"
     );
     assert_request_unknown(result(daemon.call(desktop, SEAL, declined).await));

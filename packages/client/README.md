@@ -42,6 +42,9 @@ credential caching, refresh, account scheduling, and retry policy.
   reconnect or the retried call then fails, the error carries the ORIGINAL call's code
   and class. Earlier versions threw the reconnect's error instead, usually
   `transport_error`, hiding the original call's code.
+• Compare two present `sameKey` references to recognize the same shared key or
+  sign-in across computers. This identifies the current item, not its value,
+  account or permissions. A missing reference means unknown; never match by name.
 • `listScoped` rows always carry `providerIds` (a required field since 0.6.0, so code
   that builds rows by hand, such as test fixtures, must set it). An empty array means
   no provider ids are set. Since 0.6.2 a daemon too old to send the field decodes the

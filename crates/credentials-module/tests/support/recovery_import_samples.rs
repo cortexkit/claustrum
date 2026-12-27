@@ -203,12 +203,11 @@ async fn capture_early_refusals(samples: &mut ImportSamples, rig: &Rig, inputs: 
         ),
     ] {
         let frame = without_prompt(&mut prompts, send(rig, &params).await, DESKTOP).await;
-        samples.refusal(
-            case,
-            &params,
-            json!({"code": code, "class": "permanent"}),
-            frame,
-        );
+        let mut error = json!({"code": code, "class": "permanent"});
+        if matches!(code, "recovery_input_invalid" | "recovery_file_invalid") {
+            error["detail"] = json!({"causes":[{"code":code,"group":"input","started":"no"}]});
+        }
+        samples.refusal(case, &params, error, frame);
     }
 
     // Reserve the same permit the handler uses so the sample does not depend on KDF timing.
@@ -218,7 +217,9 @@ async fn capture_early_refusals(samples: &mut ImportSamples, rig: &Rig, inputs: 
     samples.refusal(
         "recovery_busy",
         &password,
-        json!({"code": "recovery_busy", "class": "transient"}),
+        json!({"code": "recovery_busy", "class": "transient", "detail": {"causes": [
+            {"code": "recovery_busy", "group": "wait", "started": "no"}
+        ]}}),
         busy,
     );
     drop(permit);
@@ -246,12 +247,16 @@ async fn capture_confirmation_refusals(samples: &mut ImportSamples, inputs: &Inp
         (
             "approval_declined",
             json!({"code": "operator_declined", "detail": {"reason": "person"}}),
-            json!({"code": "approval_declined", "class": "permanent", "reason": "person"}),
+            json!({"code": "approval_declined", "class": "permanent", "reason": "person", "detail": {"causes": [
+                {"code": "approval_declined", "group": "permission", "started": "no"}
+            ]}}),
         ),
         (
             "approval_unavailable",
             json!({"code": "operator_presence_unavailable", "detail": {"reason": "no_presence"}}),
-            json!({"code": "approval_unavailable", "class": "transient", "reason": "no_presence"}),
+            json!({"code": "approval_unavailable", "class": "transient", "reason": "no_presence", "detail": {"causes": [
+                {"code": "approval_unavailable", "group": "wait", "started": "no"}
+            ]}}),
         ),
         (
             "store_error",

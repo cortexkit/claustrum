@@ -844,6 +844,8 @@ export class ClaustrumClient {
  */
 export interface ScopedInventoryRow {
   readonly id: string
+  /** Opaque reference to the current shared item, when known. Not an account or value ID. */
+  readonly sameKey?: string
   /** Vault catalog service key, not a routing provider id. */
   readonly provider?: string
   /** Read-time join key for Fusiform's provider card, not a stored routing id. */
@@ -1022,6 +1024,10 @@ export function decodeScopedInventory(
     if (typeof row.id !== 'string' || typeof row.type !== 'string' || typeof row.state !== 'string') {
       throw asCredentialError(response, 'invalid_response', logUnknownClass)
     }
+    const sameKey = row.same_key
+    if (sameKey !== undefined && (typeof sameKey !== 'string' || sameKey.length !== 32 || /[^0-9a-f]/.test(sameKey))) {
+      throw asCredentialError(response, 'invalid_response', logUnknownClass)
+    }
     const createdAtMs =
       row.created_at_ms === undefined || row.created_at_ms === null
         ? null
@@ -1134,6 +1140,7 @@ export function decodeScopedInventory(
     }
     return {
       id: row.id,
+      ...(sameKey === undefined ? {} : { sameKey }),
       provider,
       fusiformProviderId,
       hosts,

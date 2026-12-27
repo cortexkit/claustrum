@@ -159,6 +159,17 @@ jobs:
           WHILE_RUNNING: ${{ inputs.rehearse && '--running-is-enough' || '' }}
         run: python3 scripts/green-run.py require "$CHECKED_SHA" ${WHILE_RUNNING:+"$WHILE_RUNNING"}
 
+      # Older tags can accept a rehearsal without the translation catalog, causes-claustrum.json.
+      # Refuse before replacing assets can turn an already-published release back into a draft.
+      - name: Require the checked causes source
+        env:
+          CHECKED_SHA: ${{ steps.checked.outputs.sha }}
+        run: |
+          if ! git cat-file blob "$CHECKED_SHA:causes-claustrum.json" >/dev/null 2>&1; then
+            echo "REFUSING: causes-claustrum.json is missing from checked commit $CHECKED_SHA." >&2
+            exit 1
+          fi
+
       - name: Require the module documentation page
         run: |
           if [ ! -f docs/module/claustrum.md ]; then
@@ -333,7 +344,7 @@ jobs:
       - name: Warn about the docs address
         if: inputs.rehearse_publish
         run: |
-          answer=$(curl --silent --output /dev/null --max-time 20 --write-out '%{http_code}' https://docs.cortexkit.io/claustrum/) || true
+          answer=$(curl --silent --location --proto-redir '=https' --user-agent cortexkit-release --output /dev/null --max-time 20 --write-out '%{http_code}' https://docs.cortexkit.io/claustrum/) || true
           if [ "$answer" != 200 ]; then
             echo "::warning::Trial only: the docs address answered $answer, not 200, which blocks a public release."
           fi
@@ -839,6 +850,13 @@ jobs:
           mode: check
           archive: dist/ck-auth-${{ matrix.platform }}.zip
 
+      - name: Verify the platform package inventory
+        if: matrix.platform
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: python3 scripts/tested-run.py check-platform dist
+
       # THE ASSET MUST ANSWER FOR ITSELF, from the zip a user actually receives rather than
       # from the build directory. This is the leg that caught "(unknown)" on the hand-built
       # alpha pair, where CK_BUILD_REV was absent and both binaries could not name their
@@ -885,6 +903,8 @@ jobs:
           trap cleanup EXIT
           cp dist/*.zip "$t/"
           (cd "$t" && for z in *.zip; do extract "$z"; done)
+          # Read the committed bytes, without any checkout line-ending conversion.
+          git cat-file blob "$BUILT_REV:causes-claustrum.json" > "$t/expected-causes.json"
           if [[ "$RUNNER_OS" == Windows ]]; then
             if ! command -v dumpbin.exe >/dev/null; then
               vswhere='/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe'
@@ -924,6 +944,11 @@ jobs:
                  echo "  built at: $BUILT_REV"
                  exit 1 ;;
             esac
+            if ! "$smoke_binary" --causes > "$t/reported-causes.json" ||
+               ! cmp -s "$t/expected-causes.json" "$t/reported-causes.json"; then
+              echo "REFUSING: $b --causes does not emit the committed causes-claustrum.json bytes" >&2
+              exit 1
+            fi
           done
           finished=1
 
@@ -940,7 +965,7 @@ jobs:
     if: inputs.rehearse
     permissions:
       contents: read
-    name: Package the module documentation page
+    name: Package the module documentation and causes
     needs: prepare
     runs-on: ubuntu-latest
     steps:
@@ -962,6 +987,25 @@ jobs:
           path: |
             module-claustrum.md
             module-claustrum.md.sha256
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Package causes and checksum
+        env:
+          CHECKED_SHA: ${{ needs.prepare.outputs.checked_sha }}
+        run: |
+          set -euo pipefail
+          mkdir causes-assets
+          cd causes-assets
+          git cat-file blob "$CHECKED_SHA:causes-claustrum.json" > causes-claustrum.json
+          sha256sum causes-claustrum.json > causes-claustrum.json.sha256
+          sha256sum -c causes-claustrum.json.sha256
+
+      - name: Upload rehearsal causes
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-causes
+          path: causes-assets/
           if-no-files-found: error
           overwrite: true
 
@@ -989,6 +1033,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TESTED_RUN: ${{ needs.prepare.outputs.tested_run }}
           ASSET_MATRIX: ${{ needs.prepare.outputs.asset_matrix }}
+          CHECKED_SHA: ${{ needs.prepare.outputs.checked_sha }}
         run: python3 scripts/tested-run.py fetch tested-packages
 
       - name: Upload the tested packages to the release
@@ -1024,7 +1069,6 @@ jobs:
       ASSET_DIR: verified-assets
     steps:
       - uses: actions/checkout@v5
-        if: ${{ !inputs.rehearse }}
         with:
           ref: ${{ needs.prepare.outputs.checked_sha }}
 
@@ -1034,20 +1078,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          # A pattern limited to expected names would hide an extra asset on the draft.
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$ASSET_DIR" \
-            --pattern '*.zip' --pattern '*.zip.sha256' --pattern release-manifest.json \
-            --pattern module-claustrum.md --pattern module-claustrum.md.sha256
+            --pattern '*'
 
       - name: Download rehearsal artifacts
         if: inputs.rehearse
         uses: actions/download-artifact@v4
         with:
-          # Download only the artifacts verified below. rehearsal-release-text holds
-          # title.txt and text.md, and a broad rehearsal-* pattern would merge them
-          # into the asset directory alongside program archives and checksums.
-          pattern: rehearsal-{manifest,module-page,*-x64,*-arm64}
-          path: ${{ env.ASSET_DIR }}
-          merge-multiple: true
+          # Release text is not an asset. Keep the packages in their own directories
+          # so a file put in the wrong artifact cannot pass or overwrite another file.
+          pattern: rehearsal-{manifest,module-page,causes,*-x64,*-arm64}
+          path: rehearsal-artifacts
 
       # A trial has no draft, so a second download of the tested run stands in for it.
       - name: Download the tested packages in place of a draft
@@ -1056,17 +1098,25 @@ jobs:
         with:
           run-id: ${{ needs.prepare.outputs.tested_run }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          pattern: rehearsal-{manifest,module-page,*-x64,*-arm64}
-          path: ${{ env.ASSET_DIR }}
-          merge-multiple: true
+          pattern: rehearsal-{manifest,module-page,causes,*-x64,*-arm64}
+          path: rehearsal-artifacts
+
+      - name: Check rehearsal artifact inventories before merging
+        if: inputs.rehearse || inputs.rehearse_publish
+        env:
+          ASSET_MATRIX: ${{ needs.prepare.outputs.asset_matrix }}
+          CHECKED_SHA: ${{ needs.prepare.outputs.checked_sha }}
+        run: python3 scripts/tested-run.py flatten rehearsal-artifacts
 
       - name: Verify uploaded asset names and checksums
         env:
           ASSET_MATRIX: ${{ needs.prepare.outputs.asset_matrix }}
+          CHECKED_SHA: ${{ needs.prepare.outputs.checked_sha }}
           REQUIRES_CORE: ${{ needs.prepare.outputs.requires_core }}
           STORE_FORMAT: ${{ needs.prepare.outputs.store_format }}
         run: |
           set -euo pipefail
+          python3 scripts/tested-run.py check-assets "$ASSET_DIR"
           platforms=$(jq -er '.include[].platform' <<< "$ASSET_MATRIX")
           cd "$ASSET_DIR"
           checksum_prefix='^[[:xdigit:]]{64} [ *]'
@@ -1076,7 +1126,7 @@ jobs:
               exit 1
             fi
           }
-          checksummed_assets=(module-claustrum.md)
+          checksummed_assets=(module-claustrum.md causes-claustrum.json)
           while IFS= read -r platform; do
             for binary in ck-auth ck-claustrum; do
               archive="$binary-$platform.zip"

@@ -181,8 +181,8 @@ async fn discard_restores_the_confirmed_wrap_and_audits_atomically() {
 
     sql(rig.dir(), "DROP TRIGGER reject_discard_audit");
     rig.surface.update_recovery_health_details(
-        None,
-        Some(RecoveryHealError::UnopenablePending.health_detail()),
+        false,
+        Some(RecoveryHealError::UnopenablePending),
         false,
     );
     let mut accepted = request(&rig, DISCARD, json!({})).await;
@@ -311,8 +311,11 @@ impl Samples {
     }
 
     fn pin(self) {
-        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module"))
-            .join("tests/fixtures/recovery-status-desktop-v1");
+        let dir = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../credentials-module"
+        ))
+        .join("tests/fixtures/recovery-status-desktop-v1");
         let emit = std::env::var("CK_EMIT_RECOVERY_STATUS_FIXTURES").as_deref() == Ok("1");
         let compare_or_emit = |name: &str, bytes: &[u8]| {
             let path = dir.join(name);
@@ -378,18 +381,20 @@ async fn capture_approval_refusals(
     rig: &Rig,
     prompts: &mut mpsc::UnboundedReceiver<Prompt>,
 ) {
-    for (code, class, provider_code, reason) in [
+    for (code, class, provider_code, reason, group) in [
         (
             "approval_declined",
             "permanent",
             "operator_declined",
             "person",
+            "permission",
         ),
         (
             "approval_unavailable",
             "transient",
             "operator_presence_unavailable",
             "no_presence",
+            "wait",
         ),
     ] {
         let mut denied = request(rig, DISCARD, json!({})).await;
@@ -402,7 +407,8 @@ async fn capture_approval_refusals(
             .send(Err(desktop_confirm::ConfirmFailure::Refused(error)))
             .is_ok());
         samples
-            .refusal("discard", code, class, json!({"reason":reason}), denied)
+            .refusal("discard", code, class, json!({"reason":reason,
+                "detail":{"causes":[{"code":code,"group":group,"started":"no"}]} }), denied)
             .await;
         assert!(rig.store.has_pending_recovery_key().unwrap());
     }
@@ -523,7 +529,14 @@ async fn desktop_recovery_status_samples_match_the_handlers() {
     let fleet = rig.admin.fleet_recovery();
     assert_ne!(kept_id, SAMPLE_KEY_ID);
     fleet.set_for_test(Some(SAMPLE_KEY_ID), false);
-    samples.report("status.kept", status().await, opened, Some(kept), None, false);
+    samples.report(
+        "status.kept",
+        status().await,
+        opened,
+        Some(kept),
+        None,
+        false,
+    );
     samples.report(
         "status.this-computer-differs",
         status().await,

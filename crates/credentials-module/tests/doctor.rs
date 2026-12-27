@@ -321,6 +321,41 @@ fn key_source_unreadable_only_reports_records_that_startup_refuses() {
 }
 
 #[test]
+fn a_cause_is_added_only_for_a_reader_that_asked_for_it() {
+    use cortexkit_test_support::{ckdev_binary, dev_command};
+    use serde_json::{json, Value};
+    let vault = Vault::new();
+    vault.seed_encrypted();
+    fs::remove_file(vault.key_file()).unwrap();
+    let read = |reads: &str| {
+        let output = dev_command(ckdev_binary(PROGRAM))
+            .args(["doctor", "check", "--json"])
+            .env_remove("CK_MASTER_KEY_PATH")
+            .env("XDG_DATA_HOME", &vault.data)
+            .env("XDG_CONFIG_HOME", vault.root.join("config"))
+            .env("XDG_STATE_HOME", vault.root.join("state"))
+            .env("CORTEXKIT_DOCTOR_READS", reads)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let old = read("finding-extras/v1");
+    let mut current = read("finding-extras/v1,causes/v1");
+    assert_eq!(old["findings"][0]["id"], "key.missing");
+    assert!(old["findings"][0].get("causes").is_none());
+    let facts = current["findings"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("causes");
+    assert_eq!(
+        facts,
+        Some(json!([{"code":"key_file_missing", "group":"vault_locked"}]))
+    );
+    assert_eq!(old, current);
+}
+
+#[test]
 fn a_missing_key_names_the_same_way_back_as_the_vaults_health() {
     let vault = Vault::new();
     vault.seed_encrypted();

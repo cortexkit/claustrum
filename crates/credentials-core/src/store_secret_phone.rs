@@ -196,6 +196,14 @@ pub enum PhoneOperation {
     DeleteRequest {
         name: String,
     },
+    /// Step 1 of `secret.delete` for another computer's local-program password
+    /// (`ck-secret-delete-statement/v3`). `computer` is the listed `fed-computer:` id and
+    /// `items` the reviewed sync versions; the target roster is `FleetPageInputs::paired`.
+    DeleteElsewhereRequest {
+        name: String,
+        computer: String,
+        items: Vec<SyncResolveCandidate>,
+    },
     DeleteCommit {
         envelope: Vec<u8>,
         signature: Vec<u8>,
@@ -630,8 +638,8 @@ impl EncryptedStore {
         )
     }
 
-    /// [`Self::secret_approver_operation`] with the daemon's inputs for a fleet-mode
-    /// `secret.list`; every other operation ignores `page`.
+    /// [`Self::secret_approver_operation`] with listing inputs and the target roster
+    /// used when preparing a deletion elsewhere. Approving a deletion ignores `page`.
     #[allow(clippy::too_many_arguments)]
     pub fn secret_approver_operation_with_page(
         &self,
@@ -661,6 +669,7 @@ impl EncryptedStore {
                     | PhoneOperation::AccessApprove { .. }
                     | PhoneOperation::DeleteCommit { .. }
                     | PhoneOperation::DeleteRequest { .. }
+                    | PhoneOperation::DeleteElsewhereRequest { .. }
             );
         let answer = self.fenced_write_or_rollback(|tx| {
             let apply = || -> rusqlite::Result<Result<Value, SecretError>> {
@@ -790,6 +799,16 @@ impl EncryptedStore {
                 PhoneOperation::AccessApprove { envelope, signature } => self.access_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::DeleteCommit { envelope, signature } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, None, true, op_now),
                 PhoneOperation::DeleteRequest { name } => self.secret_delete_request_tx(tx, name, op_now),
+                PhoneOperation::DeleteElsewhereRequest { name, computer, items } => {
+                    self.secret_delete_elsewhere_request_tx(
+                        tx,
+                        name,
+                        computer,
+                        items,
+                        page.paired,
+                        op_now,
+                    )
+                }
                 PhoneOperation::Revoke { grant_id } => self.revoke_grant_tx(tx, grant_id, &device.route_id(), op_now, None),
                 PhoneOperation::Register { .. } | PhoneOperation::DepositKeys | PhoneOperation::Home => unreachable!(),
             }

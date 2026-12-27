@@ -826,6 +826,10 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
         println!("provider-credential vault: login, list, put, grants");
         return Ok(());
     }
+    if args.as_slice() == ["--causes"] {
+        print!("{}", include_str!("../../../causes-claustrum.json"));
+        return Ok(());
+    }
     if args.as_slice() == ["--version"] || args.as_slice() == ["-V"] {
         // The package version alone cannot identify a build -- it is a constant that
         // has not moved in the project's lifetime. The revision is what answers "which
@@ -1532,6 +1536,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
      STANDALONE\n\
      \x20 --help, -h         show usage for this command and exit\n\
      \x20 ck auth --version (or -V)  print the build version and exit\n\
+     \x20 ck auth --causes           print the list of causes as JSON and exit\n\
      \n\
       NOTES\n\
       On a standard install commands need no flags — the vault location and the\n\

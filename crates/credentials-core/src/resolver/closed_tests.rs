@@ -638,7 +638,7 @@ fn a_sentence_without_a_path_has_at_most_200_characters() {
                 let vault = ClosedVault {
                     state,
                     source: source.clone(),
-                    has_recovery_key,
+                    has_recovery_key: Some(has_recovery_key),
                     never_used,
                     made_for: if moved {
                         MadeFor::Elsewhere(folder.clone())
@@ -651,6 +651,26 @@ fn a_sentence_without_a_path_has_at_most_200_characters() {
                 assert!(!sentence.contains("/home"), "{sentence}");
             }
         }
+    }
+}
+
+#[test]
+fn a_missing_key_does_not_imply_that_recovery_was_set_up() {
+    let mut vault = ClosedVault {
+        state: ClosedState::KeyMissing,
+        source: KeySource::CredentialManager,
+        has_recovery_key: None,
+        never_used: false,
+        made_for: MadeFor::Unknown,
+    };
+    for (available, code) in [
+        (None, "vault_locked"),
+        (Some(true), "key_missing_recoverable"),
+        (Some(false), "key_missing_without_recovery"),
+    ] {
+        vault.has_recovery_key = available;
+        assert_eq!(vault.advice(false).0, code);
+        assert_eq!(vault.advice(true).0, code);
     }
 }
 

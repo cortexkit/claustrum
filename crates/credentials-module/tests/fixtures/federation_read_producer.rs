@@ -183,12 +183,10 @@ mod federation_read_fixture {
             .await;
             cases.push(json!({"adapter": adapter, "get": get, "status": status}));
         }
-        let mut inventory = routed_json(&surface, &admin, 100, OP_LIST_SCOPED, json!({})).await;
-        // The published fixture is from before rows carried `shared_copy`. The `shared_copy`
-        // case of `list-scoped-v2.json` shows it.
-        for row in inventory["result"]["credentials"].as_array_mut().unwrap() {
-            let mark = row.as_object_mut().unwrap().remove("shared_copy");
-            assert_eq!(mark, Some(json!(true)));
+        let inventory = routed_json(&surface, &admin, 100, OP_LIST_SCOPED, json!({})).await;
+        for row in inventory["result"]["credentials"].as_array().unwrap() {
+            assert_eq!(row["shared_copy"], true);
+            assert!(row["same_key"].is_string());
         }
         let requests: Vec<_> = vaults
             .callosum

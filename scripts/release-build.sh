@@ -232,6 +232,7 @@ trap '
   rm -rf "$SMOKE_SCRATCH"
   exit "$status"
 ' EXIT
+git cat-file blob "$REV:causes-claustrum.json" > "$SMOKE_SCRATCH/expected-causes.json"
 for bin in ck-claustrum ck-auth; do
   cp "target/stamped/release/$bin" "$STAGE/$bin"
   # Pin the identifier. NEVER re-sign at the destination: a pin is not sticky, and one
@@ -286,6 +287,11 @@ for bin in ck-claustrum ck-auth; do
     exit 1
   }
   smoke_binary="$(ckdev_binary "$STAGE/$bin" "$SMOKE_SCRATCH")"
+  if ! "$smoke_binary" --causes > "$SMOKE_SCRATCH/reported-causes.json" ||
+     ! cmp -s "$SMOKE_SCRATCH/expected-causes.json" "$SMOKE_SCRATCH/reported-causes.json"; then
+    echo "REFUSING: $bin --causes does not emit the committed causes-claustrum.json bytes" >&2
+    exit 1
+  fi
   printf '%-14s rev=%s sha256=%s\n' \
     "$bin" \
     "$("$smoke_binary" --version | sed -E 's/.*\((.*)\)/\1/')" \

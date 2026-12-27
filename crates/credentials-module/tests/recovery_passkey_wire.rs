@@ -529,6 +529,9 @@ async fn capture_refusals(
     let seal = encode(&seal);
     let mut declined = refusal("approval_declined", "permanent");
     declined["result"]["error"]["reason"] = json!("person");
+    declined["result"]["error"]["detail"] = json!({"causes":[
+        {"code":"approval_declined","group":"permission","started":"no"}
+    ]});
     samples.record_reply(
         "seal.approval_declined",
         daemon
@@ -547,6 +550,9 @@ async fn capture_refusals(
     let db = vault.db();
     let mut unavailable = refusal("approval_unavailable", "transient");
     unavailable["result"]["error"]["reason"] = json!("no_presence");
+    unavailable["result"]["error"]["detail"] = json!({"causes":[
+        {"code":"approval_unavailable","group":"wait","started":"no"}
+    ]});
     for (code, expected, confirmation) in [
         (
             "approval_unavailable",

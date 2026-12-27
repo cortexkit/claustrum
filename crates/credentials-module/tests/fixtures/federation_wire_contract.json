@@ -479,9 +479,11 @@
             "provider_ids": [],
             "record_version": 1,
             "refresh_adapter": "anthropic",
+            "same_key": "8b412d996b01cf9972becd5eb5e7a7be",
             "serves": [
               "anthropic"
             ],
+            "shared_copy": true,
             "state": "active",
             "type": "oauth"
           },
@@ -507,7 +509,9 @@
             "provider_ids": [],
             "record_version": 1,
             "refresh_adapter": "antigravity",
+            "same_key": "bedecb723fb6eaa36f9b32e92de9de4d",
             "serves": [],
+            "shared_copy": true,
             "state": "active",
             "type": "oauth"
           }
@@ -525,7 +529,7 @@
           }
         ],
         "grants": 2,
-        "view": "5BOCwCHhIUlh9zDl6BQWNIgm9deCCo9h1Ok/V/bWk3U="
+        "view": "aCqKoJLS49p0yJchTrkbOKIKfpvXuk6572aHMcVD2as="
       }
     },
     "refusal": {

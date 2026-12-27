@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent_secret;
+pub mod agent_secret_delete;
 pub mod credential_id;
 pub mod envelope;
 pub mod fusiform_providers;

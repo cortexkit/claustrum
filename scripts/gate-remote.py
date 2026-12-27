@@ -175,6 +175,9 @@ def main(argv=None):
     if mode == "windows":
         os.environ["CK_WINDOWS_GATE_OFFLINE"] = "1"
         os.environ["CARGO_NET_OFFLINE"] = "true"
+        # Match the Windows CI test profile. Full debug symbols exhausted the
+        # builder's memory compiling the CLI and federation tests together.
+        os.environ["CARGO_PROFILE_DEV_DEBUG"] = "line-tables-only"
     sibling = None
     if mode in ("full", "windows"):
         if args.sibling is None:

@@ -85,7 +85,7 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         && !readable_key_source(&key_source)
     {
         findings.push(finding(
-            "key_source.unreadable", Severity::Error,
+            "key_source.unreadable", "key_source_unreadable", Severity::Error,
             "The Credential Vault can't read its record of where the master key is kept, so it won't start. Send a doctor report so it can be repaired.",
             vec![],
         )
@@ -135,10 +135,12 @@ fn closed_finding(closed: &ClosedVault) -> Option<Finding> {
         KeySource::OperatorPath { path } => path_evidence("key_file".into(), path),
         _ => None,
     };
+    let (cause, summary) = closed.advice(false);
     Some(finding(
         id,
+        cause,
         Severity::Error,
-        closed.sentence_without_path(),
+        summary,
         evidence.into_iter().collect(),
     ))
 }
@@ -206,6 +208,7 @@ fn readable_key_source(path: &Path) -> bool {
 
 fn finding(
     id: &str,
+    cause: &'static str,
     severity: Severity,
     summary: impl Into<String>,
     evidence: Vec<Evidence>,
@@ -218,6 +221,8 @@ fn finding(
         Fix::none(false),
     )
     .expect("bounded finding summary and evidence")
+    .with_causes(vec![crate::causes::fact(cause)])
+    .expect("checked cause with no values")
 }
 
 fn permissions(vault: &Path, deadline: Instant) -> Result<Option<Finding>, LocalError> {
@@ -279,6 +284,7 @@ fn permissions(vault: &Path, deadline: Instant) -> Result<Option<Finding>, Local
     let summary = "Other accounts on this computer can open the Credential Vault's data folder or files. In the Properties of what is shown, under Security and Advanced, turn off inheritance and keep only your access.";
     Ok(Some(finding(
         "data.permissions",
+        "store_not_private",
         Severity::Warning,
         summary,
         evidence,
@@ -361,20 +367,24 @@ fn inspect_store(uri: &str, mode: Mode, deadline: Instant) -> Result<Vec<Finding
 
     let conn = match open() {
         Ok(opened) => opened,
-        Err(_) if mode == Mode::Full => return Ok(vec![quick_check_failed()]),
+        Err(_) if mode == Mode::Full => return Ok(vec![quick_check_failed("store_unreadable")]),
         Err(_) => return Err(LocalError),
     };
     let mut findings = Vec::new();
     let metadata = inspect_tables(&conn, &mut findings);
     if mode == Mode::Full {
-        let ok = conn
-            .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
-            .is_ok_and(|answer| answer == "ok");
+        let result = conn.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0));
         if Instant::now() >= deadline {
             return Err(LocalError);
         }
-        if !ok {
-            findings.push(quick_check_failed());
+        if result.as_deref() != Ok("ok") {
+            // A read failure alone does not establish that any data is damaged.
+            let cause = if result.is_err() {
+                "store_unreadable"
+            } else {
+                "store_damaged"
+            };
+            findings.push(quick_check_failed(cause));
             return Ok(findings);
         }
     }
@@ -382,8 +392,8 @@ fn inspect_store(uri: &str, mode: Mode, deadline: Instant) -> Result<Vec<Finding
     Ok(findings)
 }
 
-fn quick_check_failed() -> Finding {
-    finding("store.corrupt", Severity::Error,
+fn quick_check_failed(cause: &'static str) -> Finding {
+    finding("store.corrupt", cause, Severity::Error,
         "The Credential Vault's store failed its integrity check. Send a doctor report before changing anything, so no key is lost.", vec![])
         .with_detail("Stop the vault before you put back a good copy from a backup of your disk. If this computer no longer has the master key for that copy, use your recovery key with ck auth recover after restoring it. A recovery key restores access to a backup; it does not repair damaged data.")
         .expect("fixed detail")
@@ -408,7 +418,7 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
             |row| row.get(0),
         )?;
         if let Some(version) = version.filter(|&version| version > i64::from(supported)) {
-            findings.push(finding("store.newer_than_program", Severity::Error,
+            findings.push(finding("store.newer_than_program", "store_newer", Severity::Error,
                 "The Credential Vault's store was upgraded by a newer build, so this build won't start on it. Run `ck upgrade` to install the newest release.",
                 vec![count("store_version", version as u64), count("supported_version", u64::from(supported))]));
             // Newer migrations may have changed the tables queried below.
@@ -419,26 +429,27 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
         if let Some(evidence) = row_evidence(conn, Rows::NeedsSignIn)? {
             findings.push(sign_in_finding(
                 "login.needs_reauth",
+                "needs_sign_in",
                 "Some sign-ins need signing in again. Run the command shown for each.",
                 evidence,
             ));
         }
         if let Some(evidence) = row_evidence(conn, Rows::Corrupt)? {
-            findings.push(finding("store.corrupt_rows", Severity::Warning,
+            findings.push(finding("store.corrupt_rows", "saved_item_unreadable", Severity::Warning,
                 "Some saved keys or sign-ins can't be read. Sign in again, replace a signing key with `ck auth mint-signing-key --replace`, or replace an API key with `ck auth put --replace`.", evidence));
         }
     }
     if has_table(conn, "hub_login_homes")? && has_table(conn, "settings")? {
         let unread = credentials_core::store::unread_shared_logins_read_only(conn)?;
         if !unread.is_empty() {
-            findings.push(finding("login.shared_unread", Severity::Warning,
+            findings.push(finding("login.shared_unread", "shared_login_update_needed", Severity::Warning,
                 "This version of the vault can't read some logins that your other computers share. They are missing here, or what is shown of them is out of date. Run `ck upgrade`: the vault then reads them by itself.",
                 login_names(unread)));
         }
     }
     if has_table(conn, "refresh_intent")? {
         if let Some(evidence) = row_evidence(conn, Rows::InterruptedRenewal)? {
-            findings.push(sign_in_finding("refresh.intent_left",
+            findings.push(sign_in_finding("refresh.intent_left", "renewal_interrupted",
                 "A sign-in was being renewed when the vault stopped, so it will need signing in again. Run the command shown.", evidence));
         }
     }
@@ -447,9 +458,14 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
 
 /// A finding whose evidence has a command for each login, or only the id of a login whose id
 /// doesn't tell which provider it is from.
-fn sign_in_finding(id: &str, summary: &str, evidence: Vec<Evidence>) -> Finding {
+fn sign_in_finding(
+    id: &str,
+    cause: &'static str,
+    summary: &str,
+    evidence: Vec<Evidence>,
+) -> Finding {
     let without_command = evidence.iter().any(|e| e.name().starts_with("login_"));
-    let found = finding(id, Severity::Warning, summary, evidence);
+    let found = finding(id, cause, Severity::Warning, summary, evidence);
     if without_command {
         found
             .with_detail(

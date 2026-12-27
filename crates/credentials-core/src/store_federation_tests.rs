@@ -3512,6 +3512,28 @@ fn acceptance(
     }
 }
 
+#[test]
+fn stored_reply_codes_accept_64_bytes_and_refuse_65() {
+    let (_root, store) = rig("stored-reply-code", 231);
+    store
+        .commit_outgoing_transfer_audited(&new_outgoing(TRANSFER_ID, 5))
+        .unwrap();
+    let code = "a".repeat(64);
+    assert!(store
+        .note_outgoing_transfer_attempt(TRANSFER_ID, &code, 10)
+        .unwrap());
+    let before = store.outgoing_transfer(TRANSFER_ID).unwrap().unwrap();
+    assert_eq!(before.last_reply_code.as_deref(), Some(code.as_str()));
+    assert!(matches!(
+        store.note_outgoing_transfer_attempt(TRANSFER_ID, &"a".repeat(65), 11),
+        Err(StoreOpError::Encode(_))
+    ));
+    assert_eq!(
+        store.outgoing_transfer(TRANSFER_ID).unwrap().unwrap(),
+        before
+    );
+}
+
 /// A crash between the outgoing commit and the delivery: the reopened store still holds
 /// the row with exactly the sealed bytes committed, so `--resume` re-sends them, and
 /// exactly one `transfer_out` row records the send.

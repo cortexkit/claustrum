@@ -103,6 +103,15 @@
           "error": {
             "class": "permanent",
             "code": "sync_update_needed",
+            "detail": {
+              "causes": [
+                {
+                  "code": "sync_update_needed",
+                  "group": "update",
+                  "started": "no"
+                }
+              ]
+            },
             "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
           }
         }
@@ -121,6 +130,15 @@
           "error": {
             "class": "permanent",
             "code": "sync_update_needed",
+            "detail": {
+              "causes": [
+                {
+                  "code": "sync_update_needed",
+                  "group": "update",
+                  "started": "no"
+                }
+              ]
+            },
             "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
           }
         }
@@ -138,6 +156,15 @@
           "error": {
             "class": "permanent",
             "code": "sync_update_needed",
+            "detail": {
+              "causes": [
+                {
+                  "code": "sync_update_needed",
+                  "group": "update",
+                  "started": "no"
+                }
+              ]
+            },
             "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
           }
         }

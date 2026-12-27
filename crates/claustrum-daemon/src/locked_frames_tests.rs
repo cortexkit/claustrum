@@ -393,6 +393,7 @@ async fn a_locked_vault_answers_the_health_probe_as_degraded_and_a_ping() {
             "status": "degraded",
             "detail": SENTENCE,
             "summary": SENTENCE,
+            "causes": [{"code": "password_needed", "group": "vault_locked"}],
             "metrics": {"locked": "password_needed"},
         })
     );
@@ -556,6 +557,10 @@ async fn a_long_path_leaves_room_for_what_to_do() {
     let health = vault.health().await;
     assert_eq!(health["detail"], *sentence);
     assert_eq!(
+        health["causes"],
+        json!([{"code": "key_file_missing", "group": "vault_locked"}])
+    );
+    assert_eq!(
         health["summary"],
         "The vault's key file can't be found or doesn't fit this vault. Put it back."
     );
@@ -574,6 +579,7 @@ async fn a_vault_without_its_key_says_what_to_do_and_opens_when_the_key_is_back(
         "status": "degraded",
         "detail": sentence,
         "summary": sentence,
+        "causes": [{"code": "key_file_missing", "group": "vault_locked"}],
         "metrics": {"locked": "key_missing"},
     });
     assert_eq!(vault.health().await, closed_health);
@@ -647,7 +653,11 @@ async fn a_vault_without_its_key_says_what_to_do_and_opens_when_the_key_is_back(
         (closed.header.ty, closed.header.channel, closed.header.epoch),
         (FrameType::Goodbye, 5, 1)
     );
-    assert!(vault.health().await["metrics"].get("locked").is_none());
+    let opened = vault.health().await;
+    assert!(opened["metrics"].get("locked").is_none());
+    assert!(opened["causes"].as_array().is_none_or(|causes| causes
+        .iter()
+        .all(|cause| cause["code"] != "key_file_missing")));
     vault.bind(5, 2, surface()).await;
     let request = json!({"method": "credential.get", "params": {"handle": "ckh_x"}});
     let (_, answer) = vault.ask(5, 2, 22, request).await;

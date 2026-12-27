@@ -72,11 +72,17 @@ const COMMITTED: &str = "the sign-in was saved";
 /// what that thread logs.
 /// How a sign-in to another account ends. `accounts` is the text for the person.
 fn account_changed_end(accounts: &str, detail: Value) -> Value {
+    let cause = if detail["difference"] == "saved_unknown" {
+        "saved_account_unknown"
+    } else {
+        "account_changed"
+    };
     json!({
         "event": "failed",
         "reason": "account_changed",
         "message": accounts,
         "detail": detail,
+        "causes": [{"code": cause, "group": "sign_in", "started": "yes"}],
     })
 }
 

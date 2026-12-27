@@ -4,9 +4,8 @@
 //! op and hand it to `commit_admin`, so they run on the same path as every other operator
 //! write: through a message authentication code (MAC) keyed by the master key when the
 //! daemon is up, and under the
-//! single-writer lease when it is not. The read verbs (`list`, `grants`, `phone-gate
-//! status`) never call the daemon at all — they open the store file read-only, because an
-//! operator asking what exists is usually asking while the vault is serving.
+//! single-writer lease when it is not. The inventory reads take no lease. Shared
+//! permissions come from the running vault, just as on Alfonso's Secrets page.
 //!
 //! MATERIAL HANDLING IS THE RULE THAT SHAPES THIS FILE. `put` reads the secret from a
 //! mode-0600 file or from a prompt, never from a flag: an argv value is visible to every
@@ -23,6 +22,9 @@ use credentials_core::admin_ops::{
     AdminOpBody, SecretHomeTarget, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::agent_secret::{self, UnusableKeyReason, ValidationError};
+
+#[path = "secret_permissions.rs"]
+mod permissions;
 
 const BEARER: &str = "authorization_bearer";
 const NO_TABLES: &str = "no Fonso secret tables yet";
@@ -197,8 +199,8 @@ pub fn help_text() -> &'static str {
       \x20                             again\n\
       \n\
       VERBS\n\
-      put creates a secret. list shows secrets, scopes and grants. grants shows one\n\
-      row per live grant. delete removes a secret with its grants and pending\n\
+      put creates a secret. list shows secrets, scopes and permissions. grants shows\n\
+      who has each permission. delete removes a secret with its grants and pending\n\
       requests. revoke removes one grant. home set <member-id>|self names the\n\
       vault that holds Fonso secrets, home unset clears it, and home show prints it.\n\
       switch dry-run|status|start moves this vault's secret permissions to\n\
@@ -248,9 +250,10 @@ pub fn help_text() -> &'static str {
       Secrets are addressed by name only (1-64 bytes of A-Z a-z 0-9 . _ -) and\n\
       never by a credential id. Names are create-only: a second put of a name is\n\
       refused, and reusing a name means deleting it first. Writes use the admin MAC\n\
-      online or the offline lease; list, grants, phone-gate status, multi-host\n\
-      status and home show read without either. home set <member-id> needs the\n\
-      daemon, which checks the member against callosum's pairing; it is refused\n\
+      online or the offline lease. For shared permissions, list and grants need\n\
+      the running vault. With it stopped, list still shows the saved keys.\n\
+      phone-gate status, multi-host status and home show read without a lease.\n\
+      home set <member-id> needs the running vault to check the pairing. It fails\n\
       while this vault still holds secrets, grants or pending requests."
 }
 
@@ -983,13 +986,19 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         Err(CliError::MasterKey(_)) => None,
         Err(error) => return Err(error),
     };
-    let Some(listing) =
+    let Some(mut listing) =
         credentials_core::store::agent_secret_inventory_read_only(&db, key.as_ref())
             .map_err(CliError::Store)?
     else {
         println!("{NO_TABLES}");
         return Ok(());
     };
+    let permissions = permissions::Permissions::read(global, &mut listing, key.as_ref(), true)
+        .unwrap_or_else(|message| {
+            eprintln!("{message} Showing saved items without permissions.");
+            permissions::clear_local(&mut listing);
+            permissions::Permissions::default()
+        });
     // Read from the same store file; the listing itself does not carry the mark.
     let local_only = credentials_core::store::this_computer_only_secret_names_read_only(&db)
         .map_err(CliError::Store)?;
@@ -1003,6 +1012,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         && listing.other_computers.is_empty()
         && listing.ssh_keys.is_empty()
         && listing.phones.is_empty()
+        && permissions.is_empty()
     {
         println!("{NO_SECRETS}");
     }
@@ -1098,6 +1108,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         if let Some(sync) = &secret.sync {
             print_sync_items(sync, &stamp);
         }
+        permissions.print_under(&secret.name);
         for grant in &secret.grants {
             print_list_grant(grant, &stamp);
         }
@@ -1142,6 +1153,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             print_list_grant(grant, &stamp);
         }
     }
+    permissions.print(true);
     // Phone keys are reported by their LAST OBSERVED pairing, never by a check made now:
     // this verb does not check the pairing at all, so "superseded" means a lookup saw
     // something else, not that the pairing is known to be dead.
@@ -1243,15 +1255,18 @@ fn asking_member(id: Option<&str>) -> String {
 }
 
 fn grants(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
-    let Some(listing) = read_listing(global)? else {
+    let Some(mut listing) = read_listing(global)? else {
         println!("{NO_TABLES}");
         return Ok(());
     };
+    let permissions = permissions::Permissions::read(global, &mut listing, None, false)
+        .map_err(|message| CliError::Io(message.to_owned()))?;
     if listing
         .secrets
         .iter()
-        .all(|secret| secret.grants.is_empty())
-        && listing.ssh_keys.is_empty()
+        .all(|secret| secret.grants.is_empty() && secret.flow_grants.is_empty())
+        && listing.ssh_keys.iter().all(|key| key.grants.is_empty())
+        && permissions.is_empty()
     {
         println!("{NO_SECRET_GRANTS}");
     }
@@ -1284,6 +1299,7 @@ fn grants(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             print_grant(grant, &format!("{} {}", key.credential_id, key.fingerprint));
         }
     }
+    permissions.print(false);
     Ok(())
 }
 
@@ -1454,7 +1470,7 @@ fn revoke(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
 
 /// `ck auth secret home show | set <member-id>|self | unset`.
 ///
-/// `show` reads the store without the daemon or the lease, like `list`. `set self` and
+/// `show` reads the store without the daemon or the lease. `set self` and
 /// `unset` are local writes that also run offline; `set <member-id>` needs the daemon,
 /// because only callosum can say whether that member is paired.
 fn home(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {

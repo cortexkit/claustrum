@@ -223,3 +223,33 @@ pub(super) const V1_5_ACTIONS: &[super::GroupedAction] = &[
         pre_reads: &[],
     },
 ];
+
+use super::{DELETE_COMMENTS_GROUP as DELETE_COMMENTS, DELETE_ISSUE_ACTION, DELETE_REVIEW_ACTION};
+pub(super) const V1_6_GROUPS: &[super::DisplayEntry] = &[(
+    DELETE_COMMENTS,
+    "Delete harmful comments from strangers",
+    Change,
+)];
+
+// Only the existing discussion read has a standalone action. The review and
+// permission reads are steps of the new actions, not additions to the Read group.
+pub(super) const V1_6_ACTIONS: &[super::GroupedAction] = &[
+    super::GroupedAction {
+        display: (
+            DELETE_ISSUE_ACTION,
+            "Delete a harmful discussion comment from a stranger",
+            Change,
+        ),
+        group: DELETE_COMMENTS,
+        pre_reads: &["github.issue_comment.get"],
+    },
+    super::GroupedAction {
+        display: (
+            DELETE_REVIEW_ACTION,
+            "Delete a harmful review comment from a stranger",
+            Change,
+        ),
+        group: DELETE_COMMENTS,
+        pre_reads: &[],
+    },
+];

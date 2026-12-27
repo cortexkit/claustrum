@@ -580,7 +580,8 @@ async fn assert_remove_refusal(daemon_reply: Option<Result<Value, &'static str>>
 async fn operator_remove_person_decline_preserves_record_handles_and_grants() {
     assert_remove_refusal(
         Some(Ok(refused("operator_declined", json!({"reason":"person"})))),
-        json!({"code":"approval_declined","class":"permanent","reason":"person"}),
+        json!({"code":"approval_declined","class":"permanent","reason":"person",
+            "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}),
     )
     .await;
 }
@@ -619,7 +620,8 @@ async fn operator_remove_unavailable_preserves_record_handles_and_grants() {
     ] {
         assert_remove_refusal(
             Some(reply),
-            json!({"code":"approval_unavailable","class":"transient","reason":reason}),
+            json!({"code":"approval_unavailable","class":"transient","reason":reason,
+                "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}),
         )
         .await;
     }
@@ -639,7 +641,8 @@ async fn operator_remove_daemon_protocol_refusals_are_store_errors() {
 async fn operator_remove_without_daemon_is_refused() {
     assert_remove_refusal(
         None,
-        json!({"code":"approval_unavailable","class":"transient","reason":"unsupported_platform"}),
+        json!({"code":"approval_unavailable","class":"transient","reason":"unsupported_platform",
+            "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}),
     )
     .await;
 }

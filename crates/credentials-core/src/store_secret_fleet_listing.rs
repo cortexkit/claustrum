@@ -5,7 +5,7 @@
 //! payload or a digest of either; `record_digest` is the hash of a signed record, which
 //! holds no secret value.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cingulate_grant::SubjectKind;
 use serde_json::{json, Value};
@@ -31,6 +31,8 @@ pub struct FleetPageInputs<'a> {
     pub reports: Option<&'a GrantStateReports>,
     /// Machine id to pairing fingerprint of the computers paired now.
     pub paired: Option<&'a BTreeMap<String, String>>,
+    /// Verified grant ends relayed by Connected Devices for this page only.
+    pub relayed_ends: Option<&'a BTreeSet<CopyKey>>,
 }
 
 /// A listed grant with the key it sorts by: grant id, then record digest (empty for a
@@ -121,12 +123,11 @@ pub(super) fn programs_elsewhere(
 ) -> Vec<Value> {
     let mut computers = BTreeMap::<String, BTreeMap<String, Value>>::new();
     for secret in secrets {
-        let computer = page
-            .paired
-            .and_then(|paired| paired.get(&secret.machine))
-            .map_or(secret.computer, |fingerprint| {
-                format!("{}{fingerprint}", crate::federation::MEMBER_ID_PREFIX)
-            });
+        let computer = crate::store::local_programs::listed_computer_id(
+            &secret.machine,
+            &secret.computer,
+            page.paired,
+        );
         let mut entry = json!({
             "name": secret.name,
             "kind": secret.scope.kind(),
@@ -253,7 +254,8 @@ fn ssh_keys(tx: &rusqlite::Transaction<'_>, removed: bool) -> rusqlite::Result<V
 /// The copies this vault keeps of grants that serve on other computers, by computer and
 /// then by secret name. A copy's state is what its target last reported, and without a fresh
 /// report it is `unconfirmed`, never `live`. A removed grant is `removed` only once its
-/// target reports that it no longer holds it. That stays true, so such a report doesn't age.
+/// target reports that it no longer holds it. A direct absence does not age. A relayed end
+/// counts for this page only and never supplies the name's `sync` or `local` metadata.
 /// Until then it carries `removing: true` beside its state: the target may still serve it.
 /// Expired copies and saved-key (credential) rows are left out.
 fn other_computers(copies: &[InertSecretCopy], page: FleetPageInputs<'_>, now: i64) -> Vec<Value> {
@@ -267,14 +269,16 @@ fn other_computers(copies: &[InertSecretCopy], page: FleetPageInputs<'_>, now: i
         if copy.expires_at_ms.is_some_and(|end| end <= now) {
             continue;
         }
-        let last = page.reports.and_then(|reports| {
-            reports.get(&CopyKey {
-                computer: copy.target_computer_id.clone(),
-                key: copy.key.clone(),
-            })
-        });
-        let gone = last.is_some_and(|report| report.state == ReportedGrantState::Absent);
+        let key = CopyKey {
+            computer: copy.target_computer_id.clone(),
+            key: copy.key.clone(),
+        };
+        let last = page.reports.and_then(|reports| reports.get(&key));
         let report = last.filter(|report| report.fresh_at(now));
+        let gone = last.is_some_and(|report| report.state == ReportedGrantState::Absent)
+            || (copy.removed
+                && report.is_none()
+                && page.relayed_ends.is_some_and(|ends| ends.contains(&key)));
         // A record names its computer by machine id, but `fed-computer:` ids are pairing
         // fingerprints. A computer that isn't paired here has none, and its machine id
         // then matches no computer that a reader knows.

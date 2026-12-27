@@ -555,12 +555,13 @@ pub enum OwnershipCheck {
     ThreadInRepository,
     OwnLastComment,
     OwnThreadPullRequest,
+    StrangersComment,
 }
 
 impl OwnershipCheck {
     fn read_count(self) -> usize {
         match self {
-            Self::OwnLastComment | Self::OwnThreadPullRequest => 2,
+            Self::OwnLastComment | Self::OwnThreadPullRequest | Self::StrangersComment => 2,
             Self::OwnComment
             | Self::OwnIssue
             | Self::OwnPullRequest

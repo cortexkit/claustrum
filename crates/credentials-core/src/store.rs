@@ -979,6 +979,8 @@ pub struct ScopedCoverage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopedListRow {
+    /// Opaque reference to the current shared item, disclosed only with read or list reach.
+    pub same_key: Option<String>,
     pub provider: Option<String>,
     /// MCP login audience, disclosed only where read or list covers the row.
     pub resource: Option<String>,

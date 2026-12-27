@@ -320,6 +320,13 @@
         },
         {
           "body": {
+            "causes": [
+              {
+                "code": "account_changed",
+                "group": "sign_in",
+                "started": "yes"
+              }
+            ],
             "detail": {
               "difference": "account",
               "new_name": "fixture-work@example.com",
@@ -719,6 +726,13 @@
         },
         {
           "body": {
+            "causes": [
+              {
+                "code": "saved_account_unknown",
+                "group": "sign_in",
+                "started": "yes"
+              }
+            ],
             "detail": {
               "difference": "saved_unknown",
               "new_name": "fixture-work@example.com"

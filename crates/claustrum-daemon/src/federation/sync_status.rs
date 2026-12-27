@@ -11,7 +11,10 @@ use credentials_core::store::{EncryptedStore, SyncOff};
 
 #[derive(Clone, Copy)]
 pub(crate) enum HealthNotice {
-    Degraded(&'static str),
+    Degraded {
+        code: &'static str,
+        advice: &'static str,
+    },
     WaitingForKey,
 }
 
@@ -23,18 +26,21 @@ pub(crate) fn health_notice(store: &EncryptedStore) -> Option<HealthNotice> {
     if active.len() == 1 && active.contains("key_missing") {
         return Some(HealthNotice::WaitingForKey);
     }
-    let advice = if active.contains("own_item_unreadable") {
-        "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`."
+    let (code, advice) = if active.contains("own_item_unreadable") {
+        ("sync_item_unreadable", "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`.")
     } else if active.contains("update_needed") {
-        "Some saved keys were changed by a newer CortexKit on another of your computers. Update CortexKit here."
+        ("sync_update_needed", "Some saved keys were changed by a newer CortexKit on another of your computers. Update CortexKit here.")
     } else if active.contains("list_too_large") {
-        "This computer has too many saved keys to sync them to your others. Remove some that you no longer use."
+        ("sync_too_many_keys", "This computer has too many saved keys to sync them to your others. Remove some that you no longer use.")
     } else if active.contains("key_unverified") {
-        "Saved keys aren't syncing with one of your computers, because its sync key can't be checked. Update CortexKit on both computers."
+        ("sync_key_unverified", "Saved keys aren't syncing with one of your computers, because its sync key can't be checked. Update CortexKit on both computers.")
     } else {
-        "Saved keys aren't syncing with one of your computers. `ck auth sync status` says why."
+        (
+            "sync_failed",
+            "Saved keys aren't syncing with one of your computers. `ck auth sync status` says why.",
+        )
     };
-    Some(HealthNotice::Degraded(advice))
+    Some(HealthNotice::Degraded { code, advice })
 }
 
 /// A setting that keeps saved keys from syncing. It is the person's choice, so it never
@@ -109,6 +115,32 @@ pub(crate) fn wall_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_advice_keeps_its_reason_without_parsing_the_sentence() {
+        let (_surface, store, db, _root) = crate::tests::tmp_surface_with_store(64);
+        let conn = rusqlite::Connection::open(db).unwrap();
+        assert!(health_notice(&store).is_none());
+        for (reason, expected) in [
+            ("key_missing", None),
+            ("other", Some("sync_failed")),
+            ("key_unverified", Some("sync_key_unverified")),
+            ("list_too_large", Some("sync_too_many_keys")),
+            ("update_needed", Some("sync_update_needed")),
+            ("own_item_unreadable", Some("sync_item_unreadable")),
+        ] {
+            conn.execute(
+                "INSERT INTO sync_conditions VALUES ('peer', 'stream', ?1, 1, 1, NULL)",
+                [reason],
+            )
+            .unwrap();
+            let actual = match health_notice(&store).unwrap() {
+                HealthNotice::WaitingForKey => None,
+                HealthNotice::Degraded { code, .. } => Some(crate::causes::fact(code).code),
+            };
+            assert_eq!(actual.as_deref(), expected, "{reason}");
+        }
+    }
 
     #[test]
     fn the_health_detail_names_the_setting_that_stops_the_sync_of_keys() {

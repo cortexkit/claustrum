@@ -57,6 +57,7 @@ use credentials_core::enrollment::{
 };
 use credentials_core::health::VaultHealth;
 use credentials_core::push_key;
+use credentials_core::recovery::RecoveryHealError;
 use credentials_core::refresh_adapters::RefreshError;
 use credentials_core::store::{
     AuthEventPrincipal, GrantOperation, RegisteredProvider, ScopedCoverage, ScopedInventoryCaller,
@@ -314,6 +315,8 @@ pub struct ListScopedParams {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ListScopedCredential {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_key: Option<String>,
     /// Catalog service key, never a routing id. Unknown services serialize as null.
     pub provider: Option<String>,
     pub incarnation: String,
@@ -2494,7 +2497,7 @@ pub struct ReadSurface {
     // no await held across the lock.
     health: std::sync::Mutex<HealthSnapshot>,
     // Recovery maintenance runs before serving; its advice survives health refreshes.
-    recovery_health_details: std::sync::Mutex<[Option<&'static str>; 2]>,
+    recovery_health_details: std::sync::Mutex<(Option<RecoveryHealError>, bool)>,
     // What the person's other computers say about their recovery key. It is learned while the
     // vault runs, so the advice for a missing key is chosen at each probe.
     fleet_recovery: OnceLock<Arc<crate::federation::hub_recovery_key::FleetRecovery>>,
@@ -2664,6 +2667,10 @@ pub(crate) fn list_scoped_view(
                 push_string(&mut digest_input, &created_at_ms.to_string());
                 push_string(&mut digest_input, agent);
             }
+        }
+        if let Some(same_key) = &credential.same_key {
+            digest_input.push(17);
+            push_string(&mut digest_input, same_key);
         }
         push_optional_string(
             &mut digest_input,
@@ -2942,6 +2949,7 @@ fn project_list_scoped_with_providers(
                 hosts
             };
             ListScopedCredential {
+                same_key: row.same_key,
                 fusiform_provider_id,
                 hosts,
                 resource: row.resource,
@@ -3333,16 +3341,17 @@ impl ReadSurface {
 
     pub(crate) fn with_recovery_health_details(
         mut self,
-        details: [Option<&'static str>; 2],
+        error: Option<RecoveryHealError>,
+        no_key: bool,
     ) -> Self {
-        self.recovery_health_details = std::sync::Mutex::new(details);
+        self.recovery_health_details = std::sync::Mutex::new((error, no_key));
         self
     }
 
     pub(crate) fn update_recovery_health_details(
         &self,
-        no_key: Option<&'static str>,
-        heal_error: Option<&'static str>,
+        no_key: bool,
+        heal_error: Option<RecoveryHealError>,
         succeeded: bool,
     ) {
         let mut details = self
@@ -3350,9 +3359,9 @@ impl ReadSurface {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         if heal_error.is_some() || succeeded {
-            details[0] = heal_error;
+            details.0 = heal_error;
         }
-        details[1] = no_key;
+        details.1 = no_key;
     }
 
     /// Look again whether an earlier recovery key counts, at the start and after a change.
@@ -3371,26 +3380,42 @@ impl ReadSurface {
         let _ = self.fleet_recovery.set(fleet);
     }
 
-    pub(crate) fn recovery_health_details(&self) -> impl Iterator<Item = Cow<'static, str>> {
-        let [heal_error, no_key] = *self
+    pub(crate) fn recovery_health_details(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, Cow<'static, str>)> {
+        let (heal_error, no_key) = *self
             .recovery_health_details
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let no_key = no_key.map(|advice| {
-            match self.fleet_recovery.get().and_then(|fleet| fleet.status().0) {
-                Some(id) => Cow::Owned(credentials_core::recovery::use_fleet_key(&id)),
-                None => Cow::Borrowed(advice),
-            }
-        });
+        let no_key =
+            no_key.then(
+                || match self.fleet_recovery.get().and_then(|fleet| fleet.status().0) {
+                    Some(id) => (
+                        "recovery_key_elsewhere",
+                        Cow::Owned(credentials_core::recovery::use_fleet_key(&id)),
+                    ),
+                    None => (
+                        "recovery_key_absent",
+                        Cow::Borrowed(crate::recovery_create_route::NO_KEY_DETAIL),
+                    ),
+                },
+            );
         let earlier = self
             .earlier_recovery_key
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         [
-            heal_error.map(Cow::Borrowed),
+            heal_error.map(|error| {
+                let code = match error {
+                    RecoveryHealError::UnopenablePending => "recovery_change_unfinished",
+                    RecoveryHealError::UnopenableConfirmed => "recovery_key_unreadable",
+                    RecoveryHealError::Io => "recovery_write_failed",
+                };
+                (code, Cow::Borrowed(error.health_detail()))
+            }),
             no_key,
-            earlier.map(Cow::Owned),
+            earlier.map(|text| ("earlier_recovery_key", Cow::Owned(text))),
         ]
         .into_iter()
         .flatten()
@@ -6702,6 +6727,7 @@ mod list_scoped_tests {
         identity: Option<RecordIdentity>,
     ) -> ScopedListRow {
         ScopedListRow {
+            same_key: None,
             scopes: None,
             signed_in_at_ms: None,
             shared_copy: false,
@@ -6788,6 +6814,7 @@ mod list_scoped_tests {
 
     fn scoped_row_with_adapter(id: &str, adapter: Option<&str>) -> ScopedListRow {
         ScopedListRow {
+            same_key: None,
             scopes: None,
             signed_in_at_ms: None,
             shared_copy: false,
@@ -7107,6 +7134,7 @@ mod list_scoped_tests {
         let result = ListScopedResult {
             credentials: vec![ListScopedCredential {
                 id: "oauth:example:work".into(),
+                same_key: Some("89abcdef0123456789abcdef01234567".into()),
                 provider: Some("example".into()),
                 incarnation: "0123456789abcdef0123456789abcdef".into(),
                 plan_tier_observed_at_ms: Some(1755000000001),
@@ -7186,6 +7214,7 @@ mod list_scoped_tests {
             out.extend_from_slice(value.as_bytes());
         }
         let credential = |provider_ids: &[&str], auth_method: Option<&str>| ListScopedCredential {
+            same_key: None,
             scopes: None,
             signed_in_at_ms: None,
             shared_copy: None,
@@ -7220,44 +7249,46 @@ mod list_scoped_tests {
             charge_allowance: None,
             auth_method: auth_method.map(str::to_string),
         };
-        let expected = |provider_ids: &[&str], auth_method: Option<&str>, extensions: &[u8]| {
-            let mut bytes = b"claustrum.list_scoped.view.v1".to_vec();
-            bytes.push(1);
-            u32_be(&mut bytes, 1);
-            string(&mut bytes, "oauth:x");
-            u32_be(&mut bytes, 1);
-            string(&mut bytes, "llm-provider");
-            string(&mut bytes, "active");
-            u32_be(&mut bytes, 1);
-            string(&mut bytes, "read");
-            bytes.push(0); // account_id absent
-            bytes.push(0); // email absent
-            bytes.push(1); // org_name present
-            string(&mut bytes, "Org");
-            u32_be(&mut bytes, provider_ids.len() as u32);
-            for id in provider_ids {
-                string(&mut bytes, id);
-            }
-            match auth_method {
-                Some(method) => {
-                    bytes.push(1);
-                    string(&mut bytes, method);
+        let expected =
+            |provider_ids: &[&str], auth_method: Option<&str>, early: &[u8], extensions: &[u8]| {
+                let mut bytes = b"claustrum.list_scoped.view.v1".to_vec();
+                bytes.push(1);
+                u32_be(&mut bytes, 1);
+                string(&mut bytes, "oauth:x");
+                u32_be(&mut bytes, 1);
+                string(&mut bytes, "llm-provider");
+                string(&mut bytes, "active");
+                u32_be(&mut bytes, 1);
+                string(&mut bytes, "read");
+                bytes.push(0); // account_id absent
+                bytes.push(0); // email absent
+                bytes.push(1); // org_name present
+                string(&mut bytes, "Org");
+                u32_be(&mut bytes, provider_ids.len() as u32);
+                for id in provider_ids {
+                    string(&mut bytes, id);
                 }
-                None => bytes.push(0),
-            }
-            bytes.push(0); // plan_tier absent
-            bytes.push(0); // plan_tier_source absent
-            bytes.push(0); // provider absent
-            string(&mut bytes, "0123456789abcdef0123456789abcdef");
-            bytes.push(0); // tier observation time absent
-            bytes.push(0); // Fusiform provider id absent
-            bytes.push(0); // hosts absent
-            bytes.extend_from_slice(extensions);
-            bytes.push(2);
-            u32_be(&mut bytes, 0);
-            let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
-            base64::engine::general_purpose::STANDARD.encode(digest.as_ref())
-        };
+                match auth_method {
+                    Some(method) => {
+                        bytes.push(1);
+                        string(&mut bytes, method);
+                    }
+                    None => bytes.push(0),
+                }
+                bytes.push(0); // plan_tier absent
+                bytes.push(0); // plan_tier_source absent
+                bytes.push(0); // provider absent
+                string(&mut bytes, "0123456789abcdef0123456789abcdef");
+                bytes.push(0); // tier observation time absent
+                bytes.extend_from_slice(early);
+                bytes.push(0); // Fusiform provider id absent
+                bytes.push(0); // hosts absent
+                bytes.extend_from_slice(extensions);
+                bytes.push(2);
+                u32_be(&mut bytes, 0);
+                let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+                base64::engine::general_purpose::STANDARD.encode(digest.as_ref())
+            };
 
         for (provider_ids, auth_method) in [
             (&["aa", "bb"][..], Some("oauth")),
@@ -7267,7 +7298,7 @@ mod list_scoped_tests {
         ] {
             assert_eq!(
                 list_scoped_view(&[credential(provider_ids, auth_method)], &[]),
-                expected(provider_ids, auth_method, &[]),
+                expected(provider_ids, auth_method, &[], &[]),
                 "provider_ids {provider_ids:?}, auth_method {auth_method:?}"
             );
         }
@@ -7283,10 +7314,27 @@ mod list_scoped_tests {
                 expected(
                     &[],
                     method,
+                    &[],
                     b"\x0f\x00\x00\x00\x0242\x10\x00\x00\x00\x03123"
                 ),
             );
         }
+        let mut shared = credential(&[], Some("oauth"));
+        let absent = list_scoped_view(std::slice::from_ref(&shared), &[]);
+        shared.same_key = Some("89abcdef0123456789abcdef01234567".into());
+        let present = list_scoped_view(std::slice::from_ref(&shared), &[]);
+        assert_ne!(absent, present);
+        assert_eq!(
+            present,
+            expected(
+                &[],
+                Some("oauth"),
+                b"\x11\x00\x00\x00\x2089abcdef0123456789abcdef01234567",
+                &[]
+            )
+        );
+        shared.same_key = Some("fedcba9876543210fedcba9876543210".into());
+        assert_ne!(present, list_scoped_view(&[shared], &[]));
         // A row with no ids, auth method or tier still carries their frames. Compare
         // against the layout before provider ids and auth methods were introduced,
         // which ended at `org_name`.

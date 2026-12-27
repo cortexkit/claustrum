@@ -52,6 +52,8 @@ fn remote_inventory_producer_rows_decode_without_dropping_either_adapter() {
             .find(|row| row.id == format!("oauth:{adapter}:fixture"))
             .unwrap();
         assert_eq!(row.credential_type, "oauth");
+        assert_eq!(row.shared_copy, Some(true));
+        assert_eq!(row.same_key.as_deref().map(str::len), Some(32));
         assert_eq!(row.refresh_adapter.as_deref(), Some(adapter));
         assert_eq!(row.auth_method.as_deref(), Some(method));
         assert_eq!(row.fusiform_provider_id.as_deref(), fusiform_id);
@@ -60,6 +62,10 @@ fn remote_inventory_producer_rows_decode_without_dropping_either_adapter() {
         assert_eq!(row.state, "active");
         assert_eq!(row.record_version, 1);
     }
+    assert_ne!(
+        listing.credentials[0].same_key,
+        listing.credentials[1].same_key
+    );
 }
 
 #[test]

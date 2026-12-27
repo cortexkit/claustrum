@@ -640,8 +640,9 @@ async fn shared_copy_listing_vector() -> serde_json::Value {
         grant_for(&rig.store, "copy-reader", id, GrantOperation::List);
     }
     rig.dispatch(1, 1, FrameType::Request, OP_LIST_SCOPED, json!({})).await;
-    let frame = rig.next().await;
+    let mut frame = rig.next().await;
     assert_eq!(frame.header.ty, FrameType::Response);
+    project_historical_listing(&rig, "copy-reader", &mut frame);
     let case = list_vector_case("shared_copy", OP_LIST_SCOPED, frame);
     let rows = case["reply"]["result"]["credentials"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
@@ -654,11 +655,40 @@ async fn shared_copy_listing_vector() -> serde_json::Value {
     case
 }
 
+// Published samples predate shared-item references. Check the live reply first,
+// then re-frame it without that one field to keep pinning the historic bytes.
+fn project_historical_listing(rig: &Rig, reader: &str, frame: &mut Frame) -> (String, String) {
+    use crate::federation::ingress::ScopedCaller;
+    use crate::read_surface::{list_scoped_view, ListScopedParams};
+
+    let mut listing = rig.surface.list_scoped(
+        &ScopedCaller::hand_only(Some(reserved(reader))),
+        &ListScopedParams { enrollment_token: None },
+    ).expect("historic fixture reader can list");
+    let mut reply: Value = serde_json::from_slice(&frame.body).unwrap();
+    assert_eq!(reply["result"], json!(listing));
+    let current_view = listing.view.clone();
+    let mut had_reference = false;
+    for row in &mut listing.credentials {
+        had_reference |= row.same_key.take().is_some();
+    }
+    assert!(had_reference);
+    listing.view = list_scoped_view(&listing.credentials, &listing.grant_tuples);
+    assert_ne!(listing.view, current_view);
+    reply["result"] = json!(listing);
+    frame.body = serde_json::to_vec(&reply).unwrap();
+    (current_view, listing.view)
+}
+
 async fn github_app_identity_listing_vector() -> serde_json::Value {
     use credentials_core::refresh_adapters::github_app::GithubAppIdentity;
 
     const ID: &str = "github_app:listing-vector";
     let mut rig = Rig::new();
+    rig.store.set_federation_self_member_audited(
+        "fed-computer:0123456789abcdef0123456789abcdef",
+        AuditCtx::admin(AuditOp::FederationSelfSet),
+    ).unwrap();
     let mut record = roster_oauth_record();
     record.refresh_adapter = Some("github_app".into());
     rig.store.create(ID, &record).unwrap();
@@ -683,6 +713,7 @@ async fn github_app_identity_listing_vector() -> serde_json::Value {
         let listing = list(caller);
         assert_eq!(listing.credentials.len(), 1);
         assert!(listing.credentials[0].github_app.is_none());
+        assert!(listing.credentials[0].same_key.is_none());
     }
     let policy_only_before = list("app-policy").view;
     let mut completed = rig.surface.watches.completed.subscribe();
@@ -712,6 +743,7 @@ async fn github_app_identity_listing_vector() -> serde_json::Value {
     let golden = list_vector_case("github_app_identity", OP_LIST_SCOPED, listing);
     assert_eq!(golden["reply"]["result"]["view"], changed["view"]);
     assert_eq!(golden["reply"]["result"]["credentials"][0]["github_app"], expected_member);
+    assert!(golden["reply"]["result"]["credentials"][0].get("same_key").is_none());
 
     rig.store.commit_refresh(ID, 2, incarnation, &record, Some(&app)).unwrap();
     completed.changed().await.unwrap();
@@ -1285,12 +1317,17 @@ async fn chatgpt_person_identity_v1_samples() {
         .force_remote_incarnation_for_test(COPY_UNKNOWN, "40000000000000000000000000000004");
     copies.bind(1, reserved(READER));
     copies.open(1, 3, json!({})).await;
-    let copies_watch = chatgpt_watch_sample("shared_copies_watch_scoped", copies.next().await, 1);
-    cases.push(copies_watch);
-    // This set was published before rows carried `shared_copy`, so it is taken out again. The
-    // newer `shared_copy` case of `list-scoped-v2.json` shows it.
+    let mut watch_frame = copies.next().await;
     copies.dispatch(1, 1, FrameType::Request, OP_LIST_SCOPED, json!({})).await;
     let mut listed = copies.next().await;
+    let (current_view, historic_view) = project_historical_listing(&copies, READER, &mut listed);
+    let mut watch: Value = serde_json::from_slice(&watch_frame.body).unwrap();
+    assert_eq!(watch["view"], current_view);
+    watch["view"] = json!(historic_view);
+    watch_frame.body = serde_json::to_vec(&watch).unwrap();
+    cases.push(chatgpt_watch_sample("shared_copies_watch_scoped", watch_frame, 1));
+    // This set was published before rows carried `shared_copy`, so it is taken out again. The
+    // newer `shared_copy` case of `list-scoped-v2.json` shows it.
     let mut reply: Value = serde_json::from_slice(&listed.body).unwrap();
     for row in reply["result"]["credentials"].as_array_mut().unwrap() {
         let mark = row.as_object_mut().unwrap().remove("shared_copy");

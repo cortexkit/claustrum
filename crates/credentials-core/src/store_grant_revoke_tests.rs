@@ -287,6 +287,229 @@ fn seed_fleet_pair(store: &EncryptedStore, id: &str, machine: &str, accepted: i6
     }).unwrap();
 }
 
+const DELETE_COMMENTS_GROUP: &str = "github.group.delete_comments";
+const DELETE_COMMENTS_ID: &str = "fleet:agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo#github.group.delete_comments";
+const DELETE_DIGEST: &str = "synthetic-delete-group";
+const COMMENT: &str = "comment_delete";
+const REVIEW_COMMENT: &str = "review_comment_delete";
+const START: &str = "github.actions.workflow.dispatch";
+
+fn seed_hidden_bot_group(
+    store: &EncryptedStore,
+    id: &str,
+    machine: &str,
+    accepted: i64,
+    actions: &[&str],
+) {
+    use crate::agent_policy::github_vocabulary::DEFAULT_GITHUB_VOCABULARY;
+    use serde_json::json;
+
+    seed_fleet_pair(store, id, machine, accepted, ROW_KEY);
+    let start = DEFAULT_GITHUB_VOCABULARY
+        .added_groups()
+        .find(|group| group.id == "github.group.start_runs")
+        .unwrap()
+        .grant_group();
+    let groups = json!([start, {"id":DELETE_COMMENTS_GROUP,"digest":DELETE_DIGEST}]);
+    // The durable path must find accepted actions even on a hidden row. Use synthetic
+    // stored actions to exercise that path independently of the carried vocabulary.
+    let actions = actions.iter().map(|id| {
+        json!({"id":id,"definition_digest":"synthetic","label":"Fixture","effect":"send","checked":false})
+    }).collect::<Vec<_>>();
+    store
+        .with_raw_conn(|db| {
+            db.execute(
+                "UPDATE fleet_grant_rows SET actions = ?2, groups = ?3,
+               resource = '{\"kind\":\"repository\",\"key\":\"github:example-org/demo\"}'
+             WHERE grant_id = ?1 AND row_key = ?4",
+                params![id, json!(actions).to_string(), groups.to_string(), ROW_KEY],
+            )
+        })
+        .unwrap();
+}
+
+fn live_grants_for(store: &EncryptedStore, action: &str) -> Vec<String> {
+    store
+        .with_fleet_record_read(|tx| {
+            let pairs = crate::fleet_record_guard::effective_revoke_pairs(
+                tx,
+                FLEET,
+                ROW_KEY,
+                Some(action),
+                NOW as u64,
+            )?;
+            Ok(pairs.into_iter().map(|grant| grant.key.id).collect())
+        })
+        .unwrap()
+}
+
+#[test]
+fn fleet_delete_group_revokes_live_members_and_keeps_partial_regrant() {
+    const OLDER: &str = "00000000000000000000000000000001";
+    const EQUAL: &str = "00000000000000000000000000000002";
+    const NEWER: &str = "00000000000000000000000000000003";
+    let (root, store) = rig("grant-revoke-delete-group", 72);
+    name_fleet(&store);
+    seed_hidden_bot_group(
+        &store,
+        OLDER,
+        MACHINE,
+        REQUESTED - 1,
+        &[COMMENT, REVIEW_COMMENT],
+    );
+    seed_hidden_bot_group(&store, EQUAL, OTHER_MACHINE, REQUESTED, &[COMMENT]);
+    seed_hidden_bot_group(&store, NEWER, MACHINE, REQUESTED + 1, &[REVIEW_COMMENT]);
+    assert_eq!(live_grants_for(&store, COMMENT), [OLDER, EQUAL]);
+    assert_eq!(live_grants_for(&store, REVIEW_COMMENT), [OLDER, NEWER]);
+
+    let audit_before = count(&store, "SELECT count(*) FROM audit_log");
+    let unknown = format!("{ROW_ID}#github.group.unknown");
+    assert_eq!(
+        outcome(&apply(
+            &store,
+            &request("unknown-group", &unknown),
+            Some(MACHINE)
+        )),
+        "not_found"
+    );
+    assert_eq!(live_grants_for(&store, COMMENT), [OLDER, EQUAL]);
+    assert_eq!(live_grants_for(&store, REVIEW_COMMENT), [OLDER, NEWER]);
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM audit_log"),
+        audit_before
+    );
+
+    let remove = request("remove-delete-group", DELETE_COMMENTS_ID);
+    let removed = apply(&store, &remove, Some(MACHINE));
+    assert_eq!(outcome(&removed), "revoked");
+    assert!(live_grants_for(&store, COMMENT).is_empty());
+    assert_eq!(live_grants_for(&store, REVIEW_COMMENT), [NEWER]);
+    assert_eq!(live_grants_for(&store, START), [OLDER, EQUAL, NEWER]);
+    let mut after = String::new();
+    let mut cancels = Vec::new();
+    while let Some(intent) = store.next_local_fleet_revoke(MACHINE, &after).unwrap() {
+        after = intent.record_id;
+        cancels.push(intent.record_json["cancels"].clone());
+    }
+    cancels.sort_by_key(Value::to_string);
+    assert_eq!(
+        cancels,
+        [COMMENT, REVIEW_COMMENT].map(|action| {
+            serde_json::json!([{"grant_id":OLDER,"row_key":ROW_KEY,"action_id":action}])
+        })
+    );
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM fleet_local_removals"),
+        0
+    );
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM fleet_local_action_removals WHERE durable = 1"
+        ),
+        3
+    );
+    let declines = store
+        .with_raw_conn(|db| {
+            let mut stmt =
+                db.prepare("SELECT app_id, repo, group_digest FROM bot_grant_declined_groups")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap();
+    assert_eq!(
+        declines,
+        [(20418, "example-org/demo".into(), DELETE_DIGEST.into())]
+    );
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM audit_log"),
+        audit_before + 1
+    );
+
+    drop(store);
+    let store = reopen(&root, 72);
+    store.prepare_local_fleet_revokes(OTHER_MACHINE).unwrap();
+    assert_eq!(apply(&store, &remove, None), removed);
+    let keep = request("keep-regranted-member", DELETE_COMMENTS_ID);
+    assert_eq!(outcome(&apply(&store, &keep, None)), "kept_regranted");
+    assert!(live_grants_for(&store, COMMENT).is_empty());
+    assert_eq!(live_grants_for(&store, REVIEW_COMMENT), [NEWER]);
+    assert_eq!(live_grants_for(&store, START), [OLDER, EQUAL, NEWER]);
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM audit_log"),
+        audit_before + 1
+    );
+}
+
+#[test]
+fn fleet_delete_group_rolls_back_if_one_member_cannot_be_queued() {
+    const GRANT: &str = "00000000000000000000000000000001";
+    let (_root, store) = rig("grant-revoke-delete-group-rollback", 73);
+    name_fleet(&store);
+    seed_hidden_bot_group(
+        &store,
+        GRANT,
+        MACHINE,
+        REQUESTED,
+        &[COMMENT, REVIEW_COMMENT],
+    );
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert!(tx.queue_durable_local_revoke(
+                FLEET,
+                GRANT,
+                (ROW_KEY, Some(REVIEW_COMMENT)),
+                false,
+                OTHER_MACHINE,
+                NOW as u64,
+            )?);
+            Ok(())
+        })
+        .unwrap();
+    // Leave an intent for the other machine but remove its action-removal record,
+    // so this request still sees the action and has to check the intent's scope.
+    store
+        .with_raw_conn(|db| {
+            db.execute(
+                "DELETE FROM fleet_local_action_removals WHERE grant_id = ?1 AND action_id = ?2",
+                params![GRANT, REVIEW_COMMENT],
+            )
+        })
+        .unwrap();
+    let audit_before = count(&store, "SELECT count(*) FROM audit_log");
+    let request = request("refuse-delete-group", DELETE_COMMENTS_ID);
+    assert_eq!(
+        store
+            .apply_local_grant_revoke_at(&request, Some(MACHINE), || NOW)
+            .unwrap(),
+        GrantRevokeApplication::Rejected(GrantRevokeRejection::StoreIntegrity)
+    );
+    assert_eq!(live_grants_for(&store, COMMENT), [GRANT]);
+    assert_eq!(live_grants_for(&store, REVIEW_COMMENT), [GRANT]);
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM fleet_local_revoke_intents"),
+        1
+    );
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM bot_grant_declined_groups"),
+        0
+    );
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM grant_revoke_applications"),
+        0
+    );
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM audit_log"),
+        audit_before
+    );
+}
+
 #[test]
 fn fleet_row_narrows_hidden_older_and_equal_pairs_without_touching_siblings() {
     const OLDER: &str = "00000000000000000000000000000001";

@@ -55,6 +55,9 @@ mod secret_multi_host_cli;
 #[path = "support/secret_desktop_cli.rs"]
 mod secret_desktop_cli;
 
+#[path = "support/secret_fleet_listing_cli.rs"]
+mod secret_fleet_listing_cli;
+
 #[path = "support/events_cli.rs"]
 mod events_cli;
 
@@ -11406,8 +11409,13 @@ fn secret_list_and_grants_name_a_flow_holder_and_revoke_removes_one_grant() {
     let grants = vault.run(&["secret", "grants"]);
     assert!(grants.status.success());
     let grants = String::from_utf8_lossy(&grants.stdout).to_string();
+    assert!(!grants.contains("no Fonso secret grants"), "{grants}");
     assert!(
         grants.contains(&format!("flow-grant-a secret|ops-key {holder} version")),
+        "{grants}"
+    );
+    assert!(
+        grants.contains("flow-grant-b secret|ops-key flow:daily-fetch@7/install-B version"),
         "{grants}"
     );
     // A flow grant never expires, and the line still names every field an agent grant
@@ -11433,9 +11441,19 @@ fn secret_list_and_grants_name_a_flow_holder_and_revoke_removes_one_grant() {
         .collect();
     assert_eq!(ids, ["flow-grant-b"]);
     let list = vault.run(&["secret", "list"]);
+    assert!(list.status.success());
     let text = String::from_utf8_lossy(&list.stdout).to_string();
     assert!(!text.contains("flow-grant-a"), "{text}");
     assert!(text.contains("flow:daily-fetch@7/install-B"), "{text}");
+    let grants = vault.run(&["secret", "grants"]);
+    assert!(grants.status.success());
+    let text = String::from_utf8_lossy(&grants.stdout);
+    assert!(!text.contains("flow-grant-a"), "{text}");
+    assert!(!text.contains("no Fonso secret grants"), "{text}");
+    assert!(
+        text.contains("flow-grant-b secret|ops-key flow:daily-fetch@7/install-B version"),
+        "{text}"
+    );
 }
 
 #[test]

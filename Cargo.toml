@@ -50,7 +50,7 @@ store_format = 99
 [workspace.dependencies]
 cortexkit-test-support = "0.1.0"
 cortexkit-role-llm-runner = "=0.10.48"
-subc-protocol = "0.40.9"
+subc-protocol = "0.40.19"
 subc-transport = "0.20.0"
 subc-os = { version = ">=0.1.82", features = ["tokio"] }
 subc-config = "0.2.12"

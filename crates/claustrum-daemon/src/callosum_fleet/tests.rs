@@ -379,12 +379,21 @@ async fn this_computer_revoke_restart_retries_lost_reply_but_needs_startup_outbo
             Some(MACHINE),
         )
         .unwrap();
+    // Startup scans the queue unconditionally. Consume the wake from the write above
+    // first, or the same poll starts another blocking job that can hold the lease
+    // past the simulated shutdown, even after we drop the sender future.
+    tokio::select! {
+        biased;
+        _ = rig.surface.store().local_fleet_revoke_ready() => {},
+        _ = ready(()) => panic!("the removal did not wake the sender"),
+    }
     let retry = Duration::from_secs(60);
     {
         let mut run = std::pin::pin!(Carrier::run_revokes(rig.surface.clone(), None, retry));
         completed_revoke_pass(run.as_mut(), &rig.surface).await;
     }
     let original = rig.calls.try_recv().unwrap().request;
+    assert!(rig.calls.try_recv().is_err());
     let saved = rig.intent();
     assert_eq!(saved.0, "unsent");
     let RevokeRig {

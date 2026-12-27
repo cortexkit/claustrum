@@ -49,6 +49,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
+use crate::app_causes;
 use crate::desktop_confirm::confirm_flow_pin_carry;
 use crate::login_shared::browser_page;
 use crate::login_shared::{
@@ -1010,6 +1011,7 @@ fn account_changed(change: &AccountChange) -> Value {
         }
     }
     event["detail"] = detail;
+    event["causes"] = app_causes::account_changed(change.difference);
     event
 }
 
@@ -2639,7 +2641,9 @@ fn commit_locked(
             StoreOpError::SyncConflictUnresolved { .. },
         ))) => return failure("sync_conflict_unresolved"),
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::SyncUpdateNeeded))) => {
-            return failure("sync_update_needed")
+            let mut event = failure("sync_update_needed");
+            event["causes"] = app_causes::login_sync_update_needed(!key);
+            return event;
         }
         Err(DepositError::Store(_)) => return store_failure(store, &id),
         Err(DepositError::SetProviders(_)) => notes.push("provider_ids_failed"),

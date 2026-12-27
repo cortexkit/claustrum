@@ -534,7 +534,8 @@ async fn password_bounds_busy_and_decline_leave_no_plain_request_password_or_row
     supervisor_refuses(answer, "operator_declined", "person");
     assert_eq!(
         without_prompt(declined, &mut prompts).await,
-        json!({"error":{"code":"approval_declined","class":"permanent","reason":"person"}})
+        json!({"error":{"code":"approval_declined","class":"permanent","reason":"person",
+            "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}})
     );
     assert!(rig.routes.try_acquire_kdf_permit().is_some());
     assert_eq!(rig.store.read_audit(None).unwrap(), audit_before);
@@ -763,7 +764,8 @@ async fn unavailable_approval_reasons_pass_through_and_create_needs_no_new_check
     .await;
     assert_eq!(
         unavailable,
-        json!({"error":{"code":"approval_unavailable","class":"transient","reason":"unsupported_platform"}})
+        json!({"error":{"code":"approval_unavailable","class":"transient","reason":"unsupported_platform",
+            "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}})
     );
     assert!(rig.routes.try_acquire_kdf_permit().is_some());
     assert_eq!(rig.store.read_audit(None).unwrap().len(), 1);
@@ -796,7 +798,8 @@ async fn unavailable_approval_reasons_pass_through_and_create_needs_no_new_check
         );
         assert_eq!(
             without_prompt(replies, &mut prompts).await,
-            json!({"error":{"code":"approval_unavailable","class":"transient","reason":reason}})
+            json!({"error":{"code":"approval_unavailable","class":"transient","reason":reason,
+                "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}})
         );
         assert!(rig.routes.try_acquire_kdf_permit().is_some());
     }

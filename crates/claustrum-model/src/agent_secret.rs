@@ -49,6 +49,7 @@ mod approval_key;
 pub use approval_key::*;
 #[path = "agent_secret_credential_flow.rs"]
 mod credential_flow;
+pub use crate::agent_secret_delete::*;
 pub use credential_flow::*;
 
 /// What a person reads when they change a synced name that a newer vault changed.

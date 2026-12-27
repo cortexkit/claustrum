@@ -73,11 +73,24 @@ run_check() {
   printf '\n=== %s ===\n' "$label"
   local out
   out="$("$@" 2>&1)" || { printf '%s\n' "$out"; fail "$label"; }
-  printf '%s\n' "$out"
-  local status=passed
-  [[ "$out" != *CK_GATE_UNCHECKED* ]] || status=unchecked
+  local status=passed line
+  # Command substitution runs the check in a subshell. Collect its reasons here
+  # so the gate emits them once, even when a later check passes.
+  if [[ "$out" == *CK_GATE_UNCHECKED* ]]; then
+    while IFS= read -r line; do
+      case "$line" in
+        'CK_GATE_UNCHECKED '?*)
+          GATE_UNCHECKED="${GATE_UNCHECKED:-}${line#CK_GATE_UNCHECKED } "
+          status=unchecked ;;
+        *CK_GATE_UNCHECKED*) fail "$label: malformed unchecked result" ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done <<< "$out"
+  else
+    printf '%s\n' "$out"
+  fi
   record_arm "$label" "$((SECONDS - started))" "$status"
-  printf '  ok\n'
+  printf '  %s\n' "$status"
 }
 
 # FORMAT AND LINT COME FIRST, because they are what CI fails on while a local run
@@ -339,7 +352,6 @@ assert_floor_not_lowered() {
   fi
 
   if ! target_file=$(git show "$target:scripts/gate.sh" 2>/dev/null); then
-    GATE_UNCHECKED="${GATE_UNCHECKED:-}floor ratchet (cannot resolve $target) "
     printf 'CK_GATE_UNCHECKED floor ratchet (cannot resolve %s)\n' "$target"
     printf '\n=== floor ratchet: UNCHECKED ===\n'
     printf 'cannot resolve %s (%s) — no comparison made (this is not a pass)\n' "$target" "$target_sha"
@@ -348,7 +360,6 @@ assert_floor_not_lowered() {
 
   theirs=$(sed -n 's/^run_expect \([0-9][0-9]*\) "workspace.*/\1/p' <<< "$target_file")
   if [ -z "$theirs" ]; then
-    GATE_UNCHECKED="${GATE_UNCHECKED:-}floor ratchet (no floor in $target) "
     printf 'CK_GATE_UNCHECKED floor ratchet (no floor in %s)\n' "$target"
     printf '\n=== floor ratchet: UNCHECKED ===\n'
     printf 'cannot read a workspace floor from %s (%s) — no comparison made (this is not a pass)\n' "$target" "$target_sha"

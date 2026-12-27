@@ -157,6 +157,11 @@ async fn a_name_that_waits_for_an_update_is_marked_and_every_change_is_refused()
         assert_eq!(error["code"], "sync_update_needed", "{method}: {reply}");
         assert_eq!(error["class"], "permanent", "{method}");
         assert_eq!(
+            error["detail"],
+            json!({"causes":[{"code":"sync_update_needed","group":"update","started":"no"}]}),
+            "{method}"
+        );
+        assert_eq!(
             error["message"],
             "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first.",
             "{method}"

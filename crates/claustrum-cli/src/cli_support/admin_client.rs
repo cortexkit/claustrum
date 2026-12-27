@@ -159,6 +159,28 @@ pub fn commit(
     ))
 }
 
+/// Read the same page as the desktop through the operator's authenticated route.
+/// This request has no offline writer and never asks to widen access.
+pub(super) fn secret_list(
+    global: &crate::GlobalArgs,
+    conn_path: &std::path::Path,
+    key: Option<&MasterKey>,
+) -> RouteCommit {
+    let request = PreparedOp {
+        bytes: Secret::new(br#"{"op":"secret.list","v":1}"#.to_vec()),
+        preview: None,
+        timeout: route_client::RPC_TIMEOUT,
+    };
+    run_async(commit_prepared(
+        &global.data_dir,
+        conn_path,
+        Ok(request),
+        key,
+        &mut None,
+        |id| resolve_signing_key(&crate::resolver_config(global), id),
+    ))
+}
+
 /// How often a finished sign-in asks a restarting vault again. A vault may take half a
 /// minute to stop, and then opens its store.
 const RESTART_MAX_RETRIES: u32 = 60;

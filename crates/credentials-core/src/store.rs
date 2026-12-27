@@ -1818,6 +1818,8 @@ pub struct EncryptedStore {
     deposit_cookie_audit_fault: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     next_push_record: Mutex<Option<VaultRecord>>,
+    #[cfg(test)]
+    restore_test_hooks: restore::RestoreTestHooks,
 }
 
 // None means the settings query was unreadable. An unreadable phone value on
@@ -2512,6 +2514,8 @@ impl EncryptedStore {
             deposit_cookie_audit_fault: AtomicBool::new(false),
             #[cfg(any(test, feature = "test-support"))]
             next_push_record: Mutex::default(),
+            #[cfg(test)]
+            restore_test_hooks: Default::default(),
         }
     }
 

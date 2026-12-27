@@ -28,6 +28,10 @@ use zeroize::Zeroizing;
 
 #[path = "store_restore_apply_tests.rs"]
 mod apply;
+#[path = "store_restore_race_tests.rs"]
+mod races;
+#[path = "store_restore_rollback_tests.rs"]
+mod rollback;
 
 const RUN: &str = "restore-run-sentinel";
 const OLD_MACHINE: &str = "old-machine-sentinel";

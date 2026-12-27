@@ -46,6 +46,19 @@ impl<'a, 'tx> RestoreWriter<'a, 'tx> {
     ) -> Result<(), RestoreError> {
         let (id, kind) = (checked.id, checked.kind);
         drop(checked);
+        #[cfg(test)]
+        if self.inserted {
+            let hook = self
+                .store
+                .restore_test_hooks
+                .before_later_key_reread
+                .lock()
+                .unwrap()
+                .take();
+            if let Some(hook) = hook {
+                hook(self.tx, id);
+            }
+        }
         let RestoreKeyRow::Candidate(candidate) = reread_restore_key(source, id)? else {
             return Err(RestoreError::Storage);
         };

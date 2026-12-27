@@ -28,6 +28,24 @@ use rusqlite::Transaction;
 use std::fmt;
 use writer::RestoreWriter;
 
+#[cfg(test)]
+type AfterClassification =
+    std::sync::Arc<dyn Fn(&RestoreRunContext, &RestoreSummary) + Send + Sync>;
+
+#[cfg(test)]
+type BeforeLaterKeyReread = Box<dyn FnOnce(&Transaction<'_>, &str) + Send>;
+
+#[cfg(test)]
+type ConfigureSourceReader = Box<dyn FnOnce(&mut rusqlite::Connection) + Send>;
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct RestoreTestHooks {
+    after_classification: std::sync::Mutex<Option<AfterClassification>>,
+    before_later_key_reread: std::sync::Mutex<Option<BeforeLaterKeyReread>>,
+    pub(super) configure_source_reader: std::sync::Mutex<Option<ConfigureSourceReader>>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RestoreMode {
     Check,
@@ -135,10 +153,34 @@ impl EncryptedStore {
                     summary,
                     replay: false,
                 }),
-                RestoreMode::Apply => self.apply_restore(&source, context),
+                RestoreMode::Apply => {
+                    #[cfg(test)]
+                    {
+                        // Other callers may write or reach the same hook while an apply is paused.
+                        let hook = self
+                            .restore_test_hooks
+                            .after_classification
+                            .lock()
+                            .unwrap()
+                            .clone();
+                        if let Some(hook) = hook {
+                            hook(context, &summary);
+                        }
+                    }
+                    self.apply_restore(&source, context)
+                }
             }
         })
         .map_err(RestoreError::Source)?
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_restore_after_classification_hook(
+        &self,
+        hook: impl Fn(&RestoreRunContext, &RestoreSummary) + Send + Sync + 'static,
+    ) {
+        *self.restore_test_hooks.after_classification.lock().unwrap() =
+            Some(std::sync::Arc::new(hook));
     }
 
     fn apply_restore(

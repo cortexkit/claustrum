@@ -101,6 +101,18 @@ impl EncryptedStore {
         let source = Self::open_for_recovery(sqlite, key).map_err(|_| StoreUnreadable)?;
 
         let mut reader = open_read_only(path)?;
+        #[cfg(test)]
+        {
+            let hook = self
+                .restore_test_hooks
+                .configure_source_reader
+                .lock()
+                .unwrap()
+                .take();
+            if let Some(hook) = hook {
+                hook(&mut reader);
+            }
+        }
         let snapshot = reader.transaction().map_err(read_error)?;
         verify_database_integrity(&snapshot)?;
         verify_chain(&snapshot, &source.audit_key)?;

@@ -128,14 +128,13 @@ fn claustrum_daemon_body(source: &str) -> &str {
         [
             "PROGRAM_VERSION.get_or_init(|| version);",
             "let args: Vec<_> = std::env::args_os().skip(1).collect();",
-            "if let Some((verb, args)) = args.split_first() {",
-            "if verb == \"doctor\" {",
-            "return doctor::run(args);",
+            "match args.split_first() {",
+            "Some((verb, rest)) if verb == \"doctor\" => doctor::run(rest),",
+            "Some((verb, rest)) if verb == \"copied\" => copied::run(rest),",
+            "_ => std::process::Termination::report(daemon_main(args)),",
             "}",
-            "}",
-            "std::process::Termination::report(daemon_main(args))",
         ],
-        "doctor is the only path that bypasses daemon initialization",
+        "only the offline commands bypass daemon initialization",
     );
     main_body(
         source,
@@ -185,6 +184,23 @@ fn ck_auth_hardens_immediately_after_tls_setup() {
         .trim_start()
         .starts_with("if let Err(error) = credentials_core::harden_process() {"),
         "ck-auth must fail closed on process hardening immediately after TLS setup",
+    );
+}
+
+#[test]
+fn the_offline_copy_check_protects_the_process_before_accessing_a_key() {
+    let source = include_str!("../../claustrum-daemon/src/copied.rs");
+    let body = main_body(source, "pub(super) fn run(args: &[OsString]) -> ExitCode {");
+    assert_eq!(
+        body.lines().take(6).map(str::trim).collect::<Vec<_>>(),
+        [
+            "if args != [\"--check\", \"--json\"] {",
+            "return ExitCode::from(2);",
+            "}",
+            "if subc_os::protect_current_thread().is_err() || credentials_core::harden_process().is_err() {",
+            "return ExitCode::FAILURE;",
+            "}",
+        ]
     );
 }
 

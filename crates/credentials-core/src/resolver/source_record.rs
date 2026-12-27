@@ -245,6 +245,18 @@ pub(super) fn store_key_id(data_dir: &Path) -> Result<Option<KeyId>, MasterKeyEr
     Ok(id.flatten())
 }
 
+pub(super) fn owned_by_vault(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) = 1 AND EXISTS(SELECT 1 FROM cortexkit_owner \
+          WHERE id = 1 AND module_id = ?1 AND storage_namespace = ?2) FROM cortexkit_owner",
+        [
+            crate::contract::MODULE_ID,
+            crate::contract::STORAGE_NAMESPACE,
+        ],
+        |row| row.get(0),
+    )
+}
+
 pub(super) fn store_key_state(data_dir: &Path) -> Result<StoreKeyState, MasterKeyError> {
     Ok(inspect_store(data_dir, |conn| {
         if has_audit_key(conn)? {
@@ -261,19 +273,8 @@ pub(super) fn store_key_state(data_dir: &Path) -> Result<StoreKeyState, MasterKe
         if has_other_schema {
             return Ok(StoreKeyState::Unverified);
         }
-        if schema_has_object(conn, "cortexkit_owner")? {
-            let owner_matches: bool = conn.query_row(
-                "SELECT COUNT(*) = 1 AND EXISTS(SELECT 1 FROM cortexkit_owner \
-                 WHERE id = 1 AND module_id = ?1 AND storage_namespace = ?2) FROM cortexkit_owner",
-                [
-                    crate::contract::MODULE_ID,
-                    crate::contract::STORAGE_NAMESPACE,
-                ],
-                |row| row.get(0),
-            )?;
-            if !owner_matches {
-                return Ok(StoreKeyState::Unverified);
-            }
+        if schema_has_object(conn, "cortexkit_owner")? && !owned_by_vault(conn)? {
+            return Ok(StoreKeyState::Unverified);
         }
         Ok(StoreKeyState::NeverKeyed)
     })?

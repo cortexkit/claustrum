@@ -20,6 +20,8 @@ use std::process::Command;
 use std::time::SystemTime;
 
 mod common;
+#[path = "support/isolated_cli.rs"]
+mod isolated_cli;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ck-claustrum");
 const CRASH_FIXTURE_DIR: &str = "CLAUSTRUM_DOCTOR_CRASH_FIXTURE_DIR";
@@ -822,6 +824,75 @@ fn snapshot(dir: &Path) -> Snapshot {
             })
             .collect(),
     }
+}
+
+#[test]
+fn copied_vault_check_reads_the_stopped_store_and_never_guesses() {
+    use cortexkit_test_support::{ckdev_binary, dev_command};
+    use credentials_core::recovery::{generate_recovery_key, write_wrap_file};
+    use serde_json::{json, Value};
+
+    let vault = Vault::new();
+    let run = |args: &[&str]| {
+        let mut command = dev_command(ckdev_binary(PROGRAM));
+        isolated_cli::isolate(&mut command);
+        isolated_cli::assert_isolated(&command);
+        command
+            .env("XDG_DATA_HOME", &vault.data)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let args = ["copied", "--check", "--json"];
+    let absent = run(&args);
+    assert_eq!(absent.status.code(), Some(1));
+    assert!(absent.stdout.is_empty());
+    assert!(!vault.dir().exists());
+
+    vault.seed_encrypted();
+    let check = |expected: Value| {
+        let before = snapshot(&vault.dir());
+        let output = run(&args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            expected
+        );
+        assert!(snapshot(&vault.dir()) == before);
+    };
+    check(json!({"opens": true}));
+    let mixed = run(&["copied", "--check", "--json", "--subc", "file"]);
+    assert_eq!(mixed.status.code(), Some(2));
+    assert!(mixed.stdout.is_empty());
+    vault.commit_wal_then_crash();
+    check(json!({"opens": true}));
+    fs::remove_file(vault.key_file()).unwrap();
+    check(json!({"opens": false, "reason": "key_missing", "ways": []}));
+
+    // A matching recovery file is a way to try, not proof that the vault opens.
+    let lease = acquire_store_lease(&descriptor(&vault.dir())).unwrap();
+    write_wrap_file(
+        &vault.dir(),
+        &generate_recovery_key().unwrap(),
+        &fixture_key(),
+    )
+    .unwrap();
+    drop(lease);
+    let recovery = vault.dir().join("recovery");
+    let before = snapshot(&recovery);
+    let locked = run(&args);
+    assert!(locked.status.success(), "{locked:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&locked.stdout).unwrap(),
+        json!({"opens": false, "reason": "key_missing", "ways": ["recovery_key"]})
+    );
+    assert!(snapshot(&recovery) == before);
+
+    fs::write(vault.dir().join("key-source"), b"malformed").unwrap();
+    let unknown = run(&args);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(unknown.stdout.is_empty());
 }
 
 #[test]

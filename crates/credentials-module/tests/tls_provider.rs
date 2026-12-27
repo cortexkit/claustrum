@@ -14,8 +14,8 @@ fn after_opening_brace<'a>(source: &'a str, signature: &str) -> &'a str {
 
 #[test]
 fn https_entry_points_install_aws_lc_before_other_work() {
-    // The daemon's `main` first dispatches `doctor`, which makes no network call, so the
-    // provider must lead `daemon_main`, the path that serves and refreshes.
+    // Both offline commands run without the provider. Install it first on the path
+    // that serves requests and refreshes sign-ins.
     for (name, source, entry) in [
         ("ck-claustrum", DAEMON, "fn daemon_main("),
         ("ck-auth", CLI, "fn main("),
@@ -30,11 +30,12 @@ fn https_entry_points_install_aws_lc_before_other_work() {
             "{name} must install the AWS-LC provider as the first statement of {entry}",
         );
     }
-    let doctor = include_str!("../../claustrum-daemon/src/doctor.rs");
-    assert!(
-        !doctor.contains("reqwest") && !doctor.contains("ensure_tls_provider"),
-        "the doctor path must stay offline"
-    );
+    for offline in [
+        include_str!("../../claustrum-daemon/src/doctor.rs"),
+        include_str!("../../claustrum-daemon/src/copied.rs"),
+    ] {
+        assert!(!offline.contains("reqwest") && !offline.contains("ensure_tls_provider"));
+    }
 }
 
 fn client_constructors(source: &str) -> usize {

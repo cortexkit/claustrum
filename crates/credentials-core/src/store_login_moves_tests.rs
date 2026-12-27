@@ -3,6 +3,7 @@
 //! Every test uses two real stores. "May renew" is asked the way the engine does it: by
 //! writing the renewal intent that has to exist before the provider is called.
 
+use super::replacement::{ReplacementEvent, ReplacementOutcome, ReplacementState};
 use super::*;
 use crate::engine::{EngineError, RefreshEngine, EARLY_RENEWAL_LIMIT_MS};
 use crate::engine_tests::{
@@ -249,6 +250,377 @@ fn take(
         pairing_id: PAIR,
         body,
     })
+}
+
+const REPLACEMENT: &str = "dddddddddddddddddddddddddddddddd";
+
+fn replacement_notice(state: ReplacementState, at_ms: i64) -> ReplacementEvent {
+    ReplacementEvent::new(REPLACEMENT.into(), at_ms, state).unwrap()
+}
+
+fn replace(vault: &Vault, state: ReplacementState) {
+    assert_eq!(
+        vault
+            .apply_replacement(Some(&replacement_notice(state, 10)))
+            .unwrap(),
+        ReplacementOutcome::Applied
+    );
+}
+
+fn run_fixture_sql(vault: &Vault, sql: &str) {
+    vault.with_raw_conn(|conn| conn.execute_batch(sql)).unwrap();
+}
+
+fn fail_replacement_write(vault: &Vault) {
+    run_fixture_sql(
+        vault,
+        "CREATE TRIGGER reject_notice BEFORE INSERT ON replacement_ledger \
+         BEGIN SELECT RAISE(ABORT, 'fixture ledger write failure'); END;",
+    );
+    assert!(matches!(
+        vault.apply_replacement(Some(&replacement_notice(ReplacementState::Replaced, 10))),
+        Err(StoreOpError::Store(message)) if message.contains("fixture ledger write failure")
+    ));
+    assert!(vault.replacement_pending());
+}
+
+#[test]
+fn replacement_refuses_prepared_begin_for_parked_pending_and_repaired_logins() {
+    for (pending, repair) in [(false, false), (true, false), (false, true)] {
+        let (old, new) = pair();
+        new.check_login_move_ready(OLD, PAIR, ID).unwrap();
+        if repair {
+            run_fixture_sql(
+                &old,
+                "CREATE TABLE saved_envelope AS SELECT envelope FROM credentials; \
+                 UPDATE credentials SET envelope = x'';",
+            );
+        }
+        if pending {
+            fail_replacement_write(&old);
+        } else {
+            replace(&old, ReplacementState::Replaced);
+            replace(&old, ReplacementState::Kept);
+        }
+        if repair {
+            run_fixture_sql(
+                &old,
+                "UPDATE credentials SET envelope = (SELECT envelope FROM saved_envelope);",
+            );
+        }
+        let expected = if pending || repair {
+            RecordState::Active
+        } else {
+            RecordState::NeedsReauth
+        };
+        assert_eq!(old.meta(ID).unwrap().state, expected);
+        assert!(matches!(begin(&old, MOVE), Err(StoreOpError::NeedsReauth)));
+        assert!(old.login_move_out(MOVE).unwrap().is_none());
+        assert!(old.ops().is_empty(), "begin must not audit a move out");
+        assert_eq!(old.meta(ID).unwrap().state, expected);
+    }
+}
+
+#[test]
+fn a_delivery_requires_a_recorded_attempt_even_if_the_update_returns_success() {
+    let (old, _) = pair();
+    let open = begin(&old, MOVE).unwrap();
+    run_fixture_sql(
+        &old,
+        "CREATE TRIGGER skip_attempt BEFORE UPDATE OF last_attempt_at_ms ON login_moves \
+         BEGIN SELECT RAISE(IGNORE); END;",
+    );
+    assert!(matches!(
+        old.note_login_move_attempt(MOVE),
+        Err(StoreOpError::Store(_))
+    ));
+    assert_eq!(old.login_move_out(MOVE).unwrap(), Some(open));
+    run_fixture_sql(&old, "DROP TRIGGER skip_attempt;");
+    assert!(old.note_login_move_attempt(MOVE).unwrap());
+    assert!(old
+        .login_move_out(MOVE)
+        .unwrap()
+        .unwrap()
+        .last_attempt_at_ms
+        .is_some());
+}
+
+#[test]
+fn replacement_refuses_an_unsent_attempt_and_cancel_after_keep_leaves_the_login_parked() {
+    let (old, _) = pair();
+    let open = begin(&old, MOVE).unwrap();
+    let body = old.login_move_body(MOVE).unwrap().unwrap();
+    assert_eq!(body.sign_in_id, old.sign_in_name());
+    fail_replacement_write(&old);
+    for state in [
+        None,
+        Some(ReplacementState::Replaced),
+        Some(ReplacementState::Kept),
+    ] {
+        match state {
+            None => assert_eq!(old.meta(ID).unwrap().state, RecordState::Active),
+            Some(ReplacementState::Replaced) => {
+                run_fixture_sql(&old, "DROP TRIGGER reject_notice;");
+                assert_eq!(
+                    old.retry_replacement().unwrap(),
+                    ReplacementOutcome::Applied
+                );
+            }
+            Some(state) => replace(&old, state),
+        }
+        let writes = old.subscribe_writes();
+        assert!(matches!(
+            old.note_login_move_attempt(MOVE),
+            Err(StoreOpError::NeedsReauth)
+        ));
+        assert_eq!(old.login_move_out(MOVE).unwrap(), Some(open.clone()));
+        assert!(!writes.has_changed().unwrap());
+    }
+    assert!(old
+        .cancel_unsent_login_move_audited(MOVE, "operator")
+        .unwrap());
+    assert!(!old.note_login_move_attempt(MOVE).unwrap());
+    assert_eq!(old.meta(ID).unwrap().state, RecordState::NeedsReauth);
+    assert_eq!(
+        old.login_move_out(MOVE).unwrap().unwrap().state,
+        LoginMoveState::Cancelled
+    );
+}
+
+fn assert_take_blocked(new: &Vault, sender: &str, move_id: &str, body: &LoginMoveBody) {
+    let copy = new.remote_record(ID).unwrap().unwrap();
+    let writes = new.subscribe_writes();
+    assert!(matches!(
+        take(new, sender, move_id, body),
+        Err(StoreOpError::NeedsReauth)
+    ));
+    assert_eq!(new.remote_record(ID).unwrap(), Some(copy));
+    assert!(matches!(new.meta(ID), Err(StoreOpError::NotFound)));
+    assert_eq!(new.incoming_login_move(sender, move_id).unwrap(), None);
+    assert!(!writes.has_changed().unwrap());
+}
+
+#[test]
+fn replacement_blocks_new_ready_and_take_but_replays_known_inbound_answers() {
+    let (old, new) = pair();
+    begin(&old, MOVE).unwrap();
+    let body = old.login_move_body(MOVE).unwrap().unwrap();
+    assert_eq!(
+        new.cancel_incoming_login_move_audited(OLD, SECOND_MOVE)
+            .unwrap(),
+        IncomingLoginMove::Cancelled
+    );
+    fail_replacement_write(&new);
+    for pending in [true, false] {
+        if !pending {
+            run_fixture_sql(&new, "DROP TRIGGER reject_notice;");
+            assert_eq!(
+                new.retry_replacement().unwrap(),
+                ReplacementOutcome::Applied
+            );
+        }
+        assert!(matches!(
+            new.check_login_move_ready(OLD, PAIR, ID),
+            Err(StoreOpError::NeedsReauth)
+        ));
+        assert_take_blocked(&new, OLD, MOVE, &body);
+        assert_eq!(
+            take(&new, OLD, SECOND_MOVE, &body).unwrap(),
+            IncomingLoginMove::Cancelled
+        );
+    }
+    replace(&new, ReplacementState::Kept);
+    assert_eq!(
+        take(&new, OLD, MOVE, &body).unwrap(),
+        IncomingLoginMove::Taken
+    );
+    let next = ReplacementEvent::new(THIRD_MOVE.into(), 11, ReplacementState::Replaced).unwrap();
+    assert_eq!(
+        new.apply_replacement(Some(&next)).unwrap(),
+        ReplacementOutcome::Applied
+    );
+    assert_eq!(
+        take(&new, OLD, MOVE, &body).unwrap(),
+        IncomingLoginMove::Taken
+    );
+    assert_eq!(new.meta(ID).unwrap().state, RecordState::NeedsReauth);
+}
+
+#[test]
+fn replacement_after_delivery_fences_the_returning_identity_and_token_independently() {
+    let (old, new) = pair();
+    begin(&old, MOVE).unwrap();
+    let original = old.login_move_body(MOVE).unwrap().unwrap();
+    assert!(old.note_login_move_attempt(MOVE).unwrap());
+    assert_eq!(
+        take(&new, OLD, MOVE, &original).unwrap(),
+        IncomingLoginMove::Taken
+    );
+    replace(&old, ReplacementState::Replaced);
+    let sent = old.login_move_out(MOVE).unwrap().unwrap();
+    assert!(sent.last_attempt_at_ms.is_some());
+    assert!(matches!(
+        old.note_login_move_attempt(MOVE),
+        Err(StoreOpError::NeedsReauth)
+    ));
+    assert_eq!(old.login_move_out(MOVE).unwrap(), Some(sent));
+
+    // The pending answer may still finish a delivery admitted before replacement.
+    assert!(old.finish_login_move_audited(MOVE, PAIR).unwrap());
+    assert_eq!(
+        old.login_move_out(MOVE).unwrap().unwrap().state,
+        LoginMoveState::Moved
+    );
+    assert!(!old.note_login_move_attempt(MOVE).unwrap());
+    replace(&old, ReplacementState::Kept);
+    new.renew("renewed-away");
+    old.check_login_move_ready(NEW, PAIR, ID).unwrap();
+    begin_to(&new, SECOND_MOVE, OLD).unwrap();
+    let mut renewed = new.login_move_body(SECOND_MOVE).unwrap().unwrap();
+    assert_eq!(renewed.sign_in_id, original.sign_in_id);
+    assert_eq!(
+        renewed
+            .record
+            .oauth
+            .as_ref()
+            .unwrap()
+            .refresh_token
+            .expose(),
+        "renewed-away"
+    );
+    assert_take_blocked(&old, NEW, SECOND_MOVE, &renewed);
+
+    renewed.sign_in_id = THIRD_MOVE.into();
+    let new_token = std::mem::replace(&mut renewed.record, original.record);
+    assert_take_blocked(&old, NEW, SECOND_MOVE, &renewed);
+
+    renewed.record = new_token;
+    assert_eq!(
+        take(&old, NEW, SECOND_MOVE, &renewed).unwrap(),
+        IncomingLoginMove::Taken
+    );
+    assert_eq!(old.sign_in_name(), renewed.sign_in_id);
+    assert_eq!(old.refresh_token(), "renewed-away");
+}
+
+#[test]
+fn replacement_unclassified_refuses_new_handoffs_until_a_read_classifies_the_notice() {
+    const SIDE_ID: &str = "oauth:side";
+    for transition in [false, true] {
+        let (mut old, mut new) = pair();
+        replace(&old, ReplacementState::Kept);
+        replace(&new, ReplacementState::Kept);
+        old.sign_in("different");
+        old.create(SIDE_ID, &login("side")).unwrap();
+        let side = |move_id| NewLoginMove {
+            move_id,
+            credential_id: SIDE_ID,
+            to: NEW,
+            drop_handles: false,
+        };
+        old.begin_login_move_audited(&side(SECOND_MOVE), "operator")
+            .unwrap();
+        let open = begin(&old, MOVE).unwrap();
+        let body = old.login_move_body(MOVE).unwrap().unwrap();
+        let copy = new.remote_record(ID).unwrap();
+        new.cancel_incoming_login_move_audited(OLD, SECOND_MOVE)
+            .unwrap();
+
+        let event = if transition {
+            ReplacementEvent::new(THIRD_MOVE.into(), 11, ReplacementState::Replaced).unwrap()
+        } else {
+            replacement_notice(ReplacementState::Kept, 10)
+        };
+        for vault in [&mut old, &mut new] {
+            vault.restart();
+            run_fixture_sql(
+                vault,
+                "ALTER TABLE replacement_ledger RENAME TO inaccessible_ledger;",
+            );
+            assert!(matches!(
+                vault.apply_replacement(Some(&event)),
+                Err(StoreOpError::Store(message)) if message.contains("replacement_ledger")
+            ));
+            assert!(!vault.replacement_pending());
+        }
+
+        assert!(matches!(
+            old.note_login_move_attempt(MOVE),
+            Err(StoreOpError::Store(_))
+        ));
+        assert_eq!(old.login_move_out(MOVE).unwrap(), Some(open.clone()));
+        assert!(old
+            .cancel_unsent_login_move_audited(SECOND_MOVE, "operator")
+            .unwrap());
+        assert!(matches!(
+            old.begin_login_move_audited(&side(THIRD_MOVE), "operator"),
+            Err(StoreOpError::Store(_))
+        ));
+        assert!(old.login_move_out(THIRD_MOVE).unwrap().is_none());
+        assert!(matches!(
+            new.check_login_move_ready(OLD, PAIR, ID),
+            Err(StoreOpError::Store(_))
+        ));
+        assert!(matches!(
+            take(&new, OLD, MOVE, &body),
+            Err(StoreOpError::Store(_))
+        ));
+        assert_eq!(new.incoming_login_move(OLD, MOVE).unwrap(), None);
+        assert_eq!(new.remote_record(ID).unwrap(), copy);
+        assert_eq!(
+            take(&new, OLD, SECOND_MOVE, &body).unwrap(),
+            IncomingLoginMove::Cancelled
+        );
+        assert_eq!(
+            new.cancel_incoming_login_move_audited(OLD, THIRD_MOVE)
+                .unwrap(),
+            IncomingLoginMove::Cancelled
+        );
+
+        for vault in [&old, &new] {
+            run_fixture_sql(
+                vault,
+                "ALTER TABLE inaccessible_ledger RENAME TO replacement_ledger;",
+            );
+        }
+        if transition {
+            assert!(matches!(
+                old.note_login_move_attempt(MOVE),
+                Err(StoreOpError::NeedsReauth)
+            ));
+            assert!(matches!(
+                new.check_login_move_ready(OLD, PAIR, ID),
+                Err(StoreOpError::NeedsReauth)
+            ));
+            assert_eq!(old.meta(ID).unwrap().state, RecordState::Active);
+            assert_eq!(
+                old.retry_replacement().unwrap(),
+                ReplacementOutcome::Applied
+            );
+            assert_eq!(
+                new.retry_replacement().unwrap(),
+                ReplacementOutcome::Applied
+            );
+            assert_eq!(old.meta(ID).unwrap().state, RecordState::NeedsReauth);
+            assert_eq!(old.login_move_out(MOVE).unwrap(), Some(open));
+            assert_take_blocked(&new, OLD, MOVE, &body);
+        } else {
+            assert!(old.note_login_move_attempt(MOVE).unwrap());
+            new.check_login_move_ready(OLD, PAIR, ID).unwrap();
+            assert_eq!(
+                take(&new, OLD, MOVE, &body).unwrap(),
+                IncomingLoginMove::Taken
+            );
+            assert_eq!(
+                old.retry_replacement().unwrap(),
+                ReplacementOutcome::Ignored
+            );
+            assert_eq!(
+                new.retry_replacement().unwrap(),
+                ReplacementOutcome::Ignored
+            );
+        }
+    }
 }
 
 /// One transaction of either side. A delivery carries what the old home would seal; a

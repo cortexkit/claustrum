@@ -764,18 +764,36 @@ impl EncryptedStore {
 
     /// Record that a delivery is about to leave. It commits before the first byte is sent,
     /// so a cancel that finds no attempt knows that the other vault never saw the move.
-    /// False when the move has ended meanwhile: then nothing may be sent.
+    /// False when the move is no longer open. An open move blocked by replacement returns
+    /// `NeedsReauth` and remains open for settlement.
     pub fn note_login_move_attempt(&self, move_id: &str) -> Result<bool, StoreOpError> {
         let now = now_ms();
-        self.fenced_write(|tx| {
-            tx.execute(
+        self.fenced_write_or_rollback(|tx| {
+            let Some(open) =
+                out_row(tx, move_id)?.filter(|row| row.state == LoginMoveState::Leaving)
+            else {
+                return Ok(Ok(false));
+            };
+            let login = match self.local_login_conn(tx, &open.credential_id)? {
+                Ok(Some(login)) if login.incarnation == open.incarnation => login,
+                Ok(_) => return Ok(Err(StoreOpError::NotFound)),
+                Err(error) => return Ok(Err(error)),
+            };
+            let fingerprint = super::replacement::login_fingerprint(&self.audit_key, &login.record);
+            if self.replacement_blocks_tx(tx, Some(&login.sign_in_id), fingerprint.as_ref())? {
+                return Ok(Err(StoreOpError::NeedsReauth));
+            }
+            let recorded = tx.execute(
                 "UPDATE login_moves SET last_attempt_at_ms = ?2 \
                  WHERE direction = 'out' AND move_id = ?1 AND state = 'leaving'",
                 rusqlite::params![move_id, now],
-            )
-        })
-        .map(|changed| changed > 0)
-        .map_err(StoreOpError::from)
+            )?;
+            // Cancel treats an unrecorded attempt as proof that nothing left.
+            if recorded != 1 {
+                return Err(rusqlite_err("login move attempt was not recorded"));
+            }
+            Ok(Ok(true))
+        })?
     }
 
     /// The only delivery so far certainly didn't reach the other vault, so the move counts
@@ -1139,9 +1157,17 @@ impl EncryptedStore {
         pairing_id: &str,
         id: &str,
     ) -> Result<(), StoreOpError> {
-        self.store
-            .with_conn(|conn| check_ready_conn(conn, sender, pairing_id, id))?
-            .map(|_| ())
+        // Check the copy and replacement state in one snapshot ordered with notices.
+        let _order = self.replacement.write_order.lock().unwrap();
+        self.store.with_read(|tx| {
+            if let Err(error) = check_ready_conn(tx, sender, pairing_id, id)? {
+                return Ok(Err(error));
+            }
+            if self.replacement_blocks_tx(tx, None, None)? {
+                return Ok(Err(StoreOpError::NeedsReauth));
+            }
+            Ok(Ok(()))
+        })?
     }
 
     /// Step four, on the new home. From the commit on this vault may renew the login. The
@@ -1194,7 +1220,7 @@ impl EncryptedStore {
             .into_iter()
             .collect();
         let now = now_ms();
-        self.fenced_write_or_refuse(|tx| {
+        self.fenced_write_or_rollback(|tx| {
             if let Some(known) = incoming_row(tx, sender, move_id)? {
                 return Ok(Ok(known));
             }
@@ -1202,6 +1228,13 @@ impl EncryptedStore {
                 Ok(copy) => copy,
                 Err(error) => return Ok(Err(error)),
             };
+            // The insert assigns a local incarnation, but the sign-in keeps the identity
+            // it had on the sender. Check it as well as the token before removing the copy.
+            if let Err(error) =
+                self.check_replacement_login_write_tx(tx, &record, Some(&body.sign_in_id))?
+            {
+                return Ok(Err(error));
+            }
             let own_plan: Option<(String, Option<i64>)> = tx
                 .query_row(
                     "SELECT plan_tier, since_ms FROM remote_record_plan_tiers \
@@ -1284,7 +1317,7 @@ impl EncryptedStore {
                 sender,
             )?;
             Ok(Ok(IncomingLoginMove::Taken))
-        })
+        })?
     }
 
     /// The old home asks to stop. A move that was taken stays taken. Any other id is

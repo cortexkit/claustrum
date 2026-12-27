@@ -33,8 +33,8 @@ use tokio::time::Instant;
 
 use super::hub::Backoff;
 use super::ingress::{
-    callosum_lookup, HomeVault, Lookup, Refusal, OP_LOGIN_MOVE_CANCEL, OP_LOGIN_MOVE_READY,
-    OP_LOGIN_MOVE_TAKE, REFRESH_UNSUPPORTED, STORE_ERROR,
+    callosum_lookup, HomeVault, Lookup, Refusal, NEEDS_REAUTH, OP_LOGIN_MOVE_CANCEL,
+    OP_LOGIN_MOVE_READY, OP_LOGIN_MOVE_TAKE, REFRESH_UNSUPPORTED, STORE_ERROR,
 };
 use super::outbound::{management_surface, OutboundClient, OutboundError, RouteCall};
 use super::remote_read::fed_provider_module;
@@ -106,6 +106,7 @@ fn malformed(_: impl std::fmt::Display) -> Refusal {
 
 fn map_move_error(error: StoreOpError) -> Refusal {
     match error {
+        StoreOpError::NeedsReauth => NEEDS_REAUTH,
         StoreOpError::LoginMove(refusal) => Refusal::Local(refusal.code(), "permanent"),
         StoreOpError::CredentialIdIsLocal => Refusal::Local("credential_id_is_local", "permanent"),
         _ => STORE_ERROR,
@@ -364,6 +365,7 @@ fn classify(reply: Result<Value, OutboundError>) -> Reply {
                 (Some(error), _) => refused(
                     &code(error).unwrap_or_default(),
                     match error.get("class").and_then(Value::as_str) {
+                        Some("auth_required") => "auth_required",
                         Some("permanent") => "permanent",
                         _ => "transient",
                     },
@@ -686,11 +688,16 @@ impl LoginMoves {
         .map_err(|_| "seal_failed".to_owned())?;
         drop(plaintext);
         // Recorded before the first byte leaves, so that a later cancel knows of it.
-        if !store
-            .note_login_move_attempt(&row.move_id)
-            .map_err(store_error)?
-        {
-            return self.after(&row.move_id);
+        match store.note_login_move_attempt(&row.move_id) {
+            Ok(true) => {}
+            Ok(false) => return self.after(&row.move_id),
+            Err(StoreOpError::NeedsReauth) => return Err("needs_reauth".into()),
+            // A store error admitted no delivery. Report it without changing the open move.
+            Err(_) => {
+                return Ok(LoginMoveProgress::Open {
+                    code: "store_error".into(),
+                });
+            }
         }
         let b64 = base64::engine::general_purpose::STANDARD;
         let params = json!({

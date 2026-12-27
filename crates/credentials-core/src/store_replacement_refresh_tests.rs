@@ -2,6 +2,9 @@ use super::*;
 use crate::engine_tests::ProviderGate;
 use std::sync::Arc;
 
+#[path = "store_replacement_late_result_tests.rs"]
+mod late_results;
+
 const ID: &str = "oauth:renewal";
 
 #[tokio::test]

@@ -1147,31 +1147,24 @@ impl RefreshEngine {
         self.expiry_clock_ms().saturating_add(min_ttl) >= expires_at_ms
     }
 
-    /// Record a retryable failure without letting diagnostics mask the provider error.
-    async fn record_transient_refresh_failure(
+    /// Return the provider's error unless the store refuses the failed flight.
+    async fn record_refresh_failure(
         &self,
-        credential_id: &str,
-        incarnation: &str,
-        version: u64,
-        error: &RefreshError,
-    ) -> Result<(), EngineError> {
-        let id = credential_id.to_owned();
-        let admitted = incarnation.to_owned();
+        snapshot: Arc<crate::store::StoredRead>,
+        intent: RefreshIntent,
+        error: RefreshError,
+    ) -> Result<EngineError, StoreOpError> {
+        let id = intent.credential_id.clone();
         let error_kind = error.variant_name();
-        let status = error.provider_status();
         let now = (self.clock)();
-        let onset = self
+        let (error, onset) = self
             .blocking_store(move |store| {
-                store.clear_intent(&id)?;
-                Ok(store
-                    .record_transient_refresh_failure(
-                        &id, &admitted, version, error_kind, status, now,
-                    )
-                    .unwrap_or(false))
+                let onset = store.record_refresh_failure(&snapshot, &intent, &error, now)?;
+                Ok((error, onset))
             })
             .await?;
-        log_refresh_failure_onset(credential_id, error_kind, onset);
-        Ok(())
+        log_refresh_failure_onset(&id, error_kind, onset);
+        Ok(EngineError::RefreshFailed(error))
     }
 
     /// Run ONE refresh (the leader path): txn1 intent → adapter call → txn2 commit.
@@ -1237,16 +1230,15 @@ impl RefreshEngine {
                 &http,
             )
             .await
-        {
-            Ok((tokens, _)) if tokens.access_token.expose().is_empty() => {
-                // A successful provider response with no access token is not a valid
-                // rotation. Clear the intent while preserving the old record and version; otherwise
-                // the sealed record would later decrypt to a successful zero-byte read.
-                let error = RefreshError::Decode("provider returned an empty access token".into());
-                self.record_transient_refresh_failure(credential_id, incarnation, version, &error)
-                    .await?;
-                Err(EngineError::RefreshFailed(error))
-            }
+            .and_then(|result| {
+                // A rotation without an access token cannot replace the stored record.
+                if result.0.access_token.expose().is_empty() {
+                    return Err(RefreshError::Decode(
+                        "provider returned an empty access token".into(),
+                    ));
+                }
+                Ok(result)
+            }) {
             Ok((tokens, github_app)) => {
                 // Only GitHub App mints return this vendor-specific diagnostic. Keep the
                 // field out of every other refresh path even if an adapter is miswired.
@@ -1406,32 +1398,8 @@ impl RefreshEngine {
                 }
                 Ok((new_record, digest))
             }
-            // The provider's verdict applies only to the version and incarnation it
-            // saw. The admin lock prevents route admin writes during an exchange;
-            // the store guard also protects replacements made without that lock.
-            Err(e @ (RefreshError::InvalidGrant(_) | RefreshError::SubscriptionRequired)) => {
-                let id = credential_id.to_owned();
-                let admitted = incarnation.to_owned();
-                let error_kind = e.variant_name();
-                let now = (self.clock)();
-                let onset = self
-                    .blocking_store(move |store| {
-                        store.invalidate_after_refresh_failure(
-                            &id, version, &admitted, error_kind, now,
-                        )
-                    })
-                    .await?;
-                log_refresh_failure_onset(credential_id, error_kind, onset);
-                Err(EngineError::RefreshFailed(e))
-            }
-            // A transient/ambiguous failure (transport, decode, unexpected status):
-            // No usable tokens were received. Clear the intent so a later exchange
-            // can recover if the provider did not consume the stored token. If the
-            // provider rotated it and the reply was lost, the stored token is dead.
-            // Even if reuse revokes the whole token family, its only live member is
-            // the new refresh token the vault never received.
-            Err(other) => {
-                if matches!(other, RefreshError::Status(429, _)) {
+            Err(error) => {
+                if matches!(error, RefreshError::Status(429, _)) {
                     self.rate_limits.pause(
                         credential_id,
                         RenewedRow {
@@ -1442,9 +1410,7 @@ impl RefreshEngine {
                         http.retry_after_ms(),
                     );
                 }
-                self.record_transient_refresh_failure(credential_id, incarnation, version, &other)
-                    .await?;
-                Err(EngineError::RefreshFailed(other))
+                Err(self.record_refresh_failure(snapshot, intent, error).await?)
             }
         }
     }

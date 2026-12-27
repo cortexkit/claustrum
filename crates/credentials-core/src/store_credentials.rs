@@ -49,6 +49,15 @@ pub(super) fn finish_invalidation_tx(
     ctx: AuditCtx<'_>,
 ) -> rusqlite::Result<()> {
     clear_intent_tx(tx, credential_id)?;
+    audit_invalidation_tx(tx, credential_id, audit_key, ctx)
+}
+
+pub(super) fn audit_invalidation_tx(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    audit_key: &[u8; 32],
+    ctx: AuditCtx<'_>,
+) -> rusqlite::Result<()> {
     append_audit_tx(
         tx,
         audit_key,
@@ -2345,51 +2354,6 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         observation: Option<AuthObservation<'_>>,
     ) -> Result<bool, StoreOpError> {
-        self.invalidate_in_incarnation_inner(
-            credential_id,
-            expected_version,
-            incarnation,
-            ctx,
-            observation,
-            None,
-        )
-        .map(|(changed, _)| changed)
-    }
-
-    pub(crate) fn invalidate_after_refresh_failure(
-        &self,
-        credential_id: &str,
-        expected_version: u64,
-        incarnation: &str,
-        error_kind: &'static str,
-        now: i64,
-    ) -> Result<bool, StoreOpError> {
-        self.invalidate_in_incarnation_inner(
-            credential_id,
-            expected_version,
-            incarnation,
-            AuditCtx::vault(AuditOp::Invalidate),
-            Some(AuthObservation {
-                kind: AuthEventKind::RefreshFailed.as_str(),
-                provider_status: None,
-                detail: Some(error_kind),
-                reporter_source: None,
-                principal: None,
-            }),
-            Some((error_kind, now)),
-        )
-        .map(|(_, opened_outage)| opened_outage)
-    }
-
-    fn invalidate_in_incarnation_inner(
-        &self,
-        credential_id: &str,
-        expected_version: u64,
-        incarnation: &str,
-        ctx: AuditCtx<'_>,
-        observation: Option<AuthObservation<'_>>,
-        refresh_failure: Option<(&'static str, i64)>,
-    ) -> Result<(bool, bool), StoreOpError> {
         let now = now_ms();
         let audit_key = self.audit_key.clone();
         let changed = self.fenced_write_unless_transfer_key_protected(credential_id, |tx| {
@@ -2423,28 +2387,18 @@ impl EncryptedStore {
             if let Some(obs) = observation {
                 append_auth_event_tx(tx, credential_id, &obs, Some(expected_version), changed)?;
             }
-            let mut opened_outage = false;
             if changed {
-                if let Some((error_kind, now)) = refresh_failure {
-                    opened_outage = refresh::record_refresh_outage_tx(
-                        tx,
-                        credential_id,
-                        incarnation,
-                        now,
-                        error_kind,
-                    )?;
-                }
                 // Same version still current: this is an authoritative revoke, so clear
                 // any dangling intent and audit it, exactly like invalidate_audited.
                 finish_invalidation_tx(tx, credential_id, &audit_key, ctx)?;
             }
-            Ok(Ok(Some((changed, opened_outage))))
+            Ok(Ok(Some(changed)))
         })??;
-        let (changed, opened_outage) = changed.ok_or(StoreOpError::NotFound)?;
+        let changed = changed.ok_or(StoreOpError::NotFound)?;
         if changed {
             self.prune_token_key_runtime(credential_id);
         }
-        Ok((changed, opened_outage))
+        Ok(changed)
     }
 
     /// Mark only the current token stale after a consumer reports it refused.
@@ -2885,7 +2839,7 @@ fn token_key_fields(
     Ok(TokenKeyFields::Open)
 }
 
-fn record_frozen_app_report<'a>(
+pub(super) fn record_frozen_app_report<'a>(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
     version: u64,

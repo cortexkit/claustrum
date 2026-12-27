@@ -73,6 +73,16 @@ impl StubAdapter {
         self.paused = Some(gate);
         self
     }
+
+    pub(crate) fn with_failure(mut self, reason: &'static str) -> Self {
+        self.fail = Some(reason);
+        self
+    }
+
+    pub(crate) fn with_access_token(mut self, token: &'static str) -> Self {
+        self.access_token = token;
+        self
+    }
 }
 
 #[async_trait]
@@ -100,6 +110,8 @@ impl RefreshAdapter for StubAdapter {
             return match reason {
                 "invalid_grant" => Err(RefreshError::InvalidGrant("dead".into())),
                 "decode" => Err(RefreshError::Decode("bad reply".into())),
+                "rate_limited" => Err(RefreshError::Status(429, String::new())),
+                "subscription_required" => Err(RefreshError::SubscriptionRequired),
                 _ => Err(RefreshError::Transport("boom".into())),
             };
         }
@@ -1114,7 +1126,7 @@ async fn concurrent_gets_single_flight_one_upstream_call() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-async fn queue_get_for_refresh(
+pub(crate) async fn queue_get_for_refresh(
     engine: &RefreshEngine,
     id: &'static str,
 ) -> tokio::task::JoinHandle<Result<VaultRecord, EngineError>> {
@@ -1128,7 +1140,7 @@ async fn queue_get_for_refresh(
 
 /// Wait until `ready` says that `task` got to where a test wants it. A task that ends
 /// before that never will, so this fails at once. The time limit is for one that is stuck.
-async fn reached<T>(
+pub(crate) async fn reached<T>(
     ready: impl std::future::Future<Output = ()>,
     task: &mut tokio::task::JoinHandle<T>,
 ) {

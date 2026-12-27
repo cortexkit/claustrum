@@ -5678,12 +5678,20 @@ fn auth_events_migration_backfills_repeats_and_still_refuses_a_newer_store() {
 
 #[test]
 fn auth_events_refresh_outage_is_owned_by_the_credential_incarnation() {
+    use crate::refresh_adapters::RefreshError;
+
     let (_root, store) = tmp_store(64);
     let id = "oauth:stub";
     store.create(id, &oauth_record()).unwrap();
-    let first = store.credential_incarnation(id).unwrap();
+    let first = store.get_with_stale_pending_and_digest(id).unwrap();
+    let first_intent = store.open_intent_for_snapshot(id, &first, "first").unwrap();
     assert!(store
-        .record_transient_refresh_failure(id, &first, 1, "transport", None, 100)
+        .record_refresh_failure(
+            &first,
+            &first_intent,
+            &RefreshError::Transport(String::new()),
+            100
+        )
         .unwrap());
     let outage_count = || {
         store
@@ -5701,14 +5709,17 @@ fn auth_events_refresh_outage_is_owned_by_the_credential_incarnation() {
     assert_eq!(outage_count(), 0);
 
     store.create(id, &oauth_record()).unwrap();
-    let next = store.credential_incarnation(id).unwrap();
-    assert_ne!(first, next);
+    let next = store.get_with_stale_pending_and_digest(id).unwrap();
+    assert_ne!(first.incarnation, next.incarnation);
+    let next_intent = store.open_intent_for_snapshot(id, &next, "next").unwrap();
+    let error = RefreshError::Status(503, String::new());
     assert!(!store
-        .record_transient_refresh_failure(id, &first, 1, "status", Some(503), 200)
+        .record_refresh_failure(&first, &first_intent, &error, 200)
         .unwrap());
+    assert_eq!(store.read_intent(id).unwrap(), Some(next_intent.clone()));
     assert_eq!(outage_count(), 0);
     assert!(store
-        .record_transient_refresh_failure(id, &next, 1, "status", Some(503), 200)
+        .record_refresh_failure(&next, &next_intent, &error, 200)
         .unwrap());
     assert_eq!(outage_count(), 1);
 }

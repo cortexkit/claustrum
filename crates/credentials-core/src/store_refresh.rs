@@ -1,10 +1,14 @@
 //! Refresh intents, held plans, and permission observations.
 
-use super::credentials::write_mcp_granted_scopes;
+use super::credentials::{
+    audit_invalidation_tx, mark_active_needs_reauth_tx, record_frozen_app_report,
+    write_mcp_granted_scopes,
+};
 use super::*;
 use crate::plan_detection::DetectedPlan;
 use crate::record::ClaudeOrgIdentity;
 use crate::refresh_adapters::github_app::GithubAppIdentity;
+use crate::refresh_adapters::RefreshError;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct HeldProfileIdentity {
@@ -48,7 +52,7 @@ pub(super) fn failing_renewals_from_conn(
 
 /// Record one attempt and return whether it opened an outage. The caller has
 /// already checked that this refresh was for the current credential incarnation.
-pub(super) fn record_refresh_outage_tx(
+fn record_refresh_outage_tx(
     tx: &rusqlite::Transaction<'_>,
     credential_id: &str,
     incarnation: &str,
@@ -110,6 +114,24 @@ pub(super) fn clear_intent_tx(
         "DELETE FROM refresh_intent WHERE credential_id = ?1",
         rusqlite::params![credential_id],
     )
+}
+
+fn clear_flight_intent_tx(
+    tx: &rusqlite::Transaction<'_>,
+    intent: &RefreshIntent,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM refresh_intent WHERE credential_id = ?1 AND record_version = ?2 \
+          AND old_refresh_hash = ?3 AND lease_epoch = ?4 AND started_at_ms = ?5",
+        rusqlite::params![
+            intent.credential_id,
+            sql_i64(intent.record_version)?,
+            intent.old_refresh_hash,
+            sql_i64(intent.lease_epoch)?,
+            intent.started_at_ms,
+        ],
+    )?;
+    Ok(())
 }
 
 /// Render a changed GitHub installation grant as two ordered entitlement sets. A scope
@@ -548,43 +570,88 @@ impl EncryptedStore {
         Ok((new_record, sha256_hex_of_bytes(&blob), recovered))
     }
 
-    /// Persist the diagnostic and the outage transition together, without
-    /// touching an outage belonging to a replaced credential.
-    pub(crate) fn record_transient_refresh_failure(
+    /// Apply a provider failure only to the sign-in and intent that made the call.
+    /// Return whether the failure opened an outage, for the engine's first-failure log.
+    pub(crate) fn record_refresh_failure(
         &self,
-        credential_id: &str,
-        incarnation: &str,
-        version: u64,
-        error_kind: &'static str,
-        provider_status: Option<u16>,
+        snapshot: &StoredRead,
+        intent: &RefreshIntent,
+        error: &RefreshError,
         now: i64,
     ) -> Result<bool, StoreOpError> {
-        self.fenced_write(|tx| {
-            let current: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 AND incarnation = ?2 \
-                 AND record_version = ?3 AND state = 'active')",
-                rusqlite::params![credential_id, incarnation, version as i64],
-                |r| r.get(0),
-            )?;
-            if !current {
-                return Ok(false);
+        let id = intent.credential_id.as_str();
+        let version = intent.record_version;
+        let kind = error.variant_name();
+        let terminal = matches!(
+            error,
+            RefreshError::InvalidGrant(_) | RefreshError::SubscriptionRequired
+        );
+        let observation = AuthObservation {
+            kind: AuthEventKind::RefreshFailed.as_str(),
+            provider_status: error.provider_status(),
+            detail: Some(kind),
+            reporter_source: None,
+            principal: None,
+        };
+        let (invalidated, opened_outage) = self.fenced_write(|tx| {
+            let Some(row) = RefreshRow::read(tx, id)?
+                .filter(|row| row.matches(&snapshot.incarnation, Some(&snapshot.sign_in_id)))
+            else {
+                return Ok(Ok((false, false)));
+            };
+            if row.needs_reauth(tx, &self.audit_key, Some(&snapshot.record))? {
+                // Replacement owns the state change and its audit. Commit only the
+                // intent clear before reporting the refusal to the calling flight.
+                clear_flight_intent_tx(tx, intent)?;
+                return Ok(Err(StoreOpError::NeedsReauth));
             }
-            append_auth_event_tx(
-                tx,
-                credential_id,
-                &AuthObservation {
-                    kind: AuthEventKind::RefreshFailed.as_str(),
-                    provider_status,
-                    detail: Some(error_kind),
-                    reporter_source: None,
-                    principal: None,
-                },
-                Some(version),
-                false,
-            )?;
-            record_refresh_outage_tx(tx, credential_id, incarnation, now, error_kind)
-        })
-        .map_err(StoreOpError::from)
+            if row.version != version
+                || read_intent_from_conn(tx, id)?.is_some_and(|current| current != *intent)
+            {
+                return Ok(Ok((false, false)));
+            }
+            if terminal {
+                if handles::vault_key_mutation_refusal(tx, id)?.is_some() {
+                    return Ok(Err(StoreOpError::TransferKeyProtected));
+                }
+                if let Err(error) = super::agent_moves::check_app_mutation(tx, id) {
+                    record_frozen_app_report(tx, id, version, observation, &error)?;
+                    return Ok(Err(error));
+                }
+                let invalidated = mark_active_needs_reauth_tx(tx, id, sql_i64(version)?, now_ms())?;
+                clear_flight_intent_tx(tx, intent)?;
+                append_auth_event_tx(tx, id, &observation, Some(version), invalidated)?;
+                let mut opened_outage = false;
+                if invalidated {
+                    audit_invalidation_tx(
+                        tx,
+                        id,
+                        &self.audit_key,
+                        AuditCtx::vault(AuditOp::Invalidate),
+                    )?;
+                    opened_outage = record_refresh_outage_tx(tx, id, &row.incarnation, now, kind)?;
+                }
+                return Ok(Ok((invalidated, opened_outage)));
+            }
+
+            clear_flight_intent_tx(tx, intent)?;
+            if !row.active {
+                return Ok(Ok((false, false)));
+            }
+            // Diagnostics must not undo the intent clear or mask the provider error.
+            tx.execute_batch("SAVEPOINT refresh_diagnostics")?;
+            let diagnostics = append_auth_event_tx(tx, id, &observation, Some(version), false)
+                .and_then(|_| record_refresh_outage_tx(tx, id, &row.incarnation, now, kind));
+            if diagnostics.is_err() {
+                tx.execute_batch("ROLLBACK TO refresh_diagnostics")?;
+            }
+            tx.execute_batch("RELEASE refresh_diagnostics")?;
+            Ok(Ok((false, diagnostics.unwrap_or(false))))
+        })??;
+        if invalidated {
+            self.prune_token_key_runtime(id);
+        }
+        Ok(opened_outage)
     }
 
     /// Hold a Claude profile until the next refresh, without writing the sealed record.

@@ -148,17 +148,6 @@ jobs:
           echo "commit $(git rev-parse --short HEAD) is on master"
           echo "sha=$checked_sha" >> "$GITHUB_OUTPUT"
 
-      # An older tag has older scripts that would accept a rehearsal without causes.
-      # Refuse before replacing assets can turn an already-published release back into a draft.
-      - name: Require the checked causes source
-        env:
-          CHECKED_SHA: ${{ steps.checked.outputs.sha }}
-        run: |
-          if ! git cat-file blob "$CHECKED_SHA:causes-claustrum.json" >/dev/null 2>&1; then
-            echo "REFUSING: causes-claustrum.json is missing from checked commit $CHECKED_SHA." >&2
-            exit 1
-          fi
-
       # Being on master says that somebody put the commit there, not that its tests ran, and
       # a run whose jobs were skipped is green to GitHub. scripts/green-run.py asks for a run
       # in which every job of ci.yml succeeded. A rehearsal may start while that run still
@@ -169,6 +158,17 @@ jobs:
           CHECKED_SHA: ${{ steps.checked.outputs.sha }}
           WHILE_RUNNING: ${{ inputs.rehearse && '--running-is-enough' || '' }}
         run: python3 scripts/green-run.py require "$CHECKED_SHA" ${WHILE_RUNNING:+"$WHILE_RUNNING"}
+
+      # Older tags can accept a rehearsal without the translation catalog, causes-claustrum.json.
+      # Refuse before replacing assets can turn an already-published release back into a draft.
+      - name: Require the checked causes source
+        env:
+          CHECKED_SHA: ${{ steps.checked.outputs.sha }}
+        run: |
+          if ! git cat-file blob "$CHECKED_SHA:causes-claustrum.json" >/dev/null 2>&1; then
+            echo "REFUSING: causes-claustrum.json is missing from checked commit $CHECKED_SHA." >&2
+            exit 1
+          fi
 
       - name: Require the module documentation page
         run: |

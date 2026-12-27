@@ -154,6 +154,12 @@ const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
 const COPILOT_USAGE_SCHEMA_VERSION: u32 = 97;
 /// A durable result for each restore run that committed to this vault.
 const RESTORE_RECEIPTS_SCHEMA_VERSION: u32 = 98;
+/// The old computer stops using logins after a replacement notice.
+const REPLACEMENT_SCHEMA_VERSION: u32 = 99;
+
+#[path = "store_replacement.rs"]
+mod replacement;
+
 #[path = "store_copilot_usage.rs"]
 mod copilot_usage;
 pub use copilot_usage::CopilotUsageTarget;
@@ -216,6 +222,7 @@ pub use conditions::{
 
 #[path = "store_refresh.rs"]
 mod refresh;
+pub(crate) use refresh::{ReplacementReconciliation, StartupIntentAction};
 
 #[path = "store_handles.rs"]
 mod handles;
@@ -578,6 +585,8 @@ pub struct StoredRead {
     pub record: VaultRecord,
     /// Internal row identity, stable across refresh and replacement but not removal.
     pub incarnation: String,
+    /// Identity of the sign-in, read alongside the opened record.
+    pub(crate) sign_in_id: String,
     pub(crate) mark: StaleMark,
     /// Whether a refresh intent was present in the same snapshot as the record.
     pub(crate) has_refresh_intent: bool,
@@ -1742,6 +1751,7 @@ pub struct EncryptedStore {
     #[cfg(feature = "test-support")]
     fixture_root: std::sync::OnceLock<crate::test_support::TestTempDir>,
     writes: tokio::sync::watch::Sender<()>,
+    replacement: replacement::ReplacementRuntime,
     grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier,
     local_fleet_revoke_ready: tokio::sync::Notify,
     /// Set while a transaction queues a fleet revoke; its commit turns it into the wake above.
@@ -1803,7 +1813,7 @@ pub struct EncryptedStore {
     // deploy acceptance reads the fence epoch across a restart, so a reused epoch
     // would show up as a value that failed to rise — caught by a human comparing two
     // numbers, if they compare them.
-    fenced_out: AtomicBool,
+    fenced_out_epoch: AtomicU64,
     catalog_copy_confirmation: Mutex<Option<charge_basis_store::CatalogConfirmation>>,
     catalog_trust: crate::catalog_trust::CatalogTrustGate,
     /// Held while the saved catalog copy is written and `catalog_trust` is told about it,
@@ -2486,6 +2496,7 @@ impl EncryptedStore {
             store,
             opened_at_ms,
             writes: tokio::sync::watch::channel(()).0,
+            replacement: Default::default(),
             grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
             local_fleet_revoke_ready: tokio::sync::Notify::new(),
             fleet_revoke_queued: AtomicBool::new(false),
@@ -2505,7 +2516,7 @@ impl EncryptedStore {
             key,
             key_id,
             audit_key,
-            fenced_out: AtomicBool::new(false),
+            fenced_out_epoch: AtomicU64::new(0),
             catalog_copy_confirmation: Mutex::default(),
             catalog_trust: Default::default(),
             catalog_writes: Mutex::default(),
@@ -2626,7 +2637,7 @@ impl EncryptedStore {
     /// a newer writer holds the lease. Once true it stays true (the fence epoch only
     /// rises). The health probe reads it to report a precise fenced-out state.
     pub fn is_fenced_out(&self) -> bool {
-        self.fenced_out.load(Ordering::Relaxed)
+        self.fenced_out_epoch.load(Ordering::Relaxed) != 0
     }
 
     /// Let a fixture's store own its directory when a test helper returns only store handles.
@@ -2704,9 +2715,13 @@ impl EncryptedStore {
         &self,
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
     ) -> Result<T, StoreError> {
+        // Order every write, including a restore, against replacement notices.
+        // Cleanup and notifications run after this function releases the lock.
+        let _order = self.replacement.write_order.lock().unwrap();
         let out = self.store.with_conn_fenced(f);
-        if matches!(out, Err(StoreError::Fenced { .. })) {
-            self.fenced_out.store(true, Ordering::Relaxed);
+        if let Err(StoreError::Fenced { db_epoch, .. }) = &out {
+            self.fenced_out_epoch
+                .fetch_max(*db_epoch, Ordering::Relaxed);
         }
         out
     }

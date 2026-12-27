@@ -65,6 +65,10 @@ pub enum AuditOp {
     FleetComputerRemoved,
     /// Connected Devices no longer says so.
     FleetComputerReturned,
+    /// Connected Devices reported that this computer was replaced.
+    ComputerReplaced,
+    /// Connected Devices reported that this computer was kept as a new computer.
+    ComputerKept,
     ApproverKeyCreate,
     ApproverKeySign,
     ApproverKeyDelete,
@@ -358,6 +362,8 @@ impl AuditOp {
             AuditOp::FleetDesktopKeyRemove => "fleet_desktop_key_remove",
             AuditOp::FleetComputerRemoved => "fleet_computer_removed",
             AuditOp::FleetComputerReturned => "fleet_computer_returned",
+            AuditOp::ComputerReplaced => "computer_replaced",
+            AuditOp::ComputerKept => "computer_kept",
             AuditOp::ApproverKeyCreate => "approver_key_create",
             AuditOp::ApproverKeySign => "approver_key_sign",
             AuditOp::ApproverKeyDelete => "approver_key_delete",
@@ -1044,6 +1050,8 @@ mod vocabulary_documentation_tests {
                 AuditOp::FleetDesktopKeyRemove => AuditOp::FleetDesktopKeyRemove.as_str(),
                 AuditOp::FleetComputerRemoved => AuditOp::FleetComputerRemoved.as_str(),
                 AuditOp::FleetComputerReturned => AuditOp::FleetComputerReturned.as_str(),
+                AuditOp::ComputerReplaced => AuditOp::ComputerReplaced.as_str(),
+                AuditOp::ComputerKept => AuditOp::ComputerKept.as_str(),
                 AuditOp::ApproverKeyCreate => AuditOp::ApproverKeyCreate.as_str(),
                 AuditOp::ApproverKeySign => AuditOp::ApproverKeySign.as_str(),
                 AuditOp::ApproverKeyDelete => AuditOp::ApproverKeyDelete.as_str(),
@@ -1213,6 +1221,8 @@ mod vocabulary_documentation_tests {
             AuditOp::FleetDesktopKeyRemove,
             AuditOp::FleetComputerRemoved,
             AuditOp::FleetComputerReturned,
+            AuditOp::ComputerReplaced,
+            AuditOp::ComputerKept,
             AuditOp::ApproverKeyCreate,
             AuditOp::ApproverKeySign,
             AuditOp::ApproverKeyDelete,

@@ -1338,81 +1338,8 @@ fn only_other_tokens_from_outside_give_a_sign_in_a_new_name() {
     }
 }
 
-fn replacement_statement_count(source: &str) -> usize {
-    // Rust accepts continuations with LF and CRLF line endings. Strip the
-    // line ending before looking for the backslash so it never becomes a SQL word.
-    let text = source
-        .lines()
-        .map(|line| line.strip_suffix('\\').unwrap_or(line))
-        .flat_map(str::split_whitespace)
-        .collect::<Vec<_>>()
-        .join(" ");
-    ["UPDATE credentials SET ", "INSERT INTO credentials ("]
-        .iter()
-        .flat_map(|start| text.split(start).skip(1))
-        .filter(|rest| {
-            let statement = rest.split('"').next().unwrap();
-            statement.contains("envelope = ?") || statement.contains("envelope = excluded")
-        })
-        .count()
-}
-
-#[test]
-fn replacement_statements_are_counted_with_either_checkout_line_ending() {
-    for ending in ["\n", "\r\n"] {
-        let source = [
-            "\"UPDATE credentials \\",
-            " SET envelope = ?2 WHERE credential_id = ?1\"",
-            "\"UPDATE credentials SET stale_pending = 1\"",
-            "\"INSERT INTO credentials (credential_id, envelope) VALUES (?1, ?2) \\",
-            " ON CONFLICT(credential_id) DO UPDATE SET envelope = excluded.envelope\"",
-        ]
-        .join(ending);
-        assert_eq!(replacement_statement_count(&source), 2, "{ending:?}");
-    }
-}
-
-/// A new statement that puts another record in the place of a stored one fails here, so
-/// that its author decides: does it store a login's tokens from outside? Then it calls
-/// `note_replaced_login_tx`. If not, count it below and say why.
-#[test]
-fn every_statement_that_replaces_a_stored_record_is_known() {
-    let known = [
-        // Seals the same record with another master key.
-        ("store.rs", 1),
-        // The two replacing writers call it. The others change an identity, replace a
-        // deposited cookie, and stand in for a damaged file in tests.
-        ("store_credentials.rs", 5),
-        // Identity and plan that a provider reported.
-        ("store_detected_plan.rs", 1),
-        // A transferred static key, and this vault's own transfer key.
-        ("store_federation.rs", 2),
-        // Keys of the vault, and an App's key material. None is a login that moves.
-        ("store_fleet.rs", 1),
-        ("store_github_app.rs", 1),
-        ("store_token_keys.rs", 1),
-        ("sync_key.rs", 1),
-        // The renewal itself.
-        ("store_refresh.rs", 1),
-        // Synced keys. Logins never sync.
-        ("store_sync_live.rs", 1),
-    ];
-    let mut found = BTreeMap::new();
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in std::fs::read_dir(source).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.ends_with(".rs") || name.ends_with("tests.rs") {
-            continue;
-        }
-        let count = replacement_statement_count(&std::fs::read_to_string(&path).unwrap());
-        if count > 0 {
-            found.insert(name, count);
-        }
-    }
-    let known: BTreeMap<String, usize> = known.map(|(name, count)| (name.into(), count)).into();
-    assert_eq!(found, known);
-}
+#[path = "store_credential_writer_inventory_tests.rs"]
+mod writer_inventory;
 
 /// The renewal token that is on its way can't come back into use by storing it again.
 #[test]
@@ -1516,6 +1443,26 @@ async fn a_leaving_login_is_served_until_its_token_ends_and_never_renewed() {
     for calls in [calls, more, last] {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
+}
+
+#[tokio::test]
+async fn a_move_that_begins_after_the_locked_read_prevents_intent_admission() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 45);
+    store
+        .set_federation_self_member_audited(OLD, AuditCtx::vault(AuditOp::FederationSelfSet))
+        .unwrap();
+    store.create(ID, &unexpired_oauth_record()).unwrap();
+    let (engine, calls) = engine(store, StubAdapter::new("stub"));
+    engine.set_before_open_intent_hook(|store| {
+        begin(store, MOVE).unwrap();
+    });
+    assert!(matches!(
+        engine.get(ID, None, true).await,
+        Err(EngineError::Store(StoreOpError::CasMismatch))
+    ));
+    assert!(engine.store().read_intent(ID).unwrap().is_none());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 /// A token that ends in minutes and was stored long enough ago is renewed in the

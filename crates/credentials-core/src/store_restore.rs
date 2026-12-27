@@ -141,6 +141,9 @@ impl EncryptedStore {
         }
 
         self.with_restore_source(source, wrap, recovery_key, |source| {
+            // Use the same lock order as placement. The preview may classify a
+            // pending replacement, but must never persist anything to do so.
+            let order = self.replacement.write_order.lock().unwrap();
             let summary = self
                 .store
                 .with_conn(|conn| {
@@ -148,6 +151,7 @@ impl EncryptedStore {
                     Ok(self.classify_restore(&source, &dest, context, None))
                 })
                 .map_err(|_| RestoreError::Storage)??;
+            drop(order);
             match mode {
                 RestoreMode::Check => Ok(RestoreReport {
                     summary,
@@ -241,6 +245,7 @@ impl EncryptedStore {
         let now = super::now_ms();
         let mut places = RestoreModulePlaces::default();
         let mut summary = RestoreSummaryBuilder::default();
+        let mut recovered_tokens = None;
 
         visit_restore_keys(source, |position, row| -> Result<(), RestoreError> {
             let (item_type, outcome, reason, chat_number) = match row {
@@ -282,6 +287,15 @@ impl EncryptedStore {
                         (RestoreOutcome::AlreadyHere, None)
                     } else {
                         match candidate.prepare(now) {
+                            Ok(login)
+                                if self.restore_login_blocked(
+                                    dest,
+                                    &login,
+                                    &mut recovered_tokens,
+                                )? =>
+                            {
+                                (RestoreOutcome::Skipped, Some(RestoreReason::SignInAgain))
+                            }
                             Ok(login) => {
                                 if let Some(writer) = writer.as_deref_mut() {
                                     writer.sign_in(source, login, now)?;
@@ -360,6 +374,33 @@ impl EncryptedStore {
         )?;
 
         Ok(summary.finish()?)
+    }
+
+    // Both passes check the original identity and token in their own snapshot.
+    // Scan newly readable, fenced rows only once per pass, not once per login.
+    fn restore_login_blocked(
+        &self,
+        dest: &Transaction<'_>,
+        login: &super::restore_keys::PreparedRestoreSignIn<'_>,
+        recovered: &mut Option<std::collections::BTreeSet<[u8; 32]>>,
+    ) -> Result<bool, RestoreError> {
+        let token = super::replacement::login_fingerprint(&self.audit_key, &login.record)
+            .ok_or(RestoreError::Storage)?;
+        if self
+            .replacement_blocks_tx(dest, Some(&login.sign_in_id), Some(&token))
+            .map_err(|_| RestoreError::Storage)?
+        {
+            return Ok(true);
+        }
+        if recovered.is_none() {
+            let rows = self
+                .recovered_login_fingerprints(dest, None)
+                .map_err(|_| RestoreError::Storage)?;
+            *recovered = Some(rows.into_iter().map(|(_, token)| token).collect());
+        }
+        Ok(recovered
+            .as_ref()
+            .is_some_and(|tokens| tokens.contains(&token)))
     }
 }
 

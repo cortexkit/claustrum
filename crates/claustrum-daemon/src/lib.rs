@@ -1488,7 +1488,8 @@ async fn build_surface(
     let engine = Arc::new(RefreshEngine::new(store, adapters, http.clone()));
     let plan_reader = long_lived_plan::PlanReader::new(Arc::clone(&engine), http);
 
-    // THE BOOT GATE: resolve every dangling intent before serving any read.
+    // Reconcile dangling intents before serving reads. An intent that cannot be
+    // resolved still blocks the affected credential without blocking startup.
     //
     // Each outcome names WHY a credential was forced to needs_reauth, and that reason
     // is otherwise unrecoverable: the store's audit entry for these is a generic
@@ -1498,10 +1499,9 @@ async fn build_surface(
     // credential needed re-login after a crash gets no answer unless the reason is
     // recorded here.
     //
-    // Written to `auth_events` rather than the chain: the chain already holds the
-    // authoritative invalidate, and this is the explanation, which is exactly the
-    // split that table exists for. Best-effort -- a diagnostics write must never fail
-    // the boot gate, whose job is to resolve intents before serving reads.
+    // Record the reason in `auth_events`: the audit chain records state changes,
+    // including the replacement that may already have parked the credential.
+    // Diagnostics are best-effort and must not prevent startup.
     let outcomes = engine
         .reconcile()
         .await
@@ -11580,6 +11580,142 @@ mod tests {
             }
             assert_eq!(conn.query_row("SELECT count(*) FROM audit_log WHERE op = 'secret_deposit_key_create' AND actor = 'vault' AND credential_id = 'kem:secret-deposit:1'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
             drop((conn, surface, admin, poll));
+        }
+    }
+
+    fn held_startup_fixture(
+        label: &str,
+        with_login: bool,
+    ) -> (TestTempDir, PathBuf, ModuleHelloAckBody) {
+        let root = TestTempDir::new(format!("held-startup-{label}-{}", std::process::id()));
+        let data_dir = root.join("vault");
+        let key =
+            credentials_core::resolver::bootstrap(&credentials_core::resolver::ResolverConfig {
+                data_dir: data_dir.clone(),
+                source: credentials_core::resolver::KeySource::OperatorPath {
+                    path: root.join("master.key"),
+                },
+            })
+            .unwrap();
+        let db_path = data_dir.join("store.db");
+        let descriptor = StorageDescriptor {
+            module_id: credentials_core::MODULE_ID.into(),
+            storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: db_path.to_string_lossy().into_owned(),
+            },
+        };
+        let sql_store = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
+        EncryptedStore::migrate_with_key(&sql_store, &key).unwrap();
+        let store = EncryptedStore::open(sql_store, key).unwrap();
+        if with_login {
+            store
+                .create("oauth:interrupted", &held_startup_login())
+                .unwrap();
+            let hash = credentials_core::store::refresh_token_hash("fixture-refresh");
+            store.open_intent("oauth:interrupted", 1, &hash).unwrap();
+            store
+                .mark_needs_reauth_retaining_intent("oauth:interrupted")
+                .unwrap();
+        }
+        drop(store);
+        // Seed the durable state directly: this startup fixture has no Connected Devices.
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute("INSERT INTO replacement_ledger (id, at_ms, original_state, state) VALUES (?1, 10, 'replaced', 'replaced')", ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]).unwrap();
+        let ack = serde_json::from_value(json!({
+            "negotiated_ver": PROTOCOL_VERSION, "subc_ops": [], "subc_capabilities": [],
+            "storage": serde_json::to_value(descriptor).unwrap(),
+        }))
+        .unwrap();
+        (root, db_path, ack)
+    }
+
+    fn held_startup_login() -> VaultRecord {
+        VaultRecord::new_oauth(
+            "test",
+            "stub",
+            OAuthCredential {
+                access_token: "fixture-access".to_owned().into(),
+                refresh_token: "fixture-refresh".to_owned().into(),
+                expires_at_ms: Some(0),
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                service_resource: None,
+                scopes: Vec::new(),
+            },
+            b"fixture-access".to_vec(),
+        )
+    }
+
+    #[tokio::test]
+    async fn held_startup_records_the_reconciliation_reason_once_across_reopens() {
+        let (root, _, ack) = held_startup_fixture("reason", true);
+        for _ in 0..2 {
+            let (surface, _, _, _) = build_surface(&ack, root.join("claustrum.jsonc"))
+                .await
+                .unwrap();
+            let store = surface.store();
+            assert_eq!(
+                store.meta("oauth:interrupted").unwrap().state,
+                RecordState::NeedsReauth
+            );
+            assert!(store.read_intent("oauth:interrupted").unwrap().is_none());
+            let events = store.recent_auth_events(10).unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].credential_id, "oauth:interrupted");
+            assert_eq!(events[0].kind, "reconcile_needs_reauth");
+            assert_eq!(events[0].detail.as_deref(), Some("computer_replaced"));
+        }
+    }
+
+    #[tokio::test]
+    async fn held_startup_bootstraps_the_builtin_row_even_if_the_ledger_cannot_be_read() {
+        use credentials_core::store::{StoreOpError, CORTEXKIT_GITHUB_RECORD_ID};
+
+        for (label, unreadable) in [("readable", false), ("unreadable", true)] {
+            let (root, db_path, ack) = held_startup_fixture(label, false);
+            let conn = rusqlite::Connection::open(db_path).unwrap();
+            assert_eq!(
+                conn.query_row("SELECT count(*) FROM credentials", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            if unreadable {
+                conn.execute_batch("ALTER TABLE replacement_ledger RENAME TO unreadable_ledger")
+                    .unwrap();
+            }
+            let (surface, _, _, _) = build_surface(&ack, root.join("claustrum.jsonc"))
+                .await
+                .unwrap();
+            let store = surface.store();
+            assert_eq!(
+                store.get(CORTEXKIT_GITHUB_RECORD_ID).unwrap().kind,
+                CredentialKind::Opaque
+            );
+            assert!(store.list_intents().unwrap().is_empty());
+            if unreadable {
+                assert!(matches!(
+                    store.create("oauth:first", &held_startup_login()),
+                    Err(StoreOpError::Store(_))
+                ));
+                assert!(matches!(
+                    store.meta("oauth:first"),
+                    Err(StoreOpError::NotFound)
+                ));
+                conn.execute_batch("ALTER TABLE unreadable_ledger RENAME TO replacement_ledger")
+                    .unwrap();
+            }
+            assert!(matches!(
+                store.create("oauth:first", &held_startup_login()),
+                Err(StoreOpError::NeedsReauth)
+            ));
+            assert!(matches!(
+                store.meta("oauth:first"),
+                Err(StoreOpError::NotFound)
+            ));
         }
     }
 

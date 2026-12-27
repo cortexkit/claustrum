@@ -1502,6 +1502,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             summary BLOB NOT NULL
         );",
     },
+    Migration {
+        version: super::REPLACEMENT_SCHEMA_VERSION,
+        statements: include_str!("replacement.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

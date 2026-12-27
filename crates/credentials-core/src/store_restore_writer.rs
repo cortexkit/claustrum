@@ -121,12 +121,23 @@ impl<'a, 'tx> RestoreWriter<'a, 'tx> {
         now: i64,
     ) -> Result<(), RestoreError> {
         let id = checked.id;
-        drop(checked);
+        let expected = (
+            checked.sign_in_id,
+            super::super::replacement::login_fingerprint(&self.store.audit_key, &checked.record),
+        );
         let RestoreKeyRow::SignIn(candidate) = reread_restore_key(source, id)? else {
             return Err(RestoreError::Storage);
         };
         let login = storage(candidate.prepare(now))?;
         let tx = self.tx;
+        // The classifier checked both fences under this same transaction. The
+        // insertion helper knows neither the source id nor the source token.
+        if login.sign_in_id != expected.0
+            || super::super::replacement::login_fingerprint(&self.store.audit_key, &login.record)
+                != expected.1
+        {
+            return Err(RestoreError::Storage);
+        }
         storage(storage(self.store.insert_prepared_record_in_tx(
             tx,
             id,

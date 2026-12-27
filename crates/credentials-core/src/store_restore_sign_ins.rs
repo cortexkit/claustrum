@@ -53,11 +53,14 @@ pub(super) fn classify<'a>(
     let Some((incarnation, sign_in_id, stale, signed_in_at_ms)) = decoded_column(columns())? else {
         return Ok(damaged(None));
     };
-    let (moved, leaving, intent): (bool, bool, bool) = conn.prepare_cached(
+    let blocked =
+        crate::store::replacement::blocked_column(crate::store::REPLACEMENT_SCHEMA_VERSION);
+    let (moved, leaving, intent, replaced): (bool, bool, bool, bool) = conn.prepare_cached(&format!(
         "SELECT EXISTS(SELECT 1 FROM login_moves WHERE credential_id = ?1 AND state = 'moved' AND incarnation = ?2),
                 EXISTS(SELECT 1 FROM login_moves WHERE credential_id = ?1 AND state = 'leaving'),
-                EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1)",
-    )?.query_row(params![id, incarnation], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1), {blocked}
+                FROM credentials WHERE credential_id = ?1"
+    ))?.query_row(params![id, incarnation], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
     // Move rows name a local incarnation. An ended move at a reused name does not
     // prove the current local row is a copy. A leaving move still reserves the name.
     if moved {
@@ -73,7 +76,7 @@ pub(super) fn classify<'a>(
         incarnation,
         sign_in_id,
         signed_in_at_ms,
-        paused: !active || stale || leaving || intent,
+        paused: !active || stale || leaving || intent || replaced,
     })))
 }
 

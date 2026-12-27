@@ -32,6 +32,176 @@ const SIGN_IN_ID: &str = "77777777777777777777777777777777";
 const REUSABLE_SESSION: &str = r#"{"identity_token":"reusable-sentinel","refresh_token":null}"#;
 const FUTURE: i64 = i64::MAX;
 
+fn replacement(kept: bool) -> crate::store::replacement::ReplacementEvent {
+    use crate::store::replacement::{ReplacementEvent, ReplacementState};
+    let state = if kept {
+        ReplacementState::Kept
+    } else {
+        ReplacementState::Replaced
+    };
+    ReplacementEvent::new("ab".repeat(16), 10, state).unwrap()
+}
+
+#[test]
+fn restore_sign_ins_respects_identity_and_token_independently_after_keep() {
+    let (root, source) = rig("restore-login-origin", 201);
+    let (_dest_root, dest) = rig("restore-login-here", 202);
+    let saved = login("anthropic", "", FUTURE);
+    create_login(&dest, "oauth:former", &saved);
+    let (_, original, _, _) = lifetime(&dest, "oauth:former");
+    dest.apply_replacement(Some(&replacement(false))).unwrap();
+    dest.apply_replacement(Some(&replacement(true))).unwrap();
+
+    for (name, value) in [
+        ("oauth:new-token", "changed"),
+        ("oauth:new-id", "access-sentinel"),
+        ("oauth:new", "different"),
+    ] {
+        let mut record = saved.clone();
+        record.oauth.as_mut().unwrap().access_token = value.to_string().into();
+        create_login(&source, name, &record);
+    }
+    sql(&source, |conn| {
+        conn.execute(
+            "UPDATE credentials SET sign_in_id = ?1 WHERE credential_id = 'oauth:new-token'",
+            [&original],
+        )
+    });
+    let copy = WorkingCopy::from_source(root.path(), source);
+    let request = context(46, BTreeMap::new()).unwrap();
+    let before = destination_state(&dest);
+    let preview = copy.check(&dest, &request).unwrap();
+    assert_eq!(destination_state(&dest), before);
+    assert_eq!(preview.summary.totals().sign_in_again, 2);
+    assert_eq!(preview.summary.totals().restored, 1);
+    assert_eq!(
+        copy.run(&dest, &request, RestoreMode::Apply).unwrap(),
+        preview
+    );
+    for id in ["oauth:new-token", "oauth:new-id"] {
+        assert!(matches!(dest.get(id), Err(StoreOpError::NotFound)));
+    }
+    assert!(dest.get("oauth:new").is_ok());
+    assert!(
+        copy.run(&dest, &request, RestoreMode::Apply)
+            .unwrap()
+            .replay
+    );
+}
+
+#[test]
+fn restore_sign_ins_rechecks_after_classification_even_when_a_notice_has_not_committed() {
+    for pending in [false, true] {
+        let (root, source) = rig("restore-login-check", 203);
+        let (_dest_root, dest) = rig("restore-login-place", 204);
+        create_login(&source, WARN, &login("anthropic", "", FUTURE));
+        let copy = WorkingCopy::from_source(root.path(), source);
+        let request = context(47, BTreeMap::new()).unwrap();
+        if pending {
+            sql(&dest, |conn| {
+                conn.execute_batch("CREATE TRIGGER reject_notice BEFORE INSERT ON replacement_ledger BEGIN SELECT RAISE(ABORT, 'no room'); END;")
+            });
+        }
+        let dest = std::sync::Arc::new(dest);
+        let weak = std::sync::Arc::downgrade(&dest);
+        dest.set_restore_after_classification_hook(move |_, summary| {
+            assert_eq!(summary.totals().restored, 1);
+            let dest = weak.upgrade().unwrap();
+            assert_eq!(
+                dest.apply_replacement(Some(&replacement(false))).is_err(),
+                pending
+            );
+            assert_eq!(dest.replacement_pending(), pending);
+        });
+        let applied = copy.run(&dest, &request, RestoreMode::Apply).unwrap();
+        assert_eq!(applied.summary.totals().sign_in_again, 1);
+        assert_eq!(applied.summary.totals().restored, 0);
+        assert!(matches!(dest.get(WARN), Err(StoreOpError::NotFound)));
+    }
+}
+
+#[test]
+fn restore_sign_ins_respects_a_recovered_match_without_writing_during_preview() {
+    let (root, source) = rig("restore-login-recovered", 207);
+    let (_dest_root, dest) = rig("restore-login-fenced", 208);
+    let record = login("anthropic", "", FUTURE);
+    create_login(&source, WARN, &record);
+    create_login(&dest, "oauth:former", &record);
+    dest.apply_replacement(Some(&replacement(true))).unwrap();
+    // Reproduce a row that was unreadable at capture and opens again now:
+    // only its sign-in id is on file, and the backup has a different one.
+    assert_eq!(
+        sql(&dest, |conn| conn
+            .execute("DELETE FROM replacement_token_fence", [])),
+        1
+    );
+    assert_ne!(lifetime(&dest, "oauth:former").1, lifetime(&source, WARN).1);
+    let copy = WorkingCopy::from_source(root.path(), source);
+    let request = context(49, BTreeMap::new()).unwrap();
+    let preview = copy.check(&dest, &request).unwrap();
+    assert_eq!(preview.summary.totals().sign_in_again, 1);
+    assert_eq!(
+        sql(&dest, |conn| conn.query_row(
+            "SELECT count(*) FROM replacement_token_fence",
+            [],
+            |r| r.get::<_, i64>(0)
+        )),
+        0
+    );
+    assert_eq!(
+        copy.run(&dest, &request, RestoreMode::Apply).unwrap(),
+        preview
+    );
+    assert!(matches!(dest.get(WARN), Err(StoreOpError::NotFound)));
+}
+
+#[test]
+fn restore_sign_ins_never_revives_a_login_fenced_in_the_backup() {
+    let (root, source) = rig("restore-login-blocked-source", 209);
+    let (_dest_root, dest) = rig("restore-login-free", 210);
+    create_login(&source, WARN, &login("anthropic", "", FUTURE));
+    source.apply_replacement(Some(&replacement(true))).unwrap();
+    sql(&source, |conn| {
+        conn.execute(
+            "UPDATE credentials SET state='active' WHERE credential_id=?1",
+            [WARN],
+        )
+    });
+    let copy = WorkingCopy::from_source(root.path(), source);
+    let request = context(50, BTreeMap::new()).unwrap();
+    let preview = copy.check(&dest, &request).unwrap();
+    assert_eq!(preview.summary.totals().sign_in_again, 1);
+    assert_eq!(
+        copy.run(&dest, &request, RestoreMode::Apply).unwrap(),
+        preview
+    );
+    assert!(matches!(dest.get(WARN), Err(StoreOpError::NotFound)));
+}
+
+#[test]
+fn restore_sign_ins_cannot_commit_a_skip_on_ledger_failure() {
+    let (root, source) = rig("restore-login-copy", 205);
+    let (_dest_root, dest) = rig("restore-login-retry", 206);
+    create_login(&source, WARN, &login("anthropic", "", FUTURE));
+    let copy = WorkingCopy::from_source(root.path(), source);
+    let request = context(48, BTreeMap::new()).unwrap();
+    sql(&dest, |conn| {
+        conn.execute_batch("ALTER TABLE replacement_ledger RENAME TO inaccessible_ledger")
+    });
+    let before = destination_state(&dest);
+    for mode in [RestoreMode::Check, RestoreMode::Apply] {
+        assert_eq!(copy.run(&dest, &request, mode), Err(RestoreError::Storage));
+        assert_eq!(destination_state(&dest), before);
+    }
+    sql(&dest, |conn| {
+        conn.execute_batch("ALTER TABLE inaccessible_ledger RENAME TO replacement_ledger")
+    });
+    let applied = copy.run(&dest, &request, RestoreMode::Apply).unwrap();
+    assert!(!applied.replay);
+    assert_eq!(applied.summary.totals().restored, 1);
+    assert!(dest.get(WARN).is_ok());
+}
+
 fn login(adapter: &str, refresh: &str, end: i64) -> VaultRecord {
     VaultRecord::new_oauth(
         "login",

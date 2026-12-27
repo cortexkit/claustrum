@@ -90,6 +90,7 @@ async fn pending_hold_refuses_reads_admission_public_commit_new_login_and_outbou
     failed_notice(store, A, 10, Replaced);
     assert_eq!(store.apply_replacement(None).unwrap(), Ignored);
     assert!(!held(store));
+    check_provider_sign_in_start_read_only(database_path(&desc)).unwrap();
     assert!(matches!(
         store.check_provider_sign_in_start(),
         Err(StoreOpError::ReplacementLoginBlocked(
@@ -153,6 +154,12 @@ async fn pending_hold_refuses_reads_admission_public_commit_new_login_and_outbou
     assert_eq!(store.retry_replacement().unwrap(), Applied);
     assert_eq!(store.retry_replacement().unwrap(), Ignored);
     assert!(held(store));
+    assert!(matches!(
+        check_provider_sign_in_start_read_only(database_path(&desc)),
+        Err(StoreOpError::ReplacementLoginBlocked(
+            ReplacementLoginBlock::Held
+        ))
+    ));
     assert_ledger_audit(store, &[("computer_replaced", A, "replaced")]);
 }
 

@@ -81,7 +81,7 @@ pub(super) fn blocked_column(schema: u32) -> String {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReplacementState {
+pub enum ReplacementState {
     Replaced,
     Kept,
 }
@@ -111,18 +111,14 @@ impl ReplacementState {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ReplacementEvent {
+pub struct ReplacementEvent {
     id: String,
     at_ms: i64,
     state: ReplacementState,
 }
 
 impl ReplacementEvent {
-    #[allow(
-        dead_code,
-        reason = "the Connected Devices watch is the production event source"
-    )]
-    pub(crate) fn new(id: String, at_ms: i64, state: ReplacementState) -> Option<Self> {
+    pub fn new(id: String, at_ms: i64, state: ReplacementState) -> Option<Self> {
         (crate::federation::is_lower_hex_16_bytes(&id) && at_ms > 0).then_some(Self {
             id,
             at_ms,
@@ -132,7 +128,7 @@ impl ReplacementEvent {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReplacementOutcome {
+pub enum ReplacementOutcome {
     Ignored,
     Inconsistent,
     Applied,
@@ -510,12 +506,9 @@ impl EncryptedStore {
         self.check_replacement_credential_write_tx(tx, previous, id.as_deref())
     }
 
-    // The watch is the sole source of replacement events; there is no operator mutation.
-    #[allow(
-        dead_code,
-        reason = "the Connected Devices watch is the production event source"
-    )]
-    pub(crate) fn apply_replacement(
+    /// Accept a notice from the Connected Devices watch and drain pending transitions.
+    /// An empty notice says nothing about whether an earlier transition still applies.
+    pub fn apply_replacement(
         &self,
         event: Option<&ReplacementEvent>,
     ) -> Result<ReplacementOutcome, StoreOpError> {
@@ -526,6 +519,11 @@ impl EncryptedStore {
             return Ok(outcome);
         }
         self.retry_replacement()
+    }
+
+    /// Accept a notice during the watch's retry backoff without attempting another write.
+    pub fn queue_replacement(&self, event: &ReplacementEvent) -> Result<(), StoreOpError> {
+        self.enqueue_replacement(event).map(|_| ())
     }
 
     fn enqueue_replacement(
@@ -547,6 +545,11 @@ impl EncryptedStore {
                 self.replacement.pending.store(true, Ordering::Release);
             }
         }
+        // An identical notice cannot change the ledger twice. Older notices are
+        // ignored, and only `replaced` to `kept` can change the state of one ID.
+        if queue.entries.iter().any(|entry| entry.event == *event) {
+            return Ok(Some(ReplacementOutcome::Ignored));
+        }
         queue.entries.push_back(PendingNotice {
             event: event.clone(),
             captured: None,
@@ -558,8 +561,7 @@ impl EncryptedStore {
     /// Drain accepted notices in arrival order, returning the last settled outcome
     /// (or `Ignored` if empty). On error the front and its capture remain queued.
     /// The watch retries without submitting another notice, except after `Fenced`.
-    #[allow(dead_code, reason = "the Connected Devices watch drives retries")]
-    pub(crate) fn retry_replacement(&self) -> Result<ReplacementOutcome, StoreOpError> {
+    pub fn retry_replacement(&self) -> Result<ReplacementOutcome, StoreOpError> {
         let _drain = self.replacement.drain.lock().unwrap();
         let mut outcome = ReplacementOutcome::Ignored;
         loop {

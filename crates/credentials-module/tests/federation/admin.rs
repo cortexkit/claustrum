@@ -2013,6 +2013,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/secret_grant_states.rs",
         "federation/secret_grant_states_tests.rs",
         "federation/sharing.rs",
+        "federation/replacement_watch.rs",
+        "federation/replacement_watch_tests.rs",
         "federation/sync_handover.rs",
         "federation/sync_mesh_tests.rs",
         "federation/sync_reader.rs",

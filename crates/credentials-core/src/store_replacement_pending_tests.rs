@@ -37,6 +37,36 @@ pub(super) fn failed_notice(store: &EncryptedStore, id: &str, at_ms: i64, state:
     assert!(error.to_string().contains("fixture ledger write failure"));
 }
 
+#[test]
+fn repeated_snapshots_do_not_grow_the_pending_replacement_queue() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    fail_ledger_writes(&store);
+    failed_notice(&store, A, 10, Replaced);
+    for _ in 0..4 {
+        for notice in [
+            event(A, 10, Kept),
+            event(A, 10, Replaced),
+            event(B, 11, Replaced),
+        ] {
+            store.queue_replacement(&notice).unwrap();
+        }
+    }
+    assert_eq!(store.replacement.queue.lock().unwrap().entries.len(), 3);
+    assert!(ledger_rows(&store).is_empty());
+    allow_ledger_writes(&store);
+    assert_eq!(store.retry_replacement().unwrap(), Applied);
+    assert!(held(&store));
+    assert_ledger_audit(
+        &store,
+        &[
+            ("computer_replaced", A, "replaced"),
+            ("computer_kept", A, "kept"),
+            ("computer_replaced", B, "replaced"),
+        ],
+    );
+}
+
 pub(super) fn enrollment(store: &EncryptedStore) {
     store
         .set_federation_self_member_audited(

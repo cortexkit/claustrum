@@ -146,6 +146,8 @@ pub enum AuditOp {
     Put,
     /// An import of a credential from a source format.
     Import,
+    /// A portable item was created from another vault's backup.
+    RestoreItem,
     /// A vault-native first-party OAuth login: the operator minted an INDEPENDENT
     /// grant directly into the vault (distinct from `Import`, which ingests a token
     /// another custodian minted). Kept separate so forensics can tell a native mint
@@ -422,6 +424,7 @@ impl AuditOp {
             AuditOp::ModuleSecretMove => "module_secret_move",
             AuditOp::Put => "put",
             AuditOp::Import => "import",
+            AuditOp::RestoreItem => "restore_item",
             AuditOp::Login => "login",
             AuditOp::Overwrite => "overwrite",
             AuditOp::SetIdentity => "set_identity",
@@ -1114,6 +1117,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::ModuleSecretMove => AuditOp::ModuleSecretMove.as_str(),
                 AuditOp::Put => AuditOp::Put.as_str(),
                 AuditOp::Import => AuditOp::Import.as_str(),
+                AuditOp::RestoreItem => AuditOp::RestoreItem.as_str(),
                 AuditOp::Login => AuditOp::Login.as_str(),
                 AuditOp::Overwrite => AuditOp::Overwrite.as_str(),
                 AuditOp::SetIdentity => AuditOp::SetIdentity.as_str(),
@@ -1234,6 +1238,7 @@ mod vocabulary_documentation_tests {
             assert_documented(section, "audit_log.op", value(op));
         }
         assert_documented(section, "audit_log.op", value(AuditOp::Import));
+        assert_documented(section, "audit_log.op", value(AuditOp::RestoreItem));
         assert_documented(section, "audit_log.op", value(AuditOp::Login));
         assert_documented(section, "audit_log.op", value(AuditOp::Overwrite));
         assert_documented(section, "audit_log.op", value(AuditOp::SetIdentity));

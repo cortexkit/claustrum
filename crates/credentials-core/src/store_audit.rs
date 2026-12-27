@@ -13,7 +13,7 @@ use crate::recovery::{
 /// version 0, is the additional authenticated data (AAD) the seal is bound to. On an
 /// existing row: decrypt it (a wrong master key fails closed here). On no row: only
 /// create a fresh key from the operating system's secure random generator if the vault
-/// is genuinely EMPTY (no credentials, no audit entries); otherwise the row's absence
+/// is genuinely empty; otherwise the row's absence
 /// is corruption and we fail closed rather than regenerate (which would orphan every
 /// existing audit entry).
 pub(super) fn load_or_create_audit_key(
@@ -82,6 +82,10 @@ fn load_audit_key(
                 && c.query_row("SELECT EXISTS(SELECT 1 FROM refresh_outages)", [], |r| {
                     r.get::<_, bool>(0)
                 })?;
+            let restore_non_empty = schema_version >= RESTORE_RECEIPTS_SCHEMA_VERSION
+                && c.query_row("SELECT EXISTS(SELECT 1 FROM restore_receipts)", [], |r| {
+                    r.get::<_, bool>(0)
+                })?;
             let query = if schema_version >= AGENT_SECRET_SCHEMA_VERSION {
                 "SELECT EXISTS(SELECT 1 FROM credentials) OR EXISTS(SELECT 1 FROM audit_log) \
                  OR EXISTS(SELECT 1 FROM agent_secrets) \
@@ -93,8 +97,13 @@ fn load_audit_key(
             } else {
                 "SELECT EXISTS(SELECT 1 FROM credentials) OR EXISTS(SELECT 1 FROM audit_log)"
             };
-            c.query_row(query, [], |r| r.get::<_, i64>(0))
-                .map(|v| v != 0 || flow_non_empty || module_non_empty || outage_non_empty)
+            c.query_row(query, [], |r| r.get::<_, i64>(0)).map(|v| {
+                v != 0
+                    || flow_non_empty
+                    || module_non_empty
+                    || outage_non_empty
+                    || restore_non_empty
+            })
         })
         .map_err(StoreOpError::from)?;
     if non_empty {
@@ -147,13 +156,21 @@ fn read_existing_audit_key(conn: &rusqlite::Connection) -> Result<Vec<u8>, Store
     })
 }
 
+/// Open the existing audit-key row without provisioning it or reading the chain.
+pub(super) fn open_existing_audit_key_read_only(
+    conn: &rusqlite::Connection,
+    key: &MasterKey,
+) -> Result<Zeroizing<[u8; 32]>, StoreOpError> {
+    open_audit_key(key, &read_existing_audit_key(conn)?)
+}
+
 impl EncryptedStore {
     /// Authenticate the existing audit-key row without provisioning it or reading the chain.
     pub(crate) fn authenticate_audit_key_read_only(
         conn: &rusqlite::Connection,
         key: &MasterKey,
     ) -> Result<(), StoreOpError> {
-        open_audit_key(key, &read_existing_audit_key(conn)?).map(drop)
+        open_existing_audit_key_read_only(conn, key).map(drop)
     }
 }
 
@@ -804,7 +821,7 @@ pub(super) fn row_to_audit(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEnt
     })
 }
 
-fn verify_audit_cursor(
+pub(super) fn verify_audit_cursor(
     conn: &rusqlite::Connection,
     audit_key: &[u8; 32],
 ) -> rusqlite::Result<Option<i64>> {

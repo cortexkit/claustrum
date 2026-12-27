@@ -2629,6 +2629,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | --- | --- |
 | `put` | Create a new credential without replacing an existing row. With `--category`, the same write also appends a `set_category` row. |
 | `import` | Import a credential from an external source format. |
+| `restore_item` | Create a portable item from another vault's backup. The actor identifies the source vault's key id. |
 | `login` | Sign in to a provider, including remote MCP with `--provider mcp --resource <server-url>`, and with `--replace --scope <scope>` to add permissions. |
 | `overwrite` | Replace a credential under an unconditional or compare-and-set write path. |
 | `sync_resolve` | Keep a live candidate with `ck auth sync resolve` or the desktop app. The target is the selector and the actor includes the kept item id, never its value. |

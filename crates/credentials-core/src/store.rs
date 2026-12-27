@@ -152,6 +152,8 @@ const LOST_CARDS_SCHEMA_VERSION: u32 = 95;
 const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
 /// The last attempt to read a local GitHub Copilot login's quota.
 const COPILOT_USAGE_SCHEMA_VERSION: u32 = 97;
+/// A durable result for each restore run that committed to this vault.
+const RESTORE_RECEIPTS_SCHEMA_VERSION: u32 = 98;
 #[path = "store_copilot_usage.rs"]
 mod copilot_usage;
 pub use copilot_usage::CopilotUsageTarget;
@@ -220,6 +222,20 @@ mod handles;
 
 #[path = "store_audit.rs"]
 mod audit_store;
+
+#[path = "store_restore.rs"]
+mod restore;
+pub use restore::{RestoreError, RestoreMode, RestoreReport};
+
+#[path = "store_restore_source.rs"]
+mod restore_source;
+pub use restore_source::RestoreSourceError;
+
+#[path = "store_restore_keys.rs"]
+mod restore_keys;
+
+#[path = "store_restore_items.rs"]
+mod restore_items;
 
 #[path = "store_home_watch.rs"]
 mod home_watch;
@@ -2136,6 +2152,10 @@ impl<'a> AuthEventPrincipal<'a> {
 mod tests;
 
 #[cfg(test)]
+#[path = "store_restore_receipt_tests.rs"]
+mod restore_receipt_tests;
+
+#[cfg(test)]
 #[path = "store_sign_in_tests.rs"]
 mod sign_in_tests;
 
@@ -2668,16 +2688,23 @@ impl EncryptedStore {
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<(T, bool)>,
         after_commit: impl FnOnce(&T),
     ) -> Result<T, StoreError> {
-        let out = self.store.with_conn_fenced(f);
-        if matches!(out, Err(StoreError::Fenced { .. })) {
-            self.fenced_out.store(true, Ordering::Relaxed);
-        }
-        out.map(|(value, changed)| {
+        self.epoch_fenced_transaction(f).map(|(value, changed)| {
             after_commit(&value);
             self.signal_queued_fleet_revoke();
             self.signal_commit(changed);
             value
         })
+    }
+
+    fn epoch_fenced_transaction<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreError> {
+        let out = self.store.with_conn_fenced(f);
+        if matches!(out, Err(StoreError::Fenced { .. })) {
+            self.fenced_out.store(true, Ordering::Relaxed);
+        }
+        out
     }
 
     /// Abort on a domain refusal as well as on a SQLite error. Use only when a
@@ -2953,6 +2980,21 @@ impl EncryptedStore {
         credential_id: &str,
         record: &VaultRecord,
     ) -> Result<Vec<u8>, StoreOpError> {
+        Self::validate_record_for_sealing(credential_id, record)?;
+        let body = record
+            .encode()
+            .map_err(|e| StoreOpError::Encode(e.to_string()))?;
+        let binding = RecordBinding {
+            credential_id,
+            record_version: record.record_version,
+        };
+        envelope::seal(&self.key, &body, &binding).map_err(StoreOpError::Decrypt)
+    }
+
+    fn validate_record_for_sealing(
+        credential_id: &str,
+        record: &VaultRecord,
+    ) -> Result<(), StoreOpError> {
         if let Some(enrollment) = &record.agent_ssh {
             if !credential_id.starts_with("signing:")
                 || record.kind != CredentialKind::SigningKey
@@ -3046,13 +3088,6 @@ impl EncryptedStore {
                 "cookie credentials must not declare an expiry".into(),
             ));
         }
-        let body = record
-            .encode()
-            .map_err(|e| StoreOpError::Encode(e.to_string()))?;
-        let binding = RecordBinding {
-            credential_id,
-            record_version: record.record_version,
-        };
-        envelope::seal(&self.key, &body, &binding).map_err(StoreOpError::Decrypt)
+        Ok(())
     }
 }

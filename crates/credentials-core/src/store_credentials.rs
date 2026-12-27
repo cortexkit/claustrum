@@ -808,10 +808,31 @@ impl EncryptedStore {
         record: &VaultRecord,
     ) -> Result<VaultRecord, StoreOpError> {
         refuse_token_key_deposit(credential_id, record.kind)?;
-        refuse_incoming_agent_ssh(record)?;
+        Self::prepare_create_record_after_token_check(credential_id, record.clone())
+    }
+
+    pub(super) fn prepare_restore_key_record(
+        credential_id: &str,
+        mut record: VaultRecord,
+    ) -> Result<VaultRecord, StoreOpError> {
+        if !token_keys::token_key_kind_matches_id(credential_id, record.kind) {
+            return Err(StoreOpError::TokenKeyWriteReserved);
+        }
+        record.issuer = None;
+        record.granted_scopes = None;
+        let record = Self::prepare_create_record_after_token_check(credential_id, record)?;
+        Self::validate_record_for_sealing(credential_id, &record)?;
+        Ok(record)
+    }
+
+    fn prepare_create_record_after_token_check(
+        credential_id: &str,
+        record: VaultRecord,
+    ) -> Result<VaultRecord, StoreOpError> {
+        refuse_incoming_agent_ssh(&record)?;
         validate_deposit_credential_id(credential_id)?;
-        refuse_short_term_bedrock_key(record)?;
-        let mut record = normalize_record_identity(record.clone());
+        refuse_short_term_bedrock_key(&record)?;
+        let mut record = normalize_record_identity(record);
         if let Some(derived_account_id) = derived_account_id(&record) {
             match record.identity.account_id.as_deref() {
                 Some(supplied_account_id) if supplied_account_id != derived_account_id => {

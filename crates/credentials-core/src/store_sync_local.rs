@@ -134,30 +134,13 @@ fn credential_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::R
     if RecordState::from_str(&state) == RecordState::Corrupt {
         return Ok(RowValue::Unreadable);
     }
-    let categories = {
-        let mut stmt = conn.prepare(
-            "SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category",
-        )?;
-        let rows = stmt.query_map([id], |r| r.get(0))?;
-        rows.collect::<rusqlite::Result<Vec<String>>>()?
-    };
+    let categories = credential_categories(conn, id)?;
     let gateway = match gateway::from_conn(conn, id, SYNC_SCHEMA_VERSION) {
         Ok(settings) => settings.map(|stored| stored.settings),
         Err(rusqlite::Error::FromSqlConversionFailure(..)) => return Ok(RowValue::Unreadable),
         Err(error) => return Err(error),
     };
-    let plan = conn
-        .query_row(
-            "SELECT plan_tier, since_ms FROM credential_plan_tiers WHERE credential_id = ?1",
-            [id],
-            |row| {
-                Ok(sync::live::SyncPlan {
-                    plan_tier: row.get(0)?,
-                    since_ms: row.get(1)?,
-                })
-            },
-        )
-        .optional()?;
+    let plan = credential_plan(conn, id)?;
     let payload = Zeroizing::new(STANDARD.encode(record.payload.expose()));
     encode_value(
         &CredentialValue {
@@ -175,6 +158,31 @@ fn credential_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::R
         },
         created_at_ms,
     )
+}
+
+pub(super) fn credential_categories(conn: &Connection, id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category",
+    )?;
+    let rows = stmt.query_map([id], |r| r.get(0))?;
+    rows.collect()
+}
+
+pub(super) fn credential_plan(
+    conn: &Connection,
+    id: &str,
+) -> rusqlite::Result<Option<sync::live::SyncPlan>> {
+    conn.query_row(
+        "SELECT plan_tier, since_ms FROM credential_plan_tiers WHERE credential_id = ?1",
+        [id],
+        |row| {
+            Ok(sync::live::SyncPlan {
+                plan_tier: row.get(0)?,
+                since_ms: row.get(1)?,
+            })
+        },
+    )
+    .optional()
 }
 
 fn secret_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::Result<RowValue> {

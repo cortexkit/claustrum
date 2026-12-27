@@ -228,8 +228,13 @@ pub(super) fn sync_charge_setting(
         ),
         [id],
         |row| {
-            let basis = ChargeBasis::from_wire(&row.get::<_, String>(0)?)
-                .ok_or_else(|| rusqlite_err("invalid stored charge basis"))?;
+            let basis = ChargeBasis::from_wire(&row.get::<_, String>(0)?).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    "invalid stored charge basis".into(),
+                )
+            })?;
             Ok(SyncChargeBasis {
                 basis,
                 allowance: read_allowance(row, 1)?,

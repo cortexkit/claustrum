@@ -22,6 +22,8 @@ mod memory;
 mod reread;
 #[path = "store_sync_resolve.rs"]
 mod resolve;
+#[path = "store_restore_names.rs"]
+pub(super) mod restore_names;
 pub use resolve::{present_sync_items, valid_sync_items, SyncResolve, SyncResolveCandidate};
 #[path = "store_sync_status.rs"]
 mod status;

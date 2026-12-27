@@ -1494,6 +1494,14 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::COPILOT_USAGE_SCHEMA_VERSION,
         statements: "ALTER TABLE credentials ADD COLUMN copilot_usage_attempt_ms INTEGER;",
     },
+    Migration {
+        version: super::RESTORE_RECEIPTS_SCHEMA_VERSION,
+        statements: "CREATE TABLE restore_receipts (
+            restore_run_id TEXT NOT NULL PRIMARY KEY,
+            binding BLOB NOT NULL,
+            summary BLOB NOT NULL
+        );",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.
@@ -1987,6 +1995,10 @@ pub(super) fn refuse_store_ahead_of_binary(
 /// it did before: the pre-9 shape is read, and nothing promises that the columns the
 /// migrations between that store and 9 added are present.
 pub(super) fn read_schema_version(conn: &rusqlite::Connection) -> rusqlite::Result<u32> {
+    read_recorded_schema_version(conn).map(|version| version.max(0) as u32)
+}
+
+pub(super) fn read_recorded_schema_version(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
     let version: Option<i64> = conn
         .query_row(
             "SELECT MAX(version) FROM cortexkit_schema_version WHERE namespace = ?1",
@@ -2001,7 +2013,7 @@ pub(super) fn read_schema_version(conn: &rusqlite::Connection) -> rusqlite::Resu
             }
             other => Err(other),
         })?;
-    Ok(version.unwrap_or(0).max(0) as u32)
+    Ok(version.unwrap_or(0))
 }
 
 impl EncryptedStore {

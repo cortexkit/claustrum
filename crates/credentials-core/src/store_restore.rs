@@ -115,9 +115,9 @@ impl EncryptedStore {
     /// The caller must freshly authorize the run (including a replay), obtain consent,
     /// and verify the confirmed plan, active run, document and entry digests. The source
     /// must be a consistent, private disposable copy, never the prepared backup or a live
-    /// vault. The caller must prevent concurrent source writes and delete inherited rows
-    /// from `cortexkit_fence`: the old writer's epoch can otherwise block writes to the
-    /// copy. This operation may open and migrate the copy; it does not verify the caller's
+    /// vault. The caller must prevent concurrent source writes. This operation verifies
+    /// the copy before clearing the previous writer's `cortexkit_fence` rows under the
+    /// copy's own lease. It may migrate the copy; it does not verify the caller's
     /// authority. The caller supplies the wrap read using the key id in its authenticated
     /// filename.
     pub fn restore_running_vault(

@@ -106,10 +106,6 @@ impl WorkingCopy {
         fs::create_dir(working).unwrap();
         let db = working.join("store.db");
         fs::copy(original, &db).unwrap();
-        Connection::open(&db)
-            .unwrap()
-            .execute("DELETE FROM cortexkit_fence", [])
-            .unwrap();
         db
     }
 

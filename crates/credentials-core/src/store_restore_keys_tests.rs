@@ -178,10 +178,6 @@ fn active_static_kinds_keep_record_fields_and_explicit_metadata() {
     drop(source);
     let path = copy.join("store.db");
     std::fs::copy(root.join("store.db"), &path).unwrap();
-    Connection::open(&path)
-        .unwrap()
-        .execute("DELETE FROM cortexkit_fence", [])
-        .unwrap();
     let descriptor = StorageDescriptor {
         module_id: crate::contract::MODULE_ID.into(),
         storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),

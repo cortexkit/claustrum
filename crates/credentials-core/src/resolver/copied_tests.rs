@@ -71,7 +71,15 @@ struct FileState {
     path: PathBuf,
     mode: u32,
     modified: SystemTime,
-    bytes: Option<Vec<u8>>,
+    contents: Contents,
+}
+
+#[derive(PartialEq, Eq)]
+enum Contents {
+    Directory,
+    Bytes(Vec<u8>),
+    #[cfg(windows)]
+    LockedLease(u64),
 }
 
 fn files(root: &Path) -> Vec<FileState> {
@@ -84,21 +92,37 @@ fn files(root: &Path) -> Vec<FileState> {
         };
         #[cfg(not(unix))]
         let mode = u32::from(meta.permissions().readonly());
-        let bytes = meta.is_file().then(|| fs::read(&path).unwrap());
-        if meta.is_dir() {
+        let contents = if meta.is_dir() {
             for name in names(&path) {
                 walk(path.join(name), result);
             }
-        }
+            Contents::Directory
+        } else {
+            match fs::read(&path) {
+                Ok(bytes) => Contents::Bytes(bytes),
+                // Windows denies reads of the writer's locked range. Compare length and
+                // metadata here. After release, the next writer must get the very next
+                // lease number, proving the check did not claim a turn of its own.
+                #[cfg(windows)]
+                Err(e)
+                    if e.raw_os_error() == Some(33)
+                        && path.extension().is_some_and(|x| x == "lease") =>
+                {
+                    Contents::LockedLease(meta.len())
+                }
+                Err(e) => panic!("cannot snapshot {:?}: {e}", path.file_name()),
+            }
+        };
         result.push(FileState {
             path,
             mode,
             modified: meta.modified().unwrap(),
-            bytes,
+            contents,
         });
     }
     let mut result = Vec::new();
-    walk(root.to_owned(), &mut result);
+    // Use the fixture's canonical path even when the system temp directory is a symlink.
+    walk(root.canonicalize().unwrap(), &mut result);
     result
 }
 
@@ -144,6 +168,17 @@ fn a_held_writer_lease_refuses_without_reading_keys_or_changing_files() {
     let lease = acquire_store_lease(&descriptor(&copy.dir)).unwrap();
     let epoch = lease.epoch();
     let before = files(&copy.root);
+    let alias = copy.root.join("original").join("..");
+    assert!(
+        files(&alias) == before,
+        "same directory, different spelling"
+    );
+    for path in [copy.db(), copy.dir.join("key-source")] {
+        let expected = fs::read(&path).unwrap();
+        assert!(before.iter().any(|entry| {
+            entry.path == path && matches!(&entry.contents, Contents::Bytes(b) if b == &expected)
+        }));
+    }
     assert_eq!(
         copy.check("linux", &|_| panic!("a writer is present")),
         Err(CopiedVaultError::WriterActive)

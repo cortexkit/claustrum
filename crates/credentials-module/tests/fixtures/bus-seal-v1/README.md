@@ -25,7 +25,7 @@ fresh ephemeral keys.
 From the repository root, `python3 scripts/hpke-independent-open.py` uses a
 separate RFC 9180 implementation to open and reseal both success cases.
 
-The `ck-claustrum` test `bus_seal_open_samples_are_producer_generated_and_pinned`
+The `claustrum-daemon` test `bus_seal_open_samples_are_producer_generated_and_pinned`
 constructs the ciphertext using the Rust HPKE sender, executes the real daemon
 dispatcher, and checks both `cases.json` and `SHA256SUMS`. To regenerate both
 files, run this from the repository root; the `--return-path` flags copy them
@@ -35,8 +35,8 @@ back from the build server into this folder:
 F=crates/credentials-module/tests/fixtures/bus-seal-v1
 ck motor run --cwd "$PWD" --return-path "$PWD/$F/cases.json" \
   --return-path "$PWD/$F/SHA256SUMS" -- sh -c \
-  'CK_EMIT_BUS_SEAL_VECTORS=1 cargo test --locked -p credentials-module \
-     --bin ck-claustrum bus_seal_open_samples_are_producer_generated_and_pinned'
+  'CK_EMIT_BUS_SEAL_VECTORS=1 cargo test --locked -p claustrum-daemon \
+     --features test-support --lib bus_seal_open_samples_are_producer_generated_and_pinned'
 ```
 
 Review the diff, then run the same `cargo test` command without

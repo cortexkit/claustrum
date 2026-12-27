@@ -19,6 +19,6 @@ Placeholders describe the wire fields; they are not envelopes or keys to replay.
 From the repository root, regenerate the samples and checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- connect_flow_shared_ref
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib connect_flow_shared_ref
 (cd crates/credentials-module/tests/fixtures/connect-flow-v1.1 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

@@ -11231,7 +11231,7 @@ signs a lift.
 Producer samples:
 [`approver-sign-lift-v1`](../crates/credentials-module/tests/fixtures/approver-sign-lift-v1/).
 The SHA-256 of its `SHA256SUMS` is
-`b9fd6707fce6e8baf61eaa4d24002e6a37e11e7fb9b181ab154295de04e2a8cf`.
+`6ff4a0579bcd5a345c756731f0a1550cf555b50d952414960108aefd4d26a043`.
 The folder's README has the command that writes the samples again.
 
 ### The key for everyday permissions

@@ -11,6 +11,6 @@ Earlier `login-providers` sets stay as published, without `note`.
 From the repository root, regenerate the sample and checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum -- login_providers_note_sample_on_both_routes
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib login_providers_note_sample_on_both_routes
 (cd crates/credentials-module/tests/fixtures/login-provider-note-v1 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

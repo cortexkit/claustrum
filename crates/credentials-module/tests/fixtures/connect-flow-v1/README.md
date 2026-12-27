@@ -23,6 +23,14 @@ Placeholders describe the wire fields; they are not envelopes or keys to replay.
 From the repository root, regenerate the samples and checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- phone_key_deposit_binds connect_describe_samples connect_flow_token_release_samples flow_refusal_samples desktop_approval_batch
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib -- \
+  phone_key_deposit_binds_and_replays_in_one_write \
+  connect_describe_samples_pin_catalog_and_connected_only_on_both_routes \
+  connect_flow_token_release_samples_keep_query_only_in_the_verified_token \
+  flow_refusal_samples_are_generated_by_the_provider_handlers \
+  desktop_approval_batch_confirms_three_and_never_replays \
+  desktop_approval_batch_compares_grammar_before_ordered_single_checks \
+  desktop_approval_batch_off_and_declined_write_nothing \
+  desktop_approval_batch_revoked_during_prompt_is_stale_without_writes
 (cd crates/credentials-module/tests/fixtures/connect-flow-v1 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

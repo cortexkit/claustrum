@@ -15,7 +15,7 @@ Session ids, OAuth state, PKCE challenges, and loopback ports are normalized.
 From the repository root, regenerate the sample and checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- connect_describe_own_client_sample_on_both_routes
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- connect_flow_own_client_start_samples
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib connect_describe_own_client_sample_on_both_routes
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib connect_flow_own_client_start_samples
 (cd crates/credentials-module/tests/fixtures/connect-flow-v1.4 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

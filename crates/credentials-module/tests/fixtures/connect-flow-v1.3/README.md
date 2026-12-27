@@ -12,6 +12,6 @@ wire fields, not envelopes or keys to replay.
 From the repository root, regenerate the sample and checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- connect_flow_pending_grant_conflict_sample
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib connect_flow_pending_grant_conflict_sample
 (cd crates/credentials-module/tests/fixtures/connect-flow-v1.3 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

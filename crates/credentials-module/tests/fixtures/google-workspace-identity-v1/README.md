@@ -17,8 +17,8 @@ fixed for reproducibility. No real account, browser, or Google service is used.
 Regenerate and pin the recording with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \
-  --features test-support --bin ck-claustrum workspace_scoped_identity_samples
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon \
+  --features test-support --lib workspace_scoped_identity_samples
 ```
 
 Without the flag, the test compares the recording and `SHA256SUMS` byte for byte.

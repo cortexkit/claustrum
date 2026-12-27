@@ -14,6 +14,6 @@ omitted. No private field values or minted tokens are recorded.
 From the repository root, regenerate the sample and checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum desktop_token_key_samples_are_producer_generated_and_pinned
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib desktop_token_key_samples_are_producer_generated_and_pinned
 (cd crates/credentials-module/tests/fixtures/token-key-v1.1 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

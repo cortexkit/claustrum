@@ -78,8 +78,8 @@ one entry.
 ## Check or write the samples again
 
 ```sh
-cargo test --locked -p credentials-module --features credentials-core/test-support \
-  --bin ck-claustrum approver_sign_lift_pins_producer_samples
+cargo test --locked -p claustrum-daemon --features test-support --lib \
+  approver_sign_lift_pins_producer_samples
 ```
 
 This test compares `samples.json` and `SHA256SUMS` byte for byte. To write both files again, set

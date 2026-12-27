@@ -6,6 +6,7 @@ mod plan;
 mod refusal;
 mod scratch;
 mod step;
+mod working_source;
 
 #[cfg(test)]
 mod test_support;

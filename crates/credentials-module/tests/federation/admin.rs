@@ -1892,6 +1892,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "managed_restore/step.rs",
         "managed_restore/step_tests.rs",
         "managed_restore/test_support.rs",
+        "managed_restore/working_source.rs",
+        "managed_restore/working_source_tests.rs",
         "access_request.rs",
         "access_switches.rs",
         "access_switches_tests.rs",

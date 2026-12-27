@@ -18,7 +18,7 @@ use crate::{
     test_support::log_capture::CapturedLogs,
 };
 use cortexkit_store::{Isolation, StorageBackend};
-use rusqlite::{params, Connection};
+use rusqlite::{params, types::Value, Connection};
 use std::{
     collections::BTreeMap,
     fs,
@@ -30,6 +30,8 @@ use zeroize::Zeroizing;
 mod apply;
 #[path = "store_restore_race_tests.rs"]
 mod races;
+#[path = "store_restore_replay_tests.rs"]
+mod replay;
 #[path = "store_restore_rollback_tests.rs"]
 mod rollback;
 
@@ -87,19 +89,26 @@ impl WorkingCopy {
         let wrap = read_wrap_file(root, key_id).unwrap();
         drop(source);
 
-        let working = root.join("disposable-path-sentinel");
-        fs::create_dir(&working).unwrap();
-        let db = working.join("store.db");
-        fs::copy(root.join("store.db"), &db).unwrap();
-        Connection::open(&db)
-            .unwrap()
-            .execute("DELETE FROM cortexkit_fence", [])
-            .unwrap();
+        let db = Self::copy_database(
+            &root.join("store.db"),
+            &root.join("disposable-path-sentinel"),
+        );
         Self {
             db,
             wrap,
             recovery_key,
         }
+    }
+
+    fn copy_database(original: &Path, working: &Path) -> PathBuf {
+        fs::create_dir(working).unwrap();
+        let db = working.join("store.db");
+        fs::copy(original, &db).unwrap();
+        Connection::open(&db)
+            .unwrap()
+            .execute("DELETE FROM cortexkit_fence", [])
+            .unwrap();
+        db
     }
 
     fn check(
@@ -155,6 +164,33 @@ fn destination_state(store: &EncryptedStore) -> (u64, Vec<i64>, i64, i64) {
                 row.get(0)
             })?,
         ))
+    })
+}
+
+type RowsByTable = BTreeMap<String, Vec<Vec<Value>>>;
+
+fn destination_rows(store: &EncryptedStore) -> RowsByTable {
+    sql(store, |conn| {
+        let tables = conn
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND (name GLOB 'sync_*'
+             OR name IN ('credentials', 'credential_categories', 'credential_provider_ids',
+                         'agent_secrets', 'module_secrets', 'audit_log', 'restore_receipts'))",
+            )?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        tables
+            .into_iter()
+            .map(|name| {
+                let mut statement =
+                    conn.prepare(&format!("SELECT * FROM {name} ORDER BY rowid"))?;
+                let column_count = statement.column_count();
+                let values = statement
+                    .query_map([], |row| (0..column_count).map(|i| row.get(i)).collect())?
+                    .collect::<rusqlite::Result<_>>()?;
+                Ok((name, values))
+            })
+            .collect()
     })
 }
 
@@ -440,11 +476,11 @@ fn restore_check_orders_all_decisions_and_leaves_the_destination_unchanged() {
 }
 
 #[test]
-fn restore_check_lists_256_and_omits_only_the_257th_listable_row() {
-    let (_dest_root, dest) = rig("restore-check-bounded-dest", 174);
+fn restore_lists_256_and_omits_only_the_257th_listable_row() {
     let context = context(34, BTreeMap::new()).unwrap();
 
     for (listable, omitted) in [(256u64, 0), (257, 1)] {
+        let (_dest_root, dest) = rig("restore-bounded-dest", 174);
         let (root, source) = rig("restore-check-bounded-source", 175);
         for index in (0..listable).rev() {
             let id = format!("opaque:bounded-{index:03}");
@@ -488,6 +524,17 @@ fn restore_check_lists_256_and_omits_only_the_257th_listable_row() {
             assert_eq!(entry.item_type(), RestoreItemType::StaticKey);
             assert_eq!(entry.outcome(), RestoreOutcome::Restored);
             assert_eq!(entry.position(), index);
+        }
+
+        let applied = copy.run(&dest, &context, RestoreMode::Apply).unwrap();
+        assert!(!applied.replay && applied.summary == summary);
+        let before = destination_state(&dest);
+        let watch = dest.subscribe_writes();
+        for mode in [RestoreMode::Check, RestoreMode::Apply] {
+            let replay = copy.run(&dest, &context, mode).unwrap();
+            assert!(replay.replay && replay.summary == summary);
+            assert_eq!(destination_state(&dest), before);
+            assert!(!watch.has_changed().unwrap());
         }
     }
 }

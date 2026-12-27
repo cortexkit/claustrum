@@ -2,7 +2,6 @@ use super::*;
 use crate::test_support::open_ready_sqlite;
 use rusqlite::{
     hooks::{Action, AuthAction, AuthContext, Authorization},
-    types::Value,
     ErrorCode,
 };
 use std::sync::{
@@ -31,35 +30,8 @@ fn fixture(root: &Path, source: EncryptedStore, dest: &EncryptedStore) -> Workin
     WorkingCopy::from_source(root, source)
 }
 
-type RowsByTable = BTreeMap<String, Vec<Vec<Value>>>;
-
-fn rows(store: &EncryptedStore) -> RowsByTable {
-    sql(store, |conn| {
-        let tables = conn
-            .prepare(
-                "SELECT name FROM sqlite_schema WHERE type='table' AND (name GLOB 'sync_*'
-             OR name IN ('credentials', 'credential_categories', 'credential_provider_ids',
-                         'agent_secrets', 'module_secrets', 'audit_log', 'restore_receipts'))",
-            )?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        tables
-            .into_iter()
-            .map(|name| {
-                let mut statement =
-                    conn.prepare(&format!("SELECT * FROM {name} ORDER BY rowid"))?;
-                let column_count = statement.column_count();
-                let values = statement
-                    .query_map([], |row| (0..column_count).map(|i| row.get(i)).collect())?
-                    .collect::<rusqlite::Result<_>>()?;
-                Ok((name, values))
-            })
-            .collect()
-    })
-}
-
 fn assert_no_rollback_effects(dest: &EncryptedStore, before: &RowsByTable) {
-    let after = rows(dest);
+    let after = destination_rows(dest);
     assert!(after.keys().eq(before.keys()));
     for (name, values) in before {
         assert!(
@@ -125,7 +97,7 @@ fn reopen_and_retry(
         assert!(reopened.get(id).unwrap().payload.expose() == PAYLOAD);
         assert_eq!(reopened.is_this_computer_only(id).unwrap(), id == SECOND);
     }
-    assert_eq!(rows(&reopened)["sync_owned_items"].len(), 1);
+    assert_eq!(destination_rows(&reopened)["sync_owned_items"].len(), 1);
 }
 
 #[derive(Clone, Copy)]
@@ -151,7 +123,7 @@ fn run_late_fault(fault: Fault) {
         2
     );
     install_trigger(&dest, fault);
-    let before = rows(&dest);
+    let before = destination_rows(&dest);
     let before_fence = destination_state(&dest).1;
     let watch = dest.subscribe_writes();
     let witnessed = Arc::new(AtomicBool::new(false));
@@ -364,7 +336,7 @@ fn newer_epoch_after_classification_fences_apply_before_any_insert() {
             .count(RestoreItemType::StaticKey, RestoreOutcome::Restored, None),
         2
     );
-    let before = rows(&dest);
+    let before = destination_rows(&dest);
     let before_changes = destination_state(&dest).0;
     let watch = dest.subscribe_writes();
     assert!(!dest.is_fenced_out());

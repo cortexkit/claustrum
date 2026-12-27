@@ -118,7 +118,8 @@ def run(label, command, tests=False, cwd=ROOT):
         raise RuntimeError(f"{label} failed")
     passed = None
     if tests:
-        counts = re.findall(r"^test result: ok\. (\d+) passed|^\s*(\d+) pass$|^Ran (\d+) tests?", result.stdout, re.MULTILINE)
+        # Bun's “Ran N tests” repeats the passes and includes skipped tests.
+        counts = re.findall(r"^test result: ok\. (\d+) passed|^[ \t]*(\d+) pass$", result.stdout, re.MULTILINE)
         counts = [int(number) for match in counts for number in match if number]
         if not counts or sum(counts) == 0 or "SKIPPING" in result.stdout:
             receipt(label, seconds, status="failed")

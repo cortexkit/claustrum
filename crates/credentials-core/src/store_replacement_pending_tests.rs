@@ -561,6 +561,25 @@ async fn pending_hold_blocks_claude_probes_and_copilot_quota_even_with_a_sampled
         store.copilot_usage_target(COPILOT),
         Err(StoreOpError::NotFound)
     ));
+    // The failed write can also leave the ledger unreadable. A known hold must
+    // still give the same refusal, even for an already sampled quota target.
+    sql(
+        &store,
+        "ALTER TABLE replacement_ledger RENAME TO inaccessible_ledger;",
+    );
+    assert!(store.long_lived_plan_probe(YEAR).unwrap().is_none());
+    assert!(matches!(
+        store.copilot_usage_target(COPILOT),
+        Err(StoreOpError::NotFound)
+    ));
+    assert!(matches!(
+        engine.copilot_usage(target.clone()).await,
+        Err(CopilotUsageError::Store(StoreOpError::NotFound))
+    ));
+    sql(
+        &store,
+        "ALTER TABLE inaccessible_ledger RENAME TO replacement_ledger;",
+    );
     assert!(matches!(
         engine.copilot_usage(target).await,
         Err(CopilotUsageError::Store(StoreOpError::NotFound))

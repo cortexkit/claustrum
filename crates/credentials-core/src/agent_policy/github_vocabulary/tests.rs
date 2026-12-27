@@ -21,6 +21,8 @@ const PUBLISHED_V1_5: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.5/github-vocabulary.json");
 const PUBLISHED_V1_6: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.6/github-vocabulary.json");
+const PUBLISHED_V1_7: &[u8] =
+    include_bytes!("../../../../../test-vectors/github-vocabulary-v1.7/github-vocabulary.json");
 
 // Keep published pins here after withdrawal so a newly carried version cannot
 // change the presentation of a pair shared only with a withdrawn version.
@@ -59,6 +61,11 @@ const HISTORY: &[(&str, &[u8], &str)] = &[
         "github-vocabulary/v1.6",
         PUBLISHED_V1_6,
         "0ab1a79e3ea410beb61786353568f1359e33eb39d86efbaffc39a2d18611b3d7",
+    ),
+    (
+        "github-vocabulary/v1.7",
+        PUBLISHED_V1_7,
+        "8b7b859a7bbb685311eb6958373ea8d403d3b4fb94801b42051ad27cbe9d71ec",
     ),
 ];
 
@@ -227,6 +234,11 @@ fn regenerates_github_vocabulary_with_workflow_writes_v1_5() {
 #[test]
 fn regenerates_github_vocabulary_with_comment_deletion_v1_6() {
     assert_regenerates(&V1_6, "github-vocabulary-v1.6");
+}
+
+#[test]
+fn regenerates_github_vocabulary_with_issue_labels_v1_7() {
+    assert_regenerates(&V1_7, "github-vocabulary-v1.7");
 }
 
 fn assert_regenerates(version: &Version<'_>, directory: &str) {
@@ -438,6 +450,7 @@ fn published_github_action_digests_resolve_the_kind_definitions() {
     check_published_digests(PUBLISHED_V1_4);
     check_published_digests(PUBLISHED_V1_5);
     check_published_digests(PUBLISHED_V1_6);
+    check_published_digests(PUBLISHED_V1_7);
 }
 
 const DENIED_KINDS_V1_4: [&str; 6] = [

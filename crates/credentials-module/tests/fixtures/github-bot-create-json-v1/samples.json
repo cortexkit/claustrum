@@ -1,7 +1,7 @@
 [
   {
     "case": "personal-account",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 0,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -13,7 +13,7 @@
   },
   {
     "case": "organization",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--org","acme","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--org","acme","--json"],
     "exit": 0,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -25,7 +25,7 @@
   },
   {
     "case": "replaces-named-bot",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 0,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true,"replaces":"fern-bot"},
@@ -37,7 +37,7 @@
   },
   {
     "case": "replaces-unnamed-bot",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 0,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true,"replaces":true},
@@ -49,7 +49,7 @@
   },
   {
     "case": "notices-not-connected",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 0,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -61,7 +61,7 @@
   },
   {
     "case": "notices-unknown",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 0,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -73,7 +73,7 @@
   },
   {
     "case": "no-destination",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 0,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -85,7 +85,7 @@
   },
   {
     "case": "saved-not-installed",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 0,
     "lines": [
       {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
@@ -95,7 +95,7 @@
   },
   {
     "case": "saved-and-installed",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 0,
     "lines": [
       {"event":"installed","slug":"mira-alfonso"},
@@ -104,7 +104,7 @@
   },
   {
     "case": "refused-other-computer",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"refused","code":"agent_held_elsewhere","message":"This Fonso lives on another computer. GitHub wasn't opened."}
@@ -112,7 +112,7 @@
   },
   {
     "case": "refused-check-declined",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 7,
     "lines": [
       {"event":"refused","code":"approval_declined","message":"The check that it's you was declined. GitHub wasn't opened."}
@@ -120,7 +120,7 @@
   },
   {
     "case": "refused-notices-full",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"refused","code":"relay_slot_limit","message":"This account has no room for the notices of another bot. GitHub wasn't opened."}
@@ -128,7 +128,7 @@
   },
   {
     "case": "refused-vault-not-running",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"refused","code":"vault_unavailable","message":"The vault didn't answer or can't work right now. GitHub wasn't opened."}
@@ -136,7 +136,7 @@
   },
   {
     "case": "refused-unlisted-reason",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"refused","code":"github_app_failed","message":"The bot couldn't be finished. GitHub wasn't opened."}
@@ -144,7 +144,7 @@
   },
   {
     "case": "create-not-finished",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -153,7 +153,7 @@
   },
   {
     "case": "code-refused",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -162,7 +162,7 @@
   },
   {
     "case": "check-declined-after-github",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 7,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -171,7 +171,7 @@
   },
   {
     "case": "creation-unknown",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -180,7 +180,7 @@
   },
   {
     "case": "reply-lost-bot-saved",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 5,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -189,7 +189,7 @@
   },
   {
     "case": "reply-lost-bot-not-found",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 5,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -198,7 +198,7 @@
   },
   {
     "case": "bot-not-saved",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -207,7 +207,7 @@
   },
   {
     "case": "install-not-finished",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -218,7 +218,7 @@
   },
   {
     "case": "vault-restarting-during-install",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 3,
     "lines": [
       {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
@@ -227,7 +227,7 @@
   },
   {
     "case": "bot-removed-during-install",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
@@ -236,7 +236,7 @@
   },
   {
     "case": "identity-not-recorded",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -248,7 +248,7 @@
   },
   {
     "case": "notices-not-registered",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "args": ["--agent","agent_0123456789abcdef","--json"],
     "exit": 1,
     "lines": [
       {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
@@ -260,7 +260,7 @@
   },
   {
     "case": "refused-invalid-request",
-    "args": ["--agent","agent_ab64ea0873bbee0c","--json","--no-relay"],
+    "args": ["--agent","agent_0123456789abcdef","--json","--no-relay"],
     "exit": 1,
     "lines": [
       {"event":"refused","code":"invalid_params","message":"The request isn't valid. GitHub wasn't opened."}

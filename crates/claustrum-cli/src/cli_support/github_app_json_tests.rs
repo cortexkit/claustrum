@@ -15,7 +15,7 @@ use super::super::{
 use super::*;
 use crate::login_listener::ManifestListener;
 
-const AGENT: &str = "agent_ab64ea0873bbee0c";
+const AGENT: &str = "agent_0123456789abcdef";
 const SLUG: &str = "mira-alfonso";
 /// Texts that a line must never have: the callback, the check, the relay's address and
 /// what the vault, GitHub or the relay said in their own words.
@@ -492,6 +492,11 @@ fn pin_samples(bytes: &str) {
     use std::{fs, path::Path};
     let samples: Vec<Value> = serde_json::from_str(bytes).unwrap();
     assert_eq!(samples.len(), cases().len() + 1);
+    // The examples publish the arguments as well as the command's output.
+    for sample in &samples {
+        assert_eq!(sample["args"][0], "--agent");
+        assert_eq!(sample["args"][1], "agent_0123456789abcdef");
+    }
     let dir = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../credentials-module/tests/fixtures/github-bot-create-json-v1"

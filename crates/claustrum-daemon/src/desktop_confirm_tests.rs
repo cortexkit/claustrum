@@ -1625,7 +1625,7 @@ async fn desktop_confirm_summary_accepts_200_scalars_and_shortens_201() {
     }
 }
 
-const BALCONY: &str = "agent_8de9a3585486d01e";
+const BALCONY: &str = "agent_000000000000d01e";
 const CEDAR: &str = "agent_4444444444444444";
 /// Another Fonso whose id ends like [`BALCONY`]'s.
 const SAME_END: &str = "agent_111111111111d01e";

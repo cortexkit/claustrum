@@ -102,6 +102,10 @@ impl Screen for Terminal {
     ) -> bool {
         let term = Term::stderr();
         let mut answer = String::new();
+        #[cfg(windows)]
+        if super::console_input::begin_question().is_err() {
+            return false;
+        }
         let _ = term.write_str(&format!("{question} [y/N] "));
         loop {
             match next_key(&term, interrupt.as_mut()).await {
@@ -154,8 +158,7 @@ async fn next_key(
     term.read_key_raw()
 }
 
-/// The next key, with Ctrl-C as one of them. A read that the sign-in left behind may
-/// already wait for it, so the key comes from there.
+/// On Windows Ctrl-C arrives as a signal, not a key.
 #[cfg(not(unix))]
 async fn next_key(
     _term: &Term,

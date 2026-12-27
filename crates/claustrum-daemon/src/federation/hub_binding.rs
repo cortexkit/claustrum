@@ -267,7 +267,7 @@ mod tests {
     use serde_json::json;
 
     const OWN_BOX: &str = "00000000000000000000000000000000";
-    const BOX: &str = "853ecdb6e1681c3dc8c1c578d14c23a2";
+    const BOX: &str = "fedcba9876543210fedcba9876543210";
     const NEW_BOX: &str = "11111111111111111111111111111111";
     const FP: &str = "72cd6e8422c407fb6d098690f1130b7d";
     const OTHER_FP: &str = "22222222222222222222222222222222";
@@ -291,7 +291,7 @@ mod tests {
 
     fn fixture_reply() -> Value {
         let file: Value = serde_json::from_str(include_str!(
-            "../../../credentials-module/tests/fixtures/callosum/peer-keys-v3/cases.json"
+            "../../../credentials-module/tests/fixtures/callosum/peer-keys-v4/cases.json"
         ))
         .unwrap();
         file["cases"]
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn peer_key_watch_uses_the_same_join_as_the_read() {
         let file: Value = serde_json::from_str(include_str!(
-            "../../../credentials-module/tests/fixtures/callosum/peer-keys-watch-v1/cases.json"
+            "../../../credentials-module/tests/fixtures/callosum/peer-keys-watch-v2/cases.json"
         ))
         .unwrap();
         let paired = current_pairing();

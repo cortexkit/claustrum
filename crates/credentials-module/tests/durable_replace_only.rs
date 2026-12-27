@@ -45,10 +45,11 @@ const ALLOWED: &[(&str, &str)] = &[
 /// The trimmed code part of each line of `text` that calls `fs::rename(`, up to the
 /// `mod tests` at its end.
 fn offending(text: &str) -> Vec<String> {
+    let text = text.replace("\r\n", "\n");
     let shipped = text
         .split("\n#[cfg(test)]\nmod tests {")
         .next()
-        .unwrap_or(text);
+        .unwrap_or(&text);
     shipped
         .lines()
         .filter(|line| {
@@ -69,6 +70,10 @@ fn shipped_code_replaces_files_only_through_durable_replace() {
     assert!(offending("let ok = true; // fs::rename(x, y)").is_empty());
     let both = "fs::rename(a, b);\n#[cfg(test)]\nmod tests {\nfs::rename(c, d);";
     assert_eq!(offending(both), ["fs::rename(a, b);"]);
+    assert_eq!(
+        offending(&both.replace('\n', "\r\n")),
+        ["fs::rename(a, b);"]
+    );
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut stack = Vec::new();

@@ -199,7 +199,7 @@ mod tests {
 
     use super::*;
 
-    const AGENT: &str = "agent_ab64ea0873bbee0c";
+    const AGENT: &str = "agent_0123456789abcdef";
     const OTHER: &str = "agent_0000000000000001";
 
     fn clocked() -> (AppApprovals, Arc<AtomicU64>) {

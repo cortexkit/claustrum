@@ -29,6 +29,23 @@ fn password(text: &str) -> VaultPassword {
     VaultPassword::new(&Secret::new(text.to_owned())).unwrap()
 }
 
+impl PasswordStore {
+    // The password command is Linux-only. Even on a Mac, look for a Linux
+    // password file without consulting any of the host's native key stores.
+    fn bootstrap_with(
+        &self,
+        dir: &Path,
+        password: &VaultPassword,
+        cost: Cost,
+    ) -> Result<MasterKey, MasterKeyError> {
+        let stores = Stores::new(&[]);
+        self.bootstrap_using(dir, password, cost, "linux", &|source| match source {
+            KeySource::Password => source.backend(),
+            _ => stores.backend(source),
+        })
+    }
+}
+
 struct Vault {
     root: TestTempDir,
     dir: PathBuf,

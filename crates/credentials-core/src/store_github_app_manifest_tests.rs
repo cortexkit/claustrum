@@ -49,7 +49,7 @@ fn policy_state(conn: &Connection, manifest_version: i64) -> rusqlite::Result<(O
     Ok((head, paired))
 }
 
-const MANIFEST_AGENT: &str = "agent_ab64ea0873bbee0c";
+const MANIFEST_AGENT: &str = "agent_0123456789abcdef";
 const MACHINE: &str = "22222222222222222222222222222222";
 
 #[test]
@@ -175,13 +175,13 @@ fn github_app_manifest_prepare_defaults_checks_agent_and_writes_nothing() {
     assert_eq!(reply["default_permissions"]["issues"], "write");
     assert_eq!(reply["default_permissions"]["pull_requests"], "write");
     for bad in [
-        "agent_ab64ea0",
-        "agent_ab64ea087",
-        "agent_ab64ea0873bbee0",
-        "agent_ab64ea0873bbee0ca",
-        "agent_Ab64ea0873bbee0c",
-        "agent_%264ea0873bbee0c",
-        "other_ab64ea0873bbee0c",
+        "agent_0123456",
+        "agent_012345678",
+        "agent_0123456789abcde",
+        "agent_0123456789abcdef0",
+        "agent_0123456789Abcdef",
+        "agent_%2123456789abcde",
+        "other_0123456789abcdef",
     ] {
         assert!(
             matches!(prepare(&store, bad), Err(StoreOpError::Encode(reason)) if reason.starts_with("agent_invalid:"))

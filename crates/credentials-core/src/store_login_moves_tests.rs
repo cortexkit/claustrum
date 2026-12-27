@@ -322,6 +322,30 @@ fn replacement_refuses_prepared_begin_for_parked_pending_and_repaired_logins() {
 }
 
 #[test]
+fn a_delivery_requires_a_recorded_attempt_even_if_the_update_returns_success() {
+    let (old, _) = pair();
+    let open = begin(&old, MOVE).unwrap();
+    run_fixture_sql(
+        &old,
+        "CREATE TRIGGER skip_attempt BEFORE UPDATE OF last_attempt_at_ms ON login_moves \
+         BEGIN SELECT RAISE(IGNORE); END;",
+    );
+    assert!(matches!(
+        old.note_login_move_attempt(MOVE),
+        Err(StoreOpError::Store(_))
+    ));
+    assert_eq!(old.login_move_out(MOVE).unwrap(), Some(open));
+    run_fixture_sql(&old, "DROP TRIGGER skip_attempt;");
+    assert!(old.note_login_move_attempt(MOVE).unwrap());
+    assert!(old
+        .login_move_out(MOVE)
+        .unwrap()
+        .unwrap()
+        .last_attempt_at_ms
+        .is_some());
+}
+
+#[test]
 fn replacement_refuses_an_unsent_attempt_and_cancel_after_keep_leaves_the_login_parked() {
     let (old, _) = pair();
     let open = begin(&old, MOVE).unwrap();

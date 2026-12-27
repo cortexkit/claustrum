@@ -783,11 +783,15 @@ impl EncryptedStore {
             if self.replacement_blocks_tx(tx, Some(&login.sign_in_id), fingerprint.as_ref())? {
                 return Ok(Err(StoreOpError::NeedsReauth));
             }
-            tx.execute(
+            let recorded = tx.execute(
                 "UPDATE login_moves SET last_attempt_at_ms = ?2 \
                  WHERE direction = 'out' AND move_id = ?1 AND state = 'leaving'",
                 rusqlite::params![move_id, now],
             )?;
+            // Cancel treats an unrecorded attempt as proof that nothing left.
+            if recorded != 1 {
+                return Err(rusqlite_err("login move attempt was not recorded"));
+            }
             Ok(Ok(true))
         })?
     }

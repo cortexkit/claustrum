@@ -56,40 +56,69 @@ impl EncryptedStore {
         if self.replacement_pending() {
             return Ok(None);
         }
-        let row: Option<(String, u64, Vec<u8>)> = self.store.with_read(|conn| {
-            let blocked = super::replacement::blocked_column(read_schema_version(conn)?);
-            conn.query_row(
-                &format!(
-                    "SELECT incarnation, record_version, envelope FROM credentials \
-                     WHERE credential_id = ?1 AND state = 'active' AND NOT {blocked}"
-                ),
-                [credential_id],
-                |row| Ok((row.get(0)?, get_sql_uint(row, 1)?, row.get(2)?)),
-            )
-            .optional()
-        })?;
-        let Some((incarnation, record_version, blob)) = row else {
-            return Ok(None);
-        };
-        let binding = RecordBinding {
-            credential_id,
-            record_version,
-        };
-        let plaintext =
-            open_credential_envelope(&self.key, &blob, &binding).map_err(StoreOpError::Decrypt)?;
-        let record = VaultRecord::decode(&plaintext)
-            .map_err(|_| StoreOpError::Corrupt("invalid credential record".into()))?;
-        if record.record_version != record_version {
-            return Err(StoreOpError::Corrupt("credential version mismatch".into()));
-        }
-        Ok(
-            (record.is_claude_login() && record.oauth.is_some() && !self.replacement_pending())
-                .then(|| ClaudeProfileProbe {
-                    credential_id: credential_id.into(),
-                    incarnation,
-                    record,
-                }),
-        )
+        // Unlike an ordinary credential read, this snapshot admits a provider call.
+        // Order it with notice acceptance, but release the gate before any call.
+        let _order = self.replacement.write_order.lock().unwrap();
+        self.store.with_read(|tx| {
+            let schema = read_schema_version(tx)?;
+            let sign_in = if schema >= LOGIN_MOVES_SCHEMA_VERSION {
+                super::login_moves::SIGN_IN_ID
+            } else {
+                "incarnation"
+            };
+            let row = tx
+                .query_row(
+                    &format!(
+                        "SELECT incarnation, record_version, envelope, {sign_in} FROM credentials \
+                         WHERE credential_id = ?1 AND state = 'active'"
+                    ),
+                    [credential_id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            get_sql_uint(row, 1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((incarnation, record_version, blob, sign_in_id)) = row else {
+                return Ok(Ok(None));
+            };
+            let binding = RecordBinding {
+                credential_id,
+                record_version,
+            };
+            let plaintext = match open_credential_envelope(&self.key, &blob, &binding) {
+                Ok(plaintext) => plaintext,
+                Err(error) => return Ok(Err(StoreOpError::Decrypt(error))),
+            };
+            let Ok(record) = VaultRecord::decode(&plaintext) else {
+                return Ok(Err(StoreOpError::Corrupt(
+                    "invalid credential record".into(),
+                )));
+            };
+            if record.record_version != record_version {
+                return Ok(Err(StoreOpError::Corrupt(
+                    "credential version mismatch".into(),
+                )));
+            }
+            if !record.is_claude_login() || record.oauth.is_none() {
+                return Ok(Ok(None));
+            }
+            let fingerprint = super::replacement::login_fingerprint(&self.audit_key, &record);
+            if schema >= REPLACEMENT_SCHEMA_VERSION
+                && self.replacement_blocks_tx(tx, Some(&sign_in_id), fingerprint.as_ref())?
+            {
+                return Ok(Ok(None));
+            }
+            Ok(Ok(Some(ClaudeProfileProbe {
+                credential_id: credential_id.into(),
+                incarnation,
+                record,
+            })))
+        })?
     }
 
     pub fn commit_long_lived_plan(

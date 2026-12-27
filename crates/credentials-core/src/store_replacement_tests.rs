@@ -13,6 +13,8 @@ mod pending_tests;
 mod refresh_tests;
 #[path = "store_replacement_startup_tests.rs"]
 mod startup_tests;
+#[path = "store_replacement_unreadable_tests.rs"]
+mod unreadable_tests;
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

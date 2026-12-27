@@ -16,7 +16,8 @@ const ACTIVE_LOCAL: &str =
     AND NOT EXISTS (SELECT 1 FROM login_moves WHERE credential_id = ?1 AND state = 'leaving')";
 
 // The quota reader opens the record itself rather than going through read_snapshot.
-// Apply the same replacement check at sampling, reservation and final handoff.
+// Sampling checks the committed replacement hold and identity fence but does not
+// classify notices that are waiting for the ledger.
 fn eligible_login(conn: &rusqlite::Connection) -> rusqlite::Result<String> {
     let blocked = super::replacement::blocked_column(super::read_schema_version(conn)?);
     Ok(format!("{ACTIVE_LOCAL} AND NOT {blocked}"))
@@ -75,20 +76,12 @@ impl EncryptedStore {
             incarnation,
             version,
         } = target;
-        let exact_row = |conn: &rusqlite::Connection| -> rusqlite::Result<String> {
-            Ok(format!(
-                "{} AND incarnation = ?2 AND record_version = ?3",
-                eligible_login(conn)?
-            ))
-        };
+        let exact_row = format!("{ACTIVE_LOCAL} AND incarnation = ?2 AND record_version = ?3");
         let envelope: Vec<u8> = self
             .store
             .with_read(|conn| {
                 conn.query_row(
-                    &format!(
-                        "SELECT envelope FROM credentials WHERE {}",
-                        exact_row(conn)?
-                    ),
+                    &format!("SELECT envelope FROM credentials WHERE {exact_row}"),
                     params![id, incarnation, version],
                     |row| row.get(0),
                 )
@@ -105,6 +98,7 @@ impl EncryptedStore {
         {
             return Err(StoreOpError::NotFound);
         }
+        let fingerprint = super::replacement::login_fingerprint(&self.audit_key, &record);
         let oauth = record
             .oauth
             .filter(|oauth| !oauth.refresh_token.expose().is_empty())
@@ -114,20 +108,20 @@ impl EncryptedStore {
         // identity and eligibility in the transaction that records the attempt.
         self.fenced_write_with_change_count(
             |tx| {
-                if self.replacement_pending() {
-                    return Ok((Err(StoreOpError::NotFound), false));
-                }
-                let exact_row = exact_row(tx)?;
-                let last: Option<Option<i64>> = tx
+                let sign_in = super::login_moves::SIGN_IN_ID;
+                let row: Option<(Option<i64>, String)> = tx
                     .query_row(
                         &format!(
-                            "SELECT copilot_usage_attempt_ms FROM credentials WHERE {exact_row}"
+                            "SELECT copilot_usage_attempt_ms, {sign_in} FROM credentials WHERE {exact_row}"
                         ),
                         params![id, incarnation, version],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?;
-                let Some(last) = last else {
+                let Some((last, sign_in_id)) = row else {
+                    return Ok((Err(StoreOpError::NotFound), false));
+                };
+                if self.replacement_blocks_tx(tx, Some(&sign_in_id), fingerprint.as_ref())? {
                     return Ok((Err(StoreOpError::NotFound), false));
                 };
                 let now = clock();

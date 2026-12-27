@@ -37,7 +37,7 @@ pub(super) fn failed_notice(store: &EncryptedStore, id: &str, at_ms: i64, state:
     assert!(error.to_string().contains("fixture ledger write failure"));
 }
 
-fn enrollment(store: &EncryptedStore) {
+pub(super) fn enrollment(store: &EncryptedStore) {
     store
         .set_federation_self_member_audited(
             "fed-computer:0123456789abcdef0123456789abcdef",
@@ -46,7 +46,7 @@ fn enrollment(store: &EncryptedStore) {
         .unwrap();
 }
 
-fn begin(store: &EncryptedStore, id: &str, move_id: &str) -> Result<(), StoreOpError> {
+pub(super) fn begin(store: &EncryptedStore, id: &str, move_id: &str) -> Result<(), StoreOpError> {
     store
         .begin_login_move_audited(
             &NewLoginMove {

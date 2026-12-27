@@ -1,5 +1,6 @@
 use std::io;
 
+use cortexkit_causes::Causes;
 use cortexkit_restore::{
     answer::{codes, Answer},
     folder::FolderError,
@@ -9,7 +10,8 @@ use credentials_core::{
     recovery::restore_context::RestoreContextError,
     store::{RestoreError, RestoreSourceError},
 };
-use serde_json::{Map, Value};
+
+use crate::causes::fact;
 
 /// A refused operation that retains neither its inputs nor its underlying errors.
 #[derive(Debug)]
@@ -123,30 +125,31 @@ impl Refusal {
                 codes::NO_DESTINATION,
                 "A suitable private working folder is not available.",
             ),
-            Kind::InsufficientRoom { .. } => (
-                codes::NO_ROOM,
-                "There is not enough room to prepare the restore.",
-            ),
+            Kind::InsufficientRoom {
+                needs_bytes,
+                free_bytes,
+            } => {
+                return Answer::no_room(
+                    "There is not enough room to prepare the restore.",
+                    *needs_bytes,
+                    *free_bytes,
+                );
+            }
             Kind::WorkingCopyFailed => (
                 "recovery_write_failed",
                 "The working copy could not be prepared.",
             ),
         };
-        let mut answer = Answer::refused(code, sentence);
-        if let Kind::InsufficientRoom {
-            needs_bytes,
-            free_bytes,
-        } = self.0
-        {
-            let values: Map<_, _> = [("needs_bytes", needs_bytes), ("free_bytes", free_bytes)]
-                .into_iter()
-                .filter_map(|(name, bytes)| bytes.map(|bytes| (name.into(), Value::from(bytes))))
-                .collect();
-            if !values.is_empty() {
-                answer.extra.insert("values".into(), Value::Object(values));
+        let answer = Answer::refused(code, sentence);
+        // The service knows the shared codes and supplies the module name. Only
+        // vault-specific codes need a cause from the vault's translation catalog.
+        match self.0 {
+            Kind::MissingRecoveryKey | Kind::WrongRecoveryKey | Kind::WorkingCopyFailed => {
+                let causes = Causes::new(vec![fact(code)]).expect("fixed vault restore cause");
+                answer.with_causes(&causes)
             }
+            _ => answer,
         }
-        answer
     }
 }
 

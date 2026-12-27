@@ -10,6 +10,34 @@ use std::collections::{BTreeSet, VecDeque};
 pub(super) const COMMITTED_HOLD: &str = "COALESCE((SELECT state = 'replaced' \
     FROM replacement_ledger ORDER BY at_ms DESC LIMIT 1), 0)";
 
+/// Why this vault won't use a sign-in covered by replacement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplacementLoginBlock {
+    Held,
+    Fenced,
+}
+
+impl ReplacementLoginBlock {
+    pub(super) fn from_flags(held: bool, fenced: bool) -> Option<Self> {
+        if held {
+            Some(Self::Held)
+        } else if fenced {
+            Some(Self::Fenced)
+        } else {
+            None
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Held => {
+                "This computer was replaced. Keep it as a new computer before signing in again."
+            }
+            Self::Fenced => "Sign in again on this computer.",
+        }
+    }
+}
+
 /// Include the committed hold and identity fence in the record's own read snapshot.
 /// Only an opened provider login is refused on the basis of these flags.
 pub(super) fn blocked_column(schema: u32) -> String {
@@ -217,11 +245,21 @@ impl EncryptedStore {
         sign_in_id: Option<&str>,
         fingerprint: Option<&[u8; 32]>,
     ) -> rusqlite::Result<bool> {
+        self.replacement_login_block_tx(tx, sign_in_id, fingerprint)
+            .map(|block| block.is_some())
+    }
+
+    pub(super) fn replacement_login_block_tx(
+        &self,
+        tx: &rusqlite::Connection,
+        sign_in_id: Option<&str>,
+        fingerprint: Option<&[u8; 32]>,
+    ) -> rusqlite::Result<Option<ReplacementLoginBlock>> {
         self.seed_replacement_ledger_tx(tx)?;
         if self.replacement_pending() {
-            return Ok(true);
+            return Ok(Some(ReplacementLoginBlock::Held));
         }
-        Self::read_replacement_blocks_tx(tx, sign_in_id, fingerprint)
+        Self::read_replacement_login_block(tx, sign_in_id, fingerprint)
     }
 
     pub(super) fn committed_replacement_blocks_tx(
@@ -239,6 +277,14 @@ impl EncryptedStore {
         sign_in_id: Option<&str>,
         fingerprint: Option<&[u8; 32]>,
     ) -> rusqlite::Result<bool> {
+        Self::read_replacement_login_block(tx, sign_in_id, fingerprint).map(|block| block.is_some())
+    }
+
+    pub(super) fn read_replacement_login_block(
+        tx: &rusqlite::Connection,
+        sign_in_id: Option<&str>,
+        fingerprint: Option<&[u8; 32]>,
+    ) -> rusqlite::Result<Option<ReplacementLoginBlock>> {
         // The in-memory history classifies notices. Only the current database
         // transaction can establish that neither fence blocks a write.
         tx.prepare_cached(&format!(
@@ -252,7 +298,10 @@ impl EncryptedStore {
                 let held: bool = row.get(0)?;
                 let identity_fenced: bool = row.get(1)?;
                 let token_fenced: bool = row.get(2)?;
-                Ok(held || identity_fenced || token_fenced)
+                Ok(ReplacementLoginBlock::from_flags(
+                    held,
+                    identity_fenced || token_fenced,
+                ))
             },
         )
     }

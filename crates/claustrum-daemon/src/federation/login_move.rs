@@ -23,8 +23,9 @@ use credentials_core::federation::{
 };
 use credentials_core::secret::Secret;
 use credentials_core::store::{
-    check_movable, login_has_ended, EncryptedStore, IncomingLoginMove, LoginMoveBody, LoginMoveOut,
-    LoginMoveRefusal, LoginMoveState, LoginMoveTake, StoreOpError, LOGIN_MOVE_BODY_VERSION,
+    check_movable, login_has_ended, EncryptedStore, IncomingLoginMove, LoginMoveBeginError,
+    LoginMoveBody, LoginMoveOut, LoginMoveRefusal, LoginMoveState, LoginMoveTake,
+    ReplacementLoginBlock, StoreOpError, LOGIN_MOVE_BODY_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -283,7 +284,15 @@ pub enum LoginMoveStop {
         code: String,
         class: &'static str,
         remedy_member: Option<String>,
+        origin: LoginMoveRefusalOrigin,
     },
+}
+
+#[derive(Debug)]
+pub enum LoginMoveRefusalOrigin {
+    Local,
+    Replacement(ReplacementLoginBlock),
+    Remote,
 }
 
 impl From<StoreOpError> for LoginMoveStop {
@@ -297,11 +306,35 @@ impl From<StoreOpError> for LoginMoveStop {
     }
 }
 
+impl From<LoginMoveBeginError> for LoginMoveStop {
+    fn from(error: LoginMoveBeginError) -> Self {
+        match error {
+            LoginMoveBeginError::Store(error) => error.into(),
+            LoginMoveBeginError::Replacement(block) => Self::replacement(block),
+        }
+    }
+}
+
+impl LoginMoveStop {
+    fn replacement(block: ReplacementLoginBlock) -> Self {
+        stop_at(
+            "needs_reauth",
+            "auth_required",
+            LoginMoveRefusalOrigin::Replacement(block),
+        )
+    }
+}
+
 pub(crate) fn stop(code: &str, class: &'static str) -> LoginMoveStop {
+    stop_at(code, class, LoginMoveRefusalOrigin::Local)
+}
+
+fn stop_at(code: &str, class: &'static str, origin: LoginMoveRefusalOrigin) -> LoginMoveStop {
     LoginMoveStop::Refused {
         code: safe_code(code).to_owned(),
         class,
         remedy_member: None,
+        origin,
     }
 }
 
@@ -554,7 +587,15 @@ impl LoginMoves {
                 Err(StoreOpError::CredentialMoving.into())
             };
         }
-        let record = store.get(credential_id)?;
+        let record = store.get(credential_id).map_err(|error| {
+            if matches!(error, StoreOpError::NeedsReauth) {
+                // A failed lookup doesn't change the refusal or prove replacement.
+                if let Ok(Some(block)) = store.login_move_replacement_block(credential_id) {
+                    return LoginMoveStop::replacement(block);
+                }
+            }
+            error.into()
+        })?;
         let not_movable = || StoreOpError::LoginMove(LoginMoveRefusal::NotMovable);
         check_movable(&record).map_err(StoreOpError::LoginMove)?;
         if login_has_ended(&record, false, super::transfer::wall_now_ms()) {
@@ -577,6 +618,7 @@ impl LoginMoves {
                     code: "transfer_key_missing".into(),
                     class: "permanent",
                     remedy_member: own,
+                    origin: LoginMoveRefusalOrigin::Local,
                 })
             }
             Err(error) => return Err(error.into()),
@@ -599,7 +641,9 @@ impl LoginMoves {
             Reply::Refused { code, .. } if code == "not_found" => {
                 return Err(StoreOpError::LoginMove(LoginMoveRefusal::SharingOff).into())
             }
-            Reply::Refused { code, class } => return Err(stop(&code, class)),
+            Reply::Refused { code, class } => {
+                return Err(stop_at(&code, class, LoginMoveRefusalOrigin::Remote))
+            }
         }
         Ok(LoginMovePlan {
             move_id: random_transfer_id()

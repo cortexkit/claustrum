@@ -19,20 +19,22 @@ pub enum RestoreItemType {
     SavedSecret,
     ModuleItem,
     OtherCredential,
+    SignIn,
 }
 
 impl RestoreItemType {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::StaticKey,
         Self::ChatKey,
         Self::SavedSecret,
         Self::ModuleItem,
         Self::OtherCredential,
+        Self::SignIn,
     ];
 
     fn table(self) -> usize {
         match self {
-            Self::StaticKey | Self::ChatKey | Self::OtherCredential => 0,
+            Self::StaticKey | Self::ChatKey | Self::OtherCredential | Self::SignIn => 0,
             Self::SavedSecret => 1,
             Self::ModuleItem => 2,
         }
@@ -69,12 +71,13 @@ pub enum RestoreReason {
     ModuleFull,
     SecretsHomeElsewhere,
     NotAcceptedHere,
+    SignInAgain,
 }
 
 type Decision = (RestoreOutcome, Option<RestoreReason>);
 
-// The v1 receipt stores counts in this order and uses these indexes for entries.
-const DECISIONS: [Decision; 10] = {
+// The receipt stores counts in this order and uses these indexes for entries.
+const DECISIONS: [Decision; 11] = {
     use RestoreOutcome::*;
     use RestoreReason::*;
     [
@@ -88,6 +91,7 @@ const DECISIONS: [Decision; 10] = {
         (Skipped, Some(NotAcceptedHere)),
         (AlreadyHere, None),
         (Restored, None),
+        (Skipped, Some(SignInAgain)),
     ]
 };
 
@@ -106,6 +110,7 @@ fn legal(kind: RestoreItemType, (outcome, reason): Decision) -> bool {
         (Skipped, Some(NotPortable)) => matches!(kind, OtherCredential | SavedSecret | ModuleItem),
         (Skipped, Some(ModuleNameNotAllowed | ModuleFull)) => kind == ModuleItem,
         (Skipped, Some(SecretsHomeElsewhere)) => kind == SavedSecret,
+        (Skipped, Some(SignInAgain)) => kind == SignIn,
         _ => false,
     }
 }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::store::module_secrets::MODULE_SECRET_MAX_MODULE_ID_BYTES;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 impl RestoreSummary {
     pub(in crate::recovery) fn encode_receipt_summary(&self) -> Vec<u8> {

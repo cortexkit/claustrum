@@ -75,6 +75,13 @@ impl<'a> RestoreNames<'a> {
         Ok(taken || self.sync_taken(SyncName::Credential(id))?)
     }
 
+    pub(in crate::store) fn sign_in_taken(&self, id: &str) -> Result<bool, RestoreNameReadError> {
+        Ok(self.credential_taken(id)?
+            || self.conn.prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM login_moves WHERE credential_id = ?1 AND state = 'leaving')",
+            )?.query_row([id], |row| row.get(0))?)
+    }
+
     pub(in crate::store) fn secret_taken(&self, name: &str) -> Result<bool, RestoreNameReadError> {
         let taken = self
             .conn

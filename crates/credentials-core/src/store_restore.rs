@@ -238,6 +238,7 @@ impl EncryptedStore {
         mut writer: Option<&mut RestoreWriter<'_, '_>>,
     ) -> Result<RestoreSummary, RestoreError> {
         let names = RestoreNames::read(dest, &self.key).map_err(RestoreItemReadError::from)?;
+        let now = super::now_ms();
         let mut places = RestoreModulePlaces::default();
         let mut summary = RestoreSummaryBuilder::default();
 
@@ -272,6 +273,25 @@ impl EncryptedStore {
                         RestoreKeyKind::Chat(number) => Some(number),
                     };
                     (kind.item_type(), outcome, reason, chat_number)
+                }
+                RestoreKeyRow::SignIn(candidate) => {
+                    let (outcome, reason) = if names
+                        .sign_in_taken(candidate.id)
+                        .map_err(RestoreItemReadError::from)?
+                    {
+                        (RestoreOutcome::AlreadyHere, None)
+                    } else {
+                        match candidate.prepare(now) {
+                            Ok(login) => {
+                                if let Some(writer) = writer.as_deref_mut() {
+                                    writer.sign_in(source, login, now)?;
+                                }
+                                (RestoreOutcome::Restored, None)
+                            }
+                            Err(reason) => (RestoreOutcome::Skipped, Some(reason)),
+                        }
+                    };
+                    (RestoreItemType::SignIn, outcome, reason, None)
                 }
             };
             let detail =

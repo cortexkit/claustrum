@@ -8,10 +8,13 @@ use crate::{
             saved_secrets::{reread_restore_saved_secret, PreparedRestoreSavedSecret},
             RestoreItemRow,
         },
-        restore_keys::{reread_restore_key, PreparedRestoreKey, RestoreKeyRow},
+        restore_keys::{
+            reread_restore_key, PreparedRestoreKey, PreparedRestoreSignIn, RestoreKeyMetadata,
+            RestoreKeyRow,
+        },
         restore_source::RestoreSourceSnapshot,
         sync::live::{insert_credential_label_tx, insert_credential_provider_ids_tx},
-        AuditCtx, AuditOp, AuditRecord, EncryptedStore, SyncName,
+        AuditCtx, AuditOp, AuditRecord, EncryptedStore, SyncName, VaultRecord,
     },
 };
 use rusqlite::Transaction;
@@ -80,30 +83,14 @@ impl<'a, 'tx> RestoreWriter<'a, 'tx> {
             Some(&fields.groups),
         ))?)?;
 
-        if let Some(label) = fields.label.as_deref() {
-            storage(insert_credential_label_tx(tx, id, label))?;
-        }
-        storage(insert_credential_provider_ids_tx(
-            tx,
-            id,
-            &fields.provider_ids,
-        ))?;
+        self.write_credential_labels(id, &fields)?;
         if let Some(settings) = fields.gateway.as_ref() {
             let headers = Zeroizing::new(storage(serde_json::to_string(&settings.headers))?);
             storage(gateway::insert_gateway_settings_tx(
                 tx, id, settings, &headers,
             ))?;
         }
-        if let Some(plan) = fields.plan {
-            storage(metadata::write_plan_row_tx(
-                tx,
-                metadata::MetadataTables::Local,
-                id,
-                None,
-                (Some(&plan.plan_tier), plan.since_ms),
-                storage(crate::store::read_schema_version(tx))?,
-            ))?;
-        }
+        self.write_credential_plan(id, &fields)?;
         if let Some(payment) = fields.payment.as_ref() {
             storage(charge_basis_store::write_charge_setting_tx(
                 tx,
@@ -119,25 +106,99 @@ impl<'a, 'tx> RestoreWriter<'a, 'tx> {
         }
         // The first outgoing value must see the mark and all of the metadata above.
         storage(store.sync_local_create_tx(tx, SyncName::Credential(id)))?;
-        storage(append_audit_tx(
-            tx,
-            &store.audit_key,
-            &AuditRecord {
-                op: self.ctx.op,
-                credential_id: Some(id.to_owned()),
-                payload_hash: Some(hex32(&audit::payload_fingerprint(
-                    &store.audit_key,
-                    record.payload.expose(),
-                ))),
-                actor: self.ctx.actor.to_owned(),
-                alarm: self.ctx.alarm,
-            },
-        ))?;
+        self.audit_credential(id, &record)?;
         if let Some(settings) = fields.gateway.as_ref() {
             storage(store.audit_gateway_create_tx(tx, id, settings, self.ctx))?;
         }
         self.inserted = true;
         Ok(())
+    }
+
+    pub(super) fn sign_in(
+        &mut self,
+        source: &RestoreSourceSnapshot<'_>,
+        checked: PreparedRestoreSignIn<'_>,
+        now: i64,
+    ) -> Result<(), RestoreError> {
+        let id = checked.id;
+        drop(checked);
+        let RestoreKeyRow::SignIn(candidate) = reread_restore_key(source, id)? else {
+            return Err(RestoreError::Storage);
+        };
+        let login = storage(candidate.prepare(now))?;
+        let tx = self.tx;
+        storage(storage(self.store.insert_prepared_record_in_tx(
+            tx,
+            id,
+            &login.record,
+            now,
+            Some(&login.metadata.groups),
+        ))?)?;
+        // Keep the source sign-in ID so a later move notice can recognize this login
+        // despite its new row incarnation. Do not copy move records or permissions.
+        let updated = storage(tx.execute(
+            "UPDATE credentials SET signed_in_at_ms = ?2, sign_in_id = ?3 WHERE credential_id = ?1",
+            rusqlite::params![id, login.signed_in_at_ms, login.sign_in_id],
+        ))?;
+        if updated != 1 {
+            return Err(RestoreError::Storage);
+        }
+        self.write_credential_labels(id, &login.metadata)?;
+        self.write_credential_plan(id, &login.metadata)?;
+        self.audit_credential(id, &login.record)?;
+        self.inserted = true;
+        Ok(())
+    }
+
+    fn write_credential_labels(
+        &self,
+        id: &str,
+        fields: &RestoreKeyMetadata,
+    ) -> Result<(), RestoreError> {
+        if let Some(label) = fields.label.as_deref() {
+            storage(insert_credential_label_tx(self.tx, id, label))?;
+        }
+        storage(insert_credential_provider_ids_tx(
+            self.tx,
+            id,
+            &fields.provider_ids,
+        ))
+    }
+
+    fn write_credential_plan(
+        &self,
+        id: &str,
+        fields: &RestoreKeyMetadata,
+    ) -> Result<(), RestoreError> {
+        if let Some(plan) = fields.plan.as_ref() {
+            storage(metadata::write_plan_row_tx(
+                self.tx,
+                metadata::MetadataTables::Local,
+                id,
+                None,
+                (Some(&plan.plan_tier), plan.since_ms),
+                storage(crate::store::read_schema_version(self.tx))?,
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn audit_credential(&self, id: &str, record: &VaultRecord) -> Result<(), RestoreError> {
+        storage(append_audit_tx(
+            self.tx,
+            &self.store.audit_key,
+            &AuditRecord {
+                op: self.ctx.op,
+                credential_id: Some(id.to_owned()),
+                payload_hash: Some(hex32(&audit::payload_fingerprint(
+                    &self.store.audit_key,
+                    record.payload.expose(),
+                ))),
+                actor: self.ctx.actor.to_owned(),
+                alarm: self.ctx.alarm,
+            },
+        ))
+        .map(|_| ())
     }
 
     pub(super) fn saved_secret(

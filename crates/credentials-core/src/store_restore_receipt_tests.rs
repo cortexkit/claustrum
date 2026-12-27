@@ -137,8 +137,8 @@ fn restore_receipt_refuses_damaged_rows_on_connection_and_in_transaction() {
     let Blob(mut oversized) = valid.1.clone() else {
         panic!("a new receipt summary must be a blob");
     };
-    // The v1 header contains 50 fixed-width counts, then omitted and the entry count.
-    oversized[409..411].copy_from_slice(&257u16.to_be_bytes());
+    // The v2 header contains 66 fixed-width counts, then omitted and the entry count.
+    oversized[537..539].copy_from_slice(&257u16.to_be_bytes());
     for damaged in [
         (Blob(vec![0; 31]), valid.1.clone()),
         (Text("binding-sentinel".into()), valid.1.clone()),

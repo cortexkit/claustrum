@@ -23,6 +23,7 @@ pub(super) struct VerifiedStep<'a> {
     plan: Plan,
     plan_sha256: String,
     document_sha256: String,
+    registered_storage: serde_json::Value,
     destination: &'a Destination<'a>,
 }
 
@@ -58,9 +59,13 @@ impl<'a> VerifiedStep<'a> {
                 folder.is_absolute() && folder.as_os_str() == call.folder().as_os_str()
             })
             .ok_or_else(Refusal::binding_changed)?;
-        if step.phase != call.phase() || !destination.matches_registration(step.storage.as_ref()) {
+        if step.phase != call.phase() {
             return Err(Refusal::binding_changed());
         }
+        let registered_storage = step
+            .storage
+            .filter(|storage| destination.matches_registration(Some(storage)))
+            .ok_or_else(Refusal::binding_changed)?;
 
         Ok(Self {
             run,
@@ -69,6 +74,7 @@ impl<'a> VerifiedStep<'a> {
             plan,
             plan_sha256,
             document_sha256,
+            registered_storage,
             destination,
         })
     }
@@ -95,6 +101,10 @@ impl<'a> VerifiedStep<'a> {
 
     pub(super) fn document_sha256(&self) -> &str {
         &self.document_sha256
+    }
+
+    pub(super) fn registered_storage(&self) -> &serde_json::Value {
+        &self.registered_storage
     }
 
     pub(super) fn destination(&self) -> &'a Destination<'a> {

@@ -35,6 +35,7 @@ pub(super) enum RestoreEvent {
 struct RestoreControls {
     fail_scratch_removal: bool,
     events: Vec<RestoreEvent>,
+    on_copy_verified: Option<Box<dyn FnOnce()>>,
 }
 
 thread_local! {
@@ -45,27 +46,56 @@ pub(super) fn with_restore_controls<T>(
     fail_scratch_removal: bool,
     run: impl FnOnce() -> T,
 ) -> (T, Vec<RestoreEvent>) {
+    with_controls(
+        RestoreControls {
+            fail_scratch_removal,
+            ..RestoreControls::default()
+        },
+        run,
+    )
+}
+
+pub(super) fn with_copy_verified_observer<T>(
+    observer: impl FnOnce() + 'static,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<RestoreEvent>) {
+    with_controls(
+        RestoreControls {
+            on_copy_verified: Some(Box::new(observer)),
+            ..RestoreControls::default()
+        },
+        run,
+    )
+}
+
+fn with_controls<T>(controls: RestoreControls, run: impl FnOnce() -> T) -> (T, Vec<RestoreEvent>) {
     struct Reset(Option<RestoreControls>);
     impl Drop for Reset {
         fn drop(&mut self) {
             RESTORE_CONTROLS.set(self.0.take());
         }
     }
-    let _reset = Reset(RESTORE_CONTROLS.replace(Some(RestoreControls {
-        fail_scratch_removal,
-        events: Vec::new(),
-    })));
+    let _reset = Reset(RESTORE_CONTROLS.replace(Some(controls)));
     let result = run();
     let events = RESTORE_CONTROLS.take().unwrap().events;
     (result, events)
 }
 
 pub(super) fn record_restore_event(event: RestoreEvent) {
-    RESTORE_CONTROLS.with_borrow_mut(|controls| {
-        if let Some(controls) = controls {
-            controls.events.push(event);
-        }
+    let observer = RESTORE_CONTROLS.with_borrow_mut(|controls| {
+        let controls = controls.as_mut()?;
+        let observer = if event == RestoreEvent::CopyVerified {
+            controls.on_copy_verified.take()
+        } else {
+            None
+        };
+        controls.events.push(event);
+        observer
     });
+    // Drop the borrow before the observer runs; it may do more restore work that records events.
+    if let Some(observer) = observer {
+        observer();
+    }
 }
 
 pub(super) fn scratch_removal_fails() -> bool {

@@ -37,6 +37,7 @@ impl<'a> BackupSelection<'a> {
 pub(super) struct AdmittedPlan<'a> {
     step: &'a VerifiedStep<'a>,
     entries: &'a [String],
+    source_machine: &'a str,
     context: RestoreRunContext,
 }
 
@@ -83,6 +84,7 @@ impl<'a> AdmittedPlan<'a> {
         Ok(Self {
             step,
             entries: &row.entries,
+            source_machine: &lost.machine_id,
             context,
         })
     }
@@ -97,6 +99,10 @@ impl<'a> AdmittedPlan<'a> {
 
     pub(super) fn context(&self) -> &RestoreRunContext {
         &self.context
+    }
+
+    pub(super) fn source_machine(&self) -> &str {
+        self.source_machine
     }
 }
 

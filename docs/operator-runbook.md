@@ -1150,9 +1150,8 @@ tells the sending module where to put the key (`authorization_bearer`, `header:<
 hours, and "once" then ends 10 minutes after the yes. A Fonso's own question, which also offers
 to allow the secret for longer, stays open for 10 minutes: the hour of its choice "For an hour"
 begins with the card. Questions for SSH, `sudo` and the deletion of a secret end after 10 minutes
-too. A vault that [hasn't moved to fleet permissions](#switching-secret-permissions) lets Code
-Tools show the card. Its questions stay open for a day only with a Code Tools that declares
-`secret-card-day/v1`.
+too. Before [the move to fleet permissions](#switching-secret-permissions), Agent Foundational Toolkit
+shows the card. Its questions stay open for a day only if it declares `secret-card-day/v1`.
 
 One conversation can have 8 open questions, and the vault 256. After the move the vault takes
 back the oldest one that no program has asked for during 30 seconds when a new one comes. Before
@@ -1290,7 +1289,7 @@ card. It waits until:
   delivered the group's records to this vault once. A single computer has such a group
   too, once CortexKit setup has made it the first computer;
 - Approvals can show the new cards;
-- Code Tools, and Browser and Computer Use if it is installed, can wait for a card that
+- Agent Foundational Toolkit, and Browser and Computer Use if it is installed, can wait for a card that
   the vault files itself. An older one can't, and then every first use of a saved key
   would fail. Update CortexKit; the vault finds the update by itself;
 - at least one app answers your cards, and every app that did so in the last 30 days can

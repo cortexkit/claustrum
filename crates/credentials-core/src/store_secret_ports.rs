@@ -1,12 +1,12 @@
 //! Secrets for a service on another port or an IP address: whether Approvals on this
-//! computer can show such a rule, and which addresses Code Tools should look into.
+//! computer can show such a rule, and which addresses Agent Foundational Toolkit should look into.
 
 use super::*;
 use crate::agent_secret::{SecretError, SecretScope, SecretSender};
 use std::sync::atomic::Ordering;
 
 impl EncryptedStore {
-    /// Record whether Approvals and Code Tools on this computer both declare
+    /// Record whether Approvals and Agent Foundational Toolkit on this computer both declare
     /// [`PORT_RULE_CAPABILITY`](agent_secret::PORT_RULE_CAPABILITY). The daemon sets this
     /// from the supervisor's catalog. It starts as `false`, so the offline command line,
     /// which can't ask, saves no such secret.
@@ -24,7 +24,7 @@ impl EncryptedStore {
     }
 
     /// Whether a secret with a port or an IP address could be used after it is saved:
-    /// Approvals must show such a rule, Code Tools must place the key, and with fleet
+    /// Approvals must show such a rule, Agent Foundational Toolkit must place the key, and with fleet
     /// permissions the signed permission record must be able to hold it.
     pub(crate) fn takes_port_rules(&self, conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
         use crate::{
@@ -35,10 +35,9 @@ impl EncryptedStore {
             && (!permission_mode_is_fleet(conn)? || records_sign_ports()))
     }
 
-    /// The `(host, port)` targets, other than port 443, of the named API keys. A name
-    /// counts exactly when `secret.use` would accept it for Code Tools up to the permission
-    /// check. A key without a permission must count: Code Tools looks into a connection
-    /// only if its address is listed here, and only that first use files the approval card.
+    /// The non-443 targets of readable API keys that Agent Foundational Toolkit can use.
+    /// Include keys without a permission: the toolkit inspects only listed connections,
+    /// and the first attempt to use the key is what triggers the approval card.
     ///
     /// Every other name adds nothing, whatever the reason. Reads only.
     pub fn secret_port_targets(&self, names: &[String]) -> Result<Vec<(String, u16)>, SecretError> {

@@ -1,6 +1,6 @@
 # `secret.use` in fleet mode, samples v1
 
-For the authors of Code Tools (`aft`) and of Browser and Computer Use (`cerebellum`), the
+For the authors of Agent Foundational Toolkit (`aft`) and of Browser and Computer Use (`cerebellum`), the
 two modules that use saved secrets for a Fonso. Each case in `samples.json` is one module
 and one vault: its calls in order, with the time of each call and the vault's reply as the
 Response frame carries it. `x.test`, the names and the key are synthetic.

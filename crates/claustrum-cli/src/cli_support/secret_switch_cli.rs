@@ -243,7 +243,7 @@ fn text(value: &Value) -> &str {
 /// Why the vault can't switch while `module` can't wait for a card the vault files itself.
 fn unready_sender_sentence(module: &str) -> String {
     let name = match module {
-        "aft" => "Code Tools",
+        "aft" => "Agent Foundational Toolkit",
         "cerebellum" => "Browser and Computer Use",
         other => other,
     };
@@ -809,7 +809,7 @@ mod tests {
                 "sender_capability_missing/permanent: module=aft \
                  capability=secret-use-fleet/v1"
                     .to_owned(),
-                sender("Code Tools"),
+                sender("Agent Foundational Toolkit"),
             ),
             (
                 "sender_capability_missing/permanent: module=cerebellum \

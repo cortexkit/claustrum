@@ -6671,7 +6671,7 @@ ssh_keys?: [{credential_id, incarnation, fingerprint, grants}], rule_ports?: tru
 `port` stands beside `host` only when the rule names one ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)).
 At the top of the reply, `rule_ports: true` says that this vault would take a `secret.deposit`
 with a port or an IP address right now, by the deposit's own checks: Approvals and
-Code Tools on this computer read such rules, a vault with fleet permissions can sign them in a permission
+Agent Foundational Toolkit on this computer read such rules, a vault with fleet permissions can sign them in a permission
 record, and the vault can take deposits. Otherwise the member is absent,
 never `false`. Every route that serves the list carries it, because a paired phone can't read
 the capabilities of modules.
@@ -7563,7 +7563,7 @@ and `other_destination` confirms that the name exists as a kind it receives.
 
 ### `secret.targets`
 
-Code Tools decides at the start of a connection whether to look inside, and does so on port
+Agent Foundational Toolkit decides at the start of a connection whether to look inside, and does so on port
 443 alone; databases and mail on other ports pass through untouched. With the key names in
 a command it asks which other targets it should look into.
 
@@ -7574,7 +7574,7 @@ once. A wildcard rule stands as its `*.` host, and IPv6 has no brackets. An IP a
 443 isn't listed.
 
 A name counts exactly when `secret.use` would accept it for AFT and this stamp up to the
-permission check. That includes a key for which the Fonso has no permission yet: Code Tools
+permission check. That includes a key for which the Fonso has no permission yet: Agent Foundational Toolkit
 looks into a connection only if its target is listed, and only the `secret.use` that
 follows files the approval card, so otherwise the first card could never appear. An unknown
 name, a login or local-program secret, a row that can't be read and a key with rules for 443
@@ -8311,7 +8311,7 @@ the message is fixed text and never echoes the request.
 | `secret_key_unusable` | `permanent` | result error | a new service key cannot be used; includes `reason` and, for `too_short` only, `min_length` |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
 | `secret_multi_host_disabled` | `permanent` | result error | creating an API key with multiple rules or a wildcard, or a login with multiple origins, while `secret.multi_host` is off or unreadable |
-| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals or Code Tools on this computer doesn't declare `secret-rule-port/v1`, or while this vault uses fleet permissions and can't sign such a rule in a permission record; nothing was stored |
+| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals or Agent Foundational Toolkit on this computer doesn't declare `secret-rule-port/v1`, or while this vault uses fleet permissions and can't sign such a rule in a permission record; nothing was stored |
 | `secret_basic_auth_disabled` | `permanent` | result error | creating a Basic sign-in secret while `secret.basic_auth` is off or unreadable |
 | `secret_local_programs_disabled` | `permanent` | result error or refused `secret.approve` item | creating or depositing a local-program secret, or approving a local-program item, while `secret.local_programs` is off or unreadable |
 | `pairing_unavailable` | `transient` | result error | callosum did not answer the pairing lookup within the 1,500 ms budget |
@@ -8695,7 +8695,7 @@ prefix can only be that rule's port.
 
 **Capability.** Whoever can show and check such a rule declares `secret-rule-port/v1`; this
 vault does. It saves a new secret whose rule names a port or an IP address, and files a card
-for one, only if Approvals (`cingulate`) and Code Tools (`aft`) on this computer each list the
+for one, only if Approvals (`cingulate`) and Agent Foundational Toolkit (`aft`) on this computer each list the
 capability under `capabilities.provides` in `catalog.list`: the first shows the rule on the
 card, the second gives the key to a command. Without both, or without an answer, the vault
 refuses with `secret_port_unsupported` and stores nothing. The check comes after the
@@ -10106,7 +10106,7 @@ order; the first one that fails names the refusal:
 | `home_not_switched` | `home_member` | On a vault that does not hold the secrets, the holder's last verified sync key entry does not state `secrets_mode: "fleet"` (absent, `forwarded`, not exactly one bound stream, or a sync status older than five minutes) |
 | `secrets_sync_disabled` | | The applied `secrets_sync` setting is off |
 | `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1`, `secret-use-statement-fleet/v1` or `consent-app-features/v1` (the first missing one is named) |
-| `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Code Tools), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
+| `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Agent Foundational Toolkit), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
 | `apps_unreadable` | | Approvals did not answer `consent.app_features` (below), or this build cannot read the answer |
 | `apps_not_seen` | | No app that answers this person's cards has looked at them in the last 30 days |
 | `apps_feature_missing` | `kind`, `feature`, `name` (when known) | An app lacks a feature that the vault's new cards need, so Approvals would hide them from it. `kind` is `desktop`, `phone`, `other_computer` or `unknown`; the first app and its first missing feature are named. `name` is the name of the paired device it runs on, 1 to 40 characters |

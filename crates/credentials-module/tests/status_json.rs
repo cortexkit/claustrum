@@ -399,7 +399,7 @@ fn status_names_what_the_running_vault_still_waits_for() {
             json!({"code":"sender_capability_missing", "module":"aft",
                 "capability":"secret-use-fleet/v1"})
         ),
-        "your other computers can't see or remove this computer's secret permissions yet: Code Tools on this computer can't \
+        "your other computers can't see or remove this computer's secret permissions yet: Agent Foundational Toolkit on this computer can't \
          wait for the vault's approval card yet. Update CortexKit, then try again."
     );
     assert_eq!(

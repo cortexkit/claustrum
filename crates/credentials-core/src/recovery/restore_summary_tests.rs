@@ -3,6 +3,9 @@ use RestoreItemType::*;
 use RestoreOutcome::*;
 use RestoreReason::*;
 
+const LENGTH_OFFSET: usize = 1 + RestoreItemType::ALL.len() * DECISIONS.len() * 8 + 8;
+const FIRST_ENTRY_OFFSET: usize = LENGTH_OFFSET + 2;
+
 fn restore_fixture(listable_extra: bool) -> RestoreSummary {
     let mut builder = RestoreSummaryBuilder::default();
     let mut add = |item, position, outcome, reason, detail| {
@@ -101,7 +104,7 @@ fn restore_summary_lists_256_and_omits_the_257th_listable_identifier() {
         );
     }
     let mut encoded = restore_fixture(true).encode_receipt_summary();
-    encoded[409..411].copy_from_slice(&257u16.to_be_bytes());
+    encoded[LENGTH_OFFSET..FIRST_ENTRY_OFFSET].copy_from_slice(&257u16.to_be_bytes());
     assert_eq!(
         RestoreSummary::decode_receipt_summary(&encoded),
         Err(RestoreSummaryError)
@@ -199,7 +202,13 @@ fn restore_summary_codec_refuses_unknown_truncated_and_trailing_data() {
         RestoreSummary::decode_receipt_summary(&trailing),
         Err(RestoreSummaryError)
     );
-    for offset in [0, 411, 412, 421, 423] {
+    for offset in [
+        0,
+        FIRST_ENTRY_OFFSET,
+        FIRST_ENTRY_OFFSET + 1,
+        FIRST_ENTRY_OFFSET + 10,
+        FIRST_ENTRY_OFFSET + 12,
+    ] {
         // Version, first entry's type, decision, extra-field tag and module id.
         let mut unknown = bytes.clone();
         unknown[offset] = 255;
@@ -208,6 +217,43 @@ fn restore_summary_codec_refuses_unknown_truncated_and_trailing_data() {
             Err(RestoreSummaryError)
         );
     }
+}
+
+#[test]
+fn restore_summary_codec_lists_sign_in_again_by_position_and_refuses_version_one() {
+    let mut builder = RestoreSummaryBuilder::default();
+    for kind in RestoreItemType::ALL {
+        assert_eq!(
+            builder.record(
+                kind,
+                1,
+                Skipped,
+                Some(SignInAgain),
+                RestoreEntryDetail::None
+            ),
+            if kind == SignIn {
+                Ok(())
+            } else {
+                Err(RestoreSummaryError)
+            }
+        );
+    }
+    let summary = builder.finish().unwrap();
+    let [entry] = summary.entries() else {
+        panic!("expected one sign-in position");
+    };
+    assert_eq!(entry.item_type(), SignIn);
+    assert_eq!(entry.position(), 1);
+    assert_eq!(entry.reason(), Some(SignInAgain));
+    assert!(entry.chat_number().is_none() && entry.module_id().is_none());
+    let mut bytes = summary.encode_receipt_summary();
+    assert_eq!(RestoreSummary::decode_receipt_summary(&bytes), Ok(summary));
+    assert_eq!(bytes[0], 2);
+    bytes[0] = 1;
+    assert_eq!(
+        RestoreSummary::decode_receipt_summary(&bytes),
+        Err(RestoreSummaryError)
+    );
 }
 
 #[test]

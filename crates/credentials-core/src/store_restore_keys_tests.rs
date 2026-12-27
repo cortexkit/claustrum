@@ -64,6 +64,7 @@ fn in_snapshot<T>(store: &EncryptedStore, f: impl FnOnce(RestoreSourceSnapshot<'
 fn candidate<'a>(view: &RestoreSourceSnapshot<'_>, id: &'a str) -> Box<RestoreKeyCandidate<'a>> {
     match reread_restore_key(view, id).unwrap() {
         RestoreKeyRow::Candidate(candidate) => candidate,
+        RestoreKeyRow::SignIn(_) => panic!("expected a static or chat key, got a sign-in"),
         RestoreKeyRow::Decided {
             item_type,
             outcome,
@@ -85,7 +86,7 @@ fn decision(
             reason,
             chat_number,
         } => (item_type, outcome, reason, chat_number),
-        RestoreKeyRow::Candidate(_) => panic!("expected a decided row"),
+        RestoreKeyRow::Candidate(_) | RestoreKeyRow::SignIn(_) => panic!("expected a decided row"),
     }
 }
 
@@ -368,6 +369,12 @@ fn excluded_ids_win_over_state_and_nonportable_content_never_becomes_a_key() {
     });
     login.refresh_adapter = Some("provider".into());
     put(&store, "oauth:login", &login, "active", false);
+    sql(&store, |conn| {
+        conn.execute(
+            "UPDATE credentials SET incarnation = lower(hex(randomblob(16))) WHERE credential_id = ?1",
+            ["oauth:login"],
+        )
+    });
     put(&store, "github_app:installed", &login, "active", false);
     put(
         &store,
@@ -382,7 +389,6 @@ fn excluded_ids_win_over_state_and_nonportable_content_never_becomes_a_key() {
             "apikey:ssh",
             "apikey:refreshing",
             "oauth:legacy",
-            "oauth:login",
             "github_app:installed",
             "opaque:wrong-kind",
         ]) {
@@ -396,6 +402,10 @@ fn excluded_ids_win_over_state_and_nonportable_content_never_becomes_a_key() {
                 )
             );
         }
+        let RestoreKeyRow::SignIn(login) = reread_restore_key(&view, "oauth:login").unwrap() else {
+            panic!("expected a sign-in, not a portable key");
+        };
+        assert!(matches!(login.prepare(1), Err(RestoreReason::SignInAgain)));
     });
 }
 

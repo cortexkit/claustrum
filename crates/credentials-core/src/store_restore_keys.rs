@@ -12,8 +12,13 @@ use crate::{
 use rusqlite::{Connection, Row};
 use subtle::ConstantTimeEq;
 
+#[path = "store_restore_sign_ins.rs"]
+mod sign_ins;
+pub(super) use sign_ins::PreparedRestoreSignIn;
+
 const CHAT_PREFIX: &str = "opaque:broca-deployment:";
-const COLUMNS: &str = "SELECT credential_id, state, record_version, envelope, this_computer_only \
+const COLUMNS: &str = "SELECT credential_id, state, record_version, envelope, this_computer_only, \
+                             incarnation, COALESCE(sign_in_id, incarnation), stale_pending, signed_in_at_ms \
                       FROM credentials";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +44,7 @@ pub(super) enum RestoreKeyRow<'a> {
         chat_number: Option<u64>,
     },
     Candidate(Box<RestoreKeyCandidate<'a>>),
+    SignIn(Box<sign_ins::RestoreSignInCandidate<'a>>),
 }
 
 pub(super) struct RestoreKeyCandidate<'a> {
@@ -157,6 +163,15 @@ fn damaged(chat_number: Option<u64>) -> RestoreKeyRow<'static> {
     }
 }
 
+fn not_active(chat_number: Option<u64>) -> RestoreKeyRow<'static> {
+    RestoreKeyRow::Decided {
+        item_type: early_type(chat_number),
+        outcome: RestoreOutcome::Skipped,
+        reason: RestoreReason::NotActive,
+        chat_number,
+    }
+}
+
 fn open_body(row: &Row<'_>, key: &MasterKey, id: &str) -> rusqlite::Result<Option<VaultRecord>> {
     let version: i64 = row.get(2)?;
     let envelope: Vec<u8> = row.get(3)?;
@@ -179,24 +194,28 @@ fn classify_key<'a>(
     if excluded_id(id, chat_number) {
         return Ok(not_portable());
     }
-    match decoded_column(row.get::<_, String>(1))?
+    let active = match decoded_column(row.get::<_, String>(1))?
         .as_deref()
         .map(RecordState::from_str)
     {
-        Some(RecordState::Active) => (),
+        Some(RecordState::Active) => true,
+        Some(RecordState::NeedsReauth) => false,
         Some(RecordState::Corrupt) | None => return Ok(damaged(chat_number)),
-        Some(_) => {
-            return Ok(RestoreKeyRow::Decided {
-                item_type: early_type(chat_number),
-                outcome: RestoreOutcome::Skipped,
-                reason: RestoreReason::NotActive,
-                chat_number,
-            })
-        }
-    }
+        Some(RecordState::Retired) => return Ok(not_active(chat_number)),
+    };
     let Some(Some(record)) = decoded_column(open_body(row, source.key, id))? else {
         return Ok(damaged(chat_number));
     };
+    if record.refresh_adapter.as_deref() == Some(crate::refresh_adapters::github_app::ADAPTER_NAME)
+    {
+        return Ok(not_portable());
+    }
+    if chat_number.is_none() && check_movable(&record).is_ok() {
+        return sign_ins::classify(source.conn, row, id, record, active);
+    }
+    if !active {
+        return Ok(not_active(chat_number));
+    }
     let Some(metadata) =
         decoded_column(read_metadata(source.conn, row, id, chat_number.is_some()))?
     else {

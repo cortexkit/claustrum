@@ -825,6 +825,17 @@ impl EncryptedStore {
         Ok(record)
     }
 
+    pub(super) fn prepare_restore_sign_in_record(
+        credential_id: &str,
+        record: VaultRecord,
+    ) -> Result<VaultRecord, StoreOpError> {
+        check_github_app_companion_id(credential_id)?;
+        refuse_token_key_deposit(credential_id, record.kind)?;
+        let record = Self::prepare_create_record_after_token_check(credential_id, record)?;
+        Self::validate_record_for_sealing(credential_id, &record)?;
+        Ok(record)
+    }
+
     fn prepare_create_record_after_token_check(
         credential_id: &str,
         record: VaultRecord,

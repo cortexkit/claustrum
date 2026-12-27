@@ -28,6 +28,8 @@ use zeroize::Zeroizing;
 
 #[path = "store_restore_apply_tests.rs"]
 mod apply;
+#[path = "store_restore_sign_ins_tests.rs"]
+mod sign_ins;
 
 const RUN: &str = "restore-run-sentinel";
 const OLD_MACHINE: &str = "old-machine-sentinel";
@@ -176,6 +178,14 @@ fn put_key(store: &EncryptedStore, id: &str, kind: CredentialKind, state: &str, 
         _ => VaultRecord::new_static(kind, "provenance-sentinel", payload.to_vec(), None),
     };
     put_record(store, id, state, &record);
+    if kind == CredentialKind::Oauth {
+        sql(store, |conn| {
+            conn.execute(
+                "UPDATE credentials SET incarnation = lower(hex(randomblob(16))) WHERE credential_id = ?1",
+                [id],
+            )
+        });
+    }
 }
 
 fn put_record(store: &EncryptedStore, id: &str, state: &str, record: &VaultRecord) {
@@ -380,6 +390,7 @@ fn restore_check_orders_all_decisions_and_leaves_the_destination_unchanged() {
             (ChatKey, 10, Skipped, Some(NotActive), Some(1), None),
             (OtherCredential, 1, Skipped, Some(NotActive), None, None),
             (OtherCredential, 7, Skipped, Some(NotActive), None, None),
+            (SignIn, 6, Skipped, Some(SignInAgain), None, None),
             (StaticKey, 3, AlreadyHere, None, None, None),
             (ChatKey, 12, AlreadyHere, None, Some(3), None),
             (StaticKey, 15, Restored, None, None, None),
@@ -395,11 +406,18 @@ fn restore_check_orders_all_decisions_and_leaves_the_destination_unchanged() {
             .entry((kind, outcome, reason.map(|r| r as u8)))
             .or_insert(0) += 1;
     }
-    expected_counts.insert((OtherCredential, Skipped, Some(NotPortable as u8)), 2);
+    expected_counts.insert((OtherCredential, Skipped, Some(NotPortable as u8)), 1);
     expected_counts.insert((SavedSecret, Skipped, Some(NotPortable as u8)), 1);
     expected_counts.insert((ModuleItem, Skipped, Some(NotPortable as u8)), 1);
     expected_counts.insert((ModuleItem, Skipped, Some(ModuleNameNotAllowed as u8)), 1);
-    for kind in [StaticKey, ChatKey, SavedSecret, ModuleItem, OtherCredential] {
+    for kind in [
+        StaticKey,
+        ChatKey,
+        SavedSecret,
+        ModuleItem,
+        OtherCredential,
+        SignIn,
+    ] {
         for outcome in [Damaged, ChatKeyConflict, Skipped, AlreadyHere, Restored] {
             for reason in [
                 None,
@@ -410,6 +428,7 @@ fn restore_check_orders_all_decisions_and_leaves_the_destination_unchanged() {
                 Some(ModuleFull),
                 Some(SecretsHomeElsewhere),
                 Some(NotAcceptedHere),
+                Some(SignInAgain),
             ] {
                 assert_eq!(
                     report.summary.count(kind, outcome, reason),

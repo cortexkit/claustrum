@@ -65,7 +65,7 @@
     {
       "code": "grant_revocations_pending",
       "group": "wait",
-      "about": "The vault is checking permissions removed while it was off. Some permissions already given have to wait. If this continues, run ck doctor."
+      "about": "The vault is checking permissions revoked while it was off. Some permissions already given have to wait. If this continues, run ck doctor."
     },
     {
       "code": "key_file_missing",

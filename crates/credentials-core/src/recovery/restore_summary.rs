@@ -171,7 +171,39 @@ pub struct RestoreSummary {
     omitted: u64,
 }
 
+/// Counts for the restore preview and the tasks left after a successful import.
+/// Never derive these from the bounded list of individual results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RestoreTotals {
+    pub restored: u64,
+    pub sign_in_again: u64,
+    pub chat_key_conflict: u64,
+    pub unreadable: u64,
+    pub not_accepted: u64,
+}
+
 impl RestoreSummary {
+    pub fn totals(&self) -> RestoreTotals {
+        use RestoreOutcome::*;
+        use RestoreReason::*;
+        let mut totals = RestoreTotals::default();
+        // The summary validates the sum of all counters at construction and on replay.
+        for kind in RestoreItemType::ALL {
+            totals.restored += self.count(kind, Restored, None);
+            totals.unreadable += self.count(kind, Damaged, Some(Unreadable));
+            totals.not_accepted += self.count(kind, Skipped, Some(NotAcceptedHere));
+        }
+        totals.not_accepted += self.count(RestoreItemType::ModuleItem, Skipped, Some(ModuleFull))
+            + self.count(
+                RestoreItemType::SavedSecret,
+                Skipped,
+                Some(SecretsHomeElsewhere),
+            );
+        totals.sign_in_again = self.count(RestoreItemType::SignIn, Skipped, Some(SignInAgain));
+        totals.chat_key_conflict = self.count(RestoreItemType::ChatKey, ChatKeyConflict, None);
+        totals
+    }
+
     pub fn count(
         &self,
         item_type: RestoreItemType,

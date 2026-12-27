@@ -58,6 +58,113 @@ fn restore_fixture(listable_extra: bool) -> RestoreSummary {
 }
 
 #[test]
+fn totals_include_unlisted_sign_ins_and_survive_receipt_replay() {
+    assert_eq!(
+        RestoreSummaryBuilder::default().finish().unwrap().totals(),
+        RestoreTotals::default()
+    );
+    let mut builder = RestoreSummaryBuilder::default();
+    for pos in 1..=257 {
+        builder
+            .record(
+                SignIn,
+                pos,
+                Skipped,
+                Some(SignInAgain),
+                RestoreEntryDetail::None,
+            )
+            .unwrap();
+    }
+    let owner = ModuleSecretOwner::new("calendar").unwrap();
+    for (kind, pos, outcome, reason, detail) in [
+        (SignIn, 258, AlreadyHere, None, RestoreEntryDetail::None),
+        (
+            OtherCredential,
+            259,
+            Skipped,
+            Some(NotActive),
+            RestoreEntryDetail::None,
+        ),
+        (
+            ChatKey,
+            260,
+            ChatKeyConflict,
+            None,
+            RestoreEntryDetail::ChatNumber(2),
+        ),
+        (SignIn, 261, Restored, None, RestoreEntryDetail::None),
+        (StaticKey, 262, Restored, None, RestoreEntryDetail::None),
+        (
+            OtherCredential,
+            263,
+            Damaged,
+            Some(Unreadable),
+            RestoreEntryDetail::None,
+        ),
+        (
+            SavedSecret,
+            1,
+            Skipped,
+            Some(SecretsHomeElsewhere),
+            RestoreEntryDetail::None,
+        ),
+        (
+            SavedSecret,
+            2,
+            Skipped,
+            Some(NotPortable),
+            RestoreEntryDetail::None,
+        ),
+        (SavedSecret, 3, Restored, None, RestoreEntryDetail::None),
+        (
+            SavedSecret,
+            4,
+            Damaged,
+            Some(Unreadable),
+            RestoreEntryDetail::None,
+        ),
+        (
+            ModuleItem,
+            1,
+            Skipped,
+            Some(ModuleFull),
+            RestoreEntryDetail::ModuleId(&owner),
+        ),
+        (
+            ModuleItem,
+            2,
+            Skipped,
+            Some(NotAcceptedHere),
+            RestoreEntryDetail::ModuleId(&owner),
+        ),
+        (
+            ModuleItem,
+            3,
+            Restored,
+            None,
+            RestoreEntryDetail::ModuleId(&owner),
+        ),
+    ] {
+        builder.record(kind, pos, outcome, reason, detail).unwrap();
+    }
+    let summary = builder.finish().unwrap();
+    assert!(summary.omitted() > 0);
+    let replay = RestoreSummary::decode_receipt_summary(&summary.encode_receipt_summary()).unwrap();
+    for result in [summary, replay] {
+        assert_eq!(
+            result.totals(),
+            RestoreTotals {
+                restored: 4,
+                sign_in_again: 257,
+                chat_key_conflict: 1,
+                unreadable: 2,
+                not_accepted: 3,
+            }
+        );
+    }
+}
+
+#[test]
 fn restore_summary_lists_256_and_omits_the_257th_listable_identifier() {
     for extra in [false, true] {
         let summary = restore_fixture(extra);

@@ -135,7 +135,7 @@ const FLEET_ACTION_REMOVALS_SCHEMA_VERSION: u32 = 88;
 /// The permissions of a former fleet that one card asks to keep after a join.
 const FLEET_JOIN_SCHEMA_VERSION: u32 = 89;
 /// A second approval key, which signs everyday permissions without a check of the person.
-const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
+pub(crate) const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
 /// Which repositories of a bot's card a later list no longer had.
 const BOT_CARD_DROPPED_REPOS_SCHEMA_VERSION: u32 = 91;
 /// The reference of a connection that an automation asks for after it has its key.

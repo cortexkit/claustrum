@@ -132,13 +132,15 @@ impl Fixture {
 
     fn assert_refused(&self, planned: &[&str], code: &str) {
         let prepared = snapshot(&self.prepared);
-        let live = snapshot(self.live.root());
+        let live = live_snapshot(&self.live);
+        let writes = self.live.destination().store().subscribe_writes();
         let Err(refusal) = self.verify(planned) else {
             panic!("expected a refusal");
         };
         assert_refusal(refusal, code, &document_digest(&self.prepared));
         assert_eq!(snapshot(&self.prepared), prepared);
-        assert_eq!(snapshot(self.live.root()), live);
+        assert!(live_snapshot(&self.live) == live);
+        assert!(!writes.has_changed().unwrap());
     }
 }
 
@@ -226,6 +228,51 @@ fn assert_refusal(refusal: Refusal, code: &str, document_sha256: &str) {
 }
 
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    snapshot_with(root, |path| fs::read(path).unwrap())
+}
+
+#[derive(PartialEq, Eq)]
+enum LiveFile {
+    Bytes(Vec<u8>),
+    #[cfg(windows)]
+    Locked(u64, std::time::SystemTime),
+}
+
+fn live_snapshot(live: &TestDestination) -> BTreeMap<PathBuf, Option<LiveFile>> {
+    snapshot_with(live.root(), |path| match fs::read(path) {
+        Ok(bytes) => LiveFile::Bytes(bytes),
+        // Windows locks the writer lease and parts of SQLite's shared index.
+        // Compare their metadata under lock. The database, WAL and prepared
+        // backup must still compare byte for byte.
+        #[cfg(windows)]
+        Err(e)
+            if e.raw_os_error() == Some(33)
+                && (path == live.root().join("store.db-shm")
+                    || path.extension().is_some_and(|ext| ext == "lease")) =>
+        {
+            let metadata = fs::metadata(path).unwrap();
+            LiveFile::Locked(metadata.len(), metadata.modified().unwrap())
+        }
+        Err(e) => panic!("cannot snapshot {:?}: {e}", path.file_name()),
+    })
+}
+
+#[test]
+fn live_snapshot_detects_a_committed_write_while_the_lease_is_held() {
+    let live = TestDestination::new("handoff-control");
+    let before = live_snapshot(&live);
+    let db = rusqlite::Connection::open(live.root().join("store.db")).unwrap();
+    db.execute_batch("CREATE TABLE synthetic_write (n INTEGER)")
+        .unwrap();
+    let after = live_snapshot(&live);
+    assert!(["store.db", "store.db-wal"].iter().any(|name| {
+        let path = Path::new(name);
+        matches!(after.get(path), Some(Some(LiveFile::Bytes(_))))
+            && before.get(path) != after.get(path)
+    }));
+}
+
+fn snapshot_with<T>(root: &Path, read: impl Fn(&Path) -> T) -> BTreeMap<PathBuf, Option<T>> {
     let mut paths = BTreeMap::new();
     let mut pending = vec![root.to_owned()];
     while let Some(dir) = pending.pop() {
@@ -233,7 +280,7 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
             let item = item.unwrap();
             let path = item.path();
             let kind = item.file_type().unwrap();
-            let bytes = kind.is_file().then(|| fs::read(&path).unwrap());
+            let bytes = kind.is_file().then(|| read(&path));
             paths.insert(path.strip_prefix(root).unwrap().to_owned(), bytes);
             if kind.is_dir() {
                 pending.push(path);
@@ -513,11 +560,13 @@ fn refuses_a_prepared_root_inside_the_live_vault() {
             fs::create_dir_all(path).unwrap();
         }
     }
-    let live = snapshot(fixture.live.root());
+    let live = live_snapshot(&fixture.live);
+    let writes = fixture.live.destination().store().subscribe_writes();
     let digest = document_digest(&folder);
     let Err(refusal) = verify(&folder, &fixture.live, &digest, REQUIRED) else {
         panic!("expected a refusal for the installed vault");
     };
     assert_refusal(refusal, UNREADABLE, &digest);
-    assert_eq!(snapshot(fixture.live.root()), live);
+    assert!(live_snapshot(&fixture.live) == live);
+    assert!(!writes.has_changed().unwrap());
 }

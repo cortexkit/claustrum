@@ -1159,7 +1159,7 @@ where
         .account_finish
         .clone()
         .map(|place| AbortOnDrop(tokio::spawn(account_finish::run(place))));
-    let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
+    let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound.clone()));
     // `remote add` fetches through this same reader, so it validates a home reply
     // against exactly the adapter set and reply type a consumer read uses.
     admin.attach_remote_reader(Arc::clone(surface.remote()));
@@ -1233,7 +1233,16 @@ where
     // their worker. They never occupy this reader while awaiting a reply, so probes
     // remain responsive and the supervisor still detects a silent half-open link.
     let _plan_reader_guard = AbortOnDrop(plan_reader.spawn(started_at));
-    frame_loop::serve_until_closed(startup).await
+    let (stop_replacement, replacement_stop) = tokio::sync::oneshot::channel();
+    let replacement_watch = tokio::spawn(federation::replacement_watch::run(
+        Arc::clone(surface.store()),
+        outbound,
+        replacement_stop,
+    ));
+    let result = frame_loop::serve_until_closed(startup).await;
+    let _ = stop_replacement.send(());
+    let _ = replacement_watch.await;
+    result
 }
 
 /// Route this process's log lines into the fleet's dated segments (fleet-logging r2):

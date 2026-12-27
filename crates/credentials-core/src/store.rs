@@ -159,7 +159,10 @@ const REPLACEMENT_SCHEMA_VERSION: u32 = 99;
 
 #[path = "store_replacement.rs"]
 mod replacement;
-pub use replacement::{check_provider_sign_in_start_read_only, ReplacementLoginBlock};
+pub use replacement::{
+    check_provider_sign_in_start_read_only, ReplacementEvent, ReplacementLoginBlock,
+    ReplacementOutcome, ReplacementState,
+};
 
 #[path = "store_copilot_usage.rs"]
 mod copilot_usage;

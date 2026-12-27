@@ -70,6 +70,96 @@ impl Reply {
 
 type ReadResult = Result<VaultRecord, EngineError>;
 
+fn failure_rows(store: &EncryptedStore) -> (i64, i64) {
+    store.with_raw_conn(|conn| conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM auth_events WHERE credential_id = ?1 AND kind = 'refresh_failed'),
+                (SELECT COUNT(*) FROM refresh_outages WHERE credential_id = ?1)",
+        [ID], |row| Ok((row.get(0)?, row.get(1)?)),
+    )).unwrap()
+}
+
+#[test]
+fn a_failed_exchange_must_match_each_identity_before_it_can_report_an_outage() {
+    for (error, terminal) in [
+        (RefreshError::Transport("offline".into()), false),
+        (RefreshError::InvalidGrant("ended".into()), true),
+        (RefreshError::SubscriptionRequired, true),
+    ] {
+        let (_root, desc) = tmp_descriptor();
+        let store = open_store(&desc, SEED);
+        store
+            .create(ID, &login("stub", "old-access", "old-refresh"))
+            .unwrap();
+        let read = || store.get_with_stale_pending_and_digest(ID).unwrap();
+        let current = read();
+        let intent = store
+            .open_intent_for_snapshot(ID, &current, &refresh_token_hash("old-refresh"))
+            .unwrap();
+        let before = write_state(&store);
+        // Change just one field each time, so that another check can't mask a missing one.
+        for i in 0..3 {
+            let mut mismatch = read();
+            let mut other = intent.clone();
+            match i {
+                0 => mismatch.incarnation.push('x'),
+                1 => mismatch.sign_in_id.push('x'),
+                _ => other.started_at_ms += 1,
+            }
+            assert!(!store
+                .record_refresh_failure(&mismatch, &other, &error, 100)
+                .unwrap());
+            assert_eq!(write_state(&store), before);
+            assert_eq!(failure_rows(&store), (0, 0));
+        }
+        assert!(store
+            .record_refresh_failure(&current, &intent, &error, 101)
+            .unwrap());
+        assert!(store.read_intent(ID).unwrap().is_none());
+        assert_eq!(failure_rows(&store), (1, 1));
+        let audit = store.read_audit(None).unwrap();
+        assert_eq!(
+            audit
+                .iter()
+                .filter(|row| row.op == AuditOp::Invalidate.as_str()
+                    && row.credential_id.as_deref() == Some(ID))
+                .count(),
+            usize::from(terminal)
+        );
+        assert_eq!(
+            store.meta(ID).unwrap().state == RecordState::NeedsReauth,
+            terminal
+        );
+    }
+}
+
+#[test]
+fn a_failed_diagnostic_keeps_neither_a_partial_event_nor_a_spent_intent() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    store
+        .create(ID, &login("stub", "old-access", "old-refresh"))
+        .unwrap();
+    let read = store.get_with_stale_pending_and_digest(ID).unwrap();
+    let intent = store
+        .open_intent_for_snapshot(ID, &read, &refresh_token_hash("old-refresh"))
+        .unwrap();
+    store
+        .with_raw_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER stop_outage BEFORE INSERT ON refresh_outages
+         BEGIN SELECT RAISE(ABORT, 'outage fixture'); END;",
+            )
+        })
+        .unwrap();
+    let error = RefreshError::Transport("offline".into());
+    assert!(!store
+        .record_refresh_failure(&read, &intent, &error, 100)
+        .unwrap());
+    assert!(store.read_intent(ID).unwrap().is_none());
+    assert_eq!(failure_rows(&store), (0, 0));
+    assert_eq!(store.meta(ID).unwrap().state, RecordState::Active);
+}
+
 struct Flight {
     _root: TestTempDir,
     engine: RefreshEngine,

@@ -50,9 +50,17 @@ impl Vault {
     }
 
     fn initialized(label: &str) -> Self {
-        let vault = Self::new(label);
-        let sqlite =
-            credentials_core::test_support::open_ready_sqlite(&vault.descriptor()).unwrap();
+        let vault = Self::new(label).initialize();
+        fs::write(
+            vault.data.join("key-source"),
+            b"version:1\nfile:/nonexistent/old\n",
+        )
+        .unwrap();
+        vault
+    }
+
+    fn initialize(self) -> Self {
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&self.descriptor()).unwrap();
         let master = master_key();
         EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
         let store = EncryptedStore::open(sqlite, master).unwrap();
@@ -60,17 +68,12 @@ impl Vault {
         store
             .stage_recovery_key(RecoveryChange::Created, &key)
             .unwrap();
-        store.publish_recovery_wrap(&vault.data, &key).unwrap();
+        store.publish_recovery_wrap(&self.data, &key).unwrap();
         store
             .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
             .unwrap();
         drop(store);
-        fs::write(
-            vault.data.join("key-source"),
-            b"version:1\nfile:/nonexistent/old\n",
-        )
-        .unwrap();
-        vault
+        self
     }
 
     fn db(&self) -> PathBuf {
@@ -354,6 +357,228 @@ fn refused(output: Output, exit: i32, code: &str) {
     assert!(String::from_utf8_lossy(&output.stderr)
         .lines()
         .eq([format!("refused: {code}")]));
+}
+
+mod words_stdin {
+    use super::*;
+    use std::{fs::File, io::Write, process::Stdio};
+
+    fn home(vault: &Vault) -> PathBuf {
+        vault.root.join("home")
+    }
+
+    fn usual_vault(label: &str) -> Vault {
+        let mut vault = Vault::new(label);
+        vault.data = home(&vault).join("share/cortexkit/claustrum");
+        vault
+    }
+
+    fn command(vault: &Vault) -> Command {
+        let mut cli = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate_in(&mut cli, &home(vault));
+        cli.args(["recover", "--words-stdin"])
+            .stderr(Stdio::piped());
+        cli
+    }
+
+    fn pipe(cli: &mut Command, input: &[u8]) -> Output {
+        let mut child = cli
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    #[test]
+    fn rejects_combinations_before_looking_for_a_store() {
+        let vault = usual_vault("words-combined");
+        let out = command(&vault).arg("--from-backup").output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr == b"error: --words-stdin must be used alone with `ck auth recover`\n");
+        assert!(!vault.data.exists());
+    }
+
+    #[test]
+    fn refuses_terminal_stdin_without_prompting() {
+        let vault = usual_vault("words-terminal");
+        let (status, screen) = terminal_cli::run(command(&vault), &[]);
+        assert_eq!(status.code(), Some(1));
+        assert!(
+            screen.trim_end()
+                == "error: --words-stdin reads from a pipe; leave it out to type the words here"
+        );
+        assert!(!vault.data.exists());
+    }
+
+    #[test]
+    fn checks_store_and_lease_before_reading_and_keeps_io_failure_distinct() {
+        let vault = usual_vault("words-preflight");
+        // A directory descriptor makes a read fail rather than returning EOF.
+        let unreadable = |vault: &Vault| {
+            command(vault)
+                .stdin(File::open(home(vault)).unwrap())
+                .output()
+                .unwrap()
+        };
+        refused(unreadable(&vault), 18, "recovery_store_unreadable");
+        assert!(!vault.data.exists());
+
+        let vault = vault.initialize();
+        let lease = acquire_store_lease(&vault.descriptor()).unwrap();
+        let before = vault.snapshot();
+        let busy = unreadable(&vault);
+        assert_eq!(busy.status.code(), Some(3));
+        assert!(busy.stdout.is_empty());
+        drop(lease);
+        let io = unreadable(&vault);
+        assert_eq!(io.status.code(), Some(1));
+        assert!(io.stdout.is_empty());
+        assert!(io.stderr == b"error: could not read recovery words from stdin\n");
+        vault.snapshot().assert_unchanged(&before);
+    }
+
+    #[test]
+    fn rejects_wrong_malformed_extra_and_oversize_words_without_writing() {
+        let vault = usual_vault("words-invalid").initialize();
+        let before = vault.snapshot();
+        let words = recovery::encode_words(&recovery_key());
+        let wrong_words = recovery::encode_words(&RecoveryKey::new([0x42; 32]));
+        let extra_word = Secret::new(format!("{}\nextra\n", words.expose()));
+        let oversize = Secret::new(format!("{:>4095}\r\n", words.expose()));
+        for input in [
+            wrong_words.expose().as_bytes(),
+            b"",
+            b"\xff",
+            b"not enough words\n",
+            extra_word.expose().as_bytes(),
+            oversize.expose().as_bytes(),
+        ] {
+            refused(
+                pipe(&mut command(&vault), input),
+                13,
+                "recovery_input_invalid",
+            );
+            vault.snapshot().assert_unchanged(&before);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::*;
+        use credentials_core::{
+            contract::{keychain_service_for, KEYCHAIN_ACCOUNT_CURRENT},
+            resolver::{read_key_source, MasterKeyStore, SystemCredential},
+        };
+        use rustix::fs::{memfd_create, MemfdFlags};
+        use std::time::Duration;
+
+        fn stand_in(vault: &Vault) -> PathBuf {
+            let program = vault.root.join("systemd-creds");
+            let service = keychain_service_for(&vault.data).unwrap().replace(':', "-");
+            let scope = format!("{service}.{KEYCHAIN_ACCOUNT_CURRENT}");
+            // Only a sentinel reaches a credential file. The random trial key lives in
+            // the anonymous descriptor inherited from this test, not in a scratch file.
+            let shim = format!(
+                r#"#!/bin/sh
+[ "$#" = 5 ] && [ "$2 $4 $5" = '--user - -' ] || exit 1
+case "$3" in --name=*) name=${{3#--name=}} ;; *) exit 1 ;; esac
+scope='{scope}'
+if [ "$name" = "$scope" ]; then
+    fixture_key() {{
+        printf '%s\n' "$scope"
+        i=0
+        while [ "$i" -lt 32 ]; do printf 61; i=$((i + 1)); done
+        printf '\n'
+    }}
+    exec 4<&0
+    case "$1" in
+        encrypt) fixture_key | cmp -s - /proc/self/fd/4 || exit 1
+                 printf 'VaultFixture\n' ;;
+        decrypt) printf 'VaultFixture\n' | cmp -s - /proc/self/fd/4 || exit 1
+                 fixture_key ;;
+        *) exit 1 ;;
+    esac
+else
+    [ "${{#name}}" -eq "${{#scope}}" ] && [ "${{name##*.}}" = '{KEYCHAIN_ACCOUNT_CURRENT}' ] || exit 1
+    trial=/proc/self/fd/3
+    [ -f "$trial" ] || exit 1
+    case "$1" in
+        encrypt) size=$((${{#name}} + 66))
+                 dd bs=1 count=$((size + 1)) status=none >"$trial" || exit 1
+                 [ "$(wc -c <"$trial")" -eq "$size" ] || exit 1
+                 printf 'TrialFixture\n' ;;
+        decrypt) exec 4<&0
+                 printf 'TrialFixture\n' | cmp -s - /proc/self/fd/4 || exit 1
+                 read -r sealed_scope <"$trial" && [ "$sealed_scope" = "$name" ] || exit 1
+                 cat "$trial" ;;
+        *) exit 1 ;;
+    esac
+fi
+"#
+            );
+            fs::write(&program, shim).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            program
+        }
+
+        #[test]
+        fn recovers_a_stopped_vault_from_the_pipe_and_reopens_it() {
+            let vault = usual_vault("words-success").initialize();
+            let systemd = stand_in(&vault);
+            let backend = SystemCredential::with_program(&systemd, Duration::from_secs(10));
+            assert!(backend
+                .load_slot(&vault.data, KeySlot::Current)
+                .unwrap()
+                .is_none());
+
+            let words = recovery::encode_words(&recovery_key());
+            let at_limit = Secret::new(format!("{:>4094}\r\n", words.expose()));
+            let trial = memfd_create("recovery-custody-trial", MemfdFlags::CLOEXEC).unwrap();
+            let recover = command(&vault);
+            let mut cli = Command::new("/bin/sh");
+            isolated_cli::isolate_in(&mut cli, &home(&vault));
+            // Transfer the anonymous descriptor to the child without inheriting it in any
+            // other test. The shell moves it out of stderr before running ck-auth.
+            cli.args(["-c", "exec 3>&2 2>&1; exec \"$@\"", "recover-test"])
+                .arg(recover.get_program())
+                .args(recover.get_args())
+                .env(isolated_cli::SYSTEMD_CREDS, &systemd)
+                .stderr(Stdio::from(trial));
+            let outcome = pipe(&mut cli, at_limit.expose().as_bytes());
+            assert_eq!(outcome.status.code(), Some(0));
+            let id = master_key().key_id().to_hex();
+            assert!(outcome.stdout == format!("recovered {id}\n").as_bytes());
+            assert_eq!(
+                read_key_source(&vault.data).unwrap(),
+                Some(KeySource::SystemCredential)
+            );
+
+            let key = backend
+                .load_slot(&vault.data, KeySlot::Current)
+                .unwrap()
+                .unwrap();
+            assert_eq!(key.key_id(), master_key().key_id());
+            let sqlite =
+                credentials_core::test_support::open_ready_sqlite(&vault.descriptor()).unwrap();
+            let store = EncryptedStore::open(sqlite, key).unwrap();
+            assert!(store
+                .confirmed_recovery_key_matches(&recovery_key())
+                .unwrap());
+            drop(store);
+
+            // EOF with no trailing newline is accepted too, and the recovered vault stays openable.
+            let outcome = pipe(
+                command(&vault).env(isolated_cli::SYSTEMD_CREDS, &systemd),
+                words.expose().as_bytes(),
+            );
+            assert_eq!(outcome.status.code(), Some(0));
+            assert!(outcome.stdout == format!("already_recovered {id}\n").as_bytes());
+            assert!(outcome.stderr.is_empty());
+        }
+    }
 }
 
 #[test]

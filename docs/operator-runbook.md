@@ -3237,6 +3237,15 @@ restored to another folder, add `--data-dir <folder>`. A vault that serves must 
 (`ck module stop claustrum`). One that is closed because its key or password is missing stays
 running, and opens by itself once `recover` has finished.
 
+For a program recovering this computer's existing, stopped vault, run exactly
+`ck-auth recover --words-stdin` with no other flags or arguments. Send the 24 words
+through a private stdin pipe and close it. The input is capped at 4,096 UTF-8 bytes,
+including an optional final LF or CRLF. Don't put the words in arguments or a file.
+The command refuses terminal stdin, never prompts, and checks the vault before
+reading the pipe. Exit 13 (`recovery_input_invalid`) means malformed or wrong words.
+On exit 0 recheck the vault; on any other failure stop, rather than retrying the words.
+If custody needs a new password or an explicit key path, use interactive recovery instead.
+
 `recover` puts the key where `bootstrap` would put a new one on this computer, ignoring the
 restored `key-source`. On a Linux server where only a password is left, it asks for a new
 password, so run it in a terminal. For file custody, add `--key-path <file>` outside the vault data

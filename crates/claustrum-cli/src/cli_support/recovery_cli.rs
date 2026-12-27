@@ -268,6 +268,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
     match verb {
         "recover" => {
             "ck auth recover [--data-dir <folder>] [--key-path <file>] [flags]\n\
+            ck auth recover --words-stdin\n\
             ck auth recover --from-backup --account-file <file> [--computer <32 hex>]\n\
             \x20               [--recovery-file <file> [--passkey-secret-stdin]]\n\
             \x20               [--set-aside]\n\n\
@@ -276,9 +277,10 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             \x20 --computer <32 hex>   select the computer whose backup to restore\n\
             \x20 --recovery-file <file> use a password or passkey file instead of words\n\
             \x20 --passkey-secret-stdin read the passkey secret from stdin\n\
+            \x20 --words-stdin         read 24 recovery words from a pipe (no other flags)\n\
             \x20 --set-aside           move the vault or key that is in the place aside\n\n\
             NOTES\n\
-            Stop the vault module before running either form. A vault that is closed\n\
+            Stop the vault module before recovering. A vault that is closed\n\
             because its key or password is missing can stay running, and opens by itself.\n\
             Without --data-dir, this is the usual vault of this computer. If\n\
             that vault opens with its own key, it is left as it is. With --data-dir, it\n\
@@ -299,6 +301,10 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             Enter words or the file password at a hidden prompt (terminal required).\n\
             With a passkey file, use --passkey-secret-stdin to supply the app's output:\n\
             43 unpadded base64url characters, optionally followed by LF or CRLF, then EOF.\n\n\
+            --words-stdin is only for this computer's existing vault. Send the 24 words\n\
+            (up to 4,096 UTF-8 bytes), optionally followed by LF or CRLF, then EOF.\n\
+            Terminal stdin is refused. Exit 13 (recovery_input_invalid) means the words\n\
+            are malformed or wrong. Recheck the vault on exit 0; stop on any other error.\n\n\
             On Windows, keep stderr on the console if you redirect stdout.\n\n\
             BACKUP RECOVERY EXIT STATUSES\n\
             \x20 32  backup_vault_exists\n\
@@ -545,6 +551,11 @@ pub(super) fn cmd_recover(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
+    if options.has_flag("--words-stdin") && io::stdin().is_terminal() {
+        return Err(CliError::Usage(
+            "--words-stdin reads from a pipe; leave it out to type the words here".into(),
+        ));
+    }
     // A folder that the person names may be a copy from another computer, whose record of
     // where the key is means nothing here. The usual folder is this computer's own vault: if
     // it opens, its key and its record stay as they are.
@@ -756,7 +767,8 @@ fn preflight_recover(
     if let Some(path) = key_path.as_deref() {
         check_key_path(&data_dir, path)?;
     }
-    let entered = if options.has_flag("--passkey-secret-stdin") {
+    let words_stdin = options.has_flag("--words-stdin");
+    let entered = if words_stdin || options.has_flag("--passkey-secret-stdin") {
         Entered::ByProgram
     } else if options.values.contains_key("--recovery-file") {
         Entered::File
@@ -767,7 +779,15 @@ fn preflight_recover(
         &data_dir,
         key_path.as_deref(),
         entered,
-        || read_recovery_key_with_prompt(options, prompt),
+        || {
+            if words_stdin {
+                read_piped_recovery_input(None, |_| {
+                    CliError::Io("could not read recovery words from stdin".into())
+                })
+            } else {
+                read_recovery_key_with_prompt(options, prompt)
+            }
+        },
         inspect_custody,
         || {
             make_room::occupied(&Place {
@@ -810,7 +830,7 @@ fn read_recovery_key_with_prompt(
 enum Entered {
     Words,
     File,
-    /// The passkey's answer on stdin. A program reads the refusal and needs only its code.
+    /// Program input on stdin; report only the refusal code.
     ByProgram,
 }
 
@@ -1074,7 +1094,7 @@ fn cmd_import(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
     let (key, id) = match recovery_input(options)? {
         RecoveryInput::WordsOrPassword(file) => {
             let key = if options.has_flag("--words-stdin") || options.has_flag("--password-stdin") {
-                read_piped_recovery_input(file)?
+                read_piped_recovery_input(file, |_| RecoveryRefusal::RecoveryInputInvalid.into())?
             } else {
                 prompt_recovery_input(file)?
             };
@@ -1342,7 +1362,7 @@ fn recovery_input(options: &ParsedOptions) -> Result<RecoveryInput, CliError> {
     }
 }
 
-fn read_recovery_stdin(input: &mut [u8]) -> Result<&[u8], CliError> {
+fn read_recovery_stdin(input: &mut [u8]) -> io::Result<&[u8]> {
     // Use the unbuffered handle so stdin does not read ahead of the cap or keep
     // a copy of the secret in its global buffer.
     let stdin = io::stdin();
@@ -1350,8 +1370,7 @@ fn read_recovery_stdin(input: &mut [u8]) -> Result<&[u8], CliError> {
     let handle = std::os::fd::AsFd::as_fd(&stdin).try_clone_to_owned();
     #[cfg(windows)]
     let handle = std::os::windows::io::AsHandle::as_handle(&stdin).try_clone_to_owned();
-    let invalid = RecoveryRefusal::RecoveryInputInvalid;
-    let mut stdin = File::from(handle.map_err(|_| invalid)?);
+    let mut stdin = File::from(handle?);
 
     let mut len = 0;
     while len < input.len() {
@@ -1359,17 +1378,20 @@ fn read_recovery_stdin(input: &mut [u8]) -> Result<&[u8], CliError> {
             Ok(0) => break,
             Ok(count) => len += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(invalid.into()),
+            Err(error) => return Err(error),
         }
     }
     Ok(&input[..len])
 }
 
-fn read_piped_recovery_input(file: Option<ExportFile>) -> Result<RecoveryKey, CliError> {
+fn read_piped_recovery_input(
+    file: Option<ExportFile>,
+    unreadable: impl FnOnce(io::Error) -> CliError,
+) -> Result<RecoveryKey, CliError> {
     let invalid = RecoveryRefusal::RecoveryInputInvalid;
     // Reserve one extra byte to detect over-limit input before stripping or parsing.
     let mut buffer = Secret::new([0; MAX_RECOVERY_STDIN_BYTES + 1]).into_inner();
-    let input = read_recovery_stdin(&mut buffer[..])?;
+    let input = read_recovery_stdin(&mut buffer[..]).map_err(unreadable)?;
     if input.is_empty() || input.len() > MAX_RECOVERY_STDIN_BYTES {
         return Err(invalid.into());
     }
@@ -1397,8 +1419,9 @@ fn open_passkey_input(file: &PasskeyFile) -> Result<RecoveryKey, CliError> {
     const ENCODED_BYTES: usize = 43;
     // The longest valid input ends in CRLF; one more byte detects a trailing byte.
     let mut input = Secret::new([0; ENCODED_BYTES + 3]).into_inner();
-    let encoded = crate::line_end::cut_bytes(read_recovery_stdin(&mut input[..])?);
     let invalid = RecoveryRefusal::RecoveryInputInvalid;
+    let encoded =
+        crate::line_end::cut_bytes(read_recovery_stdin(&mut input[..]).map_err(|_| invalid)?);
     let mut decoded = Secret::new([0; 32]).into_inner();
     if encoded.len() != ENCODED_BYTES
         || URL_SAFE_NO_PAD.decode_slice(encoded, decoded.as_mut_slice()) != Ok(decoded.len())

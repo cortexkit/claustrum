@@ -19,6 +19,8 @@ pub(super) const RUN: &str = "rr_9da95001c17845e88500869270afb3ab";
 pub(super) const MACHINE: &str = "synthetic-here-machine";
 pub(super) const ACCOUNT: &str = "synthetic-restore-account";
 pub(super) const NAMESPACE: &str = "synthetic-restore-namespace";
+pub(super) const BACKUP_DEVICE: &str = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d";
+pub(super) const MANIFEST_ID: &str = "acacacacacacacacacacacacacacacac";
 pub(super) const COMMIT_HASH: &str =
     "1111111111111111111111111111111111111111111111111111111111111111";
 pub(super) const DOCUMENT_SHA256: &str =
@@ -74,8 +76,8 @@ pub(super) fn running_reply(
         "backup": {
             "account_id": ACCOUNT,
             "commit_hash": COMMIT_HASH,
-            "device": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
-            "manifest_id": "acacacacacacacacacacacacacacacac",
+            "device": BACKUP_DEVICE,
+            "manifest_id": MANIFEST_ID,
             "made_at_ms": 1,
         },
         "modules": [{
@@ -84,7 +86,7 @@ pub(super) fn running_reply(
             "how": "running",
             "entries": ["claustrum/store", "claustrum/recovery"],
         }],
-        "secrets": {"claustrum": ["fixture:"]},
+        "secrets": {"claustrum": ["fixture."]},
     }))
     .unwrap();
     RestoreRunReply {

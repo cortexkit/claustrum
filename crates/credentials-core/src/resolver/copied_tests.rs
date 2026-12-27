@@ -468,6 +468,47 @@ fn macos_checks_key_bytes_once_and_keeps_a_locked_keychain_distinct_from_absence
 }
 
 #[test]
+fn a_different_owner_stops_the_check_before_any_key_lookup() {
+    let copy = Copy::new(&KeySource::CredentialManager);
+    assert_eq!(
+        copy.memory(&KeySource::CredentialManager, "windows"),
+        Ok(CopiedVault::Opens)
+    );
+    let db = Connection::open(copy.db()).unwrap();
+    assert_eq!(
+        db.execute("UPDATE cortexkit_owner SET module_id='another'", [])
+            .unwrap(),
+        1
+    );
+    drop(db);
+    assert_eq!(
+        copy.check("windows", &|_| panic!("wrong store")),
+        Err(CopiedVaultError::StoreUnreadable)
+    );
+}
+
+#[test]
+fn a_linux_credential_that_cannot_open_here_still_allows_recovery() {
+    let source = KeySource::SystemCredential;
+    let copy = Copy::new(&source);
+    let stores = Stores::new(&[(source.name(), Fails::Load)]);
+    let lease = acquire_store_lease(&descriptor(&copy.dir)).unwrap();
+    write_wrap_file(
+        &copy.dir,
+        &RecoveryKey::new([44; 32]),
+        &MasterKey::from_bytes([OWN; 32]),
+    )
+    .unwrap();
+    drop(lease);
+    let before = files(&copy.root);
+    assert_eq!(
+        copy.check("linux", &|s| stores.backend(s)),
+        closed(ClosedState::KeyStoreUnavailable, true)
+    );
+    assert!(files(&copy.root) == before);
+}
+
+#[test]
 fn uncertain_key_reads_do_not_pass_as_a_missing_key_or_password_needed() {
     let source = KeySource::SystemCredential;
     let copy = Copy::new(&source);

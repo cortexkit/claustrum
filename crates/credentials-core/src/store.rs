@@ -316,7 +316,7 @@ impl ApplyAuthority<'_> {
 
 /// The schema namespace for the credential vault's migrations (independent of any
 /// other domain chain in the same database).
-const SCHEMA_NAMESPACE: &str = "credentials";
+pub(crate) const SCHEMA_NAMESPACE: &str = "credentials";
 
 // SQLite INTEGER is signed. Keep unsigned Rust values at the API boundary and
 // report the same SQL conversion errors as for out-of-range integer columns and binds.

@@ -2,7 +2,7 @@ use super::{
     choice::Backends,
     closed::{closed_state, open_unchanging, unchanging_uri},
     key_source_for_open_store, key_source_is_supported, resolve_for_db_with,
-    source_record::recorded_or_requested_source,
+    source_record::{owned_by_vault, recorded_or_requested_source},
     ClosedState, KeyId, KeySource, MasterKeyError, ResolverConfig,
 };
 use crate::{
@@ -110,6 +110,9 @@ fn check(
     let mut conn = open_unchanging(&uri).map_err(|_| E::StoreUnreadable)?;
     // Pin the schema, key id and authenticated audit row to the same SQLite snapshot.
     let snapshot = conn.transaction().map_err(|_| E::StoreUnreadable)?;
+    if !owned_by_vault(&snapshot).map_err(|_| E::StoreUnreadable)? {
+        return Err(E::StoreUnreadable);
+    }
     require_supported_schema(&snapshot)?;
     let expected = read_db_key_id_hex(&snapshot)
         .map_err(|_| E::AuditAnchorInvalid)?
@@ -149,7 +152,7 @@ fn check(
             Ok(CopiedVault::Opens)
         }
         Err(error) => {
-            let state = copied_closed_state(&error, &config.source, platform)
+            let state = copied_closed_state(&error, &config.source, platform, recovery_key)
                 .ok_or(E::KeySourceUnusable)?;
             Ok(CopiedVault::Closed {
                 state,
@@ -164,8 +167,8 @@ fn require_supported_schema(conn: &Connection) -> Result<(), CopiedVaultError> {
     // into a supported one. The copied-vault check supports schema v0.6.0 and up.
     let version: u32 = conn
         .query_row(
-            "SELECT MAX(version) FROM cortexkit_schema_version WHERE namespace = 'credentials'",
-            [],
+            "SELECT MAX(version) FROM cortexkit_schema_version WHERE namespace = ?1",
+            [crate::store::SCHEMA_NAMESPACE],
             |row| row.get(0),
         )
         .map_err(|_| CopiedVaultError::SchemaUnsupported)?;
@@ -179,14 +182,18 @@ fn copied_closed_state(
     error: &MasterKeyError,
     source: &KeySource,
     platform: &str,
+    recovery_key: bool,
 ) -> Option<ClosedState> {
     match (error, source) {
         (MasterKeyError::VaultLocked, KeySource::Keychain) => {
             Some(ClosedState::KeyStoreUnavailable)
         }
         (MasterKeyError::PasswordNeeded, _) if *source != KeySource::Password => None,
-        // A systemd failure can also mean it didn't answer. That is not proof of absence.
-        (MasterKeyError::NativeStoreUnavailable { .. }, KeySource::SystemCredential) => None,
+        // A credential sealed by the old computer and a service timeout can look alike.
+        // Neither proves absence. Offer recovery only if there is a matching file to try.
+        (MasterKeyError::NativeStoreUnavailable { .. }, KeySource::SystemCredential) => {
+            recovery_key.then_some(ClosedState::KeyStoreUnavailable)
+        }
         _ => closed_state(error, source, true, platform),
     }
 }

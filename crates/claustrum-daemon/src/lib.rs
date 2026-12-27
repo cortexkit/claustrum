@@ -46,6 +46,7 @@ mod causes;
 mod claude_token_samples;
 mod connect_describe;
 mod connectors;
+mod copied;
 mod desktop_confirm;
 mod doctor;
 mod error_class;
@@ -269,17 +270,16 @@ fn program_version() -> &'static str {
         .unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
-/// Run the daemon, or its `doctor` command, with this process's arguments. `version` is
+/// Run the daemon or an offline command with this process's arguments. `version` is
 /// what `--version` prints and what the manifest declares.
 pub fn main(version: &'static str) -> std::process::ExitCode {
     PROGRAM_VERSION.get_or_init(|| version);
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if let Some((verb, args)) = args.split_first() {
-        if verb == "doctor" {
-            return doctor::run(args);
-        }
+    match args.split_first() {
+        Some((verb, rest)) if verb == "doctor" => doctor::run(rest),
+        Some((verb, rest)) if verb == "copied" => copied::run(rest),
+        _ => std::process::Termination::report(daemon_main(args)),
     }
-    std::process::Termination::report(daemon_main(args))
 }
 
 fn daemon_main(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError> {
@@ -24926,6 +24926,7 @@ mod tests {
     ///   println!  `--manifest`: the registration manifest JSON (module id, operation
     ///             names and titles), before any connection exists; no store is read
     ///   writeln!  startup thread protection failed; reports only the OS error
+    ///   writeln!  offline copy check: fixed status, reason and possible remedies only
     ///   eprintln! launch refusal: the offending argument text and fixed usage words
     ///             only, before any connection exists; never store or secret bytes
     ///   eprintln! the logger failed to install (no request has been read yet)
@@ -25147,6 +25148,7 @@ mod tests {
             join_card,
             include_str!("startup_frames.rs"),
             include_str!("new_vault_mode.rs"),
+            include_str!("copied.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -25165,7 +25167,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, print, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 78, 1, 0),
+            (3, 4, 2, 78, 1, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, print, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -25186,6 +25188,10 @@ mod tests {
         for source in mcp_sources {
             assert!(output_site_arguments(source, &shapes).is_empty());
         }
+        assert_eq!(
+            output_site_arguments(include_str!("copied.rs"), &shapes),
+            vec![("writeln".into(), "output, \"{answer}\"".into())]
+        );
         assert_eq!(
             output_site_arguments(login_daemon, &shapes),
             vec![(

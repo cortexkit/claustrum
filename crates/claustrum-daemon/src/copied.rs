@@ -1,0 +1,99 @@
+//! Before a copy can take the original computer's place in the account, prove that
+//! this computer can open the copied vault. `ck machine` asks only after the person
+//! chooses that option. No module is running yet. macOS may ask for Keychain access.
+
+use credentials_core::{contract::MODULE_ID, resolver};
+use serde_json::{json, Value};
+use std::{env, ffi::OsString, io::Write, path::PathBuf, process::ExitCode};
+
+pub(super) fn run(args: &[OsString]) -> ExitCode {
+    if args != ["--check", "--json"] {
+        return ExitCode::from(2);
+    }
+    if subc_os::protect_current_thread().is_err() || credentials_core::harden_process().is_err() {
+        return ExitCode::FAILURE;
+    }
+    let Some(dir) = vault_dir() else {
+        return ExitCode::FAILURE;
+    };
+    let Ok(result) = resolver::check_copied_vault(&dir) else {
+        // A missing or unreadable store is not evidence that the vault just needs a key.
+        return ExitCode::FAILURE;
+    };
+    let answer = report(result);
+    let mut output = std::io::stdout().lock();
+    match writeln!(output, "{answer}").and_then(|()| output.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn vault_dir() -> Option<PathBuf> {
+    let home = crate::data_home::resolve_data_home_from(
+        env::var_os("XDG_DATA_HOME"),
+        env::var_os("LOCALAPPDATA"),
+        env::var_os("USERPROFILE"),
+        env::var_os("HOME"),
+    );
+    home.is_absolute()
+        .then(|| home.join("cortexkit").join(MODULE_ID))
+}
+
+fn report(result: resolver::CopiedVault) -> Value {
+    match result {
+        resolver::CopiedVault::Opens => json!({"opens": true}),
+        resolver::CopiedVault::Closed {
+            state,
+            recovery_key,
+        } => {
+            let mut ways = Vec::new();
+            if recovery_key {
+                ways.push("recovery_key");
+            }
+            if state == resolver::ClosedState::PasswordNeeded {
+                ways.push("password");
+            }
+            json!({"opens": false, "reason": state.code(), "ways": ways})
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use resolver::{ClosedState::*, CopiedVault};
+
+    #[test]
+    fn a_password_is_offered_only_when_the_vault_can_try_one() {
+        for (state, reason, recovery_key, ways) in [
+            (KeyMissing, "key_missing", false, json!([])),
+            (KeyMissing, "key_missing", true, json!(["recovery_key"])),
+            (
+                KeyStoreUnavailable,
+                "key_store_unavailable",
+                false,
+                json!([]),
+            ),
+            (
+                PasswordNeeded,
+                "password_needed",
+                false,
+                json!(["password"]),
+            ),
+            (
+                PasswordNeeded,
+                "password_needed",
+                true,
+                json!(["recovery_key", "password"]),
+            ),
+        ] {
+            assert_eq!(
+                report(CopiedVault::Closed {
+                    state,
+                    recovery_key,
+                }),
+                json!({"opens": false, "reason": reason, "ways": ways})
+            );
+        }
+    }
+}

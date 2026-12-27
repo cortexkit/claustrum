@@ -6,7 +6,6 @@ use super::super::{gateway_create_tests::settings as gateway_fixture, taxonomy_t
 
 const GATEWAY_ID: &str = "apikey:anthropic-gw-acme:eu";
 const CHAT_ZERO: &str = "opaque:broca-deployment:0";
-const CHAT_MAX: &str = "opaque:broca-deployment:18446744073709551615";
 
 fn record(kind: CredentialKind) -> VaultRecord {
     VaultRecord::new_static(
@@ -259,7 +258,8 @@ fn chat_ids_are_canonical_and_restore_as_local_only() {
     chat.issuer = Some("source MCP issuer".into());
     chat.granted_scopes = Some(vec!["source-scope".into()]);
     put(&store, CHAT_ZERO, &chat, "active", false);
-    put(&store, CHAT_MAX, &chat, "active", true);
+    let last_chat = format!("{CHAT_PREFIX}{}", u64::MAX);
+    put(&store, &last_chat, &chat, "active", true);
     sql(&store, |conn| {
         conn.execute(
             "INSERT INTO sync_credential_labels VALUES (?1, 'source chat label')",
@@ -292,7 +292,7 @@ fn chat_ids_are_canonical_and_restore_as_local_only() {
     put(&store, "opaque:broca-deployment:3", &chat, "active", false);
 
     in_snapshot(&store, |view| {
-        for (id, number) in [(CHAT_ZERO, 0), (CHAT_MAX, u64::MAX)] {
+        for (id, number) in [(CHAT_ZERO, 0), (last_chat.as_str(), u64::MAX)] {
             let prepared = candidate(&view, id).prepare().unwrap();
             assert!(prepared.id == id);
             assert!(matches!(prepared.kind, RestoreKeyKind::Chat(n) if n == number));

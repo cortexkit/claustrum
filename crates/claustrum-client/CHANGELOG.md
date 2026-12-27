@@ -7,7 +7,7 @@
   different computers. `None` means unknown. Never match by name instead.
   A reference identifies the current item, not the value, account or permission.
 
-## 0.26.0 (not published yet)
+## 0.26.0
 
 - **Removed:** the readers of the old signed bot policy, `policy_active()`, `policy_watch()`,
   `ActivePolicy` and `decode_policy_active_reply`. Vault 0.7.0 no longer has the operations

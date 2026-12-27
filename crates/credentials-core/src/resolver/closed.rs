@@ -30,6 +30,17 @@ pub enum ClosedState {
     KeyStoreUnavailable,
 }
 
+impl ClosedState {
+    /// The stable code for why the vault is closed.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::PasswordNeeded => "password_needed",
+            Self::KeyMissing => "key_missing",
+            Self::KeyStoreUnavailable => "key_store_unavailable",
+        }
+    }
+}
+
 /// A vault that can't open now, and what a person needs to know to open it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosedVault {
@@ -56,11 +67,7 @@ pub enum StartLook {
 impl ClosedVault {
     /// The value of `metrics.locked` in the vault's health.
     pub fn metric(&self) -> &'static str {
-        match self.state {
-            ClosedState::PasswordNeeded => "password_needed",
-            ClosedState::KeyMissing => "key_missing",
-            ClosedState::KeyStoreUnavailable => "key_store_unavailable",
-        }
+        self.state.code()
     }
 
     /// What is wrong and what to do about it, for a person. Health, commands and refusals
@@ -318,7 +325,7 @@ fn look(
 }
 
 /// Whether the vault stays closed because of this error, or fails to start.
-fn closed_state(
+pub(super) fn closed_state(
     error: &MasterKeyError,
     source: &KeySource,
     sealed: bool,
@@ -380,15 +387,7 @@ impl StoreFacts {
             });
         };
         let read = || -> rusqlite::Result<Self> {
-            let conn = Connection::open_with_flags(
-                uri,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-            )?;
-            // Without this, closing the connection can write the log back into the store.
-            conn.set_db_config(
-                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                true,
-            )?;
+            let conn = open_unchanging(&uri)?;
             let sealed_under = if source_record::has_audit_key(&conn)? {
                 crate::usable::read_db_key_id_hex(&conn)?.and_then(|id| KeyId::from_hex(&id))
             } else {
@@ -433,7 +432,7 @@ pub fn vault_has_recovery_key(data_dir: &Path) -> Option<bool> {
 /// The URI with which SQLite reads the store's newest state and creates no file. A plain
 /// read-only connection would create the `-wal` and `-shm` files that a cleanly closed store
 /// doesn't have. `None` if there is no store.
-fn unchanging_uri(store: &Path) -> std::io::Result<Option<String>> {
+pub(super) fn unchanging_uri(store: &Path) -> std::io::Result<Option<String>> {
     let beside = |suffix: &str| {
         let mut path = store.as_os_str().to_os_string();
         path.push(suffix);
@@ -472,6 +471,19 @@ fn unchanging_uri(store: &Path) -> std::io::Result<Option<String>> {
         }
     }
     Ok(Some(format!("{uri}?mode=ro&{parameters}")))
+}
+
+pub(super) fn open_unchanging(uri: &str) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    // Closing a reader of the WAL must not write the log back into the store.
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    Ok(conn)
 }
 
 #[cfg(test)]

@@ -56,6 +56,7 @@ use crate::key::{KeyId, MasterKey, MASTER_KEY_LEN};
 mod aside;
 mod choice;
 mod closed;
+mod copied;
 #[cfg(unix)]
 // Stores for Linux keep their files in this folder. Other Unix builds compile only some.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -73,6 +74,7 @@ pub use choice::{
 pub use closed::{
     look_before_start, store_in_use, vault_has_recovery_key, ClosedState, ClosedVault, StartLook,
 };
+pub use copied::{check_copied_vault, CopiedVault, CopiedVaultError};
 pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;
 pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};

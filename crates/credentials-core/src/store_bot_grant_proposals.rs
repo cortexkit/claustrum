@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_set, BTreeMap, BTreeSet};
 
 use cingulate_grant::{
     Action, Decision, GrantInput, GrantPayload, Group, Holder, Resource, ResourceKind, RowInput,
@@ -60,7 +60,8 @@ pub struct BotGrantListInput {
     pub app_slug: String,
     /// The complete list, without two names that differ only in case, and at most
     /// [`MAX_INSTALLATION_REPOSITORIES`] of them. A repository missing here is forgotten as
-    /// declined, so the list is never cut to what fits on one card.
+    /// declined, so the list is never cut to what fits on one card. The caller's order gives
+    /// priority to eligible repositories when making a new card.
     pub repos: Vec<(String, InstallationRepository)>,
     /// The GitHub permissions of the App's installation. Empty when `repos` is empty,
     /// because the installation isn't read then.
@@ -143,7 +144,8 @@ impl EncryptedStore {
 
     /// Make the bot's one open card ask for the repositories of this list that still need
     /// the person: keep the card, replace it, or take it back. When they don't all fit on
-    /// one card, it asks for the first ones by name, and the others wait for the next card.
+    /// one card, it asks for the first eligible ones in the caller's order, and the others
+    /// wait for the next card.
     pub fn propose_bot_grants(
         &self,
         input: &BotGrantListInput,
@@ -210,6 +212,7 @@ impl EncryptedStore {
             fleet_inventory_for(&records, &fleet, now.try_into().map_err(|_| invalid())?)?;
         let mut statuses = Vec::with_capacity(input.repos.len());
         let mut pending = BTreeSet::new();
+        let mut ordered_pending = Vec::new();
         for (name, state) in &input.repos {
             use BotGrantRepositoryStatus as Status;
             let repo = name.to_ascii_lowercase();
@@ -229,7 +232,8 @@ impl EncryptedStore {
             } else if bot.asked_for_another(tx, &repo, now)? {
                 Status::PendingOtherAgent
             } else {
-                pending.insert(repo);
+                pending.insert(repo.clone());
+                ordered_pending.push(repo);
                 Status::Pending
             };
             statuses.push(status);
@@ -256,27 +260,31 @@ impl EncryptedStore {
             // The signed record of an answered card is on its way. Another card now would
             // ask the person about the same repositories again.
             if open.answered
-                || same_or_full(
+                || same_or_full_with_waiting(
                     &open.repos,
                     &pending,
                     &open.grant_id,
                     machine,
                     now,
                     |repo| Ok(card_row(bot.agent_id, bot.app_id, repo, groups.to_vec())),
+                    // The resource key and label use ASCII names that need no escaping.
+                    // The key grows with the name, and shortening the label with an ellipsis
+                    // never reduces its byte length. All other fields are the same for this bot.
+                    |waiting| waiting.max_by_key(|repo| repo.len()),
                 )?
             {
                 return list(Some(open.into_proposal()), ended);
             }
             ended.push(end_card(tx, open.grant_id, EndedState::Withdrawn)?);
         }
-        let asked = first_card(&pending);
-        if asked.is_empty() {
+        ordered_pending.truncate(MAX_BOT_GRANT_REPOSITORIES);
+        if ordered_pending.is_empty() {
             return list(None, ended);
         }
         let Some(machine) = machine else {
             return Ok(Err(Error::StoreError));
         };
-        let card = insert_card(tx, &bot, &asked, &groups, fleet, machine, now)?;
+        let card = insert_card(tx, &bot, &ordered_pending, &groups, fleet, machine, now)?;
         list(Some(card), ended)
     }
 
@@ -534,9 +542,7 @@ impl OpenCard {
     }
 }
 
-/// A full card stays open even when a new name comes first. Replacing it would
-/// swap one repository for another under the person's hands. The byte limit can
-/// fill a card before the row limit, so try the first waiting row too.
+/// Group cards consider the first waiting row when checking the byte limit.
 fn same_or_full<T: Ord>(
     open: &BTreeSet<T>,
     wanted: &BTreeSet<T>,
@@ -544,6 +550,22 @@ fn same_or_full<T: Ord>(
     machine: Option<&str>,
     now: i64,
     row: impl Fn(&T) -> rusqlite::Result<RowInput>,
+) -> rusqlite::Result<bool> {
+    same_or_full_with_waiting(open, wanted, grant_id, machine, now, row, |mut waiting| {
+        waiting.next()
+    })
+}
+
+/// A full card stays open even when a new repository would come first on a new card.
+/// The byte limit can fill a card before the row limit, so try adding a waiting row too.
+fn same_or_full_with_waiting<'a, T: Ord>(
+    open: &'a BTreeSet<T>,
+    wanted: &'a BTreeSet<T>,
+    grant_id: &str,
+    machine: Option<&str>,
+    now: i64,
+    row: impl Fn(&T) -> rusqlite::Result<RowInput>,
+    extra: impl FnOnce(btree_set::Difference<'a, T>) -> Option<&'a T>,
 ) -> rusqlite::Result<bool> {
     if !open.is_subset(wanted) {
         return Ok(false);
@@ -553,19 +575,10 @@ fn same_or_full<T: Ord>(
     }
     let rows = open
         .iter()
-        .chain(wanted.difference(open).take(1))
+        .chain(extra(wanted.difference(open)))
         .map(row)
         .collect::<rusqlite::Result<_>>()?;
     Ok(encode_card(grant_id, machine.ok_or_else(invalid)?, now, rows)?.is_none())
-}
-
-/// Candidates for one card, in repository order. The encoded size may cut this list further.
-fn first_card(pending: &BTreeSet<String>) -> BTreeSet<String> {
-    pending
-        .iter()
-        .take(MAX_BOT_GRANT_REPOSITORIES)
-        .cloned()
-        .collect()
 }
 
 /// The bot's open card. A renamed App keeps its card, because the signed record names the
@@ -855,12 +868,11 @@ fn card_row(agent_id: &str, app_id: i64, repo: &str, groups: Vec<Group>) -> RowI
     )
 }
 
-/// Store a new open card that asks for repositories of one bot. The payload sorts its rows
-/// by row key, and here only the repository name differs between them.
+/// Store the prefix that fits in one card. Only the encoder sorts the selected rows by row key.
 fn insert_card(
     tx: &Transaction<'_>,
     bot: &Bot<'_>,
-    repos: &BTreeSet<String>,
+    repos: &[String],
     groups: &[Group],
     fleet: String,
     machine: &str,

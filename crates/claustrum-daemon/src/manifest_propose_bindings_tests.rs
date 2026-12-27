@@ -1125,17 +1125,122 @@ async fn a_card_asks_for_64_repositories_and_the_65th_waits_for_the_next() {
     }
 }
 
-/// The first card takes the first names, whatever the order of the list.
 #[tokio::test]
-async fn the_first_card_of_a_long_list_asks_for_the_first_names() {
+async fn a_long_list_selects_in_request_order_and_signs_in_repository_order() {
     let rig = Rig::new().await;
     let names = long_names(65);
     rig.install(&names);
-    let backwards: Vec<String> = names.iter().rev().cloned().collect();
-    let reply = rig.look_at(&backwards).await;
+    let archived = "example-org/archived";
+    rig.github
+        .change(ONE, |app| app.repos.push((archived.into(), true)));
+    let mut requested: Vec<String> = names.iter().rev().cloned().collect();
+    requested.insert(1, "example-org/not-installed".into());
+    requested.insert(32, archived.into());
+
+    let reply = rig.look_at(&requested).await;
     assert_eq!(reply["repos"][0]["repo"], names[64].as_str());
-    assert_eq!(statuses(&reply), ["pending"; 65]);
-    assert_eq!(rig.open_cards(), [long_card("card-1", &names[..64])]);
+    let mut expected = ["pending"; 67];
+    expected[1] = "not_installed";
+    expected[32] = "archived";
+    assert_eq!(statuses(&reply), expected);
+    assert_eq!(rig.open_cards(), [long_card("card-1", &names[1..])]);
+
+    let reordered: Vec<_> = requested.iter().rev().cloned().collect();
+    let kept = rig.look_at(&reordered).await;
+    assert_eq!(kept["grant_id"], reply["grant_id"]);
+    assert_eq!(rig.open_cards(), [long_card("card-1", &names[1..])]);
+
+    rig.settle("card-1", "answered", Some("allow"));
+    rig.pass().await;
+    rig.deliver("card-1").await;
+    let rest = rig.look_at(&requested).await;
+    for status in &mut expected[..66] {
+        if *status == "pending" {
+            *status = "already_bound";
+        }
+    }
+    assert_eq!(statuses(&rest), expected);
+    assert_eq!(rig.open_cards(), [long_card("card-2", &names[..1])]);
+    rig.settle("card-2", "answered", Some("decline"));
+    rig.pass().await;
+    let done = rig.look_at(&requested).await;
+    expected[66] = "declined";
+    assert_eq!(statuses(&done), expected);
+    assert_eq!(done["status"], "none");
+}
+
+#[tokio::test]
+async fn a_byte_limited_card_keeps_its_prefix_when_a_shorter_waiting_row_moves_first() {
+    let rig = Rig::new().await;
+    let long = long_names(65);
+    let short: Vec<_> = (0..65).map(|n| format!("example-org/s{n:02}")).collect();
+    let installed: Vec<_> = long.iter().chain(&short).cloned().collect();
+    rig.install(&installed);
+    rig.github.change(ONE, |app| {
+        app.permissions = json!({
+            "contents":"write", "actions":"write", "issues":"write",
+            "pull_requests":"write", "metadata":"read"
+        });
+    });
+
+    // Measure both row sizes with the same grant fields and groups as the card under test.
+    rig.look(ONE, &[&short[0], &long[0]]).await;
+    let (room, short_cost, long_cost) = {
+        let approvals = rig.approvals.lock().unwrap();
+        let bytes = URL_SAFE_NO_PAD
+            .decode(&approvals.card("card-1").payload)
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        let [short_cost, long_cost] = [0, 1].map(|i| payload["rows"][i].to_string().len() + 1);
+        // Charge every row for a comma, then recover the fixed overhead from the two rows.
+        (
+            65_536 - bytes.len() + short_cost + long_cost,
+            short_cost,
+            long_cost,
+        )
+    };
+    assert!(short_cost < long_cost);
+    let count = room / long_cost;
+    assert!(
+        (1..64).contains(&count),
+        "the byte limit must bind before the row limit"
+    );
+    // Replace just enough long rows that a short row fits in the remaining space, but a
+    // long row still does not.
+    let shorter = short_cost
+        .saturating_sub(room % long_cost)
+        .div_ceil(long_cost - short_cost);
+    let mut requested: Vec<_> = long[1..][..count - shorter].iter().rev().cloned().collect();
+    requested.extend(short[1..][..shorter].iter().cloned());
+    let mut selected = requested.clone();
+    selected.sort_unstable();
+    requested.extend([long[0].clone(), short[0].clone()]);
+
+    let first = rig.look_at(&requested).await;
+    assert_eq!(statuses(&first), vec!["pending"; requested.len()]);
+    assert_eq!(rig.open_cards(), [long_card("card-2", &selected)]);
+    let grant_id = first["grant_id"].as_str().unwrap();
+    let saved: Vec<String> = Connection::open(&rig.path)
+        .unwrap()
+        .prepare("SELECT repo FROM bot_grant_proposal_repos WHERE grant_id = ?1 ORDER BY repo")
+        .unwrap()
+        .query_map([grant_id], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(saved, selected);
+
+    requested.rotate_right(1);
+    let kept = rig.look_at(&requested).await;
+    assert_eq!(kept["grant_id"], grant_id);
+    assert_eq!(rig.open_cards(), [long_card("card-2", &selected)]);
+
+    // Without the long waiting row, the same card plus the short row really does fit.
+    assert_eq!(requested.pop().as_deref(), Some(long[0].as_str()));
+    let grown = rig.look_at(&requested).await;
+    assert_ne!(grown["grant_id"], grant_id);
+    selected.insert(0, short[0].clone());
+    assert_eq!(rig.open_cards(), [long_card("card-3", &selected)]);
 }
 
 /// More names than fit on one card are declined, and none of them is asked again.

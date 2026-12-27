@@ -9352,16 +9352,18 @@ Every `refused` entry has `class: "permanent"`. A refused repository does not af
 others.
 
 For the `pending` repositories the vault keeps at most one open card for each `app_id`. A
-card asks for as many repositories as fit, up to 64 rows and 65,536 bytes of canonical
-grant payload, in the byte order of their lower-case names. A row is never split.
-The others wait for the next card and are `pending` as well; the reply doesn't say
-which ones wait.
+new card takes the longest prefix of the pending list that fits, up to 64 rows and
+65,536 bytes of canonical grant payload. A row is never split.
+The caller's list order sets priority for which eligible repositories are selected, not
+the order of the signed rows. The payload encoder orders the selected rows by row key.
+The others wait for the next card and are `pending` as well; the reply doesn't say which
+ones wait.
 
 - No `pending` repository: the open card is withdrawn.
-- The open card asks for the same repositories as a new one would: that card, and nothing
-  new.
-- The open card is full and all its repositories are still `pending`: that card, also when
-  a new repository comes before them by name.
+- The open card asks for exactly the `pending` repositories: that card, and nothing new.
+- All repositories on the open card are still `pending`, and the card either has 64 rows
+  or would exceed the byte limit with at least one of the waiting rows: that card, even
+  if a shorter waiting row moves ahead in the list and would fit.
 - Otherwise: a new card, and the old card is withdrawn.
 - A card that the person has answered but whose signed record has not arrived is neither
   replaced nor withdrawn. The reply names it, also for an empty list.

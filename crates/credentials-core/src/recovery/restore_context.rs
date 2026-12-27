@@ -246,11 +246,12 @@ impl RestoreRunContext {
 
     #[allow(dead_code)] // Used by the source module-item visitor.
     pub(crate) fn allows_module_item(&self, module_id: &str, name: &str) -> bool {
+        use crate::store::module_secrets::MODULE_SECRET_MAX_NAME_BYTES;
         self.module(module_id).is_some_and(|module| {
-            module
-                .prefixes
-                .iter()
-                .any(|prefix| name.as_bytes().starts_with(prefix.expose().as_bytes()))
+            module.prefixes.iter().any(|prefix| {
+                let prefix = prefix.expose().as_bytes();
+                prefix.len() <= MODULE_SECRET_MAX_NAME_BYTES && name.as_bytes().starts_with(prefix)
+            })
         })
     }
 }

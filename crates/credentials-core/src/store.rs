@@ -232,6 +232,10 @@ pub use restore_source::RestoreSourceError;
 #[path = "store_restore_keys.rs"]
 mod restore_keys;
 
+#[allow(dead_code)] // Called by the running-restore operation.
+#[path = "store_restore_items.rs"]
+mod restore_items;
+
 #[path = "store_home_watch.rs"]
 mod home_watch;
 #[path = "store_metadata.rs"]

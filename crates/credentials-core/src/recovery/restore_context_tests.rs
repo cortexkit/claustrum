@@ -152,6 +152,8 @@ fn module_id_and_name_matching_use_exact_bytes_without_truncating_prefixes() {
     for prefix in [prefix_65, prefix_128] {
         let longest_item_name = &prefix[..MODULE_SECRET_MAX_NAME_BYTES];
         assert!(!context.allows_module_item("slack", longest_item_name));
+        // A malformed source name cannot make an overlong prefix usable.
+        assert!(!context.allows_module_item("slack", &format!("{prefix}token")));
     }
 }
 

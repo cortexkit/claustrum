@@ -150,7 +150,7 @@ thread_local! {
     pub(super) static UNREADABLE_MEMBER: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
-fn decode_scope(kind: &str, projected: &Value) -> Option<SecretScope> {
+pub(in crate::store) fn decode_create_scope(kind: &str, projected: &Value) -> Option<SecretScope> {
     let mut fields = projected.clone();
     let object = fields.as_object_mut()?;
     let location = object.remove("location");
@@ -167,11 +167,16 @@ fn decode_scope(kind: &str, projected: &Value) -> Option<SecretScope> {
         .ok()?
         .canonicalized()
         .ok()?;
+    (scope.use_fields() == *projected).then_some(scope)
+}
+
+fn decode_scope(kind: &str, projected: &Value) -> Option<SecretScope> {
+    let scope = decode_create_scope(kind, projected)?;
     #[cfg(test)]
     if WITHOUT_PORT_RULES.get() && scope.names_port_or_address() {
         return None;
     }
-    (scope.use_fields() == *projected).then_some(scope)
+    Some(scope)
 }
 
 /// Read an item's value. Every rule a value must keep before it becomes a key applies

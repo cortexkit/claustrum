@@ -21,7 +21,7 @@
 //!    to; the operator deletes first, which is a separate audited act.
 
 use super::*;
-use crate::agent_secret::{self, SecretError, SecretPut, SecretScope};
+use crate::agent_secret::{self, SecretError, SecretMaterial, SecretPut, SecretScope};
 use crate::federation::{valid_member_id, SELF_MEMBER_SETTING};
 
 /// The vault setting naming which member's vault holds this account's agent secrets.
@@ -411,6 +411,52 @@ impl EncryptedStore {
         Ok(())
     }
 
+    fn secret_put_scope_refusal(
+        &self,
+        conn: &rusqlite::Connection,
+        name: &str,
+        scope: &SecretScope,
+        material: &SecretMaterial,
+        enabled: impl Fn(&rusqlite::Connection, &str) -> rusqlite::Result<bool>,
+    ) -> rusqlite::Result<Option<StoreOpError>> {
+        use super::phone::{needs_multi_host, BASIC_AUTH_SETTING, MULTI_HOST_SETTING};
+
+        if needs_multi_host(scope) && !enabled(conn, MULTI_HOST_SETTING)? {
+            return Ok(Some(StoreOpError::SecretMultiHostDisabled));
+        }
+        if scope.is_basic_auth() && !enabled(conn, BASIC_AUTH_SETTING)? {
+            return Ok(Some(StoreOpError::SecretBasicAuthDisabled));
+        }
+        if self.port_rule_unsupported(conn, scope)? {
+            return Ok(Some(StoreOpError::SecretPortUnsupported));
+        }
+        Ok(agent_secret::validate_new_key(name, scope, material)
+            .err()
+            .map(secret_store_error))
+    }
+
+    /// Validate already-decoded portable material. Unlike an ordinary put, restore
+    /// must distinguish a disabled feature from failure to read its setting.
+    pub(in crate::store) fn restore_secret_put_accepted(
+        &self,
+        conn: &rusqlite::Connection,
+        name: &str,
+        scope: &SecretScope,
+        material: &SecretMaterial,
+    ) -> rusqlite::Result<bool> {
+        if agent_secret::validate_name(name).is_err()
+            || sync::live::decode_create_scope(scope.kind(), &scope.use_fields()).is_none()
+            || agent_secret::validate_material_for_scope(scope, material).is_err()
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .secret_put_scope_refusal(conn, name, scope, material, |conn, name| {
+                Ok(read_setting_conn(conn, name)?.as_deref() == Some("true"))
+            })?
+            .is_none())
+    }
+
     /// [`Self::secret_put_audited`], calling `gate` inside the write transaction after
     /// the role check and before the insert, so a test can hold a put at that point.
     #[cfg(any(test, feature = "test-support"))]
@@ -456,17 +502,11 @@ impl EncryptedStore {
             if matches!(scope, SecretScope::LocalProgram { .. }) && !super::phone::local_programs_enabled(tx) {
                 return Ok(Err(StoreOpError::SecretLocalProgramsDisabled));
             }
-            if super::phone::needs_multi_host(&scope) && !super::phone::multi_host_enabled(tx) {
-                return Ok(Err(StoreOpError::SecretMultiHostDisabled));
-            }
-            if scope.is_basic_auth() && !super::phone::basic_auth_enabled(tx) {
-                return Ok(Err(StoreOpError::SecretBasicAuthDisabled));
-            }
-            if self.port_rule_unsupported(tx, &scope)? {
-                return Ok(Err(StoreOpError::SecretPortUnsupported));
-            }
-            if let Err(error) = agent_secret::validate_new_key(&put.name, &scope, &material) {
-                return Ok(Err(secret_store_error(error)));
+            if let Some(refusal) = self.secret_put_scope_refusal(
+                tx, &put.name, &scope, &material,
+                |conn, name| Ok(super::phone::setting_enabled(conn, name)),
+            )? {
+                return Ok(Err(refusal));
             }
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name=?1)",

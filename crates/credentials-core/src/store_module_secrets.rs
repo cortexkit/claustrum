@@ -207,20 +207,54 @@ impl StoredModuleSecret {
         if self.state == ModuleSecretState::Corrupt {
             return Err(ModuleSecretError::Corrupt);
         }
-        let id = binding_id(&self.module_id, &self.name);
-        envelope::open(
+        open_module_secret_read_only(
             key,
+            &self.module_id,
+            &self.name,
+            self.version,
             &self.envelope,
-            &RecordBinding {
-                credential_id: &id,
-                record_version: self.version,
-            },
         )
-        .map_err(|error| match error {
-            EnvelopeError::KeyMismatch { .. } => ModuleSecretError::VaultLocked,
-            _ => ModuleSecretError::Corrupt,
-        })
     }
+}
+
+pub(super) fn open_module_secret_read_only(
+    key: &MasterKey,
+    module_id: &str,
+    name: &str,
+    version: u64,
+    envelope: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, ModuleSecretError> {
+    let id = binding_id(module_id, name);
+    envelope::open(
+        key,
+        envelope,
+        &RecordBinding {
+            credential_id: &id,
+            record_version: version,
+        },
+    )
+    .map_err(|error| match error {
+        EnvelopeError::KeyMismatch { .. } => ModuleSecretError::VaultLocked,
+        _ => ModuleSecretError::Corrupt,
+    })
+}
+
+pub(super) fn validate_module_secret_value(value: &[u8]) -> Result<(), ModuleSecretError> {
+    if value.is_empty() || value.len() > MODULE_SECRET_MAX_VALUE_BYTES {
+        return Err(ModuleSecretError::InvalidParams);
+    }
+    Ok(())
+}
+
+pub(super) fn module_secret_count(
+    conn: &rusqlite::Connection,
+    owner: &ModuleSecretOwner,
+) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT count(*) FROM module_secrets WHERE module_id = ?1",
+        [owner.as_str()],
+        |r| r.get(0),
+    )
 }
 
 fn read_item(
@@ -270,9 +304,7 @@ impl EncryptedStore {
     ) -> Result<ModuleSecretWritten, ModuleSecretError> {
         validate_module_secret_name(name)?;
         validate_expected_version(expected_version)?;
-        if value.is_empty() || value.len() > MODULE_SECRET_MAX_VALUE_BYTES {
-            return Err(ModuleSecretError::InvalidParams);
-        }
+        validate_module_secret_value(value)?;
         self.module_secret_write(|tx| {
             let existing = read_item(tx, owner, name)?;
             let (version, protected, created_at_ms, created) = match existing {
@@ -294,11 +326,7 @@ impl EncryptedStore {
                     if expected_version.is_some() {
                         return Err(ModuleSecretError::VersionConflict);
                     }
-                    let count: i64 = tx.query_row(
-                        "SELECT count(*) FROM module_secrets WHERE module_id = ?1",
-                        [owner.as_str()],
-                        |r| r.get(0),
-                    )?;
+                    let count = module_secret_count(tx, owner)?;
                     if count >= MODULE_SECRET_MAX_ITEMS as i64 {
                         return Err(ModuleSecretError::Limit);
                     }

@@ -44,6 +44,10 @@ impl<'a> RestoreNames<'a> {
         Ok(Self { conn, retained })
     }
 
+    pub(in crate::store) fn connection(&self) -> &'a Connection {
+        self.conn
+    }
+
     /// Decide before preparing the key or calling a mark helper that drops peer items.
     /// Only chat keys need to open and compare a row at a taken name.
     pub(in crate::store) fn key_taken_outcome(

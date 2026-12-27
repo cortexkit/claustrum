@@ -17,8 +17,8 @@ substituted; the inventory's generated time and incarnation are also fixed.
 Regenerate both groups in order:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \
-  --features test-support --bin ck-claustrum workspace_desktop_wire_samples_and_read_scope_parity
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon \
+  --features test-support --lib workspace_desktop_wire_samples_and_read_scope_parity
 CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \
   --features test-support --test login_oracle workspace_cli_output_samples_and_offline_client_reuse
 ```

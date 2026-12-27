@@ -45,8 +45,8 @@ and names of more than 16 KiB together.
 Regenerate `cases.json` and `SHA256SUMS` from the repository root with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \
-  --features test-support --bin ck-claustrum \
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon \
+  --features test-support --lib \
   mcp_more_access_samples_are_producer_generated_and_pinned
 ```
 

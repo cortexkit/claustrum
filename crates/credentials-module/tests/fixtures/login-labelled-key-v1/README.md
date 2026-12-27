@@ -29,5 +29,5 @@ The test compares fresh handler output with the sample and verifies `SHA256SUMS`
 Regenerate the sample and checksums from the handlers, not by hand:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum login_labelled_key_samples_are_producer_generated_and_pinned
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib login_labelled_key_samples_are_producer_generated_and_pinned
 ```

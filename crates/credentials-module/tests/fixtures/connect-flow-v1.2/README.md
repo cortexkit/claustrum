@@ -19,6 +19,8 @@ They describe the wire fields, not envelopes or keys to replay.
 From the repository root, regenerate the samples and checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- flow_pin_carry
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib -- \
+  flow_pin_carry_confirmed_replacement_resolves_to_new_key \
+  flow_pin_carry_unavailable_replacement_still_replaces_pins
 (cd crates/credentials-module/tests/fixtures/connect-flow-v1.2 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

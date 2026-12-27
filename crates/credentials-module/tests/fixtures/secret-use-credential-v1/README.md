@@ -19,6 +19,6 @@ samples are not credentials to replay.
 From the repository root, regenerate the samples and checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- secret_use_credential_samples
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib secret_use_credential_samples
 (cd crates/credentials-module/tests/fixtures/secret-use-credential-v1 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

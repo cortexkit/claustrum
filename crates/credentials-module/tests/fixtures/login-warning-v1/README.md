@@ -10,6 +10,6 @@ key. It is absent when the vault knows only documentation or an unrecognisable h
 From the repository root, regenerate the sample and checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- login_providers_warning_sample_on_both_routes
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib login_providers_warning_sample_on_both_routes
 (cd crates/credentials-module/tests/fixtures/login-warning-v1 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

@@ -35,8 +35,8 @@ back from the build server into this folder:
 F=crates/credentials-module/tests/fixtures/bus-seal-v1
 ck motor run --cwd "$PWD" --return-path "$PWD/$F/cases.json" \
   --return-path "$PWD/$F/SHA256SUMS" -- sh -c \
-  'CK_EMIT_BUS_SEAL_VECTORS=1 cargo test --locked -p credentials-module \
-     --bin ck-claustrum bus_seal_open_samples_are_producer_generated_and_pinned'
+  'CK_EMIT_BUS_SEAL_VECTORS=1 cargo test --locked -p claustrum-daemon \
+     --features test-support --lib bus_seal_open_samples_are_producer_generated_and_pinned'
 ```
 
 Review the diff, then run the same `cargo test` command without

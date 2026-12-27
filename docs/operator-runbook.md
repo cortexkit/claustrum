@@ -198,8 +198,9 @@ supervisor core first by construction. The binaries live in
 
 **Claustrum releases require subc-core (the supervisor core), version 0.25.48 or newer.**
 Before installing v0.7.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
-Undoing an update can restore permissions you removed on this computer since the update.
-Check Permissions afterwards. A removal shared across your computers can still apply.
+If you undo the update at the standard safety level, core 0.25.48 through 0.25.50 starts the rollback without asking.
+It can restore permissions you removed on this computer since the update. A removal shared
+across computers can still apply. Check Permissions afterwards.
 
 The supervisor runs the daemon from its `subc.jsonc`, with the vault module marked
 `reserved: true` and a `sqlite` storage section. `reserved: true` means only the process

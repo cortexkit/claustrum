@@ -454,6 +454,55 @@ print('  [test progress] running $(second)')
         self.assertEqual(result.returncode, 0)
         self.assertIn('UNCHECKED', result.stdout)
 
+    def test_floor_comparison_reaches_the_final_lane_verdict(self):
+        floor = self.root / 'gate.sh'
+        floor.write_text('run_expect 2 "workspace"\n')
+        self.executable('git', '''
+if [ "$1" = show ]; then
+    case "$TARGET" in
+        missing) exit 1 ;;
+        empty) exit 0 ;;
+        *) printf 'run_expect %s "workspace"\n' "$TARGET" ;;
+    esac
+else echo abc1234; fi''')
+        script = '\n'.join(shell_function('scripts/gate.sh', name) for name in
+                           ('run_check', 'assert_floor_not_lowered', 'lane_verdict')) + '''
+record_arm() { echo "ARM:$1:$3"; }
+fail() { echo "$1"; exit 1; }
+run_check 'floor ratchet' assert_floor_not_lowered "$FLOOR"
+run_check later true
+lane_verdict'''
+        for target, reason in [('missing', 'cannot resolve'), ('empty', 'no floor in'), ('2', None), ('3', None)]:
+            with self.subTest(target=target):
+                env = dict(self.env, TARGET=target, FLOOR=os.fspath(floor), GATE_UNCHECKED='',
+                           CK_GATE_FLOOR_TARGET='origin/master', CK_GATE_FLOOR_LOWER_REASON='')
+                result = self.run_shell(script, env)
+                if target == '3':
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn('workspace floor is 2', result.stdout)
+                    self.assertNotIn('GATE PASSED', result.stdout)
+                    continue
+                self.assertEqual(result.returncode, 0, result.stdout)
+                last = result.stdout.splitlines()[-1].rstrip()
+                if reason:
+                    self.assertEqual(result.stdout.count('CK_GATE_UNCHECKED '), 1)
+                    self.assertIn('ARM:floor ratchet:unchecked', result.stdout)
+                    self.assertEqual(last, 'GATE PASSED WITH UNCHECKED ARMS -- floor ratchet '
+                                           f'({reason} origin/master)')
+                else:
+                    self.assertIn('ARM:floor ratchet:passed', result.stdout)
+                    self.assertNotIn('UNCHECKED', result.stdout)
+                    self.assertTrue(last.startswith('GATE PASSED --'), last)
+
+    def test_incomplete_unchecked_notice_does_not_pass(self):
+        script = shell_function('scripts/gate.sh', 'run_check') + '''
+fail() { echo "$1"; exit 1; }
+record_arm() { :; }
+run_check probe echo CK_GATE_UNCHECKED'''
+        result = self.run_shell(script)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('probe: malformed unchecked result', result.stdout)
+
     def test_large_target_floor_survives_pipefail(self):
         result = self.ratchet('run_expect 2 "workspace"\n', 'run_expect 1 "workspace"\n' + '# filler\n' * 300000)
         self.assertEqual(result.returncode, 0, result.stdout)

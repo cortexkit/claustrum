@@ -142,6 +142,74 @@ fn prefix_map() -> BTreeMap<String, Vec<String>> {
 }
 
 #[test]
+fn restored_chat_keys_keep_their_categories_but_need_destination_read_access() {
+    let (source_root, source) = rig("chat-coverage-source", 171);
+    let (_dest_root, dest) = rig("chat-coverage-destination", 172);
+    let other = "opaque:broca-deployment:23";
+    for id in [CHAT, other] {
+        put_key(&source, id, CredentialKind::Opaque, "active", PAYLOAD);
+        source
+            .create_read_grant_audited(
+                "reserved",
+                "broca",
+                SelectorKind::Exact,
+                id,
+                GrantOperation::Read,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+    sql(&source, |conn| {
+        conn.execute(
+            "INSERT INTO credential_categories VALUES (?1, 'llm-runner')",
+            [CHAT],
+        )
+    });
+    let copy = WorkingCopy::from_source(source_root.path(), source);
+    let ctx = context(5, BTreeMap::new()).unwrap();
+    let preview = copy.check(&dest, &ctx).unwrap();
+    assert_eq!(copy.run(&dest, &ctx, RestoreMode::Apply).unwrap(), preview);
+    for id in [CHAT, other] {
+        assert_eq!(credential_lifetime(&dest, id).3, dest.key_id().to_hex());
+    }
+    let (category, _) = crate::store::parse_declared_grants(
+        "broca",
+        &json!({"v":1,"grants":[{"category":"llm-runner","operation":"read"}]}),
+    );
+    let empty = DeclaredGrantSet::empty();
+    let visible = |declared: &DeclaredGrantSet| {
+        let snapshot = dest
+            .list_scoped_snapshot("reserved", "broca", declared)
+            .unwrap();
+        for id in [CHAT, other] {
+            assert_eq!(
+                dest.read_grant_covers("reserved", "broca", id, GrantOperation::Read, declared)
+                    .unwrap(),
+                snapshot.rows.iter().any(|row| row.id == id),
+            );
+        }
+        snapshot
+            .rows
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+    assert!(visible(&empty).is_empty());
+    assert_eq!(visible(&category), [CHAT]);
+    dest.create_read_grant_audited(
+        "reserved",
+        "broca",
+        SelectorKind::Exact,
+        other,
+        GrantOperation::Read,
+        AuditCtx::admin(AuditOp::GrantCreate),
+    )
+    .unwrap();
+    assert_eq!(visible(&empty), [other]);
+    assert_eq!(visible(&category), [CHAT, other]);
+}
+
+#[test]
 fn mixed_restore_reopens_with_metadata_and_only_intended_audit_and_sync() {
     let (source_root, source) = rig("restore-apply-mixed-source", 171);
     let (dest_root, dest) = rig("restore-apply-mixed-dest", 172);

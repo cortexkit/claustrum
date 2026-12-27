@@ -1,7 +1,7 @@
 use super::*;
 use credentials_core::{google_workspace as workspace, test_support::TestTempDir, OAuthCredential};
 use serde_json::json;
-use std::{path::Path, process::Command};
+use std::process::Command;
 
 const NOTICE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HELD: &str = "This computer was replaced. Keep it as a new computer before signing in again.";
@@ -16,7 +16,9 @@ impl Vault {
     fn new(name: &str) -> Self {
         let root = TestTempDir::new(name);
         let global = deposit_cli_tests::global(&root);
-        let output = child(&root, &["bootstrap"]).output().unwrap();
+        let output = deposit_cli_tests::command(&root, &["bootstrap"])
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -29,7 +31,7 @@ impl Vault {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = child(&self.root, args);
+        let mut command = deposit_cli_tests::command(&self.root, args);
         command.env("CK_AUTH_TEST_LOGIN_REPLIES", self.root.join("replies.json"));
         command
     }
@@ -47,12 +49,6 @@ impl Vault {
             )
             .unwrap();
     }
-}
-
-fn child(root: &Path, args: &[&str]) -> Command {
-    let mut command = deposit_cli_tests::command(root, args);
-    command.env_remove("SUBC_CONNECTION_FILE");
-    command
 }
 
 #[test]

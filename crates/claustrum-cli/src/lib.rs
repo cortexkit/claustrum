@@ -4643,6 +4643,10 @@ mod tests {
 mod login_replacement_tests;
 
 #[cfg(test)]
+#[path = "../../credentials-module/tests/support/isolated_home.rs"]
+mod isolated_home;
+
+#[cfg(test)]
 mod deposit_cli_tests {
     use super::*;
     use std::process::{Command, Output};
@@ -4670,6 +4674,7 @@ mod deposit_cli_tests {
             root.join("master.key").display().to_string(),
         ]);
         let mut command = Command::new(std::env::current_exe().unwrap());
+        isolated_home::isolate_in(&mut command, &root.join("cli-home"));
         command
             .args([
                 "--ignored",
@@ -4679,6 +4684,37 @@ mod deposit_cli_tests {
             ])
             .env("CK_AUTH_TEST_ARGV", serde_json::to_string(&argv).unwrap());
         command
+    }
+
+    #[test]
+    fn child_commands_cannot_discover_the_real_vault() {
+        let root = credentials_core::test_support::TestTempDir::new("deposit-child-isolation");
+        let command = command(&root, &["status"]);
+        let home = root.join("cli-home");
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_DATA_HOME",
+            "TMPDIR",
+        ] {
+            let path = command
+                .get_envs()
+                .find(|(k, _)| *k == key)
+                .unwrap()
+                .1
+                .unwrap();
+            assert!(std::path::Path::new(path).starts_with(&home), "{key}");
+        }
+        for key in ["CK_MASTER_KEY_PATH", "SUBC_CONNECTION_FILE"] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(k, value)| k == key && value.is_none()),
+                "{key}"
+            );
+        }
     }
 
     fn invoke(root: &std::path::Path, args: &[&str]) -> Output {

@@ -74,6 +74,7 @@ mod health_summary;
 mod hub_nats;
 #[path = "federation/hub_tasks.rs"]
 mod hub_tasks;
+mod launch_args;
 mod limiter;
 mod login_daemon;
 mod login_end_notice;
@@ -156,11 +157,12 @@ use credentials_core::enrollment::{EnrollmentDisposition, EnrollmentError, Enrol
 use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
 use credentials_core::recovery::RecoveryChangeActor;
 use credentials_core::refresh_adapters::registered_refresh_adapters;
-use credentials_core::resolver::{self, ResolverConfig};
+use credentials_core::resolver;
 use credentials_core::store::EncryptedStore;
 #[cfg(test)]
 use credentials_core::store::SelectorKind;
 use hub_tasks::AbortOnDrop;
+use launch_args::{key_path_from_args, parse_launch_args, resolver_config_from_env};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subc_client_rs::{registration, ModuleStream};
@@ -4140,51 +4142,6 @@ fn sqlite_data_dir(descriptor: &StorageDescriptor) -> Result<PathBuf, ModuleErro
     }
 }
 
-/// Read the master-key backend recorded in `key-source`; file overrides from the
-/// flag and environment must agree with it, using the same resolver as `ck auth`.
-fn resolver_config_from_env(data_dir: PathBuf) -> Result<ResolverConfig, ModuleError> {
-    resolver_config_from_args(data_dir, std::env::args_os().skip(1))
-}
-
-fn resolver_config_from_args(
-    data_dir: PathBuf,
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<ResolverConfig, ModuleError> {
-    let key_path = key_path_from_args(args)?;
-    let source = resolver::key_source(&data_dir, key_path.as_deref())
-        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
-    Ok(ResolverConfig { data_dir, source })
-}
-
-/// The key file that `--key-path` names.
-fn key_path_from_args(
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<Option<PathBuf>, ModuleError> {
-    let mut args = args.into_iter();
-    let mut key_path = None;
-    while let Some(arg) = args.next() {
-        let value = if arg == "--key-path" {
-            Some(
-                args.next()
-                    .ok_or_else(|| ModuleError::Message("--key-path requires a value".into()))?,
-            )
-        } else {
-            arg.to_str()
-                .and_then(|s| s.strip_prefix("--key-path="))
-                .map(Into::into)
-        };
-        if let Some(value) = value {
-            if value.is_empty() || key_path.is_some() {
-                return Err(ModuleError::Message(
-                    "--key-path requires one non-empty value".into(),
-                ));
-            }
-            key_path = Some(PathBuf::from(value));
-        }
-    }
-    Ok(key_path)
-}
-
 /// The module's capability manifest: a ManagementSurface exposing its read
 /// and authenticated operator operations. Storage is `owns_schema: true` (the vault owns its schema). The
 /// `reserved: true` binding lives in the daemon's subc.jsonc config, not here; the
@@ -4920,62 +4877,6 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         .build()
 }
 
-fn parse_launch_args(args: &[std::ffi::OsString]) -> PathBuf {
-    if args.is_empty() {
-        refuse_launch("--subc <connection-file> is required");
-    }
-    let mut first: Option<PathBuf> = None;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if arg == "--version"
-            || arg == "--manifest"
-            || arg == "--causes"
-            || arg == "--help"
-            || arg == "-h"
-        {
-            refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
-        } else if arg == "--subc" {
-            let value: &std::ffi::OsString = match args.get(index + 1) {
-                Some(value) => value,
-                None => refuse_launch("--subc requires a value"),
-            };
-            if value.is_empty() || value.to_string_lossy().trim().is_empty() {
-                refuse_launch("--subc requires a value");
-            }
-            if value.to_string_lossy().starts_with('-') {
-                refuse_launch(&format!(
-                    "unexpected argument '{}'",
-                    value.to_string_lossy()
-                ));
-            }
-            if first.is_none() {
-                first = Some(PathBuf::from(value));
-            }
-            index += 2;
-            continue;
-        } else if let Some(raw) = arg.to_str().and_then(|a| a.strip_prefix("--subc=")) {
-            if raw.is_empty() {
-                refuse_launch("--subc= requires a value");
-            }
-            if raw.starts_with('-') {
-                refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
-            }
-            if first.is_none() {
-                first = Some(PathBuf::from(raw));
-            }
-            index += 1;
-            continue;
-        } else {
-            refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
-        }
-    }
-    match first {
-        Some(path) => path,
-        None => refuse_launch("--subc <connection-file> is required"),
-    }
-}
-
 #[derive(Debug)]
 enum ModuleError {
     Message(String),
@@ -5191,11 +5092,11 @@ mod tests {
         )
         .unwrap();
         let args = vec!["--key-path".into(), key_path.clone().into_os_string()];
-        let daemon = super::resolver_config_from_args(data_dir.clone(), args).unwrap();
+        let daemon = super::launch_args::resolver_config_from_args(data_dir.clone(), args).unwrap();
         let shared = credentials_core::resolver::key_source(&data_dir, Some(&key_path)).unwrap();
         assert_eq!(daemon.source, shared);
         assert_eq!(daemon.source, KeySource::OperatorPath { path: key_path });
-        assert!(super::resolver_config_from_args(
+        assert!(super::launch_args::resolver_config_from_args(
             data_dir,
             vec!["--key-path".into(), root.join("other.key").into_os_string()]
         )

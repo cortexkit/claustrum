@@ -1929,6 +1929,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "token_key_create.rs",
         "token_key_read_tests.rs",
         "consumer_conditions.rs",
+        "launch_args.rs",
         "limiter.rs",
         "manifest.rs",
         "manifest_identity.rs",

@@ -596,7 +596,7 @@ fn module_prefixes_are_exact_and_reserved_owners_win_even_with_matching_prefixes
 fn module_capacity_reserves_in_byte_order_and_is_read_again_on_the_next_pass() {
     use crate::{
         record::{CredentialKind, VaultRecord},
-        store::restore_keys::{visit_restore_keys, RestoreKeyReadError, RestoreKeyRow},
+        store::restore_keys::{visit_restore_keys, RestoreKeyRow},
     };
     use RestoreOutcome::*;
     use RestoreReason::*;
@@ -655,7 +655,7 @@ fn module_capacity_reserves_in_byte_order_and_is_read_again_on_the_next_pass() {
                 .unwrap();
 
                 let mut key_count = 0;
-                visit_restore_keys::<RestoreKeyReadError>(source, |_, row| {
+                visit_restore_keys::<RestoreItemReadError>(source, |_, row| {
                     let RestoreKeyRow::Candidate(candidate) = row else {
                         panic!("expected an unrelated key")
                     };

@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     audit::{AuditCtx, AuditOp},
     store::{
-        restore_keys::{visit_restore_keys, RestoreKeyReadError, RestoreKeyRow},
+        restore_items::RestoreItemReadError,
+        restore_keys::{visit_restore_keys, RestoreKeyRow},
         restore_source::RestoreSourceSnapshot,
         taxonomy_tests::rig,
         EncryptedStore,
@@ -39,7 +40,7 @@ fn key_outcomes(
             let before = conn.total_changes();
             let snapshot = conn.unchecked_transaction()?;
             let names = RestoreNames::read(&snapshot, &destination.key).unwrap();
-            visit_restore_keys(&view, |_, row| -> Result<(), RestoreKeyReadError> {
+            visit_restore_keys(&view, |_, row| -> Result<(), RestoreItemReadError> {
                 let RestoreKeyRow::Candidate(candidate) = row else {
                     panic!("expected a portable fixture");
                 };

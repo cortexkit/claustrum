@@ -243,7 +243,7 @@ fn active_static_kinds_keep_record_fields_and_explicit_metadata() {
                     assert!(metadata.provider_ids.is_empty());
                 }
                 visited.push(position);
-                Ok::<_, RestoreKeyReadError>(())
+                Ok::<_, RestoreItemReadError>(())
             })
             .unwrap();
             assert_eq!(visited, [1, 2, 3, 4, 5]);
@@ -455,7 +455,7 @@ fn state_and_damage_are_counted_in_source_order_without_guessing_kind() {
             } else {
                 decisions.push(decision(row));
             }
-            Ok::<_, RestoreKeyReadError>(())
+            Ok::<_, RestoreItemReadError>(())
         })
         .unwrap();
         assert_eq!(decisions, expected);
@@ -596,7 +596,7 @@ fn malformed_gateway_is_damage_but_a_failed_gateway_read_stops_the_visitor() {
                     )
                 );
             }
-            Ok::<_, RestoreKeyReadError>(())
+            Ok::<_, RestoreItemReadError>(())
         })
         .unwrap();
         assert_eq!(positions, [1, 2, 3]);
@@ -618,7 +618,7 @@ fn malformed_gateway_is_damage_but_a_failed_gateway_read_stops_the_visitor() {
             called = true;
             Ok(())
         });
-        assert_eq!(failed, Err(RestoreKeyReadError::Storage));
+        assert_eq!(failed, Err(RestoreItemReadError::Storage));
         assert!(!called);
     });
     store.clear_writer_authorizer().unwrap();

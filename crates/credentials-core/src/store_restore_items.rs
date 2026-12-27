@@ -58,7 +58,9 @@ fn damaged<T>() -> RestoreItemRow<T> {
 
 // Only conversion of a value SQLite successfully read can make one row damaged.
 // A query failure aborts restore, even if a later row might have been readable.
-fn decoded_column<T>(value: rusqlite::Result<T>) -> Result<Option<T>, RestoreItemReadError> {
+pub(super) fn decoded_column<T>(
+    value: rusqlite::Result<T>,
+) -> Result<Option<T>, RestoreItemReadError> {
     match value {
         Ok(value) => Ok(Some(value)),
         Err(

@@ -1,6 +1,10 @@
 //! Read and prepare portable credential rows from the verified restore snapshot.
 
-use super::{restore_source::RestoreSourceSnapshot, *};
+use super::{
+    restore_items::{decoded_column, RestoreItemReadError},
+    restore_source::RestoreSourceSnapshot,
+    *,
+};
 use crate::{
     gateway::GatewaySettings,
     recovery::restore_summary::{RestoreItemType, RestoreOutcome, RestoreReason},
@@ -11,17 +15,6 @@ use subtle::ConstantTimeEq;
 const CHAT_PREFIX: &str = "opaque:broca-deployment:";
 const COLUMNS: &str = "SELECT credential_id, state, record_version, envelope, this_computer_only \
                       FROM credentials";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum RestoreKeyReadError {
-    Storage,
-}
-
-impl From<rusqlite::Error> for RestoreKeyReadError {
-    fn from(_: rusqlite::Error) -> Self {
-        Self::Storage
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(super) enum RestoreKeyKind {
@@ -73,17 +66,17 @@ pub(super) struct PreparedRestoreKey<'a> {
 }
 
 /// Visit in source position order. The position counts every row, even an excluded one.
-pub(super) fn visit_restore_keys<E: From<RestoreKeyReadError>>(
+pub(super) fn visit_restore_keys<E: From<RestoreItemReadError>>(
     source: &RestoreSourceSnapshot<'_>,
     mut visit: impl FnMut(u64, RestoreKeyRow<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut stmt = source
         .conn
         .prepare(&format!("{COLUMNS} ORDER BY credential_id COLLATE BINARY"))
-        .map_err(RestoreKeyReadError::from)?;
-    let mut rows = stmt.query([]).map_err(RestoreKeyReadError::from)?;
+        .map_err(RestoreItemReadError::from)?;
+    let mut rows = stmt.query([]).map_err(RestoreItemReadError::from)?;
     let mut position = 0;
-    while let Some(row) = rows.next().map_err(RestoreKeyReadError::from)? {
+    while let Some(row) = rows.next().map_err(RestoreItemReadError::from)? {
         position += 1;
         let id = decoded_column(row.get::<_, String>(0))?;
         let classified = match id.as_deref() {
@@ -99,14 +92,14 @@ pub(super) fn visit_restore_keys<E: From<RestoreKeyReadError>>(
 pub(super) fn reread_restore_key<'a>(
     source: &RestoreSourceSnapshot<'_>,
     id: &'a str,
-) -> Result<RestoreKeyRow<'a>, RestoreKeyReadError> {
+) -> Result<RestoreKeyRow<'a>, RestoreItemReadError> {
     let mut stmt = source
         .conn
         .prepare(&format!("{COLUMNS} WHERE credential_id = ?1"))?;
     let mut rows = stmt.query([id])?;
     classify_key(
         source,
-        rows.next()?.ok_or(RestoreKeyReadError::Storage)?,
+        rows.next()?.ok_or(RestoreItemReadError::Storage)?,
         id,
     )
 }
@@ -164,21 +157,6 @@ fn damaged(chat_number: Option<u64>) -> RestoreKeyRow<'static> {
     }
 }
 
-// SQLite's step/prepare errors fail the run. Only conversion of a value already
-// read from a row can make that row unreadable without failing later rows.
-fn decoded_column<T>(value: rusqlite::Result<T>) -> Result<Option<T>, RestoreKeyReadError> {
-    match value {
-        Ok(value) => Ok(Some(value)),
-        Err(
-            rusqlite::Error::FromSqlConversionFailure(..)
-            | rusqlite::Error::InvalidColumnType(..)
-            | rusqlite::Error::IntegralValueOutOfRange(..)
-            | rusqlite::Error::Utf8Error(..),
-        ) => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
 fn open_body(row: &Row<'_>, key: &MasterKey, id: &str) -> rusqlite::Result<Option<VaultRecord>> {
     let version: i64 = row.get(2)?;
     let envelope: Vec<u8> = row.get(3)?;
@@ -196,7 +174,7 @@ fn classify_key<'a>(
     source: &RestoreSourceSnapshot<'_>,
     row: &Row<'_>,
     id: &'a str,
-) -> Result<RestoreKeyRow<'a>, RestoreKeyReadError> {
+) -> Result<RestoreKeyRow<'a>, RestoreItemReadError> {
     let chat_number = chat_number(id);
     if excluded_id(id, chat_number) {
         return Ok(not_portable());
@@ -265,7 +243,7 @@ impl<'a> RestoreKeyCandidate<'a> {
         &self,
         conn: &Connection,
         key: &MasterKey,
-    ) -> Result<RestoreOutcome, RestoreKeyReadError> {
+    ) -> Result<RestoreOutcome, RestoreItemReadError> {
         if matches!(self.kind, RestoreKeyKind::Static) {
             return Ok(RestoreOutcome::AlreadyHere);
         }

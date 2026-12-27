@@ -253,3 +253,19 @@ pub(super) const V1_6_ACTIONS: &[super::GroupedAction] = &[
         pre_reads: &[],
     },
 ];
+
+pub(super) const V1_7_GROUPS: &[super::DisplayEntry] = &[(
+    super::LABEL_ISSUES_GROUP,
+    "Set labels on other people's issues",
+    Change,
+)];
+
+pub(super) const V1_7_ACTIONS: &[super::GroupedAction] = &[super::GroupedAction {
+    display: (
+        super::LABEL_ISSUES_ACTION,
+        "Set labels on another person's issue",
+        Change,
+    ),
+    group: super::LABEL_ISSUES_GROUP,
+    pre_reads: &["github.issue.get"],
+}];

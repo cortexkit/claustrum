@@ -38,6 +38,7 @@ fn published_group_digests_resolve_member_action_pairs() {
         PUBLISHED_V1_4,
         PUBLISHED_V1_5,
         PUBLISHED_V1_6,
+        PUBLISHED_V1_7,
     ] {
         let document: Value = serde_json::from_slice(published).unwrap();
         let digests = action_digests(&document);
@@ -239,7 +240,7 @@ fn published_pairs(bytes: &[u8]) -> Vec<(String, String)> {
 
 #[test]
 fn github_policy_migration_offers_only_read_change_and_send() {
-    for version in [V1_3.kind, V1_4.kind, V1_5.kind, V1_6.kind] {
+    for version in [V1_3.kind, V1_4.kind, V1_5.kind, V1_6.kind, V1_7.kind] {
         assert!(
             CARRIED_VERSIONS
                 .iter()
@@ -277,20 +278,108 @@ fn github_first_card_offers_only_groups_that_the_installation_can_use() {
     assert_eq!(offered(json!({"actions":"admin"})), five);
     let six: BTreeSet<_> = published_pairs(PUBLISHED_V1_6).into_iter().collect();
     assert_eq!(six.len(), 6);
+    let seven: BTreeSet<_> = published_pairs(PUBLISHED_V1_7).into_iter().collect();
+    assert_eq!(seven.len(), 7);
+    let labels: Vec<_> = seven.difference(&six).cloned().collect();
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].0, "github.group.label_issues");
     assert_eq!(
         offered(json!({
             "actions":"write", "issues":"write", "pull_requests":"write", "metadata":"read"
         })),
-        six
+        seven
     );
-    let mut four = three;
-    four.extend(six.difference(&five).cloned());
+    let mut without_runs = three;
+    without_runs.extend(labels);
+    assert_eq!(
+        offered(json!({"issues":"write", "pull_requests":"read"})),
+        without_runs
+    );
+    without_runs.extend(six.difference(&five).cloned());
     assert_eq!(
         offered(json!({
             "issues":"write", "pull_requests":"write", "metadata":"read"
         })),
-        four
+        without_runs
     );
+}
+
+#[test]
+fn labels_are_a_separate_permission_and_keep_all_existing_definitions() {
+    let old: Value = serde_json::from_slice(PUBLISHED_V1_6).unwrap();
+    let new: Value = serde_json::from_slice(PUBLISHED_V1_7).unwrap();
+    for (name, added) in [("kinds", 3), ("actions", 1), ("groups", 1)] {
+        let before = old[name].as_array().unwrap();
+        let after = new[name].as_array().unwrap();
+        assert_eq!(after.len(), before.len() + added);
+        for item in before {
+            assert!(after.contains(item), "changed {name}: {item}");
+        }
+    }
+    let (id, digest) = published_pairs(PUBLISHED_V1_7)
+        .into_iter()
+        .find(|(id, _)| id == "github.group.label_issues")
+        .unwrap();
+    let carried = &*DEFAULT_GITHUB_VOCABULARY;
+    let group = carried.find_group(&id, &digest).unwrap();
+    assert_eq!(group.label, "Set labels on other people's issues");
+    assert_eq!(group.effect, Effect::Change);
+    let actions = carried.group_actions(&id, &digest).unwrap();
+    assert_eq!(actions.len(), 1);
+    let action = &actions[0];
+    assert_eq!(action.id, "issue_label");
+    assert_eq!(action.label, "Set labels on another person's issue");
+    assert_eq!(action.effect, Effect::Change);
+    let definition = carried
+        .find("issue_label", &action.definition_digest)
+        .unwrap();
+    assert_eq!(
+        definition.definition,
+        BTreeSet::from([
+            "add_labels_to_issue",
+            "remove_labels_from_issue",
+            "github.issue.get",
+            "github.label.list",
+        ])
+    );
+    for (id, field) in [
+        ("add_labels_to_issue", "addLabelsToLabelable"),
+        ("remove_labels_from_issue", "removeLabelsFromLabelable"),
+    ] {
+        let kind = release_kind(id).unwrap();
+        assert_eq!(kind.class, Class::Speech);
+        assert_eq!(
+            serde_json::to_value(kind.agent_permissions()).unwrap(),
+            json!({"issues":"write"})
+        );
+        assert_eq!(
+            serde_json::to_value(&kind.ownership).unwrap(),
+            json!({"check":"issue_in_repository", "reads":["github.issue.get", "github.label.list"]})
+        );
+        assert_eq!(kind.requests.len(), 1);
+        let Request::Graphql(request) = &kind.requests[0] else {
+            panic!("a label write must use existing IDs, not label names");
+        };
+        assert_eq!(request.fields, [field]);
+        assert_eq!(serde_json::to_value(request.operation).unwrap(), "mutation");
+        assert!(request.arguments.is_none());
+    }
+    let list = release_kind("github.label.list").unwrap();
+    assert_eq!(list.class, Class::Read);
+    assert_eq!(
+        serde_json::to_value(list.agent_permissions()).unwrap(),
+        json!({"issues":"read"})
+    );
+    assert_eq!(list.requests.len(), 10);
+    for (n, request) in list.requests.iter().enumerate() {
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            json!({"rest":{
+                "host":"api.github.com", "method":"GET", "path":"/repos/{owner}/{repo}/labels",
+                "query":{"fixed":{"per_page":"100", "page":(n+1).to_string()}}
+            }})
+        );
+    }
 }
 
 #[test]

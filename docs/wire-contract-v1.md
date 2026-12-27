@@ -5561,6 +5561,13 @@ grant covered by the removal. The vault records a removal per granted action
 in one transaction. Other actions stay in effect. The vault remembers the refusal
 for this group only. [Examples for a direct call and a queued event](../crates/credentials-module/tests/fixtures/permissions-delete-comments-v1/).
 
+##### The row for labeling issues
+
+`fleet:<row_key>#github.group.label_issues` has its own acceptance time and no
+`fleet` member. The group label is `Set labels on other people's issues`.
+Revoking this row cancels only `issue_label`. It does not change the bot's
+permission to edit its own issues or to delete comments.
+
 `applied_and_replacement_permissions_rows_keep_the_same_id` in
 [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
 pins the provider rows for both an applied grant and its replacement.
@@ -9409,7 +9416,8 @@ and those [for more than 64 names](../crates/credentials-module/tests/fixtures/m
 `manifest.propose_groups {}` asks for the groups that the vault has learned since the bots
 got their permissions. GitHub vocabulary v1.5 adds Cancel and repeat test runs
 and Start test runs and releases. Version 1.6 adds Delete harmful comments from
-strangers. Service Connections calls it at its regular look, after its
+strangers. Version 1.7 adds Set labels on other people's issues. Service
+Connections calls it at its regular look, after its
 calls of `manifest.propose_bindings`. A vault that serves it advertises
 `bot-group-proposals/v1`. Admission is as for `manifest.propose_bindings`. The
 parameters are an empty object; anything else is `invalid_params`.
@@ -9420,7 +9428,8 @@ groups, and drops:
 - a group that the person said no to for this bot, this repository and this group digest;
 - a group whose GitHub permissions the App's installation doesn't have. Both test-run
   groups need `actions: write`. Deleting comments needs `issues: write`,
-  `pull_requests: write` and `metadata: read`.
+  `pull_requests: write` and `metadata: read`. Labeling other people's issues
+  needs `issues: write` and, for the issue lookup, `pull_requests: read`.
 
 All that is left goes on one card for all bots. A row names the holder, bot and repository,
 and only the missing groups. Read, Change and Send are never on this card. Otherwise it is a
@@ -9451,8 +9460,9 @@ repositories, never groups. The groups show in `permissions.list` and decide
 `credential.policy_token`.
 
 A no is remembered for each row and group of the card and never asked again by itself. So is
-the removal of the [row for starting](#the-row-for-starting-test-runs) or
-the [row for deleting comments](#the-row-for-deleting-comments). To get
+the removal of the [row for starting](#the-row-for-starting-test-runs),
+the [row for deleting comments](#the-row-for-deleting-comments) or the
+[row for labeling issues](#the-row-for-labeling-issues). To get
 such a group after all, a person removes the bot's row for the repository on the Permissions
 page and approves the card for that repository that follows; that yes also clears the no.
 
@@ -9829,6 +9839,7 @@ at build time. Their identity is the SHA-256 of the canonical JSON bytes with th
 |---|---|---|---|---|
 | 12 (selectable, not the default) | `cortexkit-defaults-2026.12.9` | `github-2026.12.9.json` | `62114b1435fa24708e223bb64a667f42c04462ae7f66eb2435ca0aead90addd3` | 72 |
 | 13 (selectable, not the default) | `cortexkit-defaults-2026.12.10` | `github-2026.12.10.json` | `50a15d2c8c5dd69195a4ef77b9c0a13cf5504cbbc9d848c41c573f9be15ee018` | 76 |
+| 14 (selectable, not the default) | `cortexkit-defaults-2026.12.11` | `github-2026.12.11.json` | `710dacd0b7ba8bc6d085a419fbf9209f0bd15bc8173098b2e6b49992a39eb248` | 79 |
 | 11 (selectable, not the default) | `cortexkit-defaults-2026.12.8` | `github-2026.12.8.json` | `8a8681529f846c5ef3a88c03c56d792602d08f2ed6c8620a7b99d750169d5a42` | 66 |
 | 10 (selectable, not the default) | `cortexkit-defaults-2026.12.7` | `github-2026.12.7.json` | `9bb8e59cbcee26734a9b9250f9596fed5d3371543931b03edede0e513912797b` | 60 |
 | 9 (current default) | `cortexkit-defaults-2026.12.6` | `github-2026.12.6.json` | `6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515` | 59 |
@@ -9895,6 +9906,10 @@ deleting harmful discussion and review comments from strangers. Only the new
 `github.group.delete_comments` group contains the two actions. The five earlier
 groups keep their digests. [GitHub vocabulary v1.6](../test-vectors/github-vocabulary-v1.6/README.md)
 defines the request paths and required permissions.
+Release `cortexkit-defaults-2026.12.11` adds one repository label list and two
+GraphQL mutations for [GitHub vocabulary v1.7](../test-vectors/github-vocabulary-v1.7/README.md).
+Only `github.group.label_issues` includes `issue_label`. The six earlier groups
+keep their digests. Both existing REST label writes still require `own_issue`.
 Policies that cite an earlier release are still checked against its unchanged rules.
 
 Narrowing may remove kinds or actions, change an approval from
@@ -9931,9 +9946,13 @@ ordinary kind.
   Each pre-read names a `read` kind in this rule set and uses that kind's token.
   In order, there is one pre-read for `own_comment`, `own_issue`, `own_pull_request`,
   `own_pull_requests`, `own_stack_pull_requests` or `thread_in_repository`, and two
-  for `own_last_comment`, `own_thread_pull_request` or `strangers_comment`.
-  The last checks the exact comment, then its author's permission in the same
-  repository. Service Connections checks both replies. The vault checks grant
+  for `own_last_comment`, `own_thread_pull_request`, `strangers_comment` or
+  `issue_in_repository`. `strangers_comment` checks the exact comment, then its
+  author's permission in the same repository. `issue_in_repository` requires
+  the numbered issue (not a pull request) and the existing labels in the bound
+  repository. Service Connections uses only node IDs from those replies in its
+  fixed mutations, never IDs or a GraphQL document supplied by the caller.
+  The vault checks grant
   membership, not whether the caller made the reads. Other checks are refused.
 - `consent` is null unless `approval` is `once`. A non-null value is
   `{ "fields": ["<name>", ...] }`. The kind must declare each name as a path

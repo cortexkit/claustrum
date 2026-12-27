@@ -6217,7 +6217,7 @@ For example:
 | `reactivate` | `Turn on Claude (personal) again on all your computers.` |
 | `clear_condition` | `Clear the problem reported for OpenAI (work) on the computer it was sent to.` |
 | `remove` | `Delete OpenAI (work) on Work MacBook. This can't be undone.` / `Delete OpenAI (work) from all your computers. This can't be undone.` |
-| `revoke_grant` | `Remove a permission on Work MacBook: Claude sign-in for Pi.` / `Remove a permission on Work MacBook: plexus access to OpenAI (work).` |
+| `revoke_grant` | `Revoke a permission on Work MacBook: Claude sign-in for Pi.` / `Revoke a permission on Work MacBook: plexus access to OpenAI (work).` |
 | `sync_resolve` | `Keep the copy of OpenAI (work) saved on Home iMac on 18 Dec 2026 and replace the copy saved on another computer.` / `… and replace 2 other copies.` |
 | `set_this_computer_only`, `secret_set_this_computer_only` with `true` | `Keep OpenAI (work) on Work MacBook only, and delete it from your other computers.` / `Keep OpenAI (work) on Work MacBook only. Your other computers keep their own keys of that name.` / nothing synced yet: `Keep OpenAI (work) on Work MacBook only.` |
 | the same with `false` | `Share OpenAI (work) with all your computers.` |
@@ -11133,7 +11133,7 @@ ones never look the same.
 
 A yes to a saved login that also covers [signing in](#signing-in-with-a-saved-login) names the
 websites first, joined with "and": "Allow Cedar (agent …4444) to sign in to
-https://login.example.com with the secret example-login until you remove it.", or "once" or
+https://login.example.com with the secret example-login until you revoke it.", or "once" or
 "for a day" at the end. After a join it is "Let Cedar (agent …4444) keep signing in to …".
 
 A Fonso is shown by its name and the last four characters of its id, "Cedar
@@ -11337,7 +11337,7 @@ of `input`.
 
 Recorded calls:
 [`approver-tap-key-v1.1`](../crates/credentials-module/tests/fixtures/approver-tap-key-v1.1/).
-The SHA-256 of its `SHA256SUMS` is `453198d43068307fa236c7464af569a59c2b1c2e6e5248286c823fba3fd790d5`.
+The SHA-256 of its `SHA256SUMS` is `6f17040cd2c2582bf43a7f4064c67eb9427f71eedb8357183504919047237f18`.
 
 ### Fleet record guard (`fleet-guard/v1`)
 

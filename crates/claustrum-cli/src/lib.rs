@@ -2019,7 +2019,8 @@ fn help_verb(verb: &str) -> String {
              exactly one of --display-name or --clear. An identical label is a no-op.\n\
              Requests are short-lived and stay on the vault on the computer\n\
              where the consumer ran setup. Approve there; `enroll list` shows pending ones.\n\
-             revoke removes all the consumer's grants and lists them, auditing each one.\n\
+             `enroll revoke` ends all the consumer's grants. It lists each revoked grant\n\
+             and records it in the audit log.\n\
              approve lists existing grants on an unused name and refuses unless you revoke\n\
              them first or pass --keep-grants to explicitly give them to the new consumer.\n\
              Token rotation keeps the same consumer and preserves its grants.\n\

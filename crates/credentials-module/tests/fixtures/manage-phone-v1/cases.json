@@ -380,10 +380,10 @@
       "title": "Clear a sign-in problem"
     },
     {
-      "description": "Remove a permission to use a sign-in or key, after the device confirms.",
+      "description": "Revoke a permission to use a sign-in or key, after the device confirms.",
       "kind": "mutate",
       "name": "manage.revoke_grant",
-      "title": "Remove access to a sign-in or key"
+      "title": "Revoke access to a sign-in or key"
     },
     {
       "description": "Keep one version of a synced key, after the device confirms.",
@@ -1782,7 +1782,7 @@
             "operation": "manage.revoke_grant",
             "route_channel": 9,
             "route_epoch": 3,
-            "summary": "Remove a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
+            "summary": "Revoke a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
           },
           "given": "The person declines the confirmation on the phone.",
           "reply": {
@@ -1811,7 +1811,7 @@
             "operation": "manage.revoke_grant",
             "route_channel": 9,
             "route_epoch": 3,
-            "summary": "Remove a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
+            "summary": "Revoke a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
           },
           "given": "The confirmation times out.",
           "reply": {
@@ -1998,7 +1998,7 @@
             "operation": "manage.revoke_grant",
             "route_channel": 9,
             "route_epoch": 3,
-            "summary": "Remove a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
+            "summary": "Revoke a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
           },
           "given": "The confirmation service refuses the vault's request as not permitted.",
           "reply": {
@@ -2028,7 +2028,7 @@
             "operation": "manage.revoke_grant",
             "route_channel": 9,
             "route_epoch": 3,
-            "summary": "Remove a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
+            "summary": "Revoke a permission on Work MacBook: plexus access to OpenAI (manage-fixture)."
           },
           "given": "A permission the phone read from the row's permissions; the phone confirms.",
           "reply": {

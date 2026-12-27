@@ -230,7 +230,7 @@
       "case": "sign-permission-bot-without-names",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Fonso agent_4444444444444444 to use the bot github_app:20418 in example-org/demo until you remove it. Allowed: Change, Read, Send",
+      "question": "Allow Fonso agent_4444444444444444 to use the bot github_app:20418 in example-org/demo until you revoke it. Allowed: Change, Read, Send",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -260,7 +260,7 @@
       "case": "sign-permission-bot",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you remove it. Allowed: Change, Read, Send",
+      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you revoke it. Allowed: Change, Read, Send",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -290,7 +290,7 @@
       "case": "sign-permission-keep",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Let Cedar (agent …4444) keep using the bot cedar-alfonso in example-org/demo until you remove it. Allowed: Change, Read, Send",
+      "question": "Let Cedar (agent …4444) keep using the bot cedar-alfonso in example-org/demo until you revoke it. Allowed: Change, Read, Send",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -350,7 +350,7 @@
       "case": "sign-permission-automation-secret",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow the automation daily-report (version 7) to use the secret hetzner for api.hetzner.cloud until you remove it.",
+      "question": "Allow the automation daily-report (version 7) to use the secret hetzner for api.hetzner.cloud until you revoke it.",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -380,7 +380,7 @@
       "case": "sign-permission-bundle",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/repo-01 until you remove it, and 38 more. 39 permissions, listed in Alfonso.",
+      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/repo-01 until you revoke it, and 38 more. 39 permissions, listed in Alfonso.",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -464,7 +464,7 @@
       "case": "sign-secret-several-hosts",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the secret hetzner for api.hetzner.cloud, dns.hetzner.com until you remove it.",
+      "question": "Allow Cedar (agent …4444) to use the secret hetzner for api.hetzner.cloud, dns.hetzner.com until you revoke it.",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -709,7 +709,7 @@
       "case": "sign-plugin-connect",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Connect the plugin sample-plugin and give it read access to apikey:openai until you remove it, and 1 more. 2 permissions, listed in Alfonso.",
+      "question": "Connect the plugin sample-plugin and give it read access to apikey:openai until you revoke it, and 1 more. 2 permissions, listed in Alfonso.",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -736,7 +736,7 @@
       "case": "sign-plugin-more-access",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Give the plugin sample-plugin read access to apikey:openai until you remove it.",
+      "question": "Give the plugin sample-plugin read access to apikey:openai until you revoke it.",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -763,7 +763,7 @@
       "case": "sign-card-six-records",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the secret hetzner for api.hetzner.cloud until you remove it, and 5 more. 6 permissions, listed in Alfonso.",
+      "question": "Allow Cedar (agent …4444) to use the secret hetzner for api.hetzner.cloud until you revoke it, and 5 more. 6 permissions, listed in Alfonso.",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -803,7 +803,7 @@
       "case": "sign-card-keys-and-connection",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow the automation report-1 (version 7) to use the secret hetzner for api.hetzner.cloud until you remove it, and 3 more. 4 permissions, listed in Alfonso.",
+      "question": "Allow the automation report-1 (version 7) to use the secret hetzner for api.hetzner.cloud until you revoke it, and 3 more. 4 permissions, listed in Alfonso.",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -1448,7 +1448,7 @@
       "case": "refused-sign-declined",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you remove it. Allowed: Change, Read, Send",
+      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you revoke it. Allowed: Change, Read, Send",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -1482,7 +1482,7 @@
       "case": "refused-sign-account-without-password",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you remove it. Allowed: Change, Read, Send",
+      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you revoke it. Allowed: Change, Read, Send",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -1516,7 +1516,7 @@
       "case": "refused-sign-no-answer",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you remove it. Allowed: Change, Read, Send",
+      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you revoke it. Allowed: Change, Read, Send",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -1548,7 +1548,7 @@
       "case": "refused-sign-answer-without-its-place",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you remove it. Allowed: Change, Read, Send",
+      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you revoke it. Allowed: Change, Read, Send",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -1581,7 +1581,7 @@
       "case": "refused-sign-confirmed-without-a-person",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you remove it. Allowed: Change, Read, Send",
+      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you revoke it. Allowed: Change, Read, Send",
       "request": {
         "method": "approver.sign",
         "params": {
@@ -1614,7 +1614,7 @@
       "case": "refused-sign-store-error",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you remove it. Allowed: Change, Read, Send",
+      "question": "Allow Cedar (agent …4444) to use the bot cedar-alfonso in example-org/demo until you revoke it. Allowed: Change, Read, Send",
       "request": {
         "method": "approver.sign",
         "params": {

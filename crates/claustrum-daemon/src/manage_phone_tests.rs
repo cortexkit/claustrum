@@ -1243,9 +1243,9 @@ async fn a_revoke_grant_summary_names_the_permission_by_its_label() {
         summaries,
         [
             json!(format!(
-                "Remove a permission on {THIS_NAME}: plexus access to {ROW}."
+                "Revoke a permission on {THIS_NAME}: plexus access to {ROW}."
             )),
-            json!(format!("Remove a permission on {THIS_NAME}: Plexus.")),
+            json!(format!("Revoke a permission on {THIS_NAME}: Plexus.")),
         ]
     );
 
@@ -1265,11 +1265,11 @@ async fn a_revoke_grant_summary_names_the_permission_by_its_label() {
     );
     assert_eq!(
         grant_summary(&category, Some("ChatGPT for Pi"), None, None),
-        "Remove a permission on the computer it was sent to: ChatGPT for Pi."
+        "Revoke a permission on the computer it was sent to: ChatGPT for Pi."
     );
     assert_eq!(
         grant_summary(&category, None, None, Some("Den")),
-        "Remove a permission on Den: openai-auth-pi access to every key in llm-provider."
+        "Revoke a permission on Den: openai-auth-pi access to every key in llm-provider."
     );
     let audience = grant(
         "enrolled",
@@ -1279,12 +1279,12 @@ async fn a_revoke_grant_summary_names_the_permission_by_its_label() {
     );
     assert_eq!(
         grant_summary(&audience, None, None, Some("Den")),
-        "Remove a permission on Den: openai-auth-pi access to engram."
+        "Revoke a permission on Den: openai-auth-pi access to engram."
     );
     let exact = grant("reserved", SelectorKind::Exact, ID, GrantOperation::Seal);
     assert_eq!(
         grant_summary(&exact, None, None, Some("Den")),
-        format!("Remove a permission on Den: openai-auth-pi access to {ID}.")
+        format!("Revoke a permission on Den: openai-auth-pi access to {ID}.")
     );
     let account = grant(
         "reserved",
@@ -1294,7 +1294,7 @@ async fn a_revoke_grant_summary_names_the_permission_by_its_label() {
     );
     assert_eq!(
         grant_summary(&account, None, None, Some("Den")),
-        "Remove a permission on Den: openai-auth-pi access to this computer's CortexKit \
+        "Revoke a permission on Den: openai-auth-pi access to this computer's CortexKit \
          account."
     );
 }
@@ -1754,12 +1754,12 @@ fn names_are_cleaned_of_characters_the_daemon_refuses() {
         created_at_ms: 0,
     };
     let summary = grant_summary(&grant, Some("My\nClaude\t\u{202e}"), None, Some("Den"));
-    assert_eq!(summary, "Remove a permission on Den: My Claude.");
+    assert_eq!(summary, "Revoke a permission on Den: My Claude.");
     // A name with nothing printable left falls back as if it had none.
     let summary = grant_summary(&grant, Some("\u{202e}\n"), None, Some("Den"));
     assert_eq!(
         summary,
-        format!("Remove a permission on Den: anthropic-auth-pi access to {ID}.")
+        format!("Revoke a permission on Den: anthropic-auth-pi access to {ID}.")
     );
 }
 
@@ -1786,7 +1786,7 @@ fn shortening_cuts_names_in_order_and_keeps_the_fixed_words() {
     assert_eq!(
         grant_summary(&grant, None, None, Some(&c)),
         format!(
-            "Remove a permission on {}…: {h} access to {}….",
+            "Revoke a permission on {}…: {h} access to {}….",
             "C".repeat(31),
             "R".repeat(47)
         )
@@ -1796,7 +1796,7 @@ fn shortening_cuts_names_in_order_and_keeps_the_fixed_words() {
     assert_eq!(
         grant_summary(&grant, Some(&long_holder), None, Some(&c)),
         format!(
-            "Remove a permission on {}…: {}….",
+            "Revoke a permission on {}…: {}….",
             "C".repeat(31),
             "H".repeat(31)
         )

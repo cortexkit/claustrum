@@ -145,7 +145,7 @@
       "case": "first-key-signs-a-card-and-the-statement",
       "connected_devices_calls": [],
       "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the connection gmail until you remove it. Allowed: Read email. From then on, everyday permissions need only a press.",
+      "question": "Allow Cedar (agent …4444) to use the connection gmail until you revoke it. Allowed: Read email. From then on, everyday permissions need only a press.",
       "request": {
         "method": "approver.sign",
         "params": {

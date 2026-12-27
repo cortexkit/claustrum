@@ -728,7 +728,7 @@ async fn approver_signs_only_what_a_person_confirmed_at_this_computer() {
     let reply = rig.sign(&text).await;
     verified(&reply, &text.input, &public_key);
     let question = "Allow Cedar (agent …4444) to use the bot github_app:20418 in \
-        example-org/demo until you remove it. Allowed: Change, Read, Send";
+        example-org/demo until you revoke it. Allowed: Change, Read, Send";
     assert_eq!(
         rig.asked(),
         [json!({

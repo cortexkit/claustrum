@@ -290,21 +290,18 @@ impl fmt::Display for RestoreSummaryError {
 
 impl std::error::Error for RestoreSummaryError {}
 
-#[allow(dead_code)] // Supplied by the restore row visitor.
 pub(crate) enum RestoreEntryDetail<'a> {
     None,
     ChatNumber(u64),
     ModuleId(&'a ModuleSecretOwner),
 }
 
-#[allow(dead_code)] // Used by the restore row visitor.
 #[derive(Default)]
 pub(crate) struct RestoreSummaryBuilder {
     counts: Counts,
     entries: Vec<RestoreSummaryEntry>,
 }
 
-#[allow(dead_code)] // Used by the restore row visitor.
 impl RestoreSummaryBuilder {
     /// Count one source row. The caller visits each row exactly once.
     pub(crate) fn record(

@@ -223,16 +223,17 @@ mod handles;
 #[path = "store_audit.rs"]
 mod audit_store;
 
-#[allow(dead_code)] // Called by the running-restore operation.
+#[path = "store_restore.rs"]
+mod restore;
+pub use restore::{RestoreError, RestoreMode, RestoreReport};
+
 #[path = "store_restore_source.rs"]
 mod restore_source;
 pub use restore_source::RestoreSourceError;
 
-#[allow(dead_code)] // Called by the running-restore operation.
 #[path = "store_restore_keys.rs"]
 mod restore_keys;
 
-#[allow(dead_code)] // Called by the running-restore operation.
 #[path = "store_restore_items.rs"]
 mod restore_items;
 

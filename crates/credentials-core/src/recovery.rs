@@ -13,7 +13,6 @@ mod passkey_file;
 pub mod passkey_phone;
 pub mod recover;
 pub mod restore_context;
-#[allow(dead_code)] // Called by the running-restore operation.
 pub(crate) mod restore_receipt;
 pub mod restore_summary;
 mod rotate;

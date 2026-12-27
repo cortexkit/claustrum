@@ -27,6 +27,7 @@ pub(in crate::store) struct RestoreModuleItemCandidate<'a> {
     value: Zeroizing<Vec<u8>>,
 }
 
+#[allow(dead_code)] // Only apply uses the prepared contents.
 pub(in crate::store) struct PreparedRestoreModuleItem<'a> {
     pub(in crate::store) owner: ModuleSecretOwner,
     pub(in crate::store) name: &'a str,
@@ -93,6 +94,7 @@ pub(in crate::store) fn visit_restore_module_items<E: From<RestoreItemReadError>
 }
 
 /// Reread in the same source snapshot. Missing data is a failed reread, not a skip.
+#[allow(dead_code)] // Only apply rereads to insert.
 pub(in crate::store) fn reread_restore_module_item<'a>(
     source: &RestoreSourceSnapshot<'_>,
     context: &RestoreRunContext,

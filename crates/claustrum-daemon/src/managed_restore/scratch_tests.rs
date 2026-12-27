@@ -398,6 +398,27 @@ fn removal_failure_does_not_change_success_or_refusal() {
 }
 
 #[test]
+fn a_new_prepared_directory_with_the_original_contents_still_needs_verification() {
+    let fixture = Fixture::new(false);
+    let original = fixture.prepared.with_file_name("original");
+    fs::rename(&fixture.prepared, &original).unwrap();
+    create_private_directory_exclusive(&fixture.prepared).unwrap();
+    for child in children(&original) {
+        fs::rename(original.join(&child), fixture.prepared.join(child)).unwrap();
+    }
+    // All digests still match. Only the identity of the prepared root changed.
+    Handoff::open(&fixture.prepared, MODULE_ID)
+        .unwrap()
+        .verify()
+        .unwrap();
+    let (result, cleanup_failed) = fixture.copy::<()>(|_| panic!("a new root was not verified"));
+    assert_refusal(result.unwrap_err(), "folder_unreadable", Some(&fixture));
+    assert!(!cleanup_failed);
+    assert!(children(&fixture.scratch).is_empty());
+    assert!(fixture.prepared.join(STORE).join(STORE_FILE).is_file());
+}
+
+#[test]
 fn visitor_refusal_also_removes_the_verified_copy() {
     let fixture = Fixture::new(false);
     let (result, failed) = fixture.copy::<()>(|_| Err(Refusal::binding_changed()));

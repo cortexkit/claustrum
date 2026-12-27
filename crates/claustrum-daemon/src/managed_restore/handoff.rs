@@ -372,13 +372,9 @@ pub(super) fn check_child_name(
     siblings: &mut HashSet<String>,
 ) -> Result<(), Refusal> {
     let name = name.to_str().ok_or_else(Refusal::invalid_handoff)?;
-    // The shared verifier hashes descendants but applies its lexical path rules only to
-    // declared roots. Ask its parser to check each original name before making an OS path.
-    let probe = Handoff::new(MODULE_ID, vec![FolderEntry::new("child", name)]);
-    checked(Handoff::from_value(
-        checked(serde_json::to_value(probe))?,
-        MODULE_ID,
-    ))?;
+    // The verifier checks only the paths declared in restore.json for portability.
+    // A restore can cross operating systems, so check the names inside each folder too.
+    checked(cortexkit_restore::check_relative_path(name))?;
     if !siblings.insert(name.to_ascii_lowercase()) {
         return Err(Refusal::invalid_handoff());
     }

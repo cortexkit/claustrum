@@ -79,6 +79,14 @@ mod login_daemon;
 mod login_end_notice;
 mod long_lived_plan;
 mod manage_phone;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "managed restore is not dispatched until it is integrated"
+    )
+)]
+mod managed_restore;
 mod manifest;
 mod manifest_identity;
 mod manifest_propose;

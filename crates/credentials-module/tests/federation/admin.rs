@@ -1876,6 +1876,29 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "manage_phone.rs",
         "manage_phone_tests.rs",
         "manage_desktop_tests.rs",
+        "managed_restore/answer.rs",
+        "managed_restore/answer_tests.rs",
+        "managed_restore/call.rs",
+        "managed_restore/check.rs",
+        "managed_restore/check_tests.rs",
+        "managed_restore/destination.rs",
+        "managed_restore/handoff.rs",
+        "managed_restore/handoff_tests.rs",
+        "managed_restore/mod.rs",
+        "managed_restore/place.rs",
+        "managed_restore/place_tests.rs",
+        "managed_restore/plan.rs",
+        "managed_restore/plan_tests.rs",
+        "managed_restore/refusal.rs",
+        "managed_restore/refusal_tests.rs",
+        "managed_restore/scratch.rs",
+        "managed_restore/scratch_tests.rs",
+        "managed_restore/step.rs",
+        "managed_restore/step_tests.rs",
+        "managed_restore/success_tests.rs",
+        "managed_restore/test_support.rs",
+        "managed_restore/working_source.rs",
+        "managed_restore/working_source_tests.rs",
         "access_request.rs",
         "access_switches.rs",
         "access_switches_tests.rs",
@@ -2038,7 +2061,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/long_lived_remote_tests.rs",
     ];
     let mut on_disk = Vec::new();
-    for dir in ["", "callosum_fleet", "federation"] {
+    for dir in ["", "callosum_fleet", "federation", "managed_restore"] {
         for entry in std::fs::read_dir(src.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "rs") {

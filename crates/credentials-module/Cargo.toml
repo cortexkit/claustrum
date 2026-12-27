@@ -80,7 +80,7 @@ subc-protocol = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
-cortexkit-causes = "=0.1.1"
+cortexkit-causes = "=0.1.3"
 # The integration tests link both libraries without cfg(test), so their test seams come
 # from the feature. Dev-dependency features never reach a release build.
 claustrum-daemon = { path = "../claustrum-daemon", features = ["test-support"] }

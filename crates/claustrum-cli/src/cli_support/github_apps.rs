@@ -4,7 +4,7 @@ use credentials_core::http::ReqwestTransport;
 use credentials_core::oauth::OAuthCredential;
 use credentials_core::refresh_adapters::github_app::check_github_app;
 
-use crate::{tokio_block_on, CliError, GlobalArgs};
+use crate::{cli_support::report::reportln, tokio_block_on, CliError, GlobalArgs};
 
 fn http() -> Result<impl credentials_core::refresh_adapters::HttpTransport, CliError> {
     let http = ReqwestTransport::new().map_err(|e| CliError::Io(e.to_string()))?;
@@ -93,7 +93,7 @@ pub fn cmd_verify(global: &GlobalArgs) -> Result<(), CliError> {
             .as_ref()
             .map(|check| (check.observed_slug().unwrap_or("-"), check.status()))
             .unwrap_or(("-", "unreachable"));
-        println!("{}\t{}\t{status}", id.escape_debug(), slug.escape_debug());
+        reportln!("{}\t{}\t{status}", id.escape_debug(), slug.escape_debug())?;
         all_ok &= status == "ok";
     }
     if all_ok {

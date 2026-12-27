@@ -1,4 +1,5 @@
 //! `ck auth secret desktop-confirm`, the switch for approvals confirmed on this computer.
+use super::report::reportln;
 use crate::{commit_admin, store_path, CliError, GlobalArgs};
 use credentials_core::{
     admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2},
@@ -13,7 +14,7 @@ pub fn setting(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     if action == "status" {
         let status = EncryptedStore::secret_desktop_confirm_status_read_only(&store_path(global))
             .map_err(|_| CliError::Usage("cannot read desktop-confirm setting".into()))?;
-        println!("desktop-confirm setting {status}");
+        reportln!("desktop-confirm setting {status}")?;
         return Ok(());
     }
     let enabled = match action.as_str() {

@@ -14,6 +14,7 @@ use credentials_core::admin_ops::{
 use credentials_core::store::fleet_records::{AutomaticSwitchHold, AutomaticSwitchState};
 use serde_json::Value;
 
+use super::report::{self, reportln};
 use crate::{admin_client, commit_admin, resolver_config, store_path, CliError, GlobalArgs};
 
 const CONFIRM_READER: &str = "--confirm-reader";
@@ -82,19 +83,19 @@ pub fn cmd_switch(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
                     v: ADMIN_OP_SCHEMA_V2,
                 }),
             )?;
-            print_report(&status, json, render_status);
+            write_read_only_report(&status, json, render_status)?;
             let waiting = credentials_core::usable::open_store_read_only(&store_path(global))
                 .ok()
                 .filter(|_| !json)
                 .and_then(|db| automatic_move_line(&db, Some(global)));
             if let Some(line) = waiting {
-                println!("{line}");
+                reportln!("{line}")?;
             }
             Ok(())
         }
         "dry-run" => {
             let report = dry_run(global, readers)?;
-            print_report(&report, json, render_plan);
+            write_read_only_report(&report, json, render_plan)?;
             ready(&report)
         }
         _ => {
@@ -191,6 +192,21 @@ fn ready(report: &Value) -> Result<(), CliError> {
         None => Err(CliError::Io(
             "secret switch dry-run returned no readiness result".into(),
         )),
+    }
+}
+
+fn write_read_only_report(
+    report: &Value,
+    json: bool,
+    render: fn(&Value) -> String,
+) -> Result<(), CliError> {
+    if json {
+        reportln!(
+            "{}",
+            serde_json::to_string(report).expect("JSON admin result")
+        )
+    } else {
+        report::text(format_args!("{}", render(report)))
     }
 }
 

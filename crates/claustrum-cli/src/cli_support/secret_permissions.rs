@@ -1,10 +1,11 @@
 //! Only the running vault knows which shared permissions count on this computer.
 //! Use its Secrets page, not a reconstruction from the signed records on disk.
 
-use crate::{admin_client, GlobalArgs, MasterKey};
+use crate::{admin_client, cli_support::report::reportln, CliError, GlobalArgs, MasterKey};
 use credentials_core::store::OperatorSecretListing;
 use serde::Deserialize;
 use serde_json::Value;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -242,30 +243,31 @@ impl Permissions {
                 .all(|s| s.fleet_grants.is_empty())
     }
 
-    pub(super) fn print_under(&self, name: &str) {
+    pub(super) fn print_under(&self, name: &str) -> Result<(), CliError> {
         for grant in self.by_name.get(name).into_iter().flatten() {
-            println!("  grant {} {}", grant.grant_id, grant.summary());
+            reportln!("  grant {} {}", grant.grant_id, grant.summary())?;
         }
+        Ok(())
     }
 
-    pub(super) fn print(&self, with_inventory: bool) {
+    pub(super) fn print(&self, with_inventory: bool) -> Result<(), CliError> {
         if !with_inventory {
             for (name, grants) in &self.by_name {
                 for grant in grants {
-                    println!("{} secret|{name} {}", grant.grant_id, grant.summary());
+                    reportln!("{} secret|{name} {}", grant.grant_id, grant.summary())?;
                 }
             }
         }
         for key in &self.ssh {
             let subject = format!("{} {}", key.credential_id, key.fingerprint);
             if with_inventory {
-                println!("ssh-key {subject}");
+                reportln!("ssh-key {subject}")?;
             }
             for grant in key.fleet_grants.iter().flatten() {
                 if with_inventory {
-                    println!("  grant {} {}", grant.grant_id, grant.summary());
+                    reportln!("  grant {} {}", grant.grant_id, grant.summary())?;
                 } else {
-                    println!("{} {subject} {}", grant.grant_id, grant.summary());
+                    reportln!("{} {subject} {}", grant.grant_id, grant.summary())?;
                 }
             }
         }
@@ -273,16 +275,17 @@ impl Permissions {
         for peer in &self.elsewhere {
             for secret in &peer.secrets {
                 for grant in &secret.fleet_grants {
-                    println!(
+                    reportln!(
                         "{} secret|{} computer={} {}",
                         grant.grant_id,
                         secret.name,
                         peer.computer,
                         grant.summary()
-                    );
+                    )?;
                 }
             }
         }
+        Ok(())
     }
 }
 

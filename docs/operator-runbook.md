@@ -981,8 +981,10 @@ created. The vault remembers a yes for this Fonso for up to an hour, in memory o
 uses it once. After a longer pause or a restart of the vault it asks again when the App
 is saved. Approve the creation in a browser on that computer. Add `--org <login>` to
 create the App in an organization. The default name uses the Fonso's display
-name with `-alfonso` appended (for example, `striatum-alfonso`); `--name <name>`
-overrides it. If GitHub says a name is taken, edit it on GitHub's page.
+name with `-alfonso` appended (for example, `striatum-alfonso`). If the display
+name has no ASCII letters or digits, the default is `alfonso-bot-` followed by
+four random lowercase hex digits. In the terminal, `--name <name>` overrides
+the default. You can also edit the suggested name on GitHub's page.
 
 The vault keeps the App key. Creation also gives Service Connections an exact
 `policy_token` grant on the new `github_app:<slug>` credential, so it can mint

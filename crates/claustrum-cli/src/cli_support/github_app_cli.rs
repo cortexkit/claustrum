@@ -12,6 +12,7 @@ use credentials_core::{
     agent_policy::{valid_app_slug, valid_github_app_agent},
     oauth_login::generate_state,
 };
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -197,9 +198,11 @@ fn default_app_name(display_name: &str) -> Result<String, CliError> {
         }
     }
     if name.is_empty() {
-        return Err(usage(
-            "The Fonso's name has no letters or digits usable in a GitHub App name. Pass --name.",
-        ));
+        let mut bytes = [0; 2];
+        SystemRandom::new().fill(&mut bytes).map_err(|_| {
+            CliError::Io("Could not generate a GitHub App name. Re-run the command.".into())
+        })?;
+        return Ok(format!("alfonso-bot-{:02x}{:02x}", bytes[0], bytes[1]));
     }
     Ok(format!("{}{suffix}", name.trim_end_matches('-')))
 }
@@ -1017,6 +1020,9 @@ pub(super) fn help(verb: &str) -> &'static str {
             \x20                     the links itself; only with --agent and --org\n\n\
             NOTES\n\
             Create a private GitHub App for a Fonso (your long-lived AI partner).\n\
+            If the Fonso's name has no ASCII letters or digits, the default is\n\
+            alfonso-bot- followed by four random lowercase hex digits. You can edit the\n\
+            suggested name on GitHub.\n\
             At the safety level Careful, the vault checks that it's you before GitHub\n\
             opens. At Locked it refuses, and nothing is created.\n\
             Approve the form in a browser on this computer. You may paste the full\n\
@@ -1222,7 +1228,7 @@ mod tests {
             },
             |agent| {
                 assert_eq!(agent, AGENT);
-                Ok("Live agent".into())
+                Ok("雪".into())
             },
             |op, _| {
                 assert!(
@@ -1305,10 +1311,19 @@ mod tests {
             default_app_name(&format!("{} - B", "A".repeat(25))).unwrap(),
             format!("{}-alfonso", "a".repeat(25))
         );
-        assert!(default_app_name("! 🐙")
-            .unwrap_err()
-            .to_string()
-            .contains("--name"));
+    }
+
+    #[test]
+    fn github_app_default_name_uses_neutral_hex_when_no_ascii_alphanumeric_remains() {
+        for display_name in ["雪", "! 🐙"] {
+            let name = default_app_name(display_name).unwrap();
+            let suffix = name.strip_prefix("alfonso-bot-").unwrap();
+            assert_eq!(suffix.len(), 4);
+            assert!(suffix
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            assert!(valid_name(&name));
+        }
     }
 
     #[test]
@@ -1453,7 +1468,7 @@ mod tests {
                         _ => RouteCommit::Refused(refusal.into()),
                     }
                 },
-                |_| Ok("Live agent".into()),
+                |_| Ok("雪".into()),
                 |_, _| panic!("must not ask GitHub about an installation"),
                 || panic!("must not open a callback listener"),
                 |_, _| panic!("must not start a browser"),
@@ -1473,6 +1488,41 @@ mod tests {
             assert!(message.contains(sentence), "{message}");
             assert!(message.ends_with("\nNothing was created at GitHub."));
         }
+    }
+
+    #[test]
+    fn github_app_json_create_reaches_approval_without_an_ascii_display_name() {
+        let args = create_args(&strings(&["--agent", AGENT, "--json"])).unwrap();
+        let mut calls = Vec::new();
+        let mut stdout = Vec::new();
+        json_lines::run_create(
+            &args,
+            |op| {
+                calls.push(op.op_name());
+                match op {
+                    AdminOpBody::GitHubAppManifestPrepare { .. } => prepared(),
+                    AdminOpBody::GitHubAppCreateApprove { .. } => {
+                        RouteCommit::Refused("approval_declined/permanent".into())
+                    }
+                    _ => panic!("must not create an App after a refusal"),
+                }
+            },
+            |_| Ok("🐙".into()),
+            |_, _| panic!("must not ask GitHub about an installation"),
+            || panic!("must not look for the notices record"),
+            &mut stdout,
+        )
+        .unwrap_err();
+        assert_eq!(
+            calls,
+            [
+                "admin.github_app_manifest_prepare",
+                "admin.github_app_create_approve"
+            ]
+        );
+        let line: Value = serde_json::from_slice(&stdout).unwrap();
+        assert_eq!(line["event"], "refused");
+        assert_eq!(line["code"], "approval_declined");
     }
 
     #[test]

@@ -9,6 +9,8 @@ use ReplacementState::{Kept, Replaced};
 
 #[path = "store_replacement_refresh_tests.rs"]
 mod refresh_tests;
+#[path = "store_replacement_startup_tests.rs"]
+mod startup_tests;
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

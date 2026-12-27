@@ -135,7 +135,7 @@ impl RefreshAdapter for StubAdapter {
 }
 
 /// A no-op transport (the stub adapter ignores it).
-struct NoHttp;
+pub(super) struct NoHttp;
 #[async_trait]
 impl HttpTransport for NoHttp {
     async fn post(

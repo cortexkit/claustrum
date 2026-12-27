@@ -3849,7 +3849,7 @@ fn reconcile_only_opens_a_parked_record_for_its_current_intent_version() {
     let current = store.read_intent(id).unwrap().unwrap();
     let result = store.get_for_reconciliation(&current);
     assert!(
-        matches!(result, Ok((record, _)) if record.record_version == 1),
+        matches!(result, Ok((record, _, _)) if record.record_version == 1),
         "expected parked record version 1 with its current intent"
     );
     store.clear_intent(id).unwrap();

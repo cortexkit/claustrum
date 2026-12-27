@@ -67,7 +67,7 @@ use std::future::{poll_fn, Future};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use crate::audit::{AlarmReason, AuditCtx, AuditOp, AuthEventKind};
+use crate::audit::{AuditCtx, AuditOp, AuthEventKind};
 use crate::granted_scopes::ReportedScope;
 use crate::oauth::OAuthCredential;
 use crate::record::{ClaudeOrgIdentity, VaultRecord};
@@ -76,7 +76,7 @@ use crate::refresh_adapters::{
 };
 use crate::store::{
     refresh_token_hash, AuthObservation, ClaudeProfileProbe, EncryptedStore, RefreshIntent,
-    StoreOpError,
+    ReplacementReconciliation, StoreOpError,
 };
 
 #[path = "engine_renewals.rs"]
@@ -165,12 +165,11 @@ pub enum Reconciliation {
         reason: ReauthReason,
     },
     /// A non-mutating check existed but could not be RUN (transient network); the
-    /// record was marked `needs_reauth` to fail closed now, but the intent was
-    /// RETAINED so a later retry can re-check and restore it. Dormant in v1 (no
-    /// adapter has a check).
+    /// intent still blocks serving the record. A later startup can retry a probe
+    /// that failed, or read replacement state that was unavailable.
     Retained { credential_id: String },
-    /// The intent referenced a credential that no longer exists (or was already
-    /// resolved); the orphan intent was cleared, nothing else to do.
+    /// The intent no longer belongs to an eligible record. The orphan intent
+    /// was cleared or was already gone; no credential state changed.
     OrphanCleared { credential_id: String },
 }
 
@@ -188,6 +187,8 @@ pub enum ReauthReason {
     /// The stored refresh token's hash did not match the intent's — a write
     /// occurred without clearing the intent (rogue / corruption guard).
     HashMismatch,
+    /// A computer replacement barred the sign-in from being restored.
+    ComputerReplaced,
 }
 
 impl ReauthReason {
@@ -200,8 +201,28 @@ impl ReauthReason {
             ReauthReason::NoValidityCheck => "no_validity_check",
             ReauthReason::CheckInvalid => "check_invalid",
             ReauthReason::HashMismatch => "hash_mismatch",
+            ReauthReason::ComputerReplaced => "computer_replaced",
         }
     }
+}
+
+fn replacement_reconciliation(
+    id: &str,
+    outcome: ReplacementReconciliation,
+) -> Option<Reconciliation> {
+    Some(match outcome {
+        ReplacementReconciliation::Unaffected => return None,
+        ReplacementReconciliation::Parked => Reconciliation::NeedsReauth {
+            credential_id: id.to_owned(),
+            reason: ReauthReason::ComputerReplaced,
+        },
+        ReplacementReconciliation::Retained => Reconciliation::Retained {
+            credential_id: id.to_owned(),
+        },
+        ReplacementReconciliation::Orphan => Reconciliation::OrphanCleared {
+            credential_id: id.to_owned(),
+        },
+    })
 }
 
 /// A refresh-on-read failure surfaced to the read surface.
@@ -1433,7 +1454,7 @@ impl RefreshEngine {
         // A pending intent on the same needs_reauth version means an earlier
         // validity check did not complete. It remains eligible for reconciliation.
         let candidate = intent.clone();
-        let (record, incarnation) = match self
+        let (record, incarnation, sign_in_id) = match self
             .blocking_store(move |store| store.get_for_reconciliation(&candidate))
             .await
         {
@@ -1443,8 +1464,8 @@ impl RefreshEngine {
             | Err(StoreOpError::Quarantined)
             | Err(StoreOpError::Decrypt(_))
             | Err(StoreOpError::Corrupt(_)) => {
-                let orphan = id.to_owned();
-                self.blocking_store(move |store| store.clear_intent(&orphan))
+                let orphan = intent.clone();
+                self.blocking_store(move |store| store.clear_reconciliation_intent(&orphan))
                     .await?;
                 return Ok(Reconciliation::OrphanCleared {
                     credential_id: id.to_string(),
@@ -1460,29 +1481,50 @@ impl RefreshEngine {
         if let Some(oauth) = record.oauth.as_ref() {
             let stored_hash = refresh_token_hash(oauth.refresh_token.expose());
             if stored_hash != intent.old_refresh_hash {
-                // A write landed without clearing the intent — the rogue-write /
-                // interrupted-rotation corruption guard. Invalidate AND record a loud,
-                // durable alarm entry (ReconcileHashMismatch) atomically, so this tamper
-                // signal survives in the audit chain rather than reading as a silent
-                // generic invalidate.
-                let damaged = id.to_owned();
-                self.blocking_store(move |store| {
-                    store.invalidate_audited(
-                        &damaged,
-                        AuditCtx {
-                            op: AuditOp::Invalidate,
-                            actor: "vault-reconcile",
-                            alarm: Some(AlarmReason::ReconcileHashMismatch),
-                        },
-                    )
-                })
-                .await?;
-                return Ok(Reconciliation::NeedsReauth {
-                    credential_id: id.to_string(),
-                    reason: ReauthReason::HashMismatch,
+                let damaged = intent.clone();
+                let marked = self
+                    .blocking_store(move |store| {
+                        store.reconcile_refresh_hash_mismatch(
+                            &damaged,
+                            &incarnation,
+                            &sign_in_id,
+                            record.record_version,
+                        )
+                    })
+                    .await?;
+                return Ok(if marked {
+                    Reconciliation::NeedsReauth {
+                        credential_id: id.to_owned(),
+                        reason: ReauthReason::HashMismatch,
+                    }
+                } else {
+                    Reconciliation::OrphanCleared {
+                        credential_id: id.to_owned(),
+                    }
                 });
             }
         }
+
+        let (record, incarnation, sign_in_id) = if crate::store::check_movable(&record).is_ok() {
+            let candidate = intent.clone();
+            let (outcome, snapshot) = self
+                .blocking_store(move |store| {
+                    let outcome = store.reconcile_replacement_intent(
+                        &candidate,
+                        &incarnation,
+                        &sign_in_id,
+                        &record,
+                    )?;
+                    Ok((outcome, (record, incarnation, sign_in_id)))
+                })
+                .await?;
+            if let Some(outcome) = replacement_reconciliation(id, outcome) {
+                return Ok(outcome);
+            }
+            snapshot
+        } else {
+            (record, incarnation, sign_in_id)
+        };
 
         // The resolution NEVER calls the rotating refresh endpoint — recovery has
         // access only to the adapter's optional non-mutating check. A login that can't
@@ -1513,14 +1555,29 @@ impl RefreshEngine {
                 // The check proved the stored grant still valid, including if an
                 // earlier check left it in needs_reauth.
                 Some(Ok(ValidityOutcome::Valid)) => {
-                    store.confirm_refresh_intent_valid(
+                    match store.confirm_refresh_intent_valid(
                         &intent,
                         &incarnation,
                         record.record_version,
-                    )?;
-                    Ok(Reconciliation::ClearedValid {
-                        credential_id: id.to_string(),
-                    })
+                    ) {
+                        Ok(()) => Ok(Reconciliation::ClearedValid {
+                            credential_id: id.to_owned(),
+                        }),
+                        Err(StoreOpError::CasMismatch) => Ok(Reconciliation::OrphanCleared {
+                            credential_id: id.to_owned(),
+                        }),
+                        Err(error @ (StoreOpError::NeedsReauth | StoreOpError::Store(_))) => {
+                            // The replacement decision may have changed during the probe.
+                            let outcome = store.reconcile_replacement_intent(
+                                &intent,
+                                &incarnation,
+                                &sign_in_id,
+                                &record,
+                            )?;
+                            replacement_reconciliation(id, outcome).ok_or(error)
+                        }
+                        Err(error) => Err(error),
+                    }
                 }
                 // The check proved it invalid: needs_reauth.
                 Some(Ok(ValidityOutcome::Invalid)) => {

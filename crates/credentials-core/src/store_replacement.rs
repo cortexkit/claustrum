@@ -206,13 +206,13 @@ impl EncryptedStore {
             return Ok(Ok(()));
         }
         self.backfill_replacement_fingerprints_tx(tx, None)?;
-        let held: bool = tx.query_row(&format!("SELECT {COMMITTED_HOLD}"), [], |row| row.get(0))?;
-        let fenced = matches_replacement_fence(tx, sign_in_id, &fingerprint)?;
-        Ok(if held || fenced {
-            Err(StoreOpError::NeedsReauth)
-        } else {
-            Ok(())
-        })
+        Ok(
+            if committed_replacement_blocks(tx, sign_in_id, &fingerprint)? {
+                Err(StoreOpError::NeedsReauth)
+            } else {
+                Ok(())
+            },
+        )
     }
 
     pub(super) fn can_inherit_replacement_token_tx(
@@ -362,17 +362,19 @@ impl EncryptedStore {
     }
 }
 
-fn matches_replacement_fence(
+pub(super) fn committed_replacement_blocks(
     tx: &rusqlite::Transaction<'_>,
     sign_in_id: Option<&str>,
     fingerprint: &[u8; 32],
 ) -> rusqlite::Result<bool> {
-    tx.query_row(
+    let held: bool = tx.query_row(&format!("SELECT {COMMITTED_HOLD}"), [], |row| row.get(0))?;
+    let fenced: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM replacement_sign_in_fence WHERE sign_in_id = ?1) \
              OR EXISTS(SELECT 1 FROM replacement_token_fence WHERE fingerprint = ?2)",
         rusqlite::params![sign_in_id, fingerprint.as_slice()],
         |row| row.get(0),
-    )
+    )?;
+    Ok(held || fenced)
 }
 
 // Hold only the identity and the keyed fingerprint after opening each row.

@@ -2114,14 +2114,14 @@ impl EncryptedStore {
     pub(crate) fn get_for_reconciliation(
         &self,
         intent: &RefreshIntent,
-    ) -> Result<(VaultRecord, String), StoreOpError> {
+    ) -> Result<(VaultRecord, String, String), StoreOpError> {
         self.read_snapshot(
             &intent.credential_id,
             None,
             None,
             Some(intent.record_version),
         )
-        .map(|read| (read.record, read.incarnation))
+        .map(|read| (read.record, read.incarnation, read.sign_in_id))
     }
 
     fn read_snapshot(
@@ -2131,7 +2131,7 @@ impl EncryptedStore {
         expected_version: Option<u64>,
         retained_intent_version: Option<u64>,
     ) -> Result<CredentialSnapshot, StoreOpError> {
-        let row = self
+        let (row, replacement_read_error) = self
             .store
             .with_read(|c| {
                 let schema = read_schema_version(c)?;
@@ -2149,7 +2149,7 @@ impl EncryptedStore {
                 } else {
                     super::replacement::blocked_column(schema)
                 };
-                c.query_row(
+                let read = |replacement_blocked: &str| c.query_row(
                     &format!("SELECT record_version, state, stale_pending, envelope, updated_at_ms, incarnation, \
                             EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1), {leaving}, \
                             {replacement_blocked}, {sign_in_id} \
@@ -2178,7 +2178,15 @@ impl EncryptedStore {
                 .or_else(|e| match e {
                     rusqlite::Error::QueryReturnedNoRows => Ok(None),
                     other => Err(other),
-                })
+                });
+                match read(&replacement_blocked) {
+                    Err(error) if retained_intent_version.is_none() && schema >= REPLACEMENT_SCHEMA_VERSION => {
+                        // Recover the row without the replacement projection only on error.
+                        // The opened record can distinguish an unaffected key or App from a login.
+                        read("0").map(|row| (row, Some(error)))
+                    }
+                    result => result.map(|row| (row, None)),
+                }
             })
             .map_err(StoreOpError::from)?;
 
@@ -2214,8 +2222,13 @@ impl EncryptedStore {
             stale_pending,
             &blob,
         )?;
-        if replacement_blocked && super::login_moves::check_movable(&record).is_ok() {
-            return Err(StoreOpError::NeedsReauth);
+        if super::login_moves::check_movable(&record).is_ok() {
+            if replacement_blocked || (replacement_read_error.is_some() && has_refresh_intent) {
+                return Err(StoreOpError::NeedsReauth);
+            }
+            if let Some(error) = replacement_read_error {
+                return Err(StoreError::Backend(error.to_string()).into());
+            }
         }
         Ok(CredentialSnapshot {
             record,

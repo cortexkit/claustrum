@@ -1,8 +1,8 @@
 //! Refresh intents, held plans, and permission observations.
 
 use super::credentials::{
-    audit_invalidation_tx, mark_active_needs_reauth_tx, record_frozen_app_report,
-    write_mcp_granted_scopes,
+    audit_invalidation_tx, mark_active_needs_reauth_tx, open_credential_read_only,
+    record_frozen_app_report, write_mcp_granted_scopes,
 };
 use super::*;
 use crate::plan_detection::DetectedPlan;
@@ -119,7 +119,7 @@ pub(super) fn clear_intent_tx(
 fn clear_flight_intent_tx(
     tx: &rusqlite::Transaction<'_>,
     intent: &RefreshIntent,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<usize> {
     tx.execute(
         "DELETE FROM refresh_intent WHERE credential_id = ?1 AND record_version = ?2 \
           AND old_refresh_hash = ?3 AND lease_epoch = ?4 AND started_at_ms = ?5",
@@ -130,8 +130,7 @@ fn clear_flight_intent_tx(
             sql_i64(intent.lease_epoch)?,
             intent.started_at_ms,
         ],
-    )?;
-    Ok(())
+    )
 }
 
 /// Render a changed GitHub installation grant as two ordered entitlement sets. A scope
@@ -182,12 +181,41 @@ fn read_intent_from_conn(
     .optional()
 }
 
+fn reconciliation_snapshot_matches(
+    tx: &rusqlite::Transaction<'_>,
+    intent: &RefreshIntent,
+    incarnation: &str,
+    sign_in_id: &str,
+    version: i64,
+) -> rusqlite::Result<bool> {
+    let id = &intent.credential_id;
+    let sign_in = super::login_moves::SIGN_IN_ID;
+    let matches_record: bool = tx.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 \
+             AND incarnation = ?2 AND {sign_in} = ?3 AND record_version = ?4 \
+             AND state IN ('active', 'needs_reauth'))"
+        ),
+        rusqlite::params![id, incarnation, sign_in_id, version],
+        |row| row.get(0),
+    )?;
+    Ok(matches_record && read_intent_from_conn(tx, id)?.as_ref() == Some(intent))
+}
+
 struct RefreshRow {
     incarnation: String,
     sign_in_id: String,
     version: u64,
     active: bool,
     blocked: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ReplacementReconciliation {
+    Unaffected,
+    Parked,
+    Retained,
+    Orphan,
 }
 
 impl RefreshRow {
@@ -258,6 +286,113 @@ impl EncryptedStore {
 
     // ---- refresh intent log (crash-safe rotation) -----------------------
 
+    pub(crate) fn clear_reconciliation_intent(
+        &self,
+        intent: &RefreshIntent,
+    ) -> Result<(), StoreOpError> {
+        self.fenced_write(|tx| clear_flight_intent_tx(tx, intent).map(|_| ()))?;
+        Ok(())
+    }
+
+    pub(crate) fn reconcile_refresh_hash_mismatch(
+        &self,
+        intent: &RefreshIntent,
+        incarnation: &str,
+        sign_in_id: &str,
+        version: u64,
+    ) -> Result<bool, StoreOpError> {
+        let id = &intent.credential_id;
+        let result = self.fenced_write_unless_transfer_key_protected(id, |tx| {
+            let version = sql_i64(version)?;
+            if !reconciliation_snapshot_matches(tx, intent, incarnation, sign_in_id, version)? {
+                return Ok(Ok(None));
+            }
+            if let Err(error) = super::agent_moves::check_app_mutation(tx, id) {
+                return Ok(Err(error));
+            }
+            if clear_flight_intent_tx(tx, intent)? == 0 {
+                return Ok(Ok(None));
+            }
+            let changed = mark_active_needs_reauth_tx(tx, id, version, now_ms())?;
+            // The mismatch is new evidence even if the row was already parked.
+            // Record the alarm once, in the same transaction that clears the intent.
+            audit_invalidation_tx(
+                tx,
+                id,
+                &self.audit_key,
+                AuditCtx {
+                    op: AuditOp::Invalidate,
+                    actor: "vault-reconcile",
+                    alarm: Some(AlarmReason::ReconcileHashMismatch),
+                },
+            )?;
+            Ok(Ok(Some(changed)))
+        })??;
+        if result == Some(true) {
+            self.prune_token_key_runtime(id);
+        }
+        Ok(result.is_some())
+    }
+
+    pub(crate) fn reconcile_replacement_intent(
+        &self,
+        intent: &RefreshIntent,
+        incarnation: &str,
+        sign_in_id: &str,
+        record: &VaultRecord,
+    ) -> Result<ReplacementReconciliation, StoreOpError> {
+        use ReplacementReconciliation::*;
+
+        let Some(fingerprint) = super::replacement::login_fingerprint(&self.audit_key, record)
+        else {
+            return Ok(Unaffected);
+        };
+        let id = &intent.credential_id;
+        let (outcome, _) = self.fenced_write_after_commit(
+            |tx| {
+                let version = sql_i64(record.record_version)?;
+                if !reconciliation_snapshot_matches(tx, intent, incarnation, sign_in_id, version)? {
+                    return Ok((Orphan, false));
+                }
+                match super::replacement::committed_replacement_blocks(
+                    tx,
+                    Some(sign_in_id),
+                    &fingerprint,
+                ) {
+                    Ok(false) => return Ok((Unaffected, false)),
+                    Err(_) => return Ok((Retained, false)),
+                    Ok(true) => {}
+                }
+                if clear_flight_intent_tx(tx, intent)? == 0 {
+                    return Err(rusqlite_err(
+                        "replacement reconciliation could not clear its intent",
+                    ));
+                }
+                // A stale intent does not belong to the successor, even if it kept the
+                // same refresh token. Only remove the old intent, not the successor's state.
+                if record.record_version != intent.record_version {
+                    return Ok((Orphan, false));
+                }
+                let parked = mark_active_needs_reauth_tx(tx, id, version, now_ms())?;
+                if parked {
+                    audit_invalidation_tx(
+                        tx,
+                        id,
+                        &self.audit_key,
+                        AuditCtx::vault(AuditOp::Invalidate),
+                    )?;
+                }
+                Ok((Parked, parked))
+            },
+            |(_, parked)| {
+                if *parked {
+                    self.prune_token_key_runtime(id);
+                }
+            },
+        )?;
+        Ok(outcome)
+    }
+
     /// Clear a checked intent and restore a credential parked by a prior check.
     pub(crate) fn confirm_refresh_intent_valid(
         &self,
@@ -265,25 +400,43 @@ impl EncryptedStore {
         incarnation: &str,
         version: u64,
     ) -> Result<(), StoreOpError> {
-        let changed = self.fenced_write(|tx| {
-            let cleared = tx.execute(
-                "DELETE FROM refresh_intent WHERE credential_id = ?1 AND record_version = ?2 \
-                   AND old_refresh_hash = ?3 AND lease_epoch = ?4 AND started_at_ms = ?5 \
-                   AND EXISTS (SELECT 1 FROM credentials WHERE credential_id = ?1 \
-                               AND incarnation = ?6 AND record_version = ?7 \
-                               AND state IN ('active', 'needs_reauth'))",
-                rusqlite::params![intent.credential_id, super::sql_i64(intent.record_version)?, intent.old_refresh_hash,
-                                  super::sql_i64(intent.lease_epoch)?, intent.started_at_ms, incarnation, super::sql_i64(version)?],
-            )?;
-            if cleared != 0 {
-                tx.execute(
-                    "UPDATE credentials SET state = 'active' WHERE credential_id = ?1 AND state = 'needs_reauth'",
-                    [&intent.credential_id],
-                )?;
+        self.fenced_write_or_rollback(|tx| {
+            let id = &intent.credential_id;
+            if read_intent_from_conn(tx, id)?.as_ref() != Some(intent) {
+                return Ok(Err(StoreOpError::CasMismatch));
             }
-            Ok(cleared != 0)
-        })?;
-        changed.then_some(()).ok_or(StoreOpError::CasMismatch)
+            let sign_in = super::login_moves::SIGN_IN_ID;
+            let version = sql_i64(version)?;
+            let Some((blob, sign_in_id)) = tx.query_row(
+                &format!("SELECT envelope, {sign_in} FROM credentials WHERE credential_id = ?1 \
+                     AND incarnation = ?2 AND record_version = ?3 AND state IN ('active', 'needs_reauth')"),
+                rusqlite::params![id, incarnation, version],
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+            ).optional()? else {
+                return Ok(Err(StoreOpError::CasMismatch));
+            };
+            let plaintext = match open_credential_read_only(&self.key, id, version, &blob) {
+                Ok(plaintext) => plaintext,
+                Err(error) => return Ok(Err(error)),
+            };
+            let record = match VaultRecord::decode(&plaintext) {
+                Ok(record) => record,
+                Err(error) => return Ok(Err(StoreOpError::Corrupt(error.to_string()))),
+            };
+            if let Some(fingerprint) = super::replacement::login_fingerprint(&self.audit_key, &record) {
+                if super::replacement::committed_replacement_blocks(tx, Some(&sign_in_id), &fingerprint)? {
+                    return Ok(Err(StoreOpError::NeedsReauth));
+                }
+            }
+            if clear_flight_intent_tx(tx, intent)? == 0 {
+                return Ok(Err(StoreOpError::CasMismatch));
+            }
+            tx.execute(
+                "UPDATE credentials SET state = 'active' WHERE credential_id = ?1 AND state = 'needs_reauth'",
+                [id],
+            )?;
+            Ok(Ok(()))
+        })?
     }
 
     /// Durably open a refresh intent (txn1 of the refresh state machine): the

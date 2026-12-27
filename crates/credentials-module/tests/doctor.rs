@@ -827,6 +827,74 @@ fn snapshot(dir: &Path) -> Snapshot {
 }
 
 #[test]
+fn copied_vault_recovery_checks_piped_words_even_if_the_key_is_already_available() {
+    use cortexkit_test_support::{ckdev_binary, dev_command};
+    use credentials_core::recovery::{
+        encode_words, generate_recovery_key, RecoveryChange, RecoveryChangeActor,
+    };
+    use std::process::Stdio;
+
+    let vault = Vault::new();
+    vault.seed_encrypted();
+    let key = generate_recovery_key().unwrap();
+    let db = open_sqlite(&descriptor(&vault.dir())).unwrap();
+    let store = EncryptedStore::open(db, fixture_key()).unwrap();
+    store
+        .stage_recovery_key(RecoveryChange::Created, &key)
+        .unwrap();
+    store.publish_recovery_wrap(&vault.dir(), &key).unwrap();
+    store
+        .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+        .unwrap();
+    drop(store);
+
+    // Both attempts must leave the database, recovery files and existing key
+    // untouched. The test vault uses a key file, not the system key store.
+    let unchanged = || {
+        (
+            snapshot(&vault.dir().join("recovery")),
+            fs::read(vault.dir().join("store.db")).unwrap(),
+            fs::read(vault.dir().join("key-source")).unwrap(),
+            fs::read(vault.key_file()).unwrap(),
+        )
+    };
+    let before = unchanged();
+    let wrong = generate_recovery_key().unwrap();
+    for (input, expected) in [(&wrong, 13), (&key, 0)] {
+        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate(&mut command);
+        isolated_cli::assert_isolated(&command);
+        let mut child = command
+            .env("XDG_DATA_HOME", &vault.data)
+            .args(["recover", "--words-stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(encode_words(input).expose().as_bytes())
+            .unwrap();
+        pipe.write_all(b"\r\n").unwrap();
+        drop(pipe);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(expected));
+        if expected == 13 {
+            assert!(output.stdout.is_empty());
+            assert!(output.stderr == b"refused: recovery_input_invalid\n");
+        } else {
+            assert!(output.stderr.is_empty());
+            assert!(
+                output.stdout
+                    == format!("already_recovered {}\n", fixture_key().key_id().to_hex())
+                        .as_bytes()
+            );
+        }
+        assert!(unchanged() == before);
+    }
+}
+
+#[test]
 fn copied_vault_check_reads_the_stopped_store_and_never_guesses() {
     use cortexkit_test_support::{ckdev_binary, dev_command};
     use credentials_core::recovery::{generate_recovery_key, write_wrap_file};

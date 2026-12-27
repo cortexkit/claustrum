@@ -2793,6 +2793,22 @@ mod replacement_tests {
             .unwrap();
     }
 
+    fn park_login(rig: &Rig, id: &str) {
+        seed_held(rig);
+        rig.store.invalidate(id).unwrap();
+        assert_eq!(
+            rig.db()
+                .execute(
+                    "INSERT INTO replacement_sign_in_fence (sign_in_id) \
+                     SELECT COALESCE(sign_in_id, incarnation) FROM credentials \
+                     WHERE credential_id = ?1",
+                    [id],
+                )
+                .unwrap(),
+            1
+        );
+    }
+
     fn keep(rig: &Rig) {
         rig.db()
             .execute(
@@ -2980,13 +2996,7 @@ mod replacement_tests {
 
             // The test drives only the session. Install the durable snapshot that
             // would be visible to its save after a replacement notice arrives.
-            seed_held(&rig);
-            rig.store.invalidate(id).unwrap();
-            rig.db().execute(
-                "INSERT INTO replacement_sign_in_fence (sign_in_id) \
-                 SELECT COALESCE(sign_in_id, incarnation) FROM credentials WHERE credential_id = ?1",
-                [id],
-            ).unwrap();
+            park_login(&rig, id);
             if replacement == "kept" {
                 keep(&rig);
             }
@@ -3018,6 +3028,38 @@ mod replacement_tests {
                 );
             }
             assert_eq!(http.requests().len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn replacement_login_reactivation_explains_the_same_refusal_to_both_operators() {
+        let rig = Rig::new(vec![]);
+        let id = workspace::DEFAULT_ID;
+        rig.store.create(id, &workspace_record()).unwrap();
+        rig.bind_desktop().await;
+        park_login(&rig, id);
+        let op = json!({"op":"admin.reactivate", "v":1, "id":id});
+        for (kept, reason) in [(false, HELD), (true, FENCED)] {
+            if kept {
+                keep(&rig);
+            }
+            assert_eq!(
+                call(&rig, crate::OP_OPERATOR_OP, op.clone()).await,
+                refusal(reason)
+            );
+            let params = rig.signed_admin_params(&op).await;
+            let frame = rig.request(crate::OP_ADMIN_OP, params).await;
+            assert_eq!(frame.header.ty, FrameType::Error);
+            let body: Value = serde_json::from_slice(&frame.body).unwrap();
+            assert_eq!(body["code"], "admin_refused");
+            assert_eq!(
+                body["message"],
+                format!("needs_reauth/auth_required: {reason}")
+            );
+            assert_eq!(
+                rig.store.meta(id).unwrap().state,
+                credentials_core::store::RecordState::NeedsReauth
+            );
         }
     }
 

@@ -11,8 +11,8 @@ use super::{
     optional, parse_credential_id, parse_gateway_header, parse_inventory, preflight_login,
     preflight_login_with_resource, print_unknown_charge_basis_note, provider_id_flags,
     provider_login, put_prompt, request_admin_status, shared_copy_cli, store_op, tokio_block_on,
-    AdminAuditOp, AdminOpBody, CliError, CredentialKind, DeviceKind, GlobalArgs, LoginProvider,
-    RecordIdentity, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    AdminAuditOp, AdminOpBody, CliError, CredentialKind, DeviceKind, GlobalArgs, LoginMethod,
+    LoginProvider, RecordIdentity, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
@@ -602,6 +602,7 @@ fn cmd_device_login(
 
     let preflighted_key = preflight_login(
         global,
+        LoginMethod::ProviderSignIn,
         id,
         replace,
         format!("'{id}' already holds a credential; use --replace or a labeled id"),
@@ -797,6 +798,7 @@ fn cmd_other_api_key_login(
     let replace = choice.replace;
     let preflighted_key = preflight_login(
         global,
+        LoginMethod::StaticKey,
         id,
         replace,
         format!("{id} already holds a credential."),
@@ -969,6 +971,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<Option<Stri
         let id = format!("apikey:{provider}");
         match preflight_login(
             global,
+            LoginMethod::StaticKey,
             &id,
             false,
             format!("{id} already exists; choose another name."),
@@ -1211,6 +1214,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
         };
         let preflighted_key = preflight_login(
             global,
+            LoginMethod::StaticKey,
             &id,
             replace,
             format!(
@@ -1368,7 +1372,13 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
         interactive.id_override.as_deref(),
         interactive.replace,
         &mut |id, replace| {
-            special_key = Some(preflight_login(global, id, replace, special_exists(id))?);
+            special_key = Some(preflight_login(
+                global,
+                LoginMethod::ProviderSignIn,
+                id,
+                replace,
+                special_exists(id),
+            )?);
             Ok(())
         },
     )? {
@@ -1454,6 +1464,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
     };
     let preflighted_key = preflight_login_with_resource(
         global,
+        LoginMethod::ProviderSignIn,
         &id,
         replace,
         already_exists_message.clone(),

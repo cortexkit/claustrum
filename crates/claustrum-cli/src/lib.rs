@@ -3372,20 +3372,27 @@ fn resolve_store_key(global: &GlobalArgs) -> Result<MasterKey, CliError> {
     .map_err(CliError::MasterKey)
 }
 
+enum LoginMethod {
+    ProviderSignIn,
+    StaticKey,
+}
+
 /// Refuse login failures that are knowable before an authorization code or device
 /// code is spent. The read-only probes take no writer lease, so this stays compatible
 /// with both the online commit path and the daemon-stopped fallback.
 fn preflight_login(
     global: &GlobalArgs,
+    method: LoginMethod,
     id: &str,
     replace: bool,
     already_exists_message: String,
 ) -> Result<MasterKey, CliError> {
-    preflight_login_with_resource(global, id, replace, already_exists_message, None)
+    preflight_login_with_resource(global, method, id, replace, already_exists_message, None)
 }
 
 fn preflight_login_with_resource(
     global: &GlobalArgs,
+    method: LoginMethod,
     id: &str,
     replace: bool,
     already_exists_message: String,
@@ -3416,7 +3423,13 @@ fn preflight_login_with_resource(
     match (replace, exists) {
         (false, true) => Err(CliError::Usage(already_exists_message)),
         (true, false) => Err(CliError::Store(StoreOpError::NotFound)),
-        _ => Ok(key),
+        _ => {
+            if matches!(method, LoginMethod::ProviderSignIn) {
+                credentials_core::store::check_provider_sign_in_start_read_only(&path)
+                    .map_err(CliError::Store)?;
+            }
+            Ok(key)
+        }
     }
 }
 
@@ -4625,6 +4638,14 @@ mod tests {
     }
 }
 
+#[cfg(all(test, debug_assertions))]
+#[path = "cli_support/login_replacement_tests.rs"]
+mod login_replacement_tests;
+
+#[cfg(test)]
+#[path = "../../credentials-module/tests/support/isolated_home.rs"]
+mod isolated_home;
+
 #[cfg(test)]
 mod deposit_cli_tests {
     use super::*;
@@ -4644,7 +4665,7 @@ mod deposit_cli_tests {
         std::process::exit(i32::from(value));
     }
 
-    fn invoke(root: &std::path::Path, args: &[&str]) -> Output {
+    pub(super) fn command(root: &std::path::Path, args: &[&str]) -> Command {
         let mut argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         argv.extend([
             "--data-dir".into(),
@@ -4652,16 +4673,52 @@ mod deposit_cli_tests {
             "--key-path".into(),
             root.join("master.key").display().to_string(),
         ]);
-        Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        isolated_home::isolate_in(&mut command, &root.join("cli-home"));
+        command
             .args([
                 "--ignored",
                 "--exact",
                 "deposit_cli_tests::cli_child",
                 "--nocapture",
             ])
-            .env("CK_AUTH_TEST_ARGV", serde_json::to_string(&argv).unwrap())
-            .output()
-            .unwrap()
+            .env("CK_AUTH_TEST_ARGV", serde_json::to_string(&argv).unwrap());
+        command
+    }
+
+    #[test]
+    fn child_commands_cannot_discover_the_real_vault() {
+        let root = credentials_core::test_support::TestTempDir::new("deposit-child-isolation");
+        let command = command(&root, &["status"]);
+        let home = root.join("cli-home");
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_DATA_HOME",
+            "TMPDIR",
+        ] {
+            let path = command
+                .get_envs()
+                .find(|(k, _)| *k == key)
+                .unwrap()
+                .1
+                .unwrap();
+            assert!(std::path::Path::new(path).starts_with(&home), "{key}");
+        }
+        for key in ["CK_MASTER_KEY_PATH", "SUBC_CONNECTION_FILE"] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(k, value)| k == key && value.is_none()),
+                "{key}"
+            );
+        }
+    }
+
+    fn invoke(root: &std::path::Path, args: &[&str]) -> Output {
+        command(root, args).output().unwrap()
     }
 
     fn success(root: &std::path::Path, args: &[&str]) -> String {
@@ -4686,7 +4743,7 @@ mod deposit_cli_tests {
         root
     }
 
-    fn global(root: &std::path::Path) -> GlobalArgs {
+    pub(super) fn global(root: &std::path::Path) -> GlobalArgs {
         GlobalArgs {
             data_dir: root.join("vault"),
             key_source: KeySource::OperatorPath {

@@ -5,10 +5,40 @@ use super::credentials::{
 };
 use super::login_moves::{check_movable, SIGN_IN_ID};
 use super::*;
-use std::collections::{BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::Path,
+};
 
 pub(super) const COMMITTED_HOLD: &str = "COALESCE((SELECT state = 'replaced' \
     FROM replacement_ledger ORDER BY at_ms DESC LIMIT 1), 0)";
+
+/// Check the CLI's start of a provider sign-in without opening the vault for writes.
+/// Only a committed hold is visible here; the actual write also checks pending holds
+/// and whether the resulting record is fenced.
+pub fn check_provider_sign_in_start_read_only(store_path: &Path) -> Result<(), StoreOpError> {
+    if !store_path.try_exists().map_err(StoreError::Io)? {
+        return Ok(());
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        store_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(store_sql_error)?;
+    let tx = conn.unchecked_transaction().map_err(store_sql_error)?;
+    if read_schema_version(&tx).map_err(store_sql_error)? < REPLACEMENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let held = tx
+        .query_row(&format!("SELECT {COMMITTED_HOLD}"), [], |row| row.get(0))
+        .map_err(store_sql_error)?;
+    if held {
+        return Err(StoreOpError::ReplacementLoginBlocked(
+            ReplacementLoginBlock::Held,
+        ));
+    }
+    Ok(())
+}
 
 /// Why this vault won't use a sign-in covered by replacement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

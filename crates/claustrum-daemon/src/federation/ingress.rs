@@ -640,7 +640,7 @@ pub(super) enum Refusal {
 
 /// The local read surface's classes for the codes a home read can answer, so a member
 /// sees the same code and class a local consumer would.
-const NEEDS_REAUTH: Refusal = Refusal::Local("needs_reauth", "auth_required");
+pub(super) const NEEDS_REAUTH: Refusal = Refusal::Local("needs_reauth", "auth_required");
 pub(super) const REFRESH_UNSUPPORTED: Refusal = Refusal::Local("refresh_unsupported", "permanent");
 const REFRESH_FAILED: Refusal = Refusal::Local("refresh_failed", "transient");
 pub(super) const STORE_ERROR: Refusal = Refusal::Local("store_error", "transient");

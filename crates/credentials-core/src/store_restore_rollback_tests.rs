@@ -1,5 +1,8 @@
 use super::*;
-use crate::test_support::open_ready_sqlite;
+use crate::{
+    audit::{AuditCtx, AuditOp},
+    test_support::open_ready_sqlite,
+};
 use rusqlite::{
     hooks::{Action, AuthAction, AuthContext, Authorization},
     ErrorCode,
@@ -320,6 +323,89 @@ fn changed_source_classification_rolls_back_before_reopen_and_retry() {
 #[test]
 fn commit_failure_after_inserts_and_receipt_rolls_back_before_reopen_and_retry() {
     run_late_fault(Fault::Commit);
+}
+
+#[test]
+fn receipt_replay_distinguishes_miss_hit_mismatch_and_damage() {
+    let (root, source) = rig("receipt-replay-source", 171);
+    let (_dest_root, dest) = rig("receipt-replay-dest", 172);
+    let request = context(5, BTreeMap::new()).unwrap();
+    let copy = fixture(root.path(), source, &dest);
+
+    let before = destination_state(&dest);
+    let watch = dest.subscribe_writes();
+    assert_eq!(dest.replay_restore_receipt(&request), Ok(None));
+    assert_eq!(destination_state(&dest), before);
+    assert!(!watch.has_changed().unwrap());
+
+    let committed = copy.run(&dest, &request, RestoreMode::Apply).unwrap();
+    assert!(!committed.replay);
+    assert_eq!(
+        committed
+            .summary
+            .count(RestoreItemType::StaticKey, RestoreOutcome::Restored, None),
+        2
+    );
+    fs::remove_file(&copy.db).unwrap();
+    dest.remove_audited(FIRST, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+
+    let watch = dest.subscribe_writes();
+    let after_removal = destination_state(&dest);
+    assert_eq!(
+        dest.replay_restore_receipt(&request),
+        Ok(Some(committed.summary))
+    );
+    assert!(dest.get(FIRST).is_err());
+
+    let changed = context(6, BTreeMap::new()).unwrap();
+    assert_eq!(
+        dest.replay_restore_receipt(&changed),
+        Err(RestoreError::ReceiptBindingMismatch)
+    );
+    assert_eq!(destination_state(&dest), after_removal);
+    assert!(!watch.has_changed().unwrap());
+
+    assert_eq!(
+        sql(&dest, |conn| conn
+            .execute("UPDATE restore_receipts SET summary = x'00'", [])),
+        1
+    );
+    let after_damage = destination_state(&dest);
+    assert_eq!(
+        dest.replay_restore_receipt(&request),
+        Err(RestoreError::ReceiptDamaged)
+    );
+    assert_eq!(destination_state(&dest), after_damage);
+    assert!(!watch.has_changed().unwrap());
+}
+
+#[test]
+fn receipt_replay_redacts_storage_read_failure() {
+    let (_root, dest) = rig("receipt-read-failure-dest", 172);
+    let request = context(5, BTreeMap::new()).unwrap();
+    let before = destination_state(&dest);
+    let watch = dest.subscribe_writes();
+
+    dest.with_raw_writer_mut(|conn| {
+        conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Read {
+                table_name: "restore_receipts",
+                ..
+            } => Authorization::Deny,
+            _ => Authorization::Allow,
+        }))
+    })
+    .unwrap();
+    let error = capture_restore_logs(|| dest.replay_restore_receipt(&request)).unwrap_err();
+    assert_eq!(error, RestoreError::Storage);
+    assert_eq!(error.to_string(), "restore storage failed");
+    assert!(std::error::Error::source(&error).is_none());
+
+    dest.clear_writer_authorizer().unwrap();
+    assert_eq!(dest.replay_restore_receipt(&request), Ok(None));
+    assert_eq!(destination_state(&dest), before);
+    assert!(!watch.has_changed().unwrap());
 }
 
 #[test]

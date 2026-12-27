@@ -109,6 +109,20 @@ impl From<RestoreSummaryError> for RestoreError {
 }
 
 impl EncryptedStore {
+    /// Read the committed summary without opening the source or modifying this vault.
+    /// Only an absent receipt returns `None`; a damaged or mismatched receipt is an error.
+    /// The caller must freshly authorize the run and use its verified context.
+    pub fn replay_restore_receipt(
+        &self,
+        context: &RestoreRunContext,
+    ) -> Result<Option<RestoreSummary>, RestoreError> {
+        let receipt = self
+            .store
+            .with_conn(|conn| Ok(restore_receipt::lookup(conn, context)))
+            .map_err(|_| RestoreError::Storage)??;
+        Ok(receipt.map(|RestoreReplay(summary)| summary))
+    }
+
     /// Check what a confirmed restore would add, or apply it atomically to this vault.
     /// A matching receipt returns the committed summary without opening the source.
     ///
@@ -128,12 +142,7 @@ impl EncryptedStore {
         context: &RestoreRunContext,
         mode: RestoreMode,
     ) -> Result<RestoreReport, RestoreError> {
-        // The context's constructors validate even inputs that canonicalization drops.
-        let receipt = self
-            .store
-            .with_conn(|conn| Ok(restore_receipt::lookup(conn, context)))
-            .map_err(|_| RestoreError::Storage)??;
-        if let Some(RestoreReplay(summary)) = receipt {
+        if let Some(summary) = self.replay_restore_receipt(context)? {
             return Ok(RestoreReport {
                 summary,
                 replay: true,

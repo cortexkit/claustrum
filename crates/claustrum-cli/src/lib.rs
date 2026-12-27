@@ -1120,7 +1120,12 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--no-grants",
         ],
         "bootstrap" => &["--check", "--json", "--password-stdin", "--replace-empty"],
-        "recover" => &["--passkey-secret-stdin", "--from-backup", "--set-aside"],
+        "recover" => &[
+            "--passkey-secret-stdin",
+            "--from-backup",
+            "--set-aside",
+            "--words-stdin",
+        ],
         _ => &[],
     };
     (value_flags, bool_flags)
@@ -1327,6 +1332,9 @@ fn scan_verb_args(
     let mut depth = 0;
     let mut positional = false;
     while let Some(arg) = input.next() {
+        if command == "recover" && arg.starts_with("--words-stdin=") {
+            return Err(CliError::Usage("--words-stdin takes no value".into()));
+        }
         let subcommand = args.first().map(String::as_str).unwrap_or_default();
         let (value_flags, bool_flags) = cli_support::secret_switch_cli::flag_spec(&path)
             .unwrap_or_else(|| verb_flags(&command, subcommand));
@@ -1429,6 +1437,13 @@ fn scan_verb_args(
             "secret" => cli_support::secret_cli::guard_args(&args)?,
             "recovery-key" => recovery_cli::guard_args(&args, &options)?,
             "sync" => cli_support::sync_cli::guard_args(&args, &options)?,
+            "recover" if options.has_flag("--words-stdin") => {
+                if args.as_slice() != ["--words-stdin"] || !globals.values.is_empty() {
+                    return Err(CliError::Usage(
+                        "--words-stdin must be used alone with `ck auth recover`".into(),
+                    ));
+                }
+            }
             "recover" if !options.has_flag("--from-backup") => {
                 for flag in ["--account-file", "--computer"] {
                     if options.values.contains_key(flag) {
@@ -1520,7 +1535,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
            secret              Fonso secrets; phone, multi-host, basic-auth gates\n\
            module-secret       list, delete or move module-owned secrets\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
-         recover             recover a vault from a local copy or a backup\n\
+         recover             recover a local vault (including piped words) or a backup\n\
          recovery-key        manage a recovery key or request a phone passkey file\n\
        bootstrap           initialize a new vault (offline)\n\
        unlock              open a vault with its password after a restart (Linux)\n\
@@ -4499,6 +4514,48 @@ mod tests {
 
     fn v(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn recover_words_stdin_parses_only_on_its_own() {
+        let invocation = parse_invocation(v(&["recover", "--words-stdin"])).unwrap();
+        assert!(invocation.options.has_flag("--words-stdin"));
+        for extra in [
+            &["--from-backup"][..],
+            &["--account-file", "account"],
+            &["--computer", "computer"],
+            &["--recovery-file", "file"],
+            &["--passkey-secret-stdin"],
+            &["--data-dir", "vault"],
+            &["--key-path", "key"],
+            &["--subc", "connection"],
+            &["--set-aside"],
+            &["--words-stdin"],
+            &["operand"],
+        ] {
+            let mut args = v(&["recover", "--words-stdin"]);
+            args.extend(v(extra));
+            assert!(matches!(parse_invocation(args), Err(CliError::Usage(_))));
+        }
+        assert!(matches!(
+            parse_invocation(v(&["--data-dir", "vault", "recover", "--words-stdin"])),
+            Err(CliError::Usage(_))
+        ));
+        let inline = parse_invocation(v(&["recover", "--words-stdin=operand"]));
+        assert!(
+            matches!(inline, Err(CliError::Usage(message)) if message == "--words-stdin takes no value")
+        );
+    }
+
+    #[test]
+    fn recover_words_stdin_is_documented_by_both_help_forms() {
+        let page = explicit_help_page(&v(&["recover"])).unwrap();
+        let flag_help = requested_help(&v(&["recover", "--words-stdin", "--help"]));
+        assert_eq!(flag_help.unwrap().unwrap(), page);
+        assert!(page
+            .lines()
+            .any(|line| line == "ck auth recover --words-stdin"));
+        assert!(page.lines().all(|line| line.chars().count() <= 80));
     }
 
     #[test]

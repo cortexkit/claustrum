@@ -22,7 +22,6 @@ mod memory;
 mod reread;
 #[path = "store_sync_resolve.rs"]
 mod resolve;
-#[allow(dead_code)] // Called by the running-restore operation.
 #[path = "store_restore_names.rs"]
 pub(super) mod restore_names;
 pub use resolve::{present_sync_items, valid_sync_items, SyncResolve, SyncResolveCandidate};

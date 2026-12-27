@@ -1,6 +1,9 @@
 use super::*;
 use crate::store::module_secrets::MODULE_SECRET_MAX_ITEMS;
-use std::{sync::mpsc, thread};
+use std::{
+    sync::{mpsc, Arc, Mutex},
+    thread,
+};
 
 const FIRST: &str = "probe.a";
 const SECOND: &str = "probe.b";
@@ -126,18 +129,21 @@ fn apply_with_destination_change(
     thread::scope(|scope| {
         let (classified_tx, classified_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel();
-        let resume_rx = std::sync::Mutex::new(resume_rx);
-        let completed_tx = classified_tx.clone();
+        // The store outlives the apply thread. Its hook must not keep the channel
+        // open if the apply returns or panics before reaching classification.
+        let sender = Arc::new(classified_tx);
+        let notify = Arc::downgrade(&sender);
+        let resume_rx = Mutex::new(Some(resume_rx));
         dest.set_restore_after_classification_hook(move |_, summary| {
-            classified_tx.send(Some(summary.clone())).unwrap();
-            resume_rx.lock().unwrap().recv().unwrap();
+            let resume = resume_rx.lock().unwrap().take().expect("second pause");
+            notify.upgrade().unwrap().send(summary.clone()).unwrap();
+            resume.recv().unwrap();
         });
         let apply = scope.spawn(move || {
-            let result = copy.run(dest, request, RestoreMode::Apply);
-            let _ = completed_tx.send(None);
-            result
+            let _sender = sender;
+            copy.run(dest, request, RestoreMode::Apply)
         });
-        let paused = classified_rx.recv().unwrap().expect("apply did not pause");
+        let paused = classified_rx.recv().expect("apply did not pause");
         assert_decisions(&paused, before);
         assert_eq!(destination_state(dest).3, 0);
         change();

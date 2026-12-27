@@ -1,5 +1,7 @@
 //! Where the vault keeps its master key: what `bootstrap --check` found, and `key status`.
 
+use crate::cli_support::report::reportln;
+
 use super::{
     resolve_data_dir, resolver, store_path_in, CliError, FlagSpec, KeySource, ParsedOptions,
 };
@@ -138,20 +140,16 @@ fn cmd_status(globals: &ParsedOptions, json: bool) -> Result<(), CliError> {
         if let Some(has_one) = resolver::vault_has_recovery_key(&data_dir) {
             answer["has_recovery_key"] = has_one.into();
         }
-        println!("{answer}");
-        return Ok(());
+        return reportln!("{answer}");
     }
     match status {
-        None => println!("This vault has no key yet. Make one with `ck auth bootstrap`."),
+        None => reportln!("This vault has no key yet. Make one with `ck auth bootstrap`."),
         Some((source, Ok(()))) => {
-            println!("The vault's key is {}.\nIt is open now.", place(&source));
+            reportln!("The vault's key is {}.\nIt is open now.", place(&source))
         }
-        Some((source, Err(error))) => {
-            println!(
-                "The vault's key is {}.\nIt can't be read now: {error}",
-                place(&source)
-            );
-        }
+        Some((source, Err(error))) => reportln!(
+            "The vault's key is {}.\nIt can't be read now: {error}",
+            place(&source)
+        ),
     }
-    Ok(())
 }

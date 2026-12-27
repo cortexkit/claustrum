@@ -53,6 +53,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use claustrum_outbound::{admin_refusal::AdminRefusal, data_home, engram_catalog, login_shared};
+use cli_support::report::{self, reportln};
 #[path = "cli_support/module_secret_cli.rs"]
 mod module_secret_cli;
 #[path = "cli_support/provider_cli.rs"]
@@ -805,8 +806,7 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
     // Bare `ck auth` prints the short verb table to stdout and exits 0 — showing
     // usage is not an error (no `error:` prefix, no stderr).
     if args.is_empty() {
-        println!("{}", usage_short());
-        return Ok(());
+        return reportln!("{}", usage_short());
     }
     // THE `ck` DISPATCHER'S OPT-IN PROBE. Until this answers, `ck auth …` refuses as
     // "not a command" and this binary is absent from `ck --help`.
@@ -827,23 +827,23 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
         return Ok(());
     }
     if args.as_slice() == ["--causes"] {
-        print!("{}", include_str!("../../../causes-claustrum.json"));
-        return Ok(());
+        return report::text(format_args!(
+            "{}",
+            include_str!("../../../causes-claustrum.json")
+        ));
     }
     if args.as_slice() == ["--version"] || args.as_slice() == ["-V"] {
         // The package version alone cannot identify a build -- it is a constant that
         // has not moved in the project's lifetime. The revision is what answers "which
         // ck-auth", and it is `unknown` unless this came from the release script.
-        println!(
+        return reportln!(
             "ck-auth {} ({})",
             version,
             credentials_core::contract::BUILD_REV
         );
-        return Ok(());
     }
     if let Some(page) = requested_help(&args) {
-        println!("{}", page?);
-        return Ok(());
+        return reportln!("{}", page?);
     }
 
     let Invocation {
@@ -854,8 +854,7 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
     } = parse_invocation(args)?;
 
     if command == "help" {
-        println!("{}", explicit_help_page(&args)?);
-        return Ok(());
+        return reportln!("{}", explicit_help_page(&args)?);
     }
 
     if command == "recovery-key" {

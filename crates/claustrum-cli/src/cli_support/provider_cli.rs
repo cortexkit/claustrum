@@ -1,5 +1,7 @@
 //! Provider registration, metadata, and coverage-report commands.
 
+use crate::cli_support::report::reportln;
+
 #[cfg(test)]
 use super::{
     admin_client, check_deposit_provider_flags, commit_login_deposit, provider_deposit_error_lines,
@@ -357,12 +359,12 @@ pub(super) fn cmd_provider(
         Some("list") if args.len() == 1 => {
             let rows = credentials_core::store::registered_providers_read_only(&store_path(global))
                 .map_err(CliError::Store)?;
-            println!("SERVICE\tGROUPS\tPROVIDER IDS\tHOSTS\tAUTH\tFUSIFORM ID");
+            reportln!("SERVICE\tGROUPS\tPROVIDER IDS\tHOSTS\tAUTH\tFUSIFORM ID")?;
             for row in rows {
                 let auth = row.auth_header.zip(row.auth_scheme).map(
                     |(header, scheme)| serde_json::json!({"header": header, "scheme": scheme}),
                 );
-                println!(
+                reportln!(
                     "{}\t{}\t{}\t{}\t{}\t{}",
                     row.service,
                     serde_json::to_string(&row.categories).unwrap(),
@@ -370,7 +372,7 @@ pub(super) fn cmd_provider(
                     serde_json::to_string(&row.hosts).unwrap(),
                     serde_json::to_string(&auth).unwrap(),
                     serde_json::to_string(&row.fusiform_provider_id).unwrap()
-                );
+                )?;
             }
         }
         Some("set") => {
@@ -427,12 +429,12 @@ pub(super) fn cmd_provider_report(
             &credentials_core::catalog::missing_fusiform_providers(),
             credentials_core::catalog::FUSIFORM_PROVIDER_SKIPS,
         ) {
-            println!("{line}");
+            reportln!("{line}")?;
         }
         return Ok(());
     }
     let result = request_admin_status(global)?;
-    println!("ID\tSTORED\tTABLE");
+    reportln!("ID\tSTORED\tTABLE")?;
     for (_, _, id, _, mut stored) in parse_inventory(&result)? {
         if credentials_core::catalog::provider(&id).is_none() {
             continue;
@@ -444,11 +446,11 @@ pub(super) fn cmd_provider_report(
         stored.sort();
         defaults.sort();
         if stored != defaults {
-            println!(
+            reportln!(
                 "{id}\t{}\t{}",
                 serde_json::to_string(&stored).unwrap(),
                 serde_json::to_string(&defaults).unwrap()
-            );
+            )?;
         }
     }
     Ok(())

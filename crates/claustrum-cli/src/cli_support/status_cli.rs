@@ -5,6 +5,7 @@ use super::{
     resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError, EncryptedStore,
     GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
+use crate::cli_support::report::{self, reportln};
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck, SyncOff};
 
 pub(super) fn request_admin_status(global: &GlobalArgs) -> Result<serde_json::Value, CliError> {
@@ -563,15 +564,19 @@ fn inventory_has_plan(result: &serde_json::Value) -> bool {
         .is_some_and(|rows| rows.iter().any(|row| row["plan_tier"].is_string()))
 }
 
-fn print_inventory(rows: &[InventoryRow], result: &serde_json::Value, show_conflicts: bool) {
+fn print_inventory(
+    rows: &[InventoryRow],
+    result: &serde_json::Value,
+    show_conflicts: bool,
+) -> Result<(), CliError> {
     let plan_header = if inventory_has_plan(result) {
         "  PLAN_TIER"
     } else {
         ""
     };
-    println!("STATE          VER   CREDENTIAL  CATEGORIES  PROVIDERS{plan_header}");
+    reportln!("STATE          VER   CREDENTIAL  CATEGORIES  PROVIDERS{plan_header}")?;
     for row in rows {
-        println!("{}", render_inventory_row(row, result));
+        reportln!("{}", render_inventory_row(row, result))?;
         if show_conflicts {
             let id = &row.2;
             let conflict = result["credentials"]
@@ -583,7 +588,7 @@ fn print_inventory(rows: &[InventoryRow], result: &serde_json::Value, show_confl
                 })
                 .and_then(|entry| inventory_sync_conflict(Some(entry)));
             if let Some(conflict) = conflict {
-                print_sync_conflict("credential", id, &conflict);
+                print_sync_conflict("credential", id, &conflict)?;
             }
         }
     }
@@ -591,7 +596,7 @@ fn print_inventory(rows: &[InventoryRow], result: &serde_json::Value, show_confl
         for row in remote {
             if let (Some(id), Some(condition)) = (row["id"].as_str(), inventory_condition_text(row))
             {
-                println!("shared copy   {id}{condition}  (clear at the home vault)");
+                reportln!("shared copy   {id}{condition}  (clear at the home vault)")?;
             }
         }
     }
@@ -599,19 +604,20 @@ fn print_inventory(rows: &[InventoryRow], result: &serde_json::Value, show_confl
         .as_array()
         .is_some_and(|rows| rows.iter().any(|row| row["plan_tier_source"] == "detected"))
     {
-        println!("\n* detected subscription tier; an operator set-plan override always wins.");
+        reportln!("\n* detected subscription tier; an operator set-plan override always wins.")?;
     }
 
     // Keep this caveat unconditional: stored lifecycle state and subscription
     // observations cannot prove that a provider currently accepts a token.
     // Only an actual credential read or consumer request can establish that.
     if !rows.is_empty() {
-        println!(
+        reportln!(
             "\n(`active` = nothing has reported it dead. Not a check that the provider \
              still accepts it;\n that costs a real call. `ck auth usable` opens the \
              envelopes; only a get proves service.)"
-        );
+        )?;
     }
+    Ok(())
 }
 
 #[derive(serde::Serialize)]
@@ -761,76 +767,76 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         };
         let json = serde_json::to_string(&report)
             .map_err(|error| CliError::Io(format!("could not serialize status: {error}")))?;
-        println!("{json}");
+        reportln!("{json}")?;
         print_inventory_store_behind_note(store_schema);
         return Ok(());
     }
 
     if result[VAULT_CLOSED] == true {
-        println!("vault: closed (0/{total} serving)");
+        reportln!("vault: closed (0/{total} serving)")?;
     } else {
-        println!("vault: {status} ({serving}/{total} serving)");
+        reportln!("vault: {status} ({serving}/{total} serving)")?;
     }
     if let Some(copy) = catalog_copy {
-        println!(
+        reportln!(
             "Model Catalog copy: rates_version={}, last confirmed {}s ago",
             copy.catalog_copy_rates_version,
             copy.catalog_copy_age_ms / 1_000
-        );
+        )?;
         for notice in copy.notices {
-            println!("notice: {notice} (using the last good Model Catalog copy)");
+            reportln!("notice: {notice} (using the last good Model Catalog copy)")?;
         }
     }
-    println!(
+    reportln!(
         "safety: voice and media keys {}; terminal access changes {}",
         media.as_str(),
         widening.as_str(),
-    );
+    )?;
     if let Some((_, text)) = db
         .as_ref()
         .and_then(|db| EncryptedStore::sync_off_read_only(db).ok().flatten())
         .filter(|off| matches!(off, SyncOff::SecretsSync | SyncOff::LoginSharing))
         .and_then(SyncOff::setting)
     {
-        println!("saved keys: {text}");
+        reportln!("saved keys: {text}")?;
     }
     if let Some(line) = db.as_ref().and_then(|db| {
         // A report without a schema version came from the running vault.
         let running = store_schema.is_none().then_some(global);
         crate::cli_support::secret_switch_cli::automatic_move_line(db, running)
     }) {
-        println!("{line}");
+        reportln!("{line}")?;
     }
     if result["fenced_out"].as_bool() == Some(true) {
-        println!("FENCED OUT: this writer lost the single-writer lease to a newer instance");
+        reportln!("FENCED OUT: this writer lost the single-writer lease to a newer instance")?;
     }
     let open_intents = result["open_intents"].as_u64().unwrap_or(0);
     if open_intents > 0 {
-        println!("open refresh intents: {open_intents}");
+        reportln!("open refresh intents: {open_intents}")?;
     }
     for line in leaving.iter().flat_map(super::login_move_cli::status_lines) {
-        println!("{line}");
+        reportln!("{line}")?;
     }
     for line in recovery.lines() {
-        println!("{line}");
+        reportln!("{line}")?;
     }
     if fleet_recovery_key_conflict {
-        println!(
+        reportln!(
             "Your other computers keep different recovery keys. Keep them all: each key opens \
              the vault of the computer that made it. To use one for all, see \
              ck auth help recovery-key import."
-        );
+        )?;
     } else if let (Some(fleet), Some(kept)) = (fleet_recovery_key_id, recovery.key_id.as_deref()) {
         if fleet != kept {
-            println!(
+            reportln!(
                 "Your other computers keep another recovery key (id {fleet}). Keep both: each \
                  key opens the vault of the computer that made it. To use one for all, see \
                  ck auth help recovery-key import."
-            );
+            )?;
         }
     }
-    println!();
-    print_inventory(&inventory, &result, false);
+    reportln!()?;
+    print_inventory(&inventory, &result, false)?;
     print_read_grants(&result)?;
     // Actionable tail: name what needs the operator, like the health probe does.
     let needs: Vec<&str> = result["needs_reauth_ids"]
@@ -838,29 +844,29 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
     if !needs.is_empty() {
-        println!();
-        println!(
+        reportln!()?;
+        reportln!(
             "needs re-login: {} (fix: `login --provider <p> --replace`, or `import --replace`)",
             needs.join(", ")
-        );
+        )?;
     }
-    super::shared_copy_cli::print_ended(global);
+    super::shared_copy_cli::print_ended(global)?;
     let gone = credentials_core::store::lost_login_lines(&lost);
     if !gone.is_empty() {
-        println!();
+        reportln!()?;
     }
     for line in &gone {
-        println!("{line}");
+        reportln!("{line}")?;
     }
     if !gone.is_empty() {
-        println!("  You don't need one of them any more? ck auth remove --id <id>");
+        reportln!("  You don't need one of them any more? ck auth remove --id <id>")?;
     }
     let hidden = credentials_core::store::hidden_login_lines(&hidden_logins(&result));
     if !hidden.is_empty() {
-        println!();
+        reportln!()?;
     }
     for line in hidden {
-        println!("{line}");
+        reportln!("{line}")?;
     }
     // A store that has no such table yet lists none.
     let failing = db
@@ -872,22 +878,22 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             .iter()
             .map(|(id, since)| format!("{id} (since {})", format_ts_ms(*since)))
             .collect();
-        println!();
-        println!(
+        reportln!()?;
+        reportln!(
             "renewals failing for more than a day: {} (the vault keeps trying; if a program can't use the login: `login --provider <p> --replace`)",
             logins.join(", ")
-        );
+        )?;
     }
     let retired: Vec<&str> = result["retired_ids"]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
     if !retired.is_empty() {
-        println!();
-        println!(
+        reportln!()?;
+        reportln!(
             "retired: {} (intentionally not serving; not counted as degraded)",
             retired.join(", ")
-        );
+        )?;
     }
     print_inventory_store_behind_note(store_schema);
     Ok(())
@@ -934,7 +940,7 @@ pub(super) fn cmd_audit(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             Some(hash) => format!(" {hash}"),
             None => String::new(),
         };
-        println!(
+        reportln!(
             "{:>5} {} {} {}{}{}",
             e.seq,
             e.op,
@@ -942,7 +948,7 @@ pub(super) fn cmd_audit(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
             e.actor,
             alarm,
             hash_column
-        );
+        )?;
     }
     Ok(())
 }
@@ -974,10 +980,10 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         Ok(events) => events,
         // An older store has no table. That isn't the same as a table without events.
         Err(credentials_core::store::StoreOpError::NotFound) => {
-            println!("this vault has no authentication-event table yet");
-            println!(
+            reportln!("this vault has no authentication-event table yet")?;
+            reportln!(
                 "  The vault creates it the next time it starts. Until then it records no events."
-            );
+            )?;
             return Ok(());
         }
         Err(e) => return Err(CliError::Store(e)),
@@ -986,25 +992,25 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     // The vault never sees a provider's answer, so no rows doesn't mean that all is well. A
     // person reads this while looking for a cause, so the output has to say it.
     if events.is_empty() {
-        println!("no authentication events recorded");
-        println!();
-        println!(
+        reportln!("no authentication events recorded")?;
+        reportln!()?;
+        reportln!(
             "  That doesn't show that every login works. A provider can refuse a login or key"
-        );
-        println!(
+        )?;
+        reportln!(
             "  without the vault seeing it. The vault learns it only from the program that got"
-        );
-        println!("  the refusal. To check a login, ask the program that uses it.");
+        )?;
+        reportln!("  the refusal. To check a login, ask the program that uses it.")?;
         return Ok(());
     }
 
-    println!("Most rows show why a login or key stopped working. A scoped_first_use row is");
-    println!(
+    reportln!("Most rows show why a login or key stopped working. A scoped_first_use row is")?;
+    reportln!(
         "no error: a program used its permission for a login or key for the first time. The row"
-    );
-    println!("doesn't say whether the program then got what it asked for.");
-    println!("Renewals that worked aren't shown. ck auth audit lists them as refresh_commit.");
-    println!();
+    )?;
+    reportln!("doesn't say whether the program then got what it asked for.")?;
+    reportln!("Renewals that worked aren't shown. ck auth audit lists them as refresh_commit.")?;
+    reportln!()?;
 
     type EventRow = (
         String,
@@ -1076,27 +1082,32 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     let wp = w(&|r| r.3.as_str(), "PRINCIPAL");
     let ww = w(&|r| r.4.as_str(), "DETAIL");
     let wv = w(&|r| r.5.as_str(), "VER");
-    println!(
+    reportln!(
         "{:19}  {:wc$} {:wk$} {:wp$} {:ww$} {:wv$} APPLIED",
-        "WHEN", "CREDENTIAL", "KIND", "PRINCIPAL", "DETAIL", "VER"
-    );
+        "WHEN",
+        "CREDENTIAL",
+        "KIND",
+        "PRINCIPAL",
+        "DETAIL",
+        "VER"
+    )?;
     for (when, cred, kind, principal, what, version, applied, source, repeats) in &rows {
-        println!(
+        reportln!(
             "{when}  {cred:wc$} {kind:wk$} {principal:wp$} {what:ww$} {version:wv$} applied={applied}{source}{repeats}"
-        );
+        )?;
     }
     // Old rows are deleted without a trace, so say where some may be missing.
     match credentials_core::store::auth_events_at_cap_read_only(&db) {
         Ok(ids) if !ids.is_empty() => {
-            println!();
-            println!(
+            reportln!()?;
+            reportln!(
                 "note: {} credential(s) are at the {}-row diagnostic retention cap;",
                 ids.len(),
                 credentials_core::store::AUTH_EVENTS_PER_CREDENTIAL
-            );
-            println!("      older rows may have been discarded:");
+            )?;
+            reportln!("      older rows may have been discarded:")?;
             for id in &ids {
-                println!("        {id}");
+                reportln!("        {id}")?;
             }
         }
         // The events are already printed, so a problem with this note isn't an error.
@@ -1206,17 +1217,17 @@ pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliEr
             let (result, store_schema, _) = request_inventory_report(global, true)?;
             Ok((result, store_schema))
         })?;
-        println!("{}", serde_json::json!({ "v": 1, "credentials": rows }));
+        reportln!("{}", serde_json::json!({ "v": 1, "credentials": rows }))?;
         print_inventory_store_behind_note(store_schema);
         return Ok(());
     }
     let (result, store_schema, conflicts_without_key) =
         list_report(global, || request_inventory_report(global, true))?;
     let rows = parse_inventory(&result)?;
-    print_inventory(&rows, &result, true);
-    super::shared_copy_cli::print_ended(global);
+    print_inventory(&rows, &result, true)?;
+    super::shared_copy_cli::print_ended(global)?;
     if conflicts_without_key {
-        println!("{SYNC_CONFLICTS_NEED_KEY}");
+        reportln!("{SYNC_CONFLICTS_NEED_KEY}")?;
     }
     print_inventory_store_behind_note(store_schema);
     Ok(())
@@ -1240,7 +1251,7 @@ pub(super) fn print_sync_conflict(
     domain: &str,
     id: &str,
     conflict: &credentials_core::store::SyncConflict,
-) {
+) -> Result<(), CliError> {
     let candidates = conflict
         .candidates
         .iter()
@@ -1256,7 +1267,7 @@ pub(super) fn print_sync_conflict(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    println!("  {} versions from different computers; pick one with `ck auth sync resolve --id {domain}:{id} --keep <item_id>`: {candidates}", conflict.candidates.len());
+    reportln!("  {} versions from different computers; pick one with `ck auth sync resolve --id {domain}:{id} --keep <item_id>`: {candidates}", conflict.candidates.len())
 }
 
 /// How often the whole list is read again when a row changed between its two reads.
@@ -1937,8 +1948,8 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
         // with `bootstrap`. Said plainly, because the raw sqlite error reads as a
         // corrupt store when the store is merely empty.
         Err(ScanError::NoSchema) => {
-            println!("{} holds no credentials yet", global.data_dir.display());
-            println!("  (the vault is bootstrapped; its schema is created by the first write)");
+            reportln!("{} holds no credentials yet", global.data_dir.display())?;
+            reportln!("  (the vault is bootstrapped; its schema is created by the first write)")?;
             return Ok(());
         }
         Err(e) => return Err(CliError::Io(e.to_string())),
@@ -1948,15 +1959,15 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    print!("{}", usable_report(&rows, now));
-    println!();
-    println!("  Serviceable means the record decrypts under the current master key and");
-    println!("  holds material the engine can either serve or refresh from. It is NOT a");
-    println!("  claim that the provider will still honour it: only spending a token");
-    println!("  answers that, and for rotating providers spending it invalidates the copy");
-    println!("  we hold, so no dry run exists even in principle. The authoritative signal");
-    println!("  for a provider-rejected credential is the `needs_reauth` state, which a");
-    println!("  consumer sets via report_auth_failure and the health gauge already counts.");
+    report::text(format_args!("{}", usable_report(&rows, now)))?;
+    reportln!()?;
+    reportln!("  Serviceable means the record decrypts under the current master key and")?;
+    reportln!("  holds material the engine can either serve or refresh from. It is NOT a")?;
+    reportln!("  claim that the provider will still honour it: only spending a token")?;
+    reportln!("  answers that, and for rotating providers spending it invalidates the copy")?;
+    reportln!("  we hold, so no dry run exists even in principle. The authoritative signal")?;
+    reportln!("  for a provider-rejected credential is the `needs_reauth` state, which a")?;
+    reportln!("  consumer sets via report_auth_failure and the health gauge already counts.")?;
     Ok(())
 }
 
@@ -1995,7 +2006,7 @@ pub(super) fn cmd_verify_audit(global: &GlobalArgs) -> Result<(), CliError> {
     audit_chain_result(credentials_core::store::verify_audit_chain_read_only(
         &db, &key,
     ))?;
-    println!("audit chain verified: intact");
+    reportln!("audit chain verified: intact")?;
     Ok(())
 }
 
@@ -2062,14 +2073,21 @@ pub(super) fn cmd_verify_audit_store(globals: &ParsedOptions) -> Result<(), CliE
         ),
     };
 
-    match &database {
-        Ok(()) => println!("database check: ok"),
-        Err(e) => eprintln!("database check: {}", check_detail(e)),
-    }
-    match &audit {
-        Ok(()) => println!("audit chain verified: intact"),
-        Err(e) => eprintln!("audit check: {}", check_detail(e)),
-    }
+    let database_output = match &database {
+        Ok(()) => reportln!("database check: ok"),
+        Err(e) => {
+            eprintln!("database check: {}", check_detail(e));
+            Ok(())
+        }
+    };
+    let audit_output = match &audit {
+        Ok(()) => reportln!("audit chain verified: intact"),
+        Err(e) => {
+            eprintln!("audit check: {}", check_detail(e));
+            Ok(())
+        }
+    };
+    database_output.and(audit_output)?;
     // Keep the master-key exit code if resolution failed, even when SQLite also failed.
     match audit.err().or_else(|| database.err()) {
         Some(e) => Err(CliError::Reported(e.exit_code())),

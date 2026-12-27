@@ -1,5 +1,7 @@
 //! Grant, category, and declared-grant commands and rendering.
 
+use crate::cli_support::report::reportln;
+
 use super::{
     commit_admin, format_ts_ms, live_enrollment_named, optional, print_store_behind_note,
     request_admin_status_with_schema, required, store_path, AdminOpBody, CliError, GlobalArgs,
@@ -451,7 +453,7 @@ pub(super) fn render_grant_reach(
 /// production renderer deleted.
 fn print_grants(result: &serde_json::Value) -> Result<(), CliError> {
     for line in render_grants(result)? {
-        println!("{line}");
+        reportln!("{line}")?;
     }
     Ok(())
 }
@@ -468,12 +470,12 @@ pub(super) fn print_read_grants(result: &serde_json::Value) -> Result<(), CliErr
         CliError::StatusReportInvalid("admin.status returned malformed read grants".into())
     })?;
     let grants = parse_grants(result)?;
-    println!();
+    reportln!()?;
     if grants.is_empty() {
-        println!("read grants: none");
+        reportln!("read grants: none")?;
         return Ok(());
     }
-    println!("read grants:");
+    reportln!("read grants:")?;
     for (index, grant) in grants.iter().enumerate() {
         let raw_grant = &raw_grants[index];
         let covered = raw_grant
@@ -484,7 +486,7 @@ pub(super) fn print_read_grants(result: &serde_json::Value) -> Result<(), CliErr
                     "admin.status omitted covered credentials at grant row {index}"
                 ))
             })?;
-        println!(
+        reportln!(
             "  {}:{} {} {} {}",
             grant.principal_kind,
             grant.principal_id,
@@ -495,7 +497,7 @@ pub(super) fn print_read_grants(result: &serde_json::Value) -> Result<(), CliErr
                 .strip_prefix("category:")
                 .filter(|_| grant.selector_kind == "category")
                 .unwrap_or(&grant.credential_prefix)
-        );
+        )?;
         let mut prior_id: Option<&str> = None;
         for (covered_index, id) in covered.iter().enumerate() {
             let id = id.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
@@ -514,7 +516,7 @@ pub(super) fn print_read_grants(result: &serde_json::Value) -> Result<(), CliErr
                 )));
             }
             prior_id = Some(id);
-            println!("    {id}");
+            reportln!("    {id}")?;
         }
     }
     Ok(())
@@ -765,7 +767,7 @@ pub(super) fn cmd_revoke_grant(global: &GlobalArgs, args: &[String]) -> Result<(
 pub(super) fn cmd_categories(global: &GlobalArgs) -> Result<(), CliError> {
     let (result, store_schema) = request_admin_status_with_schema(global)?;
     for line in render_categories(&result)? {
-        println!("{line}");
+        reportln!("{line}")?;
     }
     print_store_behind_note(store_schema);
     Ok(())
@@ -862,9 +864,9 @@ pub(super) fn cmd_grants(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     let declared = render_declared_grants(&result);
     if args.iter().any(|arg| arg == "--declared") {
         for line in declared.lines {
-            println!("{line}");
+            reportln!("{line}")?;
         }
-        print_settings_grants(&result);
+        print_settings_grants(&result)?;
     } else {
         print_grants(&result)?;
         if declared.count > 0 {
@@ -891,7 +893,7 @@ struct DeclaredGrantRow {
     source: Option<String>,
 }
 
-fn print_settings_grants(result: &serde_json::Value) {
+fn print_settings_grants(result: &serde_json::Value) -> Result<(), CliError> {
     let mut incomplete = result
         .get("settings_grants_incomplete")
         .and_then(serde_json::Value::as_bool)
@@ -936,24 +938,26 @@ fn print_settings_grants(result: &serde_json::Value) {
             .max()
             .unwrap_or(0)
             .max(8);
-        println!("settings grants (last approved references each module presented):");
-        println!(
+        reportln!("settings grants (last approved references each module presented):")?;
+        reportln!(
             "{:<wm$}  SELECTOR KIND  {:<ws$}  OP    SOURCE    FIRST SEEN",
-            "MODULE", "SELECTOR"
-        );
+            "MODULE",
+            "SELECTOR"
+        )?;
         for row in rows {
-            println!(
+            reportln!(
                 "{:<wm$}  {:<13}  {:<ws$}  read  settings  {}",
                 row.module_id,
                 "exact",
                 row.selector,
                 format_ts_ms(row.first_seen_ms)
-            );
+            )?;
         }
     }
     if incomplete {
         eprintln!("settings grants could not be read completely");
     }
+    Ok(())
 }
 
 struct DeclaredGrantReport {

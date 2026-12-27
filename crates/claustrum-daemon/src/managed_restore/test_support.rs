@@ -142,6 +142,10 @@ pub(super) struct TestDestination {
 
 impl TestDestination {
     pub(super) fn new(label: &str) -> Self {
+        Self::with_key(label, MasterKey::from_bytes([37; 32]))
+    }
+
+    fn with_key(label: &str, key: MasterKey) -> Self {
         let root = TestTempDir::new(format!("managed-restore-{label}"));
         let descriptor = StorageDescriptor {
             module_id: MODULE_ID.into(),
@@ -153,7 +157,7 @@ impl TestDestination {
         };
         let sqlite = open_ready_sqlite(&descriptor).unwrap();
         EncryptedStore::migrate(&sqlite).unwrap();
-        let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([37; 32])).unwrap();
+        let store = EncryptedStore::open(sqlite, key).unwrap();
         Self {
             store,
             descriptor,
@@ -234,18 +238,26 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn new() -> Self {
-        Self::with_seed(true, |source| {
-            let record = VaultRecord::new_static(
-                CredentialKind::Opaque,
-                "synthetic-provenance",
-                b"synthetic-private-value".to_vec(),
-                None,
-            );
-            source.create(ITEM, &record).unwrap();
-        })
+        Self::with_backup_seed_sql(|_| {})
+    }
+
+    pub(super) fn use_same_master_key(&mut self) {
+        self.live = TestDestination::with_key("same-master", fixture_source_key());
+    }
+
+    pub(super) fn with_backup_seed_sql(edit_seed: impl FnOnce(&Connection)) -> Self {
+        Self::build(true, seed_one_credential, edit_seed)
     }
 
     pub(super) fn with_seed(damaged: bool, seed_records: impl FnOnce(&EncryptedStore)) -> Self {
+        Self::build(damaged, seed_records, |_| {})
+    }
+
+    fn build(
+        damaged: bool,
+        seed_records: impl FnOnce(&EncryptedStore),
+        edit_seed: impl FnOnce(&Connection),
+    ) -> Self {
         let root = TestTempDir::new("managed-restore-fixture");
         let prepared = root.join("prepared");
         let scratch = root.join("scratch");
@@ -255,7 +267,7 @@ impl Fixture {
         fs::create_dir(prepared.join("backup-wraps")).unwrap();
 
         let seed = root.join("seed.db");
-        let master = MasterKey::from_bytes([61; 32]);
+        let master = fixture_source_key();
         let descriptor = StorageDescriptor {
             module_id: MODULE_ID.into(),
             storage_namespace: STORAGE_NAMESPACE.into(),
@@ -266,7 +278,7 @@ impl Fixture {
         };
         let source = EncryptedStore::open(
             open_ready_sqlite(&descriptor).unwrap(),
-            MasterKey::from_bytes([61; 32]),
+            fixture_source_key(),
         )
         .unwrap();
         seed_records(&source);
@@ -287,6 +299,7 @@ impl Fixture {
             )
             .unwrap();
         }
+        edit_seed(&seed_db);
         drop(seed_db);
         let database = prepared.join("backup-db/source.sqlite");
         fs::copy(seed, &database).unwrap();
@@ -336,6 +349,19 @@ impl Fixture {
         assert!(self.recovery_key.take().is_some());
     }
 
+    pub(super) fn refresh_required_entries(&mut self, recovery_file: &Path) {
+        self.entries[0] =
+            single_file_entry(STORE_ENTRY, "backup-db", "store.db", "file", &self.database);
+        self.entries[1] = single_file_entry(
+            RECOVERY_ENTRY,
+            "backup-wraps",
+            "recovery",
+            "folder",
+            recovery_file,
+        );
+        self.write_handoff();
+    }
+
     fn write_handoff(&mut self) {
         Handoff::new(MODULE_ID, self.entries.clone())
             .with_restore_run(RUN)
@@ -352,7 +378,11 @@ impl Fixture {
     }
 
     pub(super) fn call(&self, phase: Phase) -> Call {
-        let mut args = vec![self.prepared.to_str().unwrap(), "--run", RUN, "--json"];
+        Self::call_for(phase, &self.prepared)
+    }
+
+    pub(super) fn call_for(phase: Phase, folder: &Path) -> Call {
+        let mut args = vec![folder.to_str().unwrap(), "--run", RUN, "--json"];
         if phase == Phase::Check {
             args.push("--check");
         }
@@ -398,13 +428,17 @@ impl Fixture {
             Some(&serde_json::to_vec(reply).unwrap()),
             with_copy_inputs.then_some(self.scratch.as_path()),
             if with_copy_inputs {
-                self.recovery_key.as_ref()
+                self.recovery_key()
             } else {
                 None
             },
             place,
         )
         .unwrap()
+    }
+
+    pub(super) fn recovery_key(&self) -> Option<&RecoveryKey> {
+        self.recovery_key.as_ref()
     }
 
     // Commit independently of the adapter dispatch to simulate a competing place.
@@ -435,6 +469,20 @@ impl Fixture {
     pub(super) fn inspect_destination(&self) -> Connection {
         credentials_core::usable::open_store_read_only(&self.live.root().join("store.db")).unwrap()
     }
+}
+
+fn fixture_source_key() -> MasterKey {
+    MasterKey::from_bytes([61; 32])
+}
+
+fn seed_one_credential(source: &EncryptedStore) {
+    let record = VaultRecord::new_static(
+        CredentialKind::Opaque,
+        "synthetic-provenance",
+        b"synthetic-private-value".to_vec(),
+        None,
+    );
+    source.create(ITEM, &record).unwrap();
 }
 
 pub(super) fn selection() -> BackupSelection<'static> {
@@ -503,8 +551,10 @@ pub(super) fn assert_check(outcome: &Outcome, call: &Call, needs_bytes: u64) {
 
 pub(super) fn assert_refusal(outcome: &Outcome, call: &Call, code: &str) {
     assert_eq!(outcome.answer.result, AnswerResult::Refused);
+    assert!(outcome.answer.todo.is_empty());
     assert!(outcome.checked.is_none());
     let wire = wire(outcome, call, 1);
+    assert_eq!(wire["result"], "refused");
     assert_eq!(wire["code"], code);
     assert!(wire.get("todo").is_none());
 }

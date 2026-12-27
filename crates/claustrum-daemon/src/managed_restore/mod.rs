@@ -11,6 +11,8 @@ mod step;
 mod working_source;
 
 #[cfg(test)]
+mod failure_tests;
+#[cfg(test)]
 mod success_tests;
 #[cfg(test)]
 mod test_support;

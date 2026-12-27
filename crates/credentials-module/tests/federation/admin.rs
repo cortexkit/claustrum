@@ -1882,6 +1882,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "managed_restore/check.rs",
         "managed_restore/check_tests.rs",
         "managed_restore/destination.rs",
+        "managed_restore/failure_tests.rs",
         "managed_restore/handoff.rs",
         "managed_restore/handoff_tests.rs",
         "managed_restore/mod.rs",

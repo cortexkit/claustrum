@@ -1100,6 +1100,10 @@ async fn stalled_first_notices_reopen_both_local_feeds_after_the_setup_budget() 
 #[tokio::test]
 async fn a_coalesced_off_on_rereads_the_roster_and_restores_the_switch_grants() {
     let mut rig = Rig::new("sharing-off-on", snapshot("all_classes")).await;
+    // The watch's first snapshot could otherwise restore the grants before the
+    // second read. Only a fresh roster read may supply them in this test.
+    rig.callosum
+        .answer(TARGET_MODULE, WATCH, Reply::SilentWatch);
     rig.home
         .store
         .set_login_sharing_audited(true, "test")
@@ -1107,6 +1111,9 @@ async fn a_coalesced_off_on_rereads_the_roster_and_restores_the_switch_grants() 
     rig.start().await;
     rig.grants(4).await;
     assert_eq!(method_count(&rig, READ), 1);
+    let reread = Held::new();
+    rig.callosum
+        .answer(TARGET_MODULE, READ, Reply::Hold(reread.clone()));
     // No await between the two changes, so the reconciler sees one coalesced write
     // notice and the setting where it started. Callosum sends nothing unsolicited.
     assert!(rig
@@ -1120,6 +1127,9 @@ async fn a_coalesced_off_on_rereads_the_roster_and_restores_the_switch_grants() 
         .store
         .set_login_sharing_audited(true, "test")
         .unwrap());
+    reread.arrived().await;
+    assert!(rig.home.store.list_member_grants().unwrap().is_empty());
+    reread.release(Reply::Ok(snapshot("all_classes")));
     rig.grants(4).await;
     assert_eq!(method_count(&rig, READ), 2);
 }

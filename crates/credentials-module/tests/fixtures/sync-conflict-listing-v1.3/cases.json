@@ -86,6 +86,7 @@
       "provider": "openai",
       "provider_ids": [],
       "record_version": 3,
+      "same_key": "203b479f76dc84dc6c18d0cb9414f9f2",
       "serves": [
         "openai"
       ],
@@ -121,6 +122,7 @@
     "provider": "openai",
     "provider_ids": [],
     "record_version": 2,
+    "same_key": "203b479f76dc84dc6c18d0cb9414f9f2",
     "serves": [
       "openai"
     ],

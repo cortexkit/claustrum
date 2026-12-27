@@ -48,11 +48,14 @@ test('remote inventory producer rows decode through decodeScopedInventory', () =
     const row = inventory.rows.find((entry) => entry.id === `oauth:${adapter}:fixture`)
     expect(row).toMatchObject({
       credentialType: 'oauth', refreshAdapter: adapter, authMethod: method,
+      sharedCopy: true,
       categories: ['llm-provider'], accountId: `fixture-${adapter}-account`,
       email: 'fixture@example.invalid', orgName: 'Fixture Team', state: 'active', recordVersion: 1,
     })
     expect(row?.fusiformProviderId).toBe(fusiformId)
+    expect(row?.sameKey).toMatch(/^[a-f0-9]{32}$/)
   }
+  expect(inventory.rows[0]?.sameKey).not.toBe(inventory.rows[1]?.sameKey)
 })
 
 test('optional remote status additions do not break the current status decoder', () => {

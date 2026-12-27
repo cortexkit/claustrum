@@ -409,10 +409,11 @@ async fn sample_refusals() -> [(&'static str, Value); 4] {
         reviewed(payload(&update), STORED_FP),
     )
     .await;
-    assert_eq!(
-        payload(&update_needed),
-        &SecretError::SyncUpdateNeeded.body()
-    );
+    let mut expected = SecretError::SyncUpdateNeeded.body();
+    expected["error"]["detail"] = json!({"causes":[{
+        "code":"sync_update_needed", "group":"update", "started":"no"
+    }]});
+    assert_eq!(payload(&update_needed), &expected);
     assert_eq!(capture(route, &rig, LIST_OP, json!({})).await, update);
     assert!(!rig
         .store

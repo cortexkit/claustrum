@@ -627,11 +627,13 @@ mod delete_elsewhere_routes {
         for (answer, expected) in [
             (
                 Ok(refused("operator_declined", json!({"reason":"person"}))),
-                json!({"code":"approval_declined","class":"permanent","reason":"person"}),
+                json!({"code":"approval_declined","class":"permanent","reason":"person",
+                    "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}),
             ),
             (
                 Err("timeout"),
-                json!({"code":"approval_unavailable","class":"transient","reason":"timeout"}),
+                json!({"code":"approval_unavailable","class":"transient","reason":"timeout",
+                    "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}),
             ),
         ] {
             confirmation.set_reply(answer);

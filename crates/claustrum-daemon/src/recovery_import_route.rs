@@ -523,7 +523,7 @@ mod daemon_tests {
 
     use crate::{
         control_flags, handle_frame, health_report_with_usage,
-        recovery_create_route::{no_key_detail, ConfirmHooks, NO_KEY_DETAIL},
+        recovery_create_route::{no_key_confirmed, ConfirmHooks, NO_KEY_DETAIL},
         tests::tmp_surface_with_store,
         Egress, ModuleControlResponse,
     };
@@ -648,7 +648,7 @@ mod daemon_tests {
             store: Arc<EncryptedStore>,
             routes: RouteEpochs,
             root: TestTempDir,
-            heal_detail: Option<&'static str>,
+            heal_detail: Option<RecoveryHealError>,
         ) -> Self {
             let engine = Arc::new(RefreshEngine::new(
                 Arc::clone(&store),
@@ -666,7 +666,7 @@ mod daemon_tests {
             let (tx, prompts) = mpsc::unbounded_channel();
             admin.attach_desktop_confirmation(Arc::new(Supervisor(tx)));
             let surface =
-                surface.with_recovery_health_details([heal_detail, no_key_detail(root.path())]);
+                surface.with_recovery_health_details(heal_detail, no_key_confirmed(root.path()));
             let rig = Self {
                 surface: Arc::new(surface),
                 admin: Arc::new(admin),
@@ -751,10 +751,17 @@ mod daemon_tests {
         }
 
         async fn refuse(&mut self, call: Call, (code, class): (&str, &str)) {
-            assert_eq!(
-                self.no_prompt(call.result()).await,
-                json!({"error":{"code":code,"class":class}})
-            );
+            let mut expected = json!({"error":{"code":code,"class":class}});
+            let group = match code {
+                "recovery_input_invalid" | "recovery_file_invalid" => Some("input"),
+                "recovery_busy" => Some("wait"),
+                _ => None,
+            };
+            if let Some(group) = group {
+                expected["error"]["detail"] =
+                    json!({"causes":[{"code":code,"group":group,"started":"no"}]});
+            }
+            assert_eq!(self.no_prompt(call.result()).await, expected);
         }
 
         async fn approved_import(&mut self, params: Value, summary: &str) -> Call {
@@ -909,8 +916,7 @@ mod daemon_tests {
             );
             let heal = store
                 .heal_recovery(root.path(), RecoveryChangeActor::Vault)
-                .err()
-                .map(|error| error.health_detail());
+                .err();
             let engine = Arc::new(RefreshEngine::new(
                 Arc::clone(&store),
                 Vec::new(),
@@ -1175,26 +1181,35 @@ mod daemon_tests {
     async fn supervisor_refusals_do_not_stage_or_write() {
         let mut rig = Rig::new();
         let before = rig.snapshot();
-        for (provider_code, reason, code, class) in [
+        for (provider_code, reason, code, class, group) in [
             (
                 "operator_declined",
                 Some("person"),
                 "approval_declined",
                 "permanent",
+                Some("permission"),
             ),
             (
                 "operator_presence_unavailable",
                 Some("no_presence"),
                 "approval_unavailable",
                 "transient",
+                Some("wait"),
             ),
             (
                 "operator_request_not_permitted",
                 None,
                 "store_error",
                 "transient",
+                None,
             ),
-            ("operator_summary_invalid", None, "store_error", "transient"),
+            (
+                "operator_summary_invalid",
+                None,
+                "store_error",
+                "transient",
+                None,
+            ),
         ] {
             let mut call = rig.import(words(&imported_key())).await;
             let sender = rig.prompt(&mut call, JOIN).await;
@@ -1206,6 +1221,10 @@ mod daemon_tests {
             let mut expected = json!({"error":{"code":code,"class":class}});
             if let Some(reason) = reason {
                 expected["error"]["reason"] = json!(reason);
+            }
+            if let Some(group) = group {
+                expected["error"]["detail"] =
+                    json!({"causes":[{"code":code,"group":group,"started":"no"}]});
             }
             assert_eq!(rig.no_prompt(call.result()).await, expected);
             rig.assert_unchanged(&before);
@@ -1261,7 +1280,8 @@ mod daemon_tests {
             );
             assert_eq!(
                 rig.no_prompt(call.result()).await,
-                json!({"error":{"code":"approval_unavailable","class":"transient","reason":"no_presence"}})
+                json!({"error":{"code":"approval_unavailable","class":"transient","reason":"no_presence",
+                    "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}})
             );
         }
         let wrong = rig

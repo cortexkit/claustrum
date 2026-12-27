@@ -16,6 +16,15 @@
             "error": {
               "class": "permanent",
               "code": "approval_declined",
+              "detail": {
+                "causes": [
+                  {
+                    "code": "approval_declined",
+                    "group": "permission",
+                    "started": "no"
+                  }
+                ]
+              },
               "reason": "person"
             }
           }
@@ -28,6 +37,15 @@
             "error": {
               "class": "transient",
               "code": "approval_unavailable",
+              "detail": {
+                "causes": [
+                  {
+                    "code": "approval_unavailable",
+                    "group": "wait",
+                    "started": "no"
+                  }
+                ]
+              },
               "reason": "no_presence"
             }
           }

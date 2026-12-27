@@ -10,7 +10,7 @@ use claustrum_outbound::admin_refusal::RecoveryReason;
 use credentials_core::{
     recovery::{
         encode_words, generate_recovery_key, has_recovery_key, prune_other_wraps, recovery_key_id,
-        RecoveryChange, RecoveryChangeActor, RecoveryFileKind, RecoveryKey,
+        RecoveryChange, RecoveryChangeActor, RecoveryFileKind, RecoveryHealError, RecoveryKey,
     },
     store::EncryptedStore,
     usable::open_store_read_only,
@@ -321,8 +321,8 @@ fn confirmed_exists(data_dir: &Path) -> Result<bool, Refusal> {
     has_recovery_key(&conn).map_err(|_| Refusal::Store)
 }
 
-pub(crate) fn no_key_detail(data_dir: &Path) -> Option<&'static str> {
-    (confirmed_exists(data_dir) == Ok(false)).then_some(NO_KEY_DETAIL)
+pub(crate) fn no_key_confirmed(data_dir: &Path) -> bool {
+    confirmed_exists(data_dir) == Ok(false)
 }
 
 fn preflight(
@@ -541,7 +541,7 @@ pub(crate) fn keep_key(
         audit,
         &mut heal_detail,
     );
-    let no_key = no_key_detail(data_dir);
+    let no_key = no_key_confirmed(data_dir);
     let result = require_lease(store).and(result);
     surface.update_recovery_health_details(no_key, heal_detail, result.is_ok());
     surface.note_earlier_recovery_key(data_dir);
@@ -555,7 +555,7 @@ fn stage_and_commit(
     key: &RecoveryKey,
     change: RecoveryChange,
     audit: KeepAudit<'_>,
-    heal_detail: &mut Option<&'static str>,
+    heal_detail: &mut Option<RecoveryHealError>,
 ) -> Result<(), Refusal> {
     if store.stage_recovery_key(change, key).is_err() {
         require_lease(store)?;
@@ -592,8 +592,7 @@ fn stage_and_commit(
         require_lease(store)?;
         *heal_detail = store
             .heal_recovery_with_files(data_dir, audit.actor, audit.files)
-            .err()
-            .map(|error| error.health_detail());
+            .err();
         require_lease(store)?;
         #[cfg(test)]
         if let Some(hook) = &_routes.confirm_hooks().after_heal {
@@ -759,7 +758,11 @@ mod tests {
 
     fn assert_refusal(reply: Value, code: &str, class: &str) {
         assert_eq!(reply.as_object().map(|object| object.len()), Some(1));
-        assert_eq!(reply["error"], json!({"code":code,"class":class}));
+        let mut expected = json!({"code":code,"class":class});
+        if code == "recovery_busy" {
+            expected["detail"] = json!({"causes":[{"code":code,"group":"wait","started":"no"}]});
+        }
+        assert_eq!(reply["error"], expected);
     }
 
     fn sql(data_dir: &Path, sql: &str) {
@@ -829,9 +832,17 @@ mod tests {
         let rig = Rig::new(ConfirmHooks::default());
         let fleet = rig.admin.fleet_recovery();
         let other = "c".repeat(32);
+        let codes = || {
+            rig.surface
+                .recovery_health_details()
+                .map(|(code, _)| code)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(codes(), ["recovery_key_absent"]);
         assert!(rig.health().contains(NO_KEY_DETAIL));
 
         fleet.set_for_test(Some(&other), false);
+        assert_eq!(codes(), ["recovery_key_elsewhere"]);
         let health = rig.health();
         assert!(
             health.contains(&credentials_core::recovery::use_fleet_key(&other)),
@@ -929,7 +940,7 @@ mod tests {
             store: Arc<EncryptedStore>,
             root: TestTempDir,
             routes: RouteEpochs,
-            heal_detail: Option<&'static str>,
+            heal_detail: Option<RecoveryHealError>,
         ) -> Self {
             let engine = Arc::new(RefreshEngine::new(
                 Arc::clone(&store),
@@ -945,7 +956,7 @@ mod tests {
             )
             .with_login_data_dir(root.path().to_path_buf());
             let surface =
-                surface.with_recovery_health_details([heal_detail, no_key_detail(root.path())]);
+                surface.with_recovery_health_details(heal_detail, no_key_confirmed(root.path()));
             surface.note_earlier_recovery_key(root.path());
             surface.set_fleet_recovery(admin.fleet_recovery());
             let rig = Self {
@@ -993,7 +1004,7 @@ mod tests {
             self.store
                 .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
                 .unwrap();
-            let no_key = no_key_detail(self.dir());
+            let no_key = no_key_confirmed(self.dir());
             self.surface
                 .update_recovery_health_details(no_key, None, true);
             recovery_key_id(&key)
@@ -1047,8 +1058,7 @@ mod tests {
             );
             let heal = store
                 .heal_recovery(root.path(), RecoveryChangeActor::Vault)
-                .err()
-                .map(|error| error.health_detail());
+                .err();
             let engine = Arc::new(RefreshEngine::new(
                 Arc::clone(&store),
                 Vec::new(),
@@ -1428,7 +1438,8 @@ mod tests {
         .await;
         assert_eq!(
             unavailable,
-            json!({"error":{"code":"approval_unavailable", "class":"transient", "reason":"unsupported_platform"}})
+            json!({"error":{"code":"approval_unavailable", "class":"transient", "reason":"unsupported_platform",
+                "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}})
         );
         let mut prompts = rig.prompts();
         let mut prepared = Vec::new();
@@ -1815,11 +1826,8 @@ mod tests {
         let obsolete = rig.obsolete_wrap();
         let mut prompts = rig.prompts();
         let prepared = rig.prepare(true, &mut prompts).await;
-        rig.surface.update_recovery_health_details(
-            None,
-            Some(RecoveryHealError::Io.health_detail()),
-            false,
-        );
+        rig.surface
+            .update_recovery_health_details(false, Some(RecoveryHealError::Io), false);
         sql(
             rig.dir(),
             "CREATE TRIGGER refuse_stage BEFORE INSERT ON vault_secrets
@@ -1844,11 +1852,8 @@ mod tests {
         });
         rig.seed_key();
         let obsolete = rig.obsolete_wrap();
-        rig.surface.update_recovery_health_details(
-            None,
-            Some(RecoveryHealError::Io.health_detail()),
-            false,
-        );
+        rig.surface
+            .update_recovery_health_details(false, Some(RecoveryHealError::Io), false);
         let mut prompts = rig.prompts();
         let prepared = rig.prepare(true, &mut prompts).await;
         sql(rig.dir(), REFUSE_COMMIT);

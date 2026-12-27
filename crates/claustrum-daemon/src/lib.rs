@@ -35,10 +35,12 @@ mod admin_surface;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/support/app_approval_samples.rs"]
 mod app_approval_samples;
+mod app_causes;
 mod approver_key;
 mod bus_hub_tls;
 mod callosum_fleet;
 mod catalog_copy;
+mod causes;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/support/claude_token_samples.rs"]
 mod claude_token_samples;
@@ -109,6 +111,7 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 mod secret_call_route;
+mod secret_delete_names;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;
@@ -251,6 +254,7 @@ const DAEMON_HELP: &str = "usage: ck-claustrum --subc <connection-file>\n\n\
     \x20                           also accepts --subc=<connection-file>\n\
     \x20 --version                print the build version and exit\n\
     \x20 --manifest               print the module manifest as JSON and exit\n\
+    \x20 --causes                 print the list of causes as JSON and exit\n\
     \x20 --help, -h               show this usage and exit";
 
 /// The version of the package that ships the program, given to [`main`]. This library's
@@ -315,6 +319,10 @@ async fn run_from_args(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError>
                 program_version(),
                 credentials_core::contract::BUILD_REV
             );
+            return Ok(());
+        }
+        if args[0] == "--causes" {
+            print!("{}", include_str!("../../../causes-claustrum.json"));
             return Ok(());
         }
         if args[0] == "--manifest" {
@@ -839,12 +847,15 @@ async fn serve_roaming_refusal(
     // The supervisor captures this startup line. Don't initialize the file logger
     // here: even the destination directory should be left untouched for the move.
     eprintln!("claustrum: Roaming folder {roaming:?}, Local folder {local:?}. {summary}");
-    let health = serde_json::to_vec(&ModuleControlResponse::HealthCheck {
-        status: HealthStatus::Failing,
-        detail: None,
-        metrics: Some(json!({ "storeReadable": false })),
-        summary: Some(summary.clone()),
-    })
+    let health = serde_json::to_vec(&health_check::answer(
+        subc_protocol::session::HealthReport {
+            status: HealthStatus::Failing,
+            detail: None,
+            metrics: Some(json!({ "storeReadable": false })),
+            summary: Some(summary.clone()),
+        },
+        ["vault_in_roaming_folder"],
+    ))
     .map_err(ModuleError::Json)?;
     let mut error = ErrorBody::new("vault_in_roaming_folder", summary);
     error.detail = Some(json!({ "class": "permanent" }));
@@ -1443,12 +1454,11 @@ async fn build_surface(
     let heal_detail = store
         .heal_recovery(data_dir, RecoveryChangeActor::Vault)
         .err()
-        .map(|error| {
+        .inspect(|error| {
             let detail = error.health_detail();
             tracing::warn!(target: "claustrum.recovery", "{detail}");
-            detail
         });
-    let recovery_health_details = [heal_detail, recovery_create_route::no_key_detail(data_dir)];
+    let no_recovery_key = recovery_create_route::no_key_confirmed(data_dir);
     store
         .ensure_secret_deposit_key()
         .map_err(|e| ModuleError::Message(format!("bootstrap deposit key: {e}")))?;
@@ -1514,7 +1524,7 @@ async fn build_surface(
     let surface = ReadSurface::new(Arc::clone(&engine), FetchLimiter::new(Caps::default()))
         .with_fleet_record_machine(ack.machine_id.as_deref())
         .with_refresh_adapter_names(adapter_names)
-        .with_recovery_health_details(recovery_health_details);
+        .with_recovery_health_details(heal_detail, no_recovery_key);
     surface.note_earlier_recovery_key(&resolver_config.data_dir);
     // Before any request is served: a vault from another computer still has that computer's
     // sudo passwords, and they must not answer here.
@@ -2026,7 +2036,7 @@ async fn handle_control_request(
         }
     };
     let mut callosum_route_up = false;
-    let response_body = match request {
+    let body = match request {
         ModuleControlRequest::RouteBind {
             route_channel,
             epoch,
@@ -2126,17 +2136,10 @@ async fn handle_control_request(
             // The committed declaration and the captured bind state must be in
             // place before ingress can accept any frames for the new epoch.
             routes.install(route_channel, epoch);
-            ModuleControlResponse::RouteBindAck {}
+            serde_json::to_vec(&ModuleControlResponse::RouteBindAck {})
         }
-        ModuleControlRequest::HealthCheck {} => {
-            // L3 domain health, from the snapshot the background task took. `Failing` only
-            // when the store is unreadable (real serving inability); a credential
-            // needing re-auth is `degraded` detail, never `failing`, so a healthy
-            // vault is never restart-flapped.
-            health_check::probe_report(surface)
-        }
-    };
-    let body = serde_json::to_vec(&response_body).map_err(ModuleError::Json)?;
+        ModuleControlRequest::HealthCheck {} => serde_json::to_vec(&health_check::probe_report(surface)),
+    }.map_err(ModuleError::Json)?;
     let response = Frame::build_with_version(
         frame.header.ver,
         FrameType::Response,
@@ -2571,6 +2574,7 @@ async fn dispatch_request(
                     header,
                     &request.method,
                     &request.params,
+                    admin.home().outbound(),
                     |fonsos| async move {
                         let client = admin.home().outbound();
                         fonso_names::fonso_names(surface, client, &fonsos).await
@@ -2695,7 +2699,12 @@ async fn send_phone_answer(
 ) -> Result<(), ModuleError> {
     match answer {
         secret_phone::PhoneAnswer::Reply(reply) => {
-            send_route_result(writer, header, wrap_result(reply)).await
+            send_route_result(
+                writer,
+                header,
+                wrap_result(app_causes::with_refusal_cause(reply)),
+            )
+            .await
         }
         // Encoded from its own type, so the secrets never lie in a printable value.
         secret_phone::PhoneAnswer::PushSecrets(secrets) => {
@@ -2873,7 +2882,10 @@ async fn serve_operator(
     if !routes.matches(header.channel, header.epoch) {
         return Ok(());
     }
-    let reply = result.map(wrap_result).unwrap_or_else(uniform_not_found);
+    let reply = result
+        .map(app_causes::with_refusal_cause)
+        .map(wrap_result)
+        .unwrap_or_else(uniform_not_found);
     let frame = route_result_frame(header, reply)?;
     send_live_operator_frame(writer, header, routes, frame).await
 }
@@ -4287,6 +4299,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             manage_phone::DESKTOP_CAPABILITY.to_owned(),
             secret_use::WORKERS_CHOICE_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
+            "secret-delete-elsewhere/v1".to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -4898,7 +4911,12 @@ fn parse_launch_args(args: &[std::ffi::OsString]) -> PathBuf {
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
-        if arg == "--version" || arg == "--manifest" || arg == "--help" || arg == "-h" {
+        if arg == "--version"
+            || arg == "--manifest"
+            || arg == "--causes"
+            || arg == "--help"
+            || arg == "-h"
+        {
             refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
         } else if arg == "--subc" {
             let value: &std::ffi::OsString = match args.get(index + 1) {
@@ -5121,6 +5139,11 @@ mod tests {
         };
         assert_eq!(status, HealthStatus::Failing);
         assert_eq!(metrics.unwrap(), json!({"storeReadable": false}));
+        let body: serde_json::Value = serde_json::from_slice(&health.body).unwrap();
+        assert_eq!(
+            body["causes"],
+            json!([{"code":"vault_in_roaming_folder", "group":"update"}])
+        );
         let summary = summary.unwrap();
         assert!(health_summary::fits(&summary));
         assert!(summary.ends_with("`ck auth help windows-roaming`"));
@@ -5261,6 +5284,7 @@ mod tests {
                 "manage-desktop/v1",
                 "secret-workers-choice/v1",
                 "agent-data/v1",
+                "secret-delete-elsewhere/v1",
             ]
         );
     }
@@ -13796,6 +13820,7 @@ mod tests {
             plan_tier_source: Option<&'a str>,
         }
         let unsealed_row = |stored: Stored<'_>, operation: GrantOperation| ScopedListRow {
+            same_key: None,
             scopes: None,
             signed_in_at_ms: None,
             shared_copy: false,
@@ -16845,6 +16870,11 @@ mod tests {
         assert_eq!(obj["storeReadable"], true);
         // The report NAMES the credential needing action (the seeded dead id).
         assert_eq!(obj["needsReauthIds"], serde_json::json!(["apikey:dead"]));
+        let raw: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(
+            raw["causes"][0],
+            json!({"code":"needs_sign_in", "group":"sign_in"})
+        );
     }
 
     #[tokio::test]
@@ -18449,13 +18479,13 @@ mod tests {
             (
                 &healthy,
                 Some("bus_unreachable (hub)"),
-                "Your computers can't share right now.",
+                "Your computers can't share right now. Changes may take longer",
                 "`ck doctor`",
             ),
             (
                 &healthy,
                 Some("permission_removals_unread"),
-                "New permissions from approval cards wait",
+                "Some permissions you already gave are on hold",
                 "`ck doctor`",
             ),
         ] {
@@ -24856,6 +24886,7 @@ mod tests {
     /// can repair the record or update the pricing map without exposing private bytes.
     /// The sites are:
     ///
+    ///   print!    `--causes`: the embedded public cause list, before any connection exists
     ///   println!  `--version`, before any connection exists
     ///   println!  constant `--help` usage, before any connection exists
     ///   println!  `--manifest`: the registration manifest JSON (module id, operation
@@ -25094,13 +25125,14 @@ mod tests {
             .iter()
             .map(|level| count(level))
             .sum();
-        let other = count("print") + count("eprint") + count("dbg");
+        let print = count("print") - count("eprint");
+        let other = count("eprint") + count("dbg");
 
-        let observed = (println, eprintln, writeln, tracing, other);
+        let observed = (println, eprintln, writeln, tracing, print, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 78, 0),
-            "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
+            (3, 4, 1, 78, 1, 0),
+            "the daemon's output sites changed (println, eprintln, writeln, tracing, print, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
              this test's doc comment. Log lines are durable files since fleet-logging r2."
@@ -25115,7 +25147,7 @@ mod tests {
 
         // WHAT each site logs: no argument may read a secret.
         let shapes = [
-            "println", "eprintln", "writeln", "trace", "debug", "info", "warn", "error",
+            "println", "print", "eprintln", "writeln", "trace", "debug", "info", "warn", "error",
         ];
         for source in mcp_sources {
             assert!(output_site_arguments(source, &shapes).is_empty());
@@ -25317,11 +25349,10 @@ mod tests {
             }
         }
         // The argument reader must see exactly the sites the count saw, or it could be
-        // passing because it read nothing. `println!` sites include `eprintln!` ones here,
-        // so the total is the sum of the per-shape counts above.
+        // passing because it read nothing. Each counted site belongs to exactly one shape.
         assert_eq!(
             sites,
-            println + eprintln + writeln + tracing,
+            println + print + eprintln + writeln + tracing,
             "control: the argument reader missed output sites the count found"
         );
         // And it must flag a planted read, so a reader that never matches cannot pass.

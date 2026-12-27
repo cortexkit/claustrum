@@ -5,13 +5,22 @@
       "error": {
         "class": "permanent",
         "code": "approval_declined",
+        "detail": {
+          "causes": [
+            {
+              "code": "approval_declined",
+              "group": "permission",
+              "started": "no"
+            }
+          ]
+        },
         "reason": "person"
       }
     }
   },
-  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoiYXBwcm92YWxfZGVjbGluZWQiLCJyZWFzb24iOiJwZXJzb24ifX19",
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoiYXBwcm92YWxfZGVjbGluZWQiLCJkZXRhaWwiOnsiY2F1c2VzIjpbeyJjb2RlIjoiYXBwcm92YWxfZGVjbGluZWQiLCJncm91cCI6InBlcm1pc3Npb24iLCJzdGFydGVkIjoibm8ifV19LCJyZWFzb24iOiJwZXJzb24ifX19",
   "reply_frame_type": "response",
-  "reply_sha256": "7741226d40cb03b8645c446b10b58ffbe8bee20f508623743f2f7f0ec5255c76",
+  "reply_sha256": "b2094957329220a7c19c5da0181d87c9add4c91b8b9a7eaf482a23bbb01249be",
   "request": {
     "method": "secret.approve",
     "params": {

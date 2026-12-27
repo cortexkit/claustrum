@@ -7,6 +7,7 @@ use super::{
     *,
 };
 use crate::agent_secret::{self, SecretScope};
+use crate::store::store_agent_secrets::delete_elsewhere::ElsewhereDeleteBinding;
 use rusqlite::{Connection, Transaction};
 
 /// A secret for a local program that belongs to another computer. It holds no value.
@@ -25,7 +26,7 @@ pub struct OtherComputerSecret {
 
 /// The box to read live items as. A vault that hasn't synced yet has none, but one that was
 /// restored on another computer already lists what it kept from the first one.
-fn reading_box(conn: &Connection) -> rusqlite::Result<Option<String>> {
+pub(super) fn reading_box(conn: &Connection) -> rusqlite::Result<Option<String>> {
     match own_box(conn)? {
         Some(own_box) => Ok(Some(own_box)),
         None => local_programs::own_computer(conn),
@@ -263,43 +264,97 @@ impl EncryptedStore {
             if secret.sync.update_needed {
                 return Ok(Err(StoreOpError::SyncUpdateNeeded));
             }
-            let address = ItemName {
-                domain: Domain::Secret,
-                id: local_programs::address(&secret.name, &secret.machine),
-            };
-            let retained = apply::load_retained(tx, &self.key)?;
-            let own_box = reading_box(tx)?.unwrap_or_default();
-            let live = live::read_live(tx, &self.key, &own_box, &retained)?;
-            let candidates: &[Candidate<'_>] = live
-                .by_name
-                .get(&address)
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            live::rebuild_live_peer_refs(tx, address.as_name(), live::live_peers(candidates))?;
-            sync_local::note_live_peers_tx(tx, address.as_name())?;
-            sync_local::local_change_tx(
-                tx,
-                &self.key,
-                address.as_name(),
-                &sync_local::RowValue::Missing,
-                None,
-            )?;
-            let request_id = agent_secret::request_id(now_ms())
-                .map_err(|_| rusqlite_err("request id generation failed"))?;
-            store_agent_secrets::phone::audit(
-                tx,
-                &self.audit_key,
-                AuditOp::SecretDelete,
-                Some(format!("secret|{}", address.id)),
-                actor,
-                &[
-                    secret.scope.kind().as_bytes(),
-                    secret.machine.as_bytes(),
-                    request_id.as_bytes(),
-                ],
-            )?;
+            let binding = ElsewhereDeleteBinding::new(&secret.name, &secret.machine)
+                .ok_or_else(|| rusqlite_err("listed local-program address is invalid"))?;
+            self.delete_elsewhere_address_tx(tx, &binding, actor, None)?;
             Ok(Ok(serde_json::json!({"status":"deleted"})))
         })
+    }
+
+    /// Delete the reviewed copies at one computer's address, not the local password
+    /// of the same name. The caller must check the target and versions in this same
+    /// transaction. The CLI has no pending request; a signed deletion consumes
+    /// only the request bound to this address. An error rolls back the whole write.
+    pub(in crate::store) fn delete_elsewhere_address_tx(
+        &self,
+        tx: &Transaction<'_>,
+        binding: &ElsewhereDeleteBinding,
+        actor: &str,
+        envelope: Option<(&str, &str)>,
+    ) -> rusqlite::Result<()> {
+        let address_id = binding.address();
+        let (_, machine) = local_programs::split_address(address_id)
+            .ok_or_else(|| rusqlite_err("elsewhere delete binding is not an address"))?;
+        if local_programs::row_name(tx, address_id)?.is_some() {
+            return Err(rusqlite_err("elsewhere delete address has a local row"));
+        }
+        let address = ItemName {
+            domain: Domain::Secret,
+            id: address_id.to_owned(),
+        };
+        let retained = apply::load_retained(tx, &self.key)?;
+        let own_box = reading_box(tx)?.unwrap_or_default();
+        let live = live::read_live(tx, &self.key, &own_box, &retained)?;
+        let candidates: &[Candidate<'_>] = live
+            .by_name
+            .get(&address)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        live::rebuild_live_peer_refs(tx, address.as_name(), live::live_peers(candidates))?;
+        // Both callers require a backing row for the reviewed address. That row
+        // makes local_change_tx record the peer versions even without a local value.
+        sync_local::local_change_tx(
+            tx,
+            &self.key,
+            address.as_name(),
+            &sync_local::RowValue::Missing,
+            None,
+        )?;
+        let target = format!("secret|{}", address.id);
+        match envelope {
+            None => {
+                let request_id = agent_secret::request_id(now_ms())
+                    .map_err(|_| rusqlite_err("request id generation failed"))?;
+                store_agent_secrets::phone::audit(
+                    tx,
+                    &self.audit_key,
+                    AuditOp::SecretDelete,
+                    Some(target),
+                    actor,
+                    &[b"local_program", machine.as_bytes(), request_id.as_bytes()],
+                )?;
+            }
+            Some((envelope_hash, request_id)) => {
+                // Only the authorizing request is consumed, never requests left for
+                // a local namesake or other requests for the same address. A row that
+                // is already consumed, unknown or not a delete rolls the caller back.
+                let consumed = tx.execute(
+                    "UPDATE secret_pending_requests SET consumed=1 \
+                     WHERE request_id=?1 AND request_kind='delete' AND consumed=0 \
+                       AND secret_name=?2 AND incarnation=?3",
+                    rusqlite::params![request_id, binding.name(), address_id],
+                )?;
+                if consumed != 1 {
+                    return Err(rusqlite_err(
+                        "approved elsewhere delete request is not a pending delete",
+                    ));
+                }
+                // Keep the audit write last: a failure here rolls back the sync writes
+                // and the request consumption above together.
+                append_audit_tx(
+                    tx,
+                    &self.audit_key,
+                    &AuditRecord {
+                        op: AuditOp::SecretDelete,
+                        credential_id: Some(target),
+                        payload_hash: Some(envelope_hash.to_owned()),
+                        actor: actor.to_owned(),
+                        alarm: None,
+                    },
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 

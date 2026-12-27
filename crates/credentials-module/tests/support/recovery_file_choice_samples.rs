@@ -268,7 +268,8 @@ async fn record_kept_samples(files: &mut FixtureFiles) {
     drop(permit);
     let step = exchange(&rig, &mut prompts, PASSWORD_FILE_CREATE, json!({"password":PASSWORD}),
         Some((PASSWORD_PROMPT, false))).await;
-    assert_eq!(body(&step), &json!({"error":{"code":"approval_declined","class":"permanent","reason":"person"}}));
+    assert_eq!(body(&step), &json!({"error":{"code":"approval_declined","class":"permanent","reason":"person",
+        "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}}));
     record(files, "operator_declined", vec![step]);
     assert_eq!(rig.store.read_audit(None).unwrap(), audit_before);
 

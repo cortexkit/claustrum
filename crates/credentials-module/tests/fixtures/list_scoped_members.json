@@ -4,6 +4,7 @@
     "credentials": [
       {
         "id": "oauth:example:work",
+        "same_key": "89abcdef0123456789abcdef01234567",
         "provider": "example",
         "incarnation": "0123456789abcdef0123456789abcdef",
         "plan_tier_observed_at_ms": 1755000000001,
@@ -107,6 +108,7 @@
       "credentials[].record_version",
       "credentials[].refresh_adapter",
       "credentials[].resource",
+      "credentials[].same_key",
       "credentials[].scopes",
       "credentials[].serves",
       "credentials[].shared_copy",
@@ -154,6 +156,7 @@
       "credentials[].record_version",
       "credentials[].refresh_adapter",
       "credentials[].resource",
+      "credentials[].same_key",
       "credentials[].scopes",
       "credentials[].serves",
       "credentials[].shared_copy",

@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from test_script_contracts import CAUSES, CAUSES_BYTES, commit_causes
+
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('fast_check', ROOT / 'scripts/fast-check.py')
 assert spec is not None and spec.loader is not None
@@ -150,8 +152,12 @@ class ReleaseFastPath(unittest.TestCase):
                           + 'cfg(all(debug_assertions, feature = "x"))\n' * (int(pinned.group(1)) - 1))
         self.bin = self.root / 'bin'
         self.bin.mkdir()
+        sha = commit_causes(self.root)
+        real_git = shutil.which('git')
+        assert real_git is not None
+        (self.root / 'printed-causes').write_bytes(CAUSES_BYTES)
         self.env = dict(os.environ, HOME=os.fspath(self.root), PROBE='none: hermetic policy test',
-                        PATH=os.fspath(self.bin) + ':' + os.environ['PATH'])
+                        PATH=os.fspath(self.bin) + ':' + os.environ['PATH'], REAL_GIT=real_git, FIXTURE_SHA=sha)
         self.executable('git', '''case "$*" in
           'status --porcelain') [ "${DIRTY:-0}" = 0 ] || echo ' M dirty';;
           'status --short') echo ' M dirty';;
@@ -159,14 +165,28 @@ class ReleaseFastPath(unittest.TestCase):
           'fetch --quiet origin master') exit 0;;
           'merge-base --is-ancestor '*) exit "${ANCESTOR_RC:-1}";;
           'rev-parse --verify origin/master') printf '%040d\n' 2;;
-          'rev-parse HEAD') printf '%040d\n' 1;;
+          'rev-parse HEAD') echo "$FIXTURE_SHA";;
           'rev-parse --short '*) echo 1234567;;
+          'cat-file blob '*) exec "$REAL_GIT" "$@";;
           *) echo "unexpected git: $*" >&2; exit 90;; esac''')
-        self.executable('cargo', '''echo "cargo $*" >> "$HOME/calls"
+        self.executable('cargo', r'''echo "cargo $*" >> "$HOME/calls"
           if [ "$1" = build ]; then
             mkdir -p target/stamped/release
             for bin in ck-auth ck-claustrum; do
-              printf '#!/bin/bash\necho "binary (0000000000000000000000000000000000000001)"\n' > "target/stamped/release/$bin"
+              {
+                printf '#!/bin/bash\nbin=%s\n' "$bin"
+                cat <<'BINARY'
+case "$*" in
+  --version) echo "$bin ($FIXTURE_SHA)" ;;
+  --causes) if [ "${BAD_CAUSES:-}" = "$bin" ]; then
+              printf '%s' "$(< "$HOME/printed-causes")"
+            else
+              cat "$HOME/printed-causes"
+            fi ;;
+  *) exit 99 ;;
+esac
+BINARY
+              } > "target/stamped/release/$bin"
               chmod +x "target/stamped/release/$bin"
             done
           else echo 'test result: ok. 9 passed'; fi''')
@@ -198,6 +218,15 @@ class ReleaseFastPath(unittest.TestCase):
         info = next((self.root / 'target/staged').glob('*/build-info.txt')).read_text()
         self.assertIn('fast_path=1\non_origin_master=false', info)
         self.assertIn('staged daemon/admin verification was NOT run', result.stdout)
+        self.assertEqual({path.name for path in (self.root / 'target/staged' / self.env['FIXTURE_SHA']).iterdir()},
+                         {'ck-auth', 'ck-auth.sha256', 'ck-claustrum', 'ck-claustrum.sha256', 'build-info.txt'})
+
+    def test_local_stage_refuses_either_binary_printing_wrong_causes_bytes(self):
+        for binary in ('ck-auth', 'ck-claustrum'):
+            with self.subTest(binary=binary):
+                result = self.release('--fast', BAD_CAUSES=binary)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f'{binary} --causes does not emit the committed {CAUSES} bytes', result.stdout)
 
     def test_default_retains_branch_and_ancestry_refusals(self):
         result = self.release()

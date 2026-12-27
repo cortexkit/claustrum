@@ -1,0 +1,1747 @@
+{
+  "derived": {
+    "invisible_character_in_password_name": {
+      "approver_sign": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "text_not_signable"
+            }
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "approver.sign",
+          "params": {
+            "input_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6ImJkYTBkOWM0NDg1NzlkZmJjNDVlZWFhYTA5MDdkNjgyYjkxNWY3ODMxMzY2MTI4YWJlNzE3M2Q0ZDFiYWFkNTUiLCJkdXJhdGlvbiI6Im5vbmUiLCJncmFudF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiNzQ0NDAzODFmODAyMmI1ZDg0NGI3MmNmN2E1MzU1MGM3MzgwOTNjNmNlM2UwZTk4MjZlZDMxMTI3ZmRkMzIzZiJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ",
+            "statements_b64url": [
+              "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJ2ZXJzaW9uIjoyfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQyIiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3XigItkbyJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjMifQ"
+            ]
+          }
+        }
+      },
+      "change": "U+200B in secret.name; envelope digest recomputed",
+      "derived_from": "forwarded_android",
+      "envelope_utf8": "{\"decision\":\"delete\",\"device_fingerprint\":\"bda0d9c448579dfbc45eeaaa0907d682b915f7831366128abe7173d4d1baad55\",\"duration\":\"none\",\"grant_expires_at_ms\":1700000600000,\"issued_at_ms\":1700000000000,\"items\":[{\"request_id\":\"01HF7YAT000000000000000001\",\"statement_sha256\":\"74440381f8022b5d844b72cf7a53550c738093c6ce3e0e9826ed31127fdd323f\"}],\"v\":\"ck-secret-use-envelope/v1\"}",
+      "issued_by_vault": false,
+      "statement_utf8": "{\"all_computers\":true,\"items\":[{\"item_id\":\"00000000000000000000000000000001\",\"version\":1},{\"item_id\":\"00000000000000000000000000000002\",\"version\":2}],\"member_id\":\"fed-computer:00000000000000000000000000000011\",\"request_expires_at_ms\":1700000600000,\"request_id\":\"01HF7YAT000000000000000001\",\"secret\":{\"computer\":\"fed-computer:00000000000000000000000000000042\",\"kind\":\"local_program\",\"name\":\"su​do\"},\"v\":\"ck-secret-delete-statement/v3\"}"
+    },
+    "listing_vault_without_capability": {
+      "catalog_entry": {
+        "capabilities": {
+          "provides": []
+        },
+        "computer": "fed-computer:00000000000000000000000000000011",
+        "module": "claustrum",
+        "offered_operations": [
+          "secret.list",
+          "secret.delete"
+        ]
+      },
+      "derived_from": "forwarded_android",
+      "issued_by_this_build": false,
+      "list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      }
+    }
+  },
+  "profile": "secret-delete-elsewhere-v1",
+  "recorded": {
+    "change_between_prepare_and_commit": {
+      "commit": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDMxIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA3Iiwic3RhdGVtZW50X3NoYTI1NiI6IjI4ZGQ5OGZiOTdlZGQwMjMzNDg3NjQ4Y2Y0OWViNzg2NGVjNWI0MzFjNTM2MDQ2ZmE0NWFjYTY2ZWM4ZWY4NWMifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+            "signature_b64url": "MEQCIGs22wZf_QczZ2XHMkT_vHB7wtO-hiACyajDdiMfOQ6wAiBGRp3GiNhzMAypzOtaEwxRSgz2KFPSlm2AdJXTuBqUaA"
+          }
+        }
+      },
+      "envelope_utf8": "{\"decision\":\"delete\",\"device_fingerprint\":\"00000000000000000000000000000031\",\"duration\":\"none\",\"grant_expires_at_ms\":1700000600000,\"issued_at_ms\":1700000000000,\"items\":[{\"request_id\":\"01HF7YAT000000000000000007\",\"statement_sha256\":\"28dd98fb97edd0233487648cf49eb7864ec5b431c536046fa45aca66ec8ef85c\"}],\"v\":\"ck-secret-use-envelope/v1\"}",
+      "list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "list_before_commit": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 3
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "expires_at_ms": 1700000600000,
+            "request_id": "01HF7YAT000000000000000007",
+            "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJ2ZXJzaW9uIjoyfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA3Iiwic2VjcmV0Ijp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQyIiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjMifQ",
+            "status": "approval_required"
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000042",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 2
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "route": "attested_android",
+      "statement_utf8": "{\"all_computers\":true,\"items\":[{\"item_id\":\"00000000000000000000000000000001\",\"version\":1},{\"item_id\":\"00000000000000000000000000000002\",\"version\":2}],\"member_id\":\"fed-computer:00000000000000000000000000000011\",\"request_expires_at_ms\":1700000600000,\"request_id\":\"01HF7YAT000000000000000007\",\"secret\":{\"computer\":\"fed-computer:00000000000000000000000000000042\",\"kind\":\"local_program\",\"name\":\"sudo\"},\"v\":\"ck-secret-delete-statement/v3\"}"
+    },
+    "fleet_android": {
+      "commit": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000003"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDMxIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAzIiwic3RhdGVtZW50X3NoYTI1NiI6IjZmZjM0ZTcwNDIwMDQ5YTJhM2YzMGQ5MTRhMDJmZjlkMzQ3ZTg4ZmViZmE4MDkxMzY0NzQ4ZDgyMTZhYmU0NmUifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+            "signature_b64url": "MEUCIANPEO6zXODwzGg5kO85lHK33PapK1l-VJXphiOiBcYeAiEA4wHDzvRHQBveegGGXUGCKY2DrOpmyTJToPLf2Aa0UmE"
+          }
+        }
+      },
+      "confirmation_summary": null,
+      "envelope_utf8": "{\"decision\":\"delete\",\"device_fingerprint\":\"00000000000000000000000000000031\",\"duration\":\"none\",\"grant_expires_at_ms\":1700000600000,\"issued_at_ms\":1700000000000,\"items\":[{\"request_id\":\"01HF7YAT000000000000000003\",\"statement_sha256\":\"6ff34e70420049a2a3f30d914a02ff9d347e88febfa8091364748d8216abe46e\"}],\"v\":\"ck-secret-use-envelope/v1\"}",
+      "list": {
+        "body": {
+          "result": {
+            "catch_up": {
+              "complete": true
+            },
+            "mode": "fleet",
+            "other_computers": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000043",
+                "secrets": [
+                  {
+                    "fleet_grants": [
+                      {
+                        "duration": "permanent",
+                        "grant_id": "00000000000000000000000000000001",
+                        "holder": {
+                          "agent_id": "agent_a",
+                          "kind": "agent",
+                          "workers": false
+                        },
+                        "record_digest": "3a39e2f40e66f7b2b18fb33237efb1c7f4744f7e0918ca4e9cd858b5e8c223e7",
+                        "state": "live"
+                      }
+                    ],
+                    "name": "other-key"
+                  }
+                ]
+              }
+            ],
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000043",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "fleet_grants": [],
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "list_after": {
+        "body": {
+          "result": {
+            "catch_up": {
+              "complete": true
+            },
+            "mode": "fleet",
+            "other_computers": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000043",
+                "secrets": [
+                  {
+                    "fleet_grants": [
+                      {
+                        "duration": "permanent",
+                        "grant_id": "00000000000000000000000000000001",
+                        "holder": {
+                          "agent_id": "agent_a",
+                          "kind": "agent",
+                          "workers": false
+                        },
+                        "record_digest": "3a39e2f40e66f7b2b18fb33237efb1c7f4744f7e0918ca4e9cd858b5e8c223e7",
+                        "state": "live"
+                      }
+                    ],
+                    "name": "other-key"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "fleet_grants": [],
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "expires_at_ms": 1700000600000,
+            "request_id": "01HF7YAT000000000000000003",
+            "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJ2ZXJzaW9uIjoyfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAzIiwic2VjcmV0Ijp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQzIiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjMifQ",
+            "status": "approval_required"
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000043",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 2
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "repeat_after_lost_reply": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000003"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDMxIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAzIiwic3RhdGVtZW50X3NoYTI1NiI6IjZmZjM0ZTcwNDIwMDQ5YTJhM2YzMGQ5MTRhMDJmZjlkMzQ3ZTg4ZmViZmE4MDkxMzY0NzQ4ZDgyMTZhYmU0NmUifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+            "signature_b64url": "MEUCIANPEO6zXODwzGg5kO85lHK33PapK1l-VJXphiOiBcYeAiEA4wHDzvRHQBveegGGXUGCKY2DrOpmyTJToPLf2Aa0UmE"
+          }
+        }
+      },
+      "route": "attested_android",
+      "statement_utf8": "{\"all_computers\":true,\"items\":[{\"item_id\":\"00000000000000000000000000000001\",\"version\":1},{\"item_id\":\"00000000000000000000000000000002\",\"version\":2}],\"member_id\":\"fed-computer:00000000000000000000000000000011\",\"request_expires_at_ms\":1700000600000,\"request_id\":\"01HF7YAT000000000000000003\",\"secret\":{\"computer\":\"fed-computer:00000000000000000000000000000043\",\"kind\":\"local_program\",\"name\":\"sudo\"},\"v\":\"ck-secret-delete-statement/v3\"}"
+    },
+    "fleet_paired_desktop": {
+      "commit": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000004"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImRmMjc5Y2Q5MTQ4MDQwZTE5MGQxOGM3MjZkNDJiNzcxOTFkZTU1Yzk2YTdiNWYzNzJhMjI5Mjk3N2E1ZmE5ZGQifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+            "signature_b64url": "MEYCIQDGGc-NtsioCUD1yX8dVqYr8vsOE-lpDApLkbvXQCui6QIhAPHoZOMwHEka2EtrUvtNED3IocWrZhVj17XoRw3m4L3Q"
+          }
+        }
+      },
+      "confirmation_summary": null,
+      "envelope_utf8": "{\"decision\":\"delete\",\"device_fingerprint\":\"00000000000000000000000000000044\",\"duration\":\"none\",\"grant_expires_at_ms\":1700000600000,\"issued_at_ms\":1700000000000,\"items\":[{\"request_id\":\"01HF7YAT000000000000000004\",\"statement_sha256\":\"df279cd9148040e190d18c726d42b77191de55c96a7b5f372a2292977a5fa9dd\"}],\"v\":\"ck-secret-use-envelope/v1\"}",
+      "list": {
+        "body": {
+          "result": {
+            "catch_up": {
+              "complete": true
+            },
+            "mode": "fleet",
+            "other_computers": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000043",
+                "secrets": [
+                  {
+                    "fleet_grants": [
+                      {
+                        "duration": "permanent",
+                        "grant_id": "00000000000000000000000000000001",
+                        "holder": {
+                          "agent_id": "agent_a",
+                          "kind": "agent",
+                          "workers": false
+                        },
+                        "record_digest": "3a39e2f40e66f7b2b18fb33237efb1c7f4744f7e0918ca4e9cd858b5e8c223e7",
+                        "state": "live"
+                      }
+                    ],
+                    "name": "other-key"
+                  }
+                ]
+              }
+            ],
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000043",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "fleet_grants": [],
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "list_after": {
+        "body": {
+          "result": {
+            "catch_up": {
+              "complete": true
+            },
+            "mode": "fleet",
+            "other_computers": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000043",
+                "secrets": [
+                  {
+                    "fleet_grants": [
+                      {
+                        "duration": "permanent",
+                        "grant_id": "00000000000000000000000000000001",
+                        "holder": {
+                          "agent_id": "agent_a",
+                          "kind": "agent",
+                          "workers": false
+                        },
+                        "record_digest": "3a39e2f40e66f7b2b18fb33237efb1c7f4744f7e0918ca4e9cd858b5e8c223e7",
+                        "state": "live"
+                      }
+                    ],
+                    "name": "other-key"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "fleet_grants": [],
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "expires_at_ms": 1700000600000,
+            "request_id": "01HF7YAT000000000000000004",
+            "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJ2ZXJzaW9uIjoyfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA0Iiwic2VjcmV0Ijp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQzIiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjMifQ",
+            "status": "approval_required"
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000043",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 2
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "repeat_after_lost_reply": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000004"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImRmMjc5Y2Q5MTQ4MDQwZTE5MGQxOGM3MjZkNDJiNzcxOTFkZTU1Yzk2YTdiNWYzNzJhMjI5Mjk3N2E1ZmE5ZGQifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+            "signature_b64url": "MEYCIQDGGc-NtsioCUD1yX8dVqYr8vsOE-lpDApLkbvXQCui6QIhAPHoZOMwHEka2EtrUvtNED3IocWrZhVj17XoRw3m4L3Q"
+          }
+        }
+      },
+      "route": "paired_desktop",
+      "statement_utf8": "{\"all_computers\":true,\"items\":[{\"item_id\":\"00000000000000000000000000000001\",\"version\":1},{\"item_id\":\"00000000000000000000000000000002\",\"version\":2}],\"member_id\":\"fed-computer:00000000000000000000000000000011\",\"request_expires_at_ms\":1700000600000,\"request_id\":\"01HF7YAT000000000000000004\",\"secret\":{\"computer\":\"fed-computer:00000000000000000000000000000043\",\"kind\":\"local_program\",\"name\":\"sudo\"},\"v\":\"ck-secret-delete-statement/v3\"}"
+    },
+    "forwarded_android": {
+      "commit": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000001"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDMxIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic3RhdGVtZW50X3NoYTI1NiI6IjkwY2NkMGQwYWViN2U3ZjE1Y2Y4YjQwMDk4NGIxYjYxNGE5MDE5M2RmNTVhZjNjODhkMGM0MGUyZTcxNGU2ZjYifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+            "signature_b64url": "MEUCIQCbCmGEvNIe1BOUw6UrN1AxkHwl5ULYu9pP6tA5b_4UtwIgBMQtVFjK1_DFuyF5G_1gYzeWiskV8C-2i5dCbaggBPc"
+          }
+        }
+      },
+      "confirmation_summary": null,
+      "envelope_utf8": "{\"decision\":\"delete\",\"device_fingerprint\":\"00000000000000000000000000000031\",\"duration\":\"none\",\"grant_expires_at_ms\":1700000600000,\"issued_at_ms\":1700000000000,\"items\":[{\"request_id\":\"01HF7YAT000000000000000001\",\"statement_sha256\":\"90ccd0d0aeb7e7f15cf8b400984b1b614a90193df55af3c88d0c40e2e714e6f6\"}],\"v\":\"ck-secret-use-envelope/v1\"}",
+      "list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "list_after": {
+        "body": {
+          "result": {
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "expires_at_ms": 1700000600000,
+            "request_id": "01HF7YAT000000000000000001",
+            "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJ2ZXJzaW9uIjoyfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQyIiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjMifQ",
+            "status": "approval_required"
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000042",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 2
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "repeat_after_lost_reply": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000001"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDMxIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic3RhdGVtZW50X3NoYTI1NiI6IjkwY2NkMGQwYWViN2U3ZjE1Y2Y4YjQwMDk4NGIxYjYxNGE5MDE5M2RmNTVhZjNjODhkMGM0MGUyZTcxNGU2ZjYifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+            "signature_b64url": "MEUCIQCbCmGEvNIe1BOUw6UrN1AxkHwl5ULYu9pP6tA5b_4UtwIgBMQtVFjK1_DFuyF5G_1gYzeWiskV8C-2i5dCbaggBPc"
+          }
+        }
+      },
+      "route": "attested_android",
+      "statement_utf8": "{\"all_computers\":true,\"items\":[{\"item_id\":\"00000000000000000000000000000001\",\"version\":1},{\"item_id\":\"00000000000000000000000000000002\",\"version\":2}],\"member_id\":\"fed-computer:00000000000000000000000000000011\",\"request_expires_at_ms\":1700000600000,\"request_id\":\"01HF7YAT000000000000000001\",\"secret\":{\"computer\":\"fed-computer:00000000000000000000000000000042\",\"kind\":\"local_program\",\"name\":\"sudo\"},\"v\":\"ck-secret-delete-statement/v3\"}"
+    },
+    "forwarded_paired_desktop": {
+      "commit": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000002"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic3RhdGVtZW50X3NoYTI1NiI6ImQ2YjFjYmI2NzljMGU3NTE5OGNkMzQ2NGJkMDQxZDU0ZDllZDRiMTJkYjA2NjBhNzBlMjNhOTc0N2VjZTA0NTYifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+            "signature_b64url": "MEUCIEHjFtvC4PbThnNyE3BwZ5kgmbLUwvRuKrVkjUC1-9GSAiEA8Rabz6FfTLLm0RcusLeIjhOhOoQNpJS-cnbp2oX-3pY"
+          }
+        }
+      },
+      "confirmation_summary": null,
+      "envelope_utf8": "{\"decision\":\"delete\",\"device_fingerprint\":\"00000000000000000000000000000044\",\"duration\":\"none\",\"grant_expires_at_ms\":1700000600000,\"issued_at_ms\":1700000000000,\"items\":[{\"request_id\":\"01HF7YAT000000000000000002\",\"statement_sha256\":\"d6b1cbb679c0e75198cd3464bd041d54d9ed4b12db0660a70e23a9747ece0456\"}],\"v\":\"ck-secret-use-envelope/v1\"}",
+      "list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "list_after": {
+        "body": {
+          "result": {
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "expires_at_ms": 1700000600000,
+            "request_id": "01HF7YAT000000000000000002",
+            "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJ2ZXJzaW9uIjoyfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQyIiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjMifQ",
+            "status": "approval_required"
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000042",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 2
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "repeat_after_lost_reply": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000002"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQ0IiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic3RhdGVtZW50X3NoYTI1NiI6ImQ2YjFjYmI2NzljMGU3NTE5OGNkMzQ2NGJkMDQxZDU0ZDllZDRiMTJkYjA2NjBhNzBlMjNhOTc0N2VjZTA0NTYifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0",
+            "signature_b64url": "MEUCIEHjFtvC4PbThnNyE3BwZ5kgmbLUwvRuKrVkjUC1-9GSAiEA8Rabz6FfTLLm0RcusLeIjhOhOoQNpJS-cnbp2oX-3pY"
+          }
+        }
+      },
+      "route": "paired_desktop",
+      "statement_utf8": "{\"all_computers\":true,\"items\":[{\"item_id\":\"00000000000000000000000000000001\",\"version\":1},{\"item_id\":\"00000000000000000000000000000002\",\"version\":2}],\"member_id\":\"fed-computer:00000000000000000000000000000011\",\"request_expires_at_ms\":1700000600000,\"request_id\":\"01HF7YAT000000000000000002\",\"secret\":{\"computer\":\"fed-computer:00000000000000000000000000000042\",\"kind\":\"local_program\",\"name\":\"sudo\"},\"v\":\"ck-secret-delete-statement/v3\"}"
+    },
+    "stale_prepare": {
+      "current_list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 3
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000042",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 2
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "route": "attested_android"
+    },
+    "stale_version": {
+      "list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000042",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 1
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "route": "attested_android"
+    },
+    "unpaired_unnamed_target": {
+      "commit": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000006"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA2Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQ3M2IzZjlhNjkzMjg1MDQ4N2E5ZDgwNGZjY2FmMTVlODE0MDkwOGE1YWVkY2YxM2Q5YWVmY2UyMmVkNmNmMDkifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0"
+          }
+        }
+      },
+      "confirmation_summary": "Delete all synced copies of the saved password sudo for fed-computer:00000000000000000000000000000041?",
+      "envelope_utf8": "{\"decision\":\"delete\",\"device_fingerprint\":\"00000000000000000000000000000011\",\"duration\":\"none\",\"grant_expires_at_ms\":1700000600000,\"issued_at_ms\":1700000000000,\"items\":[{\"request_id\":\"01HF7YAT000000000000000006\",\"statement_sha256\":\"d73b3f9a6932850487a9d804fccaf15e8140908a5aedcf13d9aefce22ed6cf09\"}],\"v\":\"ck-secret-use-envelope/v1\"}",
+      "list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000041",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "list_after": {
+        "body": {
+          "result": {
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "expires_at_ms": 1700000600000,
+            "request_id": "01HF7YAT000000000000000006",
+            "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJ2ZXJzaW9uIjoyfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA2Iiwic2VjcmV0Ijp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQxIiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjMifQ",
+            "status": "approval_required"
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000041",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 2
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "repeat_after_lost_reply": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000006"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA2Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQ3M2IzZjlhNjkzMjg1MDQ4N2E5ZDgwNGZjY2FmMTVlODE0MDkwOGE1YWVkY2YxM2Q5YWVmY2UyMmVkNmNmMDkifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0"
+          }
+        }
+      },
+      "route": "trusted_local_desktop",
+      "statement_utf8": "{\"all_computers\":true,\"items\":[{\"item_id\":\"00000000000000000000000000000001\",\"version\":1},{\"item_id\":\"00000000000000000000000000000002\",\"version\":2}],\"member_id\":\"fed-computer:00000000000000000000000000000011\",\"request_expires_at_ms\":1700000600000,\"request_id\":\"01HF7YAT000000000000000006\",\"secret\":{\"computer\":\"fed-computer:00000000000000000000000000000041\",\"kind\":\"local_program\",\"name\":\"sudo\"},\"v\":\"ck-secret-delete-statement/v3\"}"
+    },
+    "unreachable_named_target": {
+      "commit": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000005"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA1Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxZGI2ZDE2YWYzMWI3N2ExMzBkMTQ5ODg0MGZkNDE2MjFlN2Y5YTc2YTZjMTliNDYzNWE2YjQ4MDNiMzY2YTcifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0"
+          }
+        }
+      },
+      "confirmation_summary": "Delete all synced copies of the saved password sudo for Birch?",
+      "envelope_utf8": "{\"decision\":\"delete\",\"device_fingerprint\":\"00000000000000000000000000000011\",\"duration\":\"none\",\"grant_expires_at_ms\":1700000600000,\"issued_at_ms\":1700000000000,\"items\":[{\"request_id\":\"01HF7YAT000000000000000005\",\"statement_sha256\":\"d1db6d16af31b77a130d1498840fd41621e7f9a76a6c19b4635a6b4803b366a7\"}],\"v\":\"ck-secret-use-envelope/v1\"}",
+      "list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 2
+                        }
+                      ]
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "list_after": {
+        "body": {
+          "result": {
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "expires_at_ms": 1700000600000,
+            "request_id": "01HF7YAT000000000000000005",
+            "statement_b64url": "eyJhbGxfY29tcHV0ZXJzIjp0cnVlLCJpdGVtcyI6W3siaXRlbV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwidmVyc2lvbiI6MX0seyJpdGVtX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJ2ZXJzaW9uIjoyfV0sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjowMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxMSIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA1Iiwic2VjcmV0Ijp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQyIiwia2luZCI6ImxvY2FsX3Byb2dyYW0iLCJuYW1lIjoic3VkbyJ9LCJ2IjoiY2stc2VjcmV0LWRlbGV0ZS1zdGF0ZW1lbnQvdjMifQ",
+            "status": "approval_required"
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000042",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 2
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "repeat_after_lost_reply": {
+        "body": {
+          "result": {
+            "results": [
+              {
+                "outcome": "granted",
+                "request_id": "01HF7YAT000000000000000005"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlbGV0ZSIsImRldmljZV9maW5nZXJwcmludCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDExIiwiZHVyYXRpb24iOiJub25lIiwiZ3JhbnRfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJpdGVtcyI6W3sicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA1Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxZGI2ZDE2YWYzMWI3N2ExMzBkMTQ5ODg0MGZkNDE2MjFlN2Y5YTc2YTZjMTliNDYzNWE2YjQ4MDNiMzY2YTcifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0"
+          }
+        }
+      },
+      "route": "trusted_local_desktop",
+      "statement_utf8": "{\"all_computers\":true,\"items\":[{\"item_id\":\"00000000000000000000000000000001\",\"version\":1},{\"item_id\":\"00000000000000000000000000000002\",\"version\":2}],\"member_id\":\"fed-computer:00000000000000000000000000000011\",\"request_expires_at_ms\":1700000600000,\"request_id\":\"01HF7YAT000000000000000005\",\"secret\":{\"computer\":\"fed-computer:00000000000000000000000000000042\",\"kind\":\"local_program\",\"name\":\"sudo\"},\"v\":\"ck-secret-delete-statement/v3\"}"
+    },
+    "update_needed": {
+      "list": {
+        "body": {
+          "result": {
+            "programs_elsewhere": [
+              {
+                "computer": "fed-computer:00000000000000000000000000000042",
+                "secrets": [
+                  {
+                    "kind": "local_program",
+                    "name": "sudo",
+                    "program": "sudo",
+                    "sync": {
+                      "items": [
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": true,
+                          "item_id": "00000000000000000000000000000001",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 1
+                        },
+                        {
+                          "created_at_ms": 1700000000000,
+                          "in_use": false,
+                          "item_id": "00000000000000000000000000000002",
+                          "owner": "00000000000000000000000000000041",
+                          "version": 3
+                        }
+                      ],
+                      "update_needed": true
+                    },
+                    "targets": [
+                      {
+                        "user": "root"
+                      }
+                    ],
+                    "use": "sudo_password"
+                  }
+                ]
+              }
+            ],
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "incarnation": "00000000000000000000000000000071",
+                "kind": "local_program",
+                "name": "sudo",
+                "program": "sudo",
+                "state": "active",
+                "targets": [
+                  {
+                    "user": "root"
+                  }
+                ],
+                "use": "sudo_password"
+              }
+            ]
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        }
+      },
+      "prepare": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "sync_update_needed",
+              "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
+            }
+          }
+        },
+        "frame": "Response",
+        "request": {
+          "method": "secret.delete",
+          "params": {
+            "computer": "fed-computer:00000000000000000000000000000042",
+            "items": [
+              {
+                "item_id": "00000000000000000000000000000002",
+                "version": 3
+              },
+              {
+                "item_id": "00000000000000000000000000000001",
+                "version": 1
+              }
+            ],
+            "name": "sudo"
+          }
+        }
+      },
+      "route": "attested_android"
+    }
+  }
+}

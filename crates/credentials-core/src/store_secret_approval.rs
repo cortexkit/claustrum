@@ -1,8 +1,14 @@
-use super::desktop::{Asker, DesktopPreview, DesktopSecretItem, SecretCard};
+use super::delete_elsewhere::{
+    check_pinned_elsewhere_domain, envelope_has_mixed_or_multiple_v3, pending_row_is_v3,
+    ElsewhereDeleteBinding, ElsewhereDeleteTarget,
+};
+use super::desktop::{
+    elsewhere_delete_question, Asker, DesktopPreview, DesktopSecretItem, SecretCard,
+};
 use super::entry_approval::{has_entry_request, has_single_entry_request};
 use super::*;
 use crate::agent_secret::{
-    ApprovalEnvelope, ApprovalItem, SecretError, SecretScope,
+    ApprovalEnvelope, ApprovalItem, DeleteStatementV3, SecretError, SecretScope,
     FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS, SECRET_ISSUE_SKEW_LIMIT_MS,
     SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
@@ -479,6 +485,12 @@ impl EncryptedStore {
         // by design, answer a later exact resend.
         let mut verified = fleet_signature.is_none();
         let reply = 'reply: {
+            // A v3 delete item must stand alone, classified from its stored request row
+            // before expiry, consumption or any per-item sync check. Like every per-item
+            // refusal below, it keeps this route's reply bookkeeping.
+            if envelope_has_mixed_or_multiple_v3(tx, &envelope)? {
+                break 'reply refused_all(&envelope, "approval_invalid");
+            }
             if fleet {
                 let signed = fleet_signature.map(|signature| (bytes, signature));
                 match fleet::envelope_check(
@@ -667,6 +679,38 @@ impl EncryptedStore {
         if let Some(reply) = approval_reply(conn, &hash, fingerprint, delete, now)? {
             return Ok(Ok(DesktopPreview::Replay(reply)));
         }
+        // A v3 delete item must stand alone, classified from its stored request row before
+        // expiry, consumption or per-item sync checks. Desktop previews store nothing.
+        if envelope_has_mixed_or_multiple_v3(conn, &envelope)? {
+            return Ok(Ok(DesktopPreview::Reply(refused_all(
+                &envelope,
+                "approval_invalid",
+            ))));
+        }
+        if let [item] = envelope.items.as_slice() {
+            if pending_row_is_v3(conn, &item.request_id)? {
+                return match self
+                    .check_v3_delete_item_preview(conn, item, &envelope, delete, &member, now)?
+                {
+                    Ok(target) => {
+                        let text =
+                            elsewhere_delete_question(target.name(), target.computer(), None);
+                        Ok(Ok(DesktopPreview::Summary {
+                            text,
+                            card: Some(SecretCard {
+                                items: Vec::new(),
+                                duration: envelope.duration.clone(),
+                                elsewhere: Some(target),
+                            }),
+                        }))
+                    }
+                    Err(SecretError::ApprovalInvalid) => Ok(Ok(DesktopPreview::Reply(
+                        refused_all(&envelope, "approval_invalid"),
+                    ))),
+                    Err(error) => Ok(Err(error)),
+                };
+            }
+        }
         let fleet =
             !delete && crate::store::fleet_records::secrets::permission_mode_is_fleet(conn)?;
         if fleet {
@@ -768,11 +812,134 @@ impl EncryptedStore {
         let card = SecretCard {
             items,
             duration: envelope.duration,
+            elsewhere: None,
         };
         Ok(Ok(DesktopPreview::Summary {
             text: card.sentence(&|_| None),
             card: Some(card),
         }))
+    }
+
+    /// Validate one v3 elsewhere-delete item for the desktop confirmation prompt without
+    /// writing anything. `Err(ApprovalInvalid)` is a per-item `approval_invalid` refusal;
+    /// `Err(NotFound | SyncUpdateNeeded)` is a whole-reply domain refusal. The write-side
+    /// deletion is separate and never runs from this preview.
+    fn check_v3_delete_item_preview(
+        &self,
+        conn: &rusqlite::Connection,
+        item: &ApprovalItem,
+        e: &ApprovalEnvelope,
+        delete: bool,
+        member: &str,
+        now: i64,
+    ) -> rusqlite::Result<Result<ElsewhereDeleteTarget, SecretError>> {
+        type Row = (
+            String,         // request_kind
+            String,         // secret_name
+            String,         // incarnation (address binding)
+            String,         // member_id
+            Vec<u8>,        // statement_bytes
+            String,         // statement_sha256
+            i64,            // request_expires_at_ms
+            bool,           // consumed
+            String,         // asking_member_id
+            Option<String>, // flow_id
+            Option<String>, // local_use
+        );
+        let pending: Option<Row> = conn
+            .query_row(
+                "SELECT request_kind,secret_name,incarnation,member_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,asking_member_id,flow_id,local_use FROM secret_pending_requests WHERE request_id=?1",
+                [&item.request_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            kind,
+            name,
+            incarnation,
+            row_member,
+            bytes,
+            digest,
+            expiry,
+            consumed,
+            asking_member,
+            flow_id,
+            local_use,
+        )) = pending
+        else {
+            return Ok(Err(SecretError::ApprovalInvalid));
+        };
+        let Ok(statement) = DeleteStatementV3::decode(&bytes) else {
+            return Ok(Err(SecretError::ApprovalInvalid));
+        };
+        let Some(binding) = ElsewhereDeleteBinding::from_address(&incarnation) else {
+            return Ok(Err(SecretError::ApprovalInvalid));
+        };
+        // A flow row is never a v3 delete request. Compare row expiry with the decoded
+        // statement before any timing arithmetic uses that expiry.
+        if flow_id.is_some() || local_use.is_some() || statement.request_expires_at_ms() != expiry {
+            return Ok(Err(SecretError::ApprovalInvalid));
+        }
+        let issued = e.issued_at_ms as i64;
+        let requested = requested_at_ms(&item.request_id, expiry);
+        if !delete
+            || kind != "delete"
+            || e.decision != "delete"
+            || e.duration != "none"
+            || i64::try_from(e.grant_expires_at_ms).ok() != Some(expiry)
+            || consumed
+            || now >= expiry
+            || digest != item.statement_sha256
+            || phone::hex(&payload_hash(&bytes)) != digest
+            || issued < requested - SECRET_ISSUE_SKEW_LIMIT_MS
+            || issued >= expiry
+            || now.abs_diff(issued) > SECRET_ISSUE_SKEW_LIMIT_MS as u64
+            || member != row_member
+            || statement.member_id() != row_member
+            || statement.request_id() != item.request_id
+            || !asking_member.is_empty()
+            || binding.name() != name
+            || binding.name() != statement.name()
+        {
+            return Ok(Err(SecretError::ApprovalInvalid));
+        }
+        let reviewed: Vec<SyncResolveCandidate> = statement
+            .items()
+            .iter()
+            .map(|item| SyncResolveCandidate {
+                item_id: item.item_id.clone(),
+                version: item.version,
+            })
+            .collect();
+        if let Err(error) = check_pinned_elsewhere_domain(
+            conn,
+            &self.key,
+            &binding,
+            statement.computer(),
+            &reviewed,
+        )? {
+            return Ok(Err(error));
+        }
+        Ok(
+            match ElsewhereDeleteTarget::from_binding(binding, statement.computer(), &reviewed) {
+                Some(target) => Ok(target),
+                None => Err(SecretError::ApprovalInvalid),
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -824,14 +991,39 @@ impl EncryptedStore {
             || statement["member_id"] != p.member
             || statement["request_id"] != item.request_id
             || statement["request_expires_at_ms"] != p.expiry
-            || (p.local_use.is_none()
-                && (statement["secret"]["name"] != p.name
-                    || statement["secret"]["incarnation"] != p.incarnation))
             || p.kind != if delete { "delete" } else { "approve" }
             || e.decision != if delete { "delete" } else { "allow" }
         {
             return Ok(false);
         }
+        // The common checks above bind the member, request and expiry. A v3 row
+        // binds the name to a machine address instead of a local incarnation.
+        let v3_target = if statement["v"] == agent_secret::DELETE_STATEMENT_V3 {
+            let (Ok(v3), Some(binding)) = (
+                DeleteStatementV3::decode(&p.bytes),
+                ElsewhereDeleteBinding::from_address(&p.incarnation),
+            ) else {
+                return Ok(false);
+            };
+            if !delete
+                || p.flow_id.is_some()
+                || p.local_use.is_some()
+                || !p.asking_member.is_empty()
+                || binding.name() != p.name
+                || v3.name() != p.name
+            {
+                return Ok(false);
+            }
+            Some((binding, v3))
+        } else {
+            if p.local_use.is_none()
+                && (statement["secret"]["name"] != p.name
+                    || statement["secret"]["incarnation"] != p.incarnation)
+            {
+                return Ok(false);
+            }
+            None
+        };
         // The statement names an asker exactly when the pending request was forwarded.
         // Each branch below checks its exact version after loading the secret's scope.
         {
@@ -870,11 +1062,26 @@ impl EncryptedStore {
                 now,
             );
         }
+        // Every delete lasts `none` and names no asker. The end check above also
+        // accepts other durations whose end matches, so this guard runs before either
+        // delete branch, and a v3 target branches before any local row is loaded.
+        if delete && (e.duration != "none" || statement.get("asking_member_id").is_some()) {
+            return Ok(false);
+        }
+        if let Some((binding, v3)) = &v3_target {
+            return self.elsewhere_delete_item_tx(
+                conn,
+                mode,
+                item,
+                binding,
+                v3,
+                actor,
+                envelope_hash,
+                sync_refusal,
+            );
+        }
         let row = conn.query_row("SELECT kind,state,host,path_prefix,location,origin,envelope,scope_json FROM agent_secrets WHERE name=?1 AND incarnation=?2",rusqlite::params![p.name,p.incarnation], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Vec<u8>>(6)?,r.get::<_,Option<String>>(7)?))).optional()?;
         if delete {
-            if e.duration != "none" || statement.get("asking_member_id").is_some() {
-                return Ok(false);
-            }
             let items = match statement["v"].as_str() {
                 Some("ck-secret-delete-statement/v1") => None,
                 Some(agent_secret::SYNC_DELETE_STATEMENT_TAG)
@@ -1065,6 +1272,50 @@ impl EncryptedStore {
             &p.name,
             actor,
             envelope_hash,
+        )?;
+        Ok(true)
+    }
+
+    /// Recheck the reviewed copies in the deletion transaction. A change to the
+    /// target or its versions refuses the whole request, with no reply to replay.
+    #[allow(clippy::too_many_arguments)]
+    fn elsewhere_delete_item_tx(
+        &self,
+        conn: &rusqlite::Transaction<'_>,
+        mode: ItemMode<'_, '_>,
+        item: &ApprovalItem,
+        binding: &ElsewhereDeleteBinding,
+        statement: &DeleteStatementV3,
+        actor: &str,
+        envelope_hash: &str,
+        sync_refusal: &mut Option<SecretError>,
+    ) -> rusqlite::Result<bool> {
+        let reviewed: Vec<SyncResolveCandidate> = statement
+            .items()
+            .iter()
+            .map(|item| SyncResolveCandidate {
+                item_id: item.item_id.clone(),
+                version: item.version,
+            })
+            .collect();
+        if let Err(error) = check_pinned_elsewhere_domain(
+            conn,
+            &self.key,
+            binding,
+            statement.computer(),
+            &reviewed,
+        )? {
+            *sync_refusal = Some(error);
+            return Ok(false);
+        }
+        let ItemMode::Write(tx) = mode else {
+            return Ok(true);
+        };
+        self.delete_elsewhere_address_tx(
+            tx,
+            binding,
+            actor,
+            Some((envelope_hash, &item.request_id)),
         )?;
         Ok(true)
     }

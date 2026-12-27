@@ -399,7 +399,7 @@ impl Rig {
     }
 
     fn health(&self) -> Value {
-        serde_json::to_value(crate::health_report_with_usage(&self.surface)).unwrap()
+        serde_json::to_value(crate::health_check::probe_report(&self.surface)).unwrap()
     }
 
     fn summary(&self) -> Value {
@@ -626,6 +626,15 @@ async fn several_requests_name_the_first_by_weight_and_the_number_of_others() {
         pass(71 * MINUTE).await;
         assert_eq!(rig.summary(), text);
     }
+    assert_eq!(
+        rig.health()["causes"],
+        json!([
+            {"code": "account_deletion_requested", "group": "permission"},
+            {"code": "account_link_requested", "group": "permission"},
+            {"code": "account_device_requested", "group": "permission"},
+            {"code": "account_removal_requested", "group": "permission"}
+        ])
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1348,6 +1357,7 @@ async fn a_failing_vault_keeps_its_own_report_and_sends_no_receipt() {
     rig.set_vault_health(failing);
     let before = rig.health();
     assert_eq!(before["status"], "failing");
+    assert_eq!(before["causes"][0]["code"], "writer_changed");
     rig.service
         .push(1, [notice(1, Kind::Join, 1, 1, "pending")]);
     let _task = rig.start();
@@ -1364,7 +1374,30 @@ async fn a_failing_vault_keeps_its_own_report_and_sends_no_receipt() {
         rig.summary(),
         format!("A new device wants to join your account. {STOP}")
     );
+    assert_eq!(
+        rig.health()["causes"][0]["code"],
+        "account_device_requested"
+    );
     assert_eq!(rig.service.receipts().len(), 1);
+}
+
+#[test]
+fn one_cause_per_open_kind_in_order_of_importance() {
+    let open = OpenRequests([1, 2, 0, 3]);
+    let codes: Vec<_> = open.warnings().map(|(code, _, _)| code).collect();
+    assert_eq!(
+        codes,
+        [
+            "account_deletion_requested",
+            "account_link_requested",
+            "account_removal_requested"
+        ]
+    );
+    assert_eq!(open.total(), 6);
+    assert_eq!(
+        OpenRequests([0, 0, 4, 0]).warnings().next().unwrap().0,
+        "account_device_requested"
+    );
 }
 
 #[test]

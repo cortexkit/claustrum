@@ -1,6 +1,6 @@
 [package]
 name = "claustrum-daemon"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -13,6 +13,7 @@ default = []
 test-support = ["credentials-core/test-support", "claustrum-outbound/test-support"]
 
 [dependencies]
+cortexkit-causes = "=0.1.1"
 ring = { workspace = true }
 base64 = { workspace = true }
 claustrum-outbound = { path = "../claustrum-outbound" }
@@ -22,7 +23,7 @@ subc-protocol = { workspace = true }
 subc-transport = { workspace = true }
 subc-os = { workspace = true }
 subc-config = { workspace = true }
-subc-client-rs = "0.52.20"
+subc-client-rs = "0.52.35"
 fusiform-protocol = { workspace = true }
 cortexkit-bus-client = "0.7.1"
 cortexkit-bus-naming = "0.5.14"
@@ -40,7 +41,7 @@ async-trait = { workspace = true }
 # The daemon's own log lines. The CLI does not initialise a logger: its output is
 # the operator's terminal, not the daemon's log file.
 cortexkit-log = { workspace = true }
-cortexkit-doctor = "=0.7.2"
+cortexkit-doctor = "=0.7.6"
 tracing = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 chrono = { workspace = true }

@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use credentials_core::admin_auth::AdminMacKey;
+use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN};
 use credentials_core::agent_secret::{
     FlowIdentity, LocalProgram, LocalProgramTarget, LocalProgramUse, LocalUse, SecretScope,
 };
@@ -22,7 +22,7 @@ use credentials_core::test_support::secret_page::{self as seed, LocalUseRequest}
 use credentials_core::test_support::TestTempDir;
 use serde_json::{json, Map, Value};
 
-use crate::admin_surface::AdminSurface;
+use crate::admin_surface::{AdminOutcome, AdminSurface};
 use crate::federation::{ingress::OP_SECRET_GRANT_STATES, HomeAnswer, HomeVault};
 use crate::secret_phone::{self, PhoneAnswer, APPROVAL_TEST_CLOCK_MS};
 
@@ -188,12 +188,40 @@ async fn desktop(vault: &Vault, method: &str) -> Value {
     )
 }
 
+async fn operator(vault: &Vault) -> Value {
+    let admin = &vault.admin;
+    admin.record_bind(77, subc_protocol::Principal::Direct);
+    let AdminOutcome::Challenge { nonce_hex, .. } = admin.challenge(77) else {
+        panic!("the operator challenge failed");
+    };
+    let nonce: [u8; ADMIN_NONCE_LEN] =
+        std::array::from_fn(|i| u8::from_str_radix(&nonce_hex[2 * i..2 * i + 2], 16).unwrap());
+    let key = MasterKey::from_bytes([47; 32]);
+    let op_body = br#"{"op":"secret.list","v":1}"#;
+    let tag = AdminMacKey::derive(&key).sign(&TranscriptParts {
+        vault_id: &credentials_core::vault_id_for(&vault._root).unwrap(),
+        key_id: key.key_id(),
+        nonce: &nonce,
+        op_body,
+    });
+    let tag: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+    let AdminOutcome::Ok(body) = admin.execute(77, op_body, &tag).await else {
+        panic!("the authenticated Secrets page was refused");
+    };
+    crate::wrap_result(body)
+}
+
 /// Record `secret.list` on both routes. Both list the same grants; the Desktop reply also
 /// carries each secret's `sync` member when the name is synced.
 async fn record_list(cases: &mut Map<String, Value>, name: &str, vault: &Vault) -> Value {
     let request = json!({"method": "secret.list", "params": {}});
     let phone_reply = phone(vault, "secret.list", json!({})).await;
     let desktop_reply = desktop(vault, "secret.list").await;
+    assert_eq!(
+        operator(vault).await,
+        desktop_reply,
+        "operator page: {name}"
+    );
     cases.insert(
         name.into(),
         json!({

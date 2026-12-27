@@ -1587,3 +1587,838 @@ fn approver_key_shows_in_no_inventory_and_no_other_table() {
     let debug = format!("{:?}", rig.read(&text).unwrap());
     assert_eq!(debug, "SignableText { .. }");
 }
+
+// ---- v3 elsewhere-delete reader -------------------------------------------------------
+
+use crate::agent_secret::{DeleteStatementV3, DeleteStatementV3Item, SECRET_ISSUE_SKEW_LIMIT_MS};
+
+const V3_COMPUTER: &str = "fed-computer:55555555555555555555555555555555";
+const V3_COMPUTER_HEX: &str = "55555555555555555555555555555555";
+const V3_TARGET_MACHINE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+fn v3_item(id_hex: &str, version: u64) -> DeleteStatementV3Item {
+    DeleteStatementV3Item {
+        item_id: id_hex.to_owned(),
+        version,
+    }
+}
+
+fn v3_statement_bytes(
+    request_id: &str,
+    name: &str,
+    computer: &str,
+    items: &[DeleteStatementV3Item],
+    expiry: i64,
+) -> Vec<u8> {
+    DeleteStatementV3::new(request_id, texts::MEMBER, name, computer, items, expiry)
+        .unwrap()
+        .canonical_bytes()
+        .unwrap()
+}
+
+fn v3_approval_text(
+    fingerprint: &str,
+    statements: Vec<Vec<u8>>,
+    decision: &str,
+    duration: &str,
+    issued_at_ms: i64,
+    grant_expires_at_ms: i64,
+) -> ApprovalText {
+    let items: Vec<Value> = statements
+        .iter()
+        .map(|bytes| {
+            let value: Value = serde_json::from_slice(bytes).unwrap();
+            json!({
+                "request_id": value["request_id"],
+                "statement_sha256": crate::store::sha256_hex_of_bytes(bytes),
+            })
+        })
+        .collect();
+    let mut envelope = json!({
+        "v": "ck-secret-use-envelope/v1",
+        "items": items,
+        "decision": decision,
+        "duration": duration,
+        "grant_expires_at_ms": grant_expires_at_ms,
+        "device_fingerprint": fingerprint,
+        "issued_at_ms": issued_at_ms,
+    });
+    envelope.sort_all_objects();
+    ApprovalText {
+        input: serde_json::to_vec(&envelope).unwrap(),
+        statements,
+        ..ApprovalText::default()
+    }
+}
+
+fn with_envelope(mut text: ApprovalText, edit: impl FnOnce(&mut Value)) -> ApprovalText {
+    let mut envelope: Value = serde_json::from_slice(&text.input).unwrap();
+    edit(&mut envelope);
+    envelope.sort_all_objects();
+    text.input = serde_json::to_vec(&envelope).unwrap();
+    text
+}
+
+fn v3_reader<'a>(
+    fingerprint: &'a str,
+    now_ms: u64,
+    fonso_name: &'a dyn Fn(&str) -> Option<String>,
+) -> Reader<'a> {
+    Reader {
+        machine: MACHINE,
+        fingerprint,
+        now_ms,
+        local_time: &texts::local_time,
+        fonso_name,
+    }
+}
+
+fn v3_read(
+    rig: &Rig,
+    text: &ApprovalText,
+    now_ms: u64,
+    roster: Option<&Value>,
+    display_safe: fn(char) -> bool,
+) -> Result<SignableText, TextNotSignable> {
+    let no_fonso = |_: &str| None;
+    rig.store
+        .read_approver_text_with_computer_names(
+            &v3_reader(&rig.fingerprint, now_ms, &no_fonso),
+            text,
+            roster,
+            display_safe,
+        )
+        .unwrap()
+}
+
+fn v3_question(rig: &Rig, text: &ApprovalText, now_ms: u64, roster: Option<&Value>) -> String {
+    v3_read(rig, text, now_ms, roster, allow_all_test_chars)
+        .unwrap()
+        .question()
+        .to_owned()
+}
+
+fn v3_lookup(
+    rig: &Rig,
+    text: &ApprovalText,
+    now_ms: u64,
+) -> Result<Option<(String, i64)>, TextNotSignable> {
+    let no_fonso = |_: &str| None;
+    rig.store
+        .approver_text_computer_lookup(&v3_reader(&rig.fingerprint, now_ms, &no_fonso), text)
+}
+
+fn allow_all_test_chars(_: char) -> bool {
+    true
+}
+
+#[test]
+fn approver_sign_v3_rechecks_cutoff_after_waiting_for_the_write_fence() {
+    use std::{
+        sync::{
+            atomic::{AtomicI64, Ordering},
+            mpsc,
+        },
+        thread,
+    };
+
+    let rig = Rig::new("v3-signer-fenced-cutoff");
+    let expiry = NOW + 600_000;
+    let statement = v3_statement_bytes(
+        &texts::request_id(4),
+        "sudo",
+        V3_COMPUTER,
+        &[v3_item(V3_COMPUTER_HEX, 1)],
+        expiry,
+    );
+    let text = v3_approval_text(
+        &rig.fingerprint,
+        vec![statement],
+        "delete",
+        "none",
+        NOW,
+        expiry,
+    );
+    let (_, cutoff) = v3_lookup(&rig, &text, NOW as u64).unwrap().unwrap();
+    let store = &rig.store;
+    let before = rig.audit();
+    let now = &AtomicI64::new(cutoff - 1);
+    let still_live = || now.load(Ordering::SeqCst) < cutoff;
+    let signable = rig.read_at(&text, (cutoff - 1) as u64).unwrap();
+    let result = thread::scope(|scope| {
+        let (fenced, fence_held) = mpsc::sync_channel(0);
+        let (release, must_hold) = mpsc::sync_channel(0);
+        let lock = scope.spawn(move || {
+            store
+                .fenced_write(|_| {
+                    fenced.send(()).unwrap();
+                    must_hold.recv().unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        });
+        fence_held.recv().unwrap();
+        let (checked, outside_check) = mpsc::sync_channel(0);
+        let signing = scope.spawn(move || {
+            checked.send(still_live()).unwrap();
+            store
+                .sign_approver_text_while_live(MACHINE, signable, still_live)
+                .unwrap()
+        });
+        let in_time_at_admission = outside_check.recv().unwrap();
+        now.store(cutoff, Ordering::SeqCst);
+        release.send(()).unwrap();
+        lock.join().unwrap();
+        assert!(in_time_at_admission);
+        signing.join().unwrap()
+    });
+    assert_eq!(result.err(), Some(TextNotSignable::default()));
+    assert_eq!(rig.audit(), before);
+
+    now.store(cutoff - 1, Ordering::SeqCst);
+    let signed = store
+        .sign_approver_text_while_live(
+            MACHINE,
+            rig.read_at(&text, (cutoff - 1) as u64).unwrap(),
+            still_live,
+        )
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    crate::agent_secret::verify_approval_signature(&text.input, &signed.input, &rig.public_key)
+        .unwrap();
+    assert_eq!(rig.audit().len(), before.len() + 1);
+}
+
+fn refuse_fff9_test_char(c: char) -> bool {
+    c != '\u{fff9}'
+}
+
+#[test]
+fn approver_sign_v3_delete_elsewhere_question_and_signed_meaning_independent() {
+    let rig = Rig::new("v3-signer-shared");
+    let base_text = |statements: Vec<Vec<u8>>| {
+        v3_approval_text(
+            &rig.fingerprint,
+            statements,
+            "delete",
+            "none",
+            texts::NOW,
+            texts::NOW + 600_000,
+        )
+    };
+    let id_c1 = "000000000000000000000000000000c1";
+    let id_c2 = "000000000000000000000000000000c2";
+    let expiry = texts::NOW + 600_000;
+    // Passed in reverse order: statement sorts by item id in canonical bytes.
+    let statement_bytes = v3_statement_bytes(
+        &texts::request_id(1),
+        "sudo",
+        V3_COMPUTER,
+        &[v3_item(id_c2, 9), v3_item(id_c1, 3)],
+        expiry,
+    );
+    let decoded = DeleteStatementV3::decode(&statement_bytes).unwrap();
+    assert_eq!(decoded.items()[0].item_id, id_c1);
+    assert_eq!(decoded.items()[1].item_id, id_c2);
+    assert_eq!(decoded.computer(), V3_COMPUTER);
+    let text = base_text(vec![statement_bytes.clone()]);
+
+    let expected_cutoff = texts::NOW + SECRET_ISSUE_SKEW_LIMIT_MS + 1;
+    assert_eq!(
+        v3_lookup(&rig, &text, texts::NOW as u64).unwrap(),
+        Some((V3_COMPUTER.to_owned(), expected_cutoff))
+    );
+
+    let roster_for = |target_name: Value| {
+        json!({
+            "self": {"fingerprint": "99999999999999999999999999999999", "name": "Oak"},
+            "computers": [
+                {"fingerprint": "22222222222222222222222222222222", "machine_id": MACHINE, "name": "ServingVault"},
+                {"fingerprint": V3_COMPUTER_HEX, "machine_id": V3_TARGET_MACHINE, "name": target_name},
+                {"fingerprint": "77777777777777777777777777777777", "machine_id": "77777777777777777777777777777777", "name": "Cedar"},
+            ],
+        })
+    };
+    let unique_roster = roster_for(json!("Birch"));
+    let shared_roster = json!({
+        "self": {"fingerprint": "99999999999999999999999999999999", "name": "Birch"},
+        "computers": [{"fingerprint": V3_COMPUTER_HEX, "machine_id": V3_TARGET_MACHINE, "name": "Birch"}],
+    });
+
+    let named = v3_read(
+        &rig,
+        &text,
+        texts::NOW as u64,
+        Some(&unique_roster),
+        allow_all_test_chars,
+    )
+    .unwrap();
+    assert_eq!(
+        named.question(),
+        "Delete all synced copies of the saved password sudo for Birch?"
+    );
+    let shared = v3_read(
+        &rig,
+        &text,
+        texts::NOW as u64,
+        Some(&shared_roster),
+        allow_all_test_chars,
+    )
+    .unwrap();
+    assert_eq!(
+        shared.question(),
+        format!("Delete all synced copies of the saved password sudo for Birch ({V3_COMPUTER})?")
+    );
+    let id_alone = v3_read(&rig, &text, texts::NOW as u64, None, allow_all_test_chars).unwrap();
+    assert_eq!(
+        id_alone.question(),
+        format!("Delete all synced copies of the saved password sudo for {V3_COMPUTER}?")
+    );
+    // Compatible entry point still asks with full target id and no label.
+    let compatible = rig.read(&text).unwrap();
+    assert_eq!(compatible.question(), id_alone.question());
+    assert_ne!(named.question(), id_alone.question());
+
+    // Independently, every variant signs the exact same validated envelope bytes, never
+    // the statement bytes alone and never a question-specific payload.
+    for signable in [named, shared, id_alone] {
+        assert_eq!(signable.confirmed(), Some((text.input.as_slice(), None)));
+        let signatures = rig
+            .store
+            .sign_approver_text(MACHINE, signable)
+            .unwrap()
+            .unwrap();
+        crate::agent_secret::verify_approval_signature(
+            &text.input,
+            &signatures.input,
+            &rig.public_key,
+        )
+        .unwrap();
+        assert!(crate::agent_secret::verify_approval_signature(
+            &statement_bytes,
+            &signatures.input,
+            &rig.public_key,
+        )
+        .is_err());
+    }
+
+    // Target id comes only from secret.computer: never serving vault member_id or writer.
+    let no_target_entry = json!({
+        "self": {"fingerprint": "22222222222222222222222222222222", "name": "ServingVault"},
+        "computers": [
+            {"fingerprint": "22222222222222222222222222222222", "name": "ServingVault"},
+            {"fingerprint": "77777777777777777777777777777777", "name": "Birch"},
+        ],
+    });
+    let now = texts::NOW as u64;
+    let unnamed_q = v3_question(&rig, &text, now, Some(&no_target_entry));
+    assert_eq!(
+        unnamed_q,
+        format!("Delete all synced copies of the saved password sudo for {V3_COMPUTER}?")
+    );
+    assert!(!unnamed_q.contains("ServingVault"));
+    assert!(!unnamed_q.contains("Birch"));
+
+    // Explicit display predicate refusal falls back to full id alone on approver.sign.
+    let annotated = roster_for(json!("Bi\u{fff9}rch"));
+    assert_eq!(
+        v3_read(&rig, &text, now, Some(&annotated), refuse_fff9_test_char)
+            .unwrap()
+            .question(),
+        format!("Delete all synced copies of the saved password sudo for {V3_COMPUTER}?")
+    );
+    assert_eq!(
+        v3_question(&rig, &text, now, Some(&annotated)),
+        "Delete all synced copies of the saved password sudo for Bi\u{fff9}rch?"
+    );
+
+    // Two computers sharing a display name get distinguishable name+id questions, and a
+    // 64-char password name with a long label fits 200 characters with only label cut.
+    let second_computer = "fed-computer:66666666666666666666666666666666";
+    let two_named = json!({
+        "self": {"name": "Oak"},
+        "computers": [
+            {"fingerprint": V3_COMPUTER_HEX, "machine_id": V3_TARGET_MACHINE, "name": "Birch"},
+            {"fingerprint": "66666666666666666666666666666666", "machine_id": "cccccccccccccccccccccccccccccccc", "name": "Birch"},
+        ],
+    });
+    let long_password = "s".repeat(64);
+    let text_two = base_text(vec![v3_statement_bytes(
+        &texts::request_id(2),
+        &long_password,
+        second_computer,
+        &[v3_item(id_c1, 3)],
+        expiry,
+    )]);
+    let q_one = v3_question(&rig, &text, now, Some(&two_named));
+    let q_two = v3_question(&rig, &text_two, now, Some(&two_named));
+    assert_eq!(
+        q_one,
+        format!("Delete all synced copies of the saved password sudo for Birch ({V3_COMPUTER})?")
+    );
+    assert_eq!(
+        q_two,
+        format!(
+            "Delete all synced copies of the saved password {long_password} for Birch ({second_computer})?"
+        )
+    );
+    assert_ne!(q_one, q_two);
+
+    let long_label = format!("Birch {}", "L".repeat(150));
+    let long_two = json!({
+        "self": {"name": long_label},
+        "computers": [{"fingerprint": V3_COMPUTER_HEX, "name": long_label}],
+    });
+    let long_text = base_text(vec![v3_statement_bytes(
+        &texts::request_id(3),
+        &long_password,
+        V3_COMPUTER,
+        &[v3_item(id_c1, 3)],
+        expiry,
+    )]);
+    let long_q = v3_question(&rig, &long_text, now, Some(&long_two));
+    assert_eq!(long_q.chars().count(), 200, "{long_q}");
+    assert!(long_q.contains(&long_password));
+    assert!(long_q.ends_with(&format!(" ({V3_COMPUTER})?")));
+}
+
+#[test]
+fn approver_sign_v3_delete_elsewhere_strict_decode_and_mixed_refusals() {
+    let rig = Rig::new("v3-signer-strict");
+    let expiry = texts::NOW + 600_000;
+    let base_text = |statements: Vec<Vec<u8>>| {
+        v3_approval_text(
+            &rig.fingerprint,
+            statements,
+            "delete",
+            "none",
+            texts::NOW,
+            expiry,
+        )
+    };
+    let id_a = "000000000000000000000000000000aa";
+    let id_b = "000000000000000000000000000000bb";
+    let base_items = vec![v3_item(id_a, 3), v3_item(id_b, 4)];
+    let base_bytes = v3_statement_bytes(
+        &texts::request_id(10),
+        "sudo",
+        V3_COMPUTER,
+        &base_items,
+        expiry,
+    );
+
+    let base_value: Value = serde_json::from_slice(&base_bytes).unwrap();
+    let mut mutated_values: Vec<(&'static str, Value)> = Vec::new();
+    let mut variant = |label: &'static str, f: &dyn Fn(&mut Value)| {
+        let mut v = base_value.clone();
+        f(&mut v);
+        mutated_values.push((label, v));
+    };
+    variant("extra top member", &|v| v["extra"] = json!(1));
+    variant("incarnation in secret", &|v| {
+        v["secret"]["incarnation"] = json!("0123456789abcdef0123456789abcdef")
+    });
+    variant("asking member", &|v| {
+        v["asking_member_id"] = json!(texts::OTHER_MEMBER)
+    });
+    variant("all_computers false", &|v| {
+        v["all_computers"] = json!(false)
+    });
+    variant("wrong secret kind", &|v| {
+        v["secret"]["kind"] = json!("agent_api_key")
+    });
+    variant("bad name", &|v| v["secret"]["name"] = json!("bad name"));
+    variant("bare hex computer", &|v| {
+        v["secret"]["computer"] = json!(V3_COMPUTER_HEX)
+    });
+    variant("uppercase hex computer", &|v| {
+        v["secret"]["computer"] = json!(format!(
+            "fed-computer:{}",
+            "abcdef0123456789abcdef0123456789".to_uppercase()
+        ))
+    });
+    variant("unsorted items", &|v| {
+        v["items"] = json!([v3_item(id_b, 4), v3_item(id_a, 3)])
+    });
+    variant("duplicate item id", &|v| {
+        v["items"] = json!([v3_item(id_a, 3), v3_item(id_a, 4)])
+    });
+    variant("zero version", &|v| v["items"] = json!([v3_item(id_a, 0)]));
+    variant("empty items", &|v| v["items"] = json!([]));
+    variant("wrong expiry member", &|v| {
+        v["request_expires_at_ms"] = json!(expiry - 1)
+    });
+
+    let mut refused_texts: Vec<(&'static str, ApprovalText)> = Vec::new();
+    for (label, value) in &mutated_values {
+        let bytes = texts::jcs(value);
+        refused_texts.push((*label, base_text(vec![bytes])));
+    }
+
+    refused_texts.push((
+        "pretty json",
+        base_text(vec![serde_json::to_vec_pretty(&base_value).unwrap()]),
+    ));
+    let raw = String::from_utf8(base_bytes.clone()).unwrap();
+    let dup_secret_key = raw.replacen(
+        "\"kind\":\"local_program\"",
+        "\"kind\":\"local_program\",\"kind\":\"local_program\"",
+        1,
+    );
+    assert_ne!(dup_secret_key, raw);
+    refused_texts.push((
+        "duplicate nested key",
+        base_text(vec![dup_secret_key.into_bytes()]),
+    ));
+    let reversed_keys = format!(
+        "{{\"v\":\"ck-secret-delete-statement/v3\",\"secret\":{},\"request_id\":{},\"request_expires_at_ms\":{},\"member_id\":{},\"items\":{},\"all_computers\":true}}",
+        serde_json::to_string(&base_value["secret"]).unwrap(),
+        serde_json::to_string(&base_value["request_id"]).unwrap(),
+        expiry,
+        serde_json::to_string(&base_value["member_id"]).unwrap(),
+        serde_json::to_string(&base_value["items"]).unwrap(),
+    );
+    refused_texts.push((
+        "unsorted outer keys",
+        base_text(vec![reversed_keys.into_bytes()]),
+    ));
+
+    // Envelope-level mismatches over an otherwise valid v3 statement.
+    refused_texts.push((
+        "wrong envelope end",
+        v3_approval_text(
+            &rig.fingerprint,
+            vec![base_bytes.clone()],
+            "delete",
+            "none",
+            texts::NOW,
+            expiry - 1,
+        ),
+    ));
+    refused_texts.push((
+        "hour duration matching end",
+        v3_approval_text(
+            &rig.fingerprint,
+            vec![base_bytes.clone()],
+            "delete",
+            "hour",
+            texts::NOW,
+            texts::NOW + 3_600_000,
+        ),
+    ));
+    refused_texts.push((
+        "allow decision",
+        v3_approval_text(
+            &rig.fingerprint,
+            vec![base_bytes.clone()],
+            "allow",
+            "none",
+            texts::NOW,
+            expiry,
+        ),
+    ));
+    refused_texts.push((
+        "wrong device fingerprint",
+        with_envelope(base_text(vec![base_bytes.clone()]), |e| {
+            e["device_fingerprint"] = json!("0".repeat(32));
+        }),
+    ));
+    refused_texts.push((
+        "extra member in envelope item",
+        with_envelope(base_text(vec![base_bytes.clone()]), |e| {
+            e["items"][0]["duration"] = json!("none");
+        }),
+    ));
+    // Statement hash mismatches: wrong hash string and hash of other statement bytes.
+    // Both hashes are valid 64-lowercase-hex strings and envelopes are canonical.
+    refused_texts.push((
+        "statement hash all zeros",
+        with_envelope(base_text(vec![base_bytes.clone()]), |e| {
+            e["items"][0]["statement_sha256"] = json!("0".repeat(64));
+        }),
+    ));
+    let other_statement_hash =
+        crate::store::sha256_hex_of_bytes(&texts::delete_statement(1, false));
+    refused_texts.push((
+        "statement hash of another statement",
+        with_envelope(base_text(vec![base_bytes.clone()]), |e| {
+            e["items"][0]["statement_sha256"] = json!(other_statement_hash);
+        }),
+    ));
+    // Statement request_id differs from envelope item request_id while sha matches.
+    let other_req_stmt = v3_statement_bytes(
+        &texts::request_id(11),
+        "sudo",
+        V3_COMPUTER,
+        &base_items,
+        expiry,
+    );
+    refused_texts.push((
+        "envelope item request_id mismatch",
+        with_envelope(base_text(vec![other_req_stmt]), |e| {
+            e["items"][0]["request_id"] = json!(texts::request_id(12));
+        }),
+    ));
+    let mut with_payloads = base_text(vec![base_bytes.clone()]);
+    with_payloads.payloads = Some(vec![b"extra".to_vec()]);
+    refused_texts.push(("payloads beside v3", with_payloads));
+
+    for (first_label, second_label, other) in [
+        (
+            "mixed v1 first",
+            "mixed v1 second",
+            texts::delete_statement(1, false),
+        ),
+        (
+            "mixed v2 first",
+            "mixed v2 second",
+            texts::delete_statement(1, true),
+        ),
+        (
+            "mixed second-v3 first",
+            "mixed second-v3 second",
+            v3_statement_bytes(
+                &texts::request_id(13),
+                "sudo",
+                "fed-computer:66666666666666666666666666666666",
+                &base_items,
+                expiry,
+            ),
+        ),
+    ] {
+        refused_texts.push((
+            first_label,
+            base_text(vec![other.clone(), base_bytes.clone()]),
+        ));
+        refused_texts.push((second_label, base_text(vec![base_bytes.clone(), other])));
+    }
+    // v3 beside non-JSON garbage still refuses as multiple items, with matching envelope items.
+    let garbage = b"not-json".to_vec();
+    let mut garbage_env = with_envelope(base_text(vec![base_bytes.clone()]), |e| {
+        e["items"] = json!([
+            {"request_id": texts::request_id(10), "statement_sha256": crate::store::sha256_hex_of_bytes(&base_bytes)},
+            {"request_id": texts::request_id(14), "statement_sha256": crate::store::sha256_hex_of_bytes(&garbage)},
+        ]);
+    });
+    garbage_env.statements = vec![base_bytes.clone(), garbage];
+    refused_texts.push(("v3 beside non-json", garbage_env));
+    // v3 placed inside a permission-list text kind is never accepted.
+    refused_texts.push((
+        "v3 in signature-list kind",
+        with_envelope(base_text(vec![base_bytes.clone()]), |e| {
+            let items = e["items"].clone();
+            *e = json!({"kind": "signature-list/v1", "v": "signature-list/v1", "items": items});
+        }),
+    ));
+
+    let calls = std::cell::Cell::new(0);
+    let counting_fonso = |_: &str| -> Option<String> {
+        calls.set(calls.get() + 1);
+        None
+    };
+    for (label, text) in &refused_texts {
+        assert!(
+            rig.store
+                .read_approver_text(
+                    &v3_reader(&rig.fingerprint, texts::NOW as u64, &counting_fonso),
+                    text
+                )
+                .unwrap()
+                .is_err(),
+            "compatible reader must refuse {label}"
+        );
+        assert!(
+            v3_read(&rig, text, texts::NOW as u64, None, allow_all_test_chars).is_err(),
+            "v3 reader must refuse {label}"
+        );
+        assert!(
+            v3_lookup(&rig, text, texts::NOW as u64).is_err(),
+            "lookup probe must refuse {label} before any lookup"
+        );
+    }
+    assert_eq!(
+        calls.get(),
+        0,
+        "no name lookup callback runs before refusal"
+    );
+}
+
+#[test]
+fn approver_sign_v3_delete_elsewhere_cutoffs_and_v1_v2_unchanged() {
+    let rig = Rig::new("v3-signer-cutoffs");
+    let expiry = texts::NOW + 600_000;
+    let items = vec![v3_item("000000000000000000000000000000aa", 1)];
+    let stmt = |n: u8, exp: i64| {
+        v3_statement_bytes(&texts::request_id(n), "sudo", V3_COMPUTER, &items, exp)
+    };
+    let text_at = |n: u8, exp: i64, issued: i64| {
+        v3_approval_text(
+            &rig.fingerprint,
+            vec![stmt(n, exp)],
+            "delete",
+            "none",
+            issued,
+            exp,
+        )
+    };
+    let no_fonso = |_: &str| None;
+
+    // Cutoff set by the request's expiry (earlier than issue window end).
+    let short_expiry = texts::NOW + 60_000;
+    let short_text = text_at(20, short_expiry, texts::NOW);
+    assert_eq!(
+        v3_lookup(&rig, &short_text, (short_expiry - 1) as u64).unwrap(),
+        Some((V3_COMPUTER.to_owned(), short_expiry))
+    );
+    assert!(v3_read(
+        &rig,
+        &short_text,
+        (short_expiry - 1) as u64,
+        None,
+        allow_all_test_chars
+    )
+    .is_ok());
+    assert!(v3_lookup(&rig, &short_text, short_expiry as u64).is_err());
+    assert!(v3_read(
+        &rig,
+        &short_text,
+        short_expiry as u64,
+        None,
+        allow_all_test_chars
+    )
+    .is_err());
+
+    // Cutoff set by the envelope's issue window end (earlier than request expiry).
+    let window_text = text_at(21, expiry, texts::NOW);
+    let window_cutoff = texts::NOW + SECRET_ISSUE_SKEW_LIMIT_MS + 1;
+    assert_eq!(
+        v3_lookup(&rig, &window_text, (window_cutoff - 1) as u64).unwrap(),
+        Some((V3_COMPUTER.to_owned(), window_cutoff))
+    );
+    assert!(v3_read(
+        &rig,
+        &window_text,
+        (window_cutoff - 1) as u64,
+        None,
+        allow_all_test_chars
+    )
+    .is_ok());
+    assert!(v3_lookup(&rig, &window_text, window_cutoff as u64).is_err());
+    assert!(v3_read(
+        &rig,
+        &window_text,
+        window_cutoff as u64,
+        None,
+        allow_all_test_chars
+    )
+    .is_err());
+
+    // Issued too far in the future: statement expiry and envelope end still agree and
+    // `now` is well before the cutoff, so only the future-issued check can refuse.
+    let future_issued = texts::NOW + 200_000;
+    let future_text = text_at(22, expiry, future_issued);
+    let now = texts::NOW as u64;
+    assert!(future_issued > texts::NOW + SECRET_ISSUE_SKEW_LIMIT_MS);
+    assert!(future_issued < expiry);
+    assert!(texts::NOW < expiry.min(future_issued + SECRET_ISSUE_SKEW_LIMIT_MS + 1));
+    assert!(v3_lookup(&rig, &future_text, now).is_err());
+    assert!(v3_read(&rig, &future_text, now, None, allow_all_test_chars).is_err());
+    assert!(rig
+        .store
+        .read_approver_text(&v3_reader(&rig.fingerprint, now, &no_fonso), &future_text)
+        .unwrap()
+        .is_err());
+    // Advancing only the clock to `issued` makes the same text signable, proving no
+    // other check failed at `NOW`.
+    assert_eq!(
+        v3_lookup(&rig, &future_text, future_issued as u64).unwrap(),
+        Some((
+            V3_COMPUTER.to_owned(),
+            expiry.min(future_issued + SECRET_ISSUE_SKEW_LIMIT_MS + 1),
+        ))
+    );
+    assert!(v3_read(
+        &rig,
+        &future_text,
+        future_issued as u64,
+        None,
+        allow_all_test_chars
+    )
+    .is_ok());
+
+    // Issued at or after request expiry: refused at `now = expiry - 1` (earlier than the
+    // cutoff and within clock skew), matching preview's `issued < expiry` rule.
+    let before_expiry_ms = (expiry - 1) as u64;
+    let label_roster = json!({
+        "self": {"name": "Oak"},
+        "computers": [{"fingerprint": V3_COMPUTER_HEX, "name": "Birch"}],
+    });
+    for issued in [expiry, expiry + 60_000] {
+        assert!(issued <= (expiry - 1) + SECRET_ISSUE_SKEW_LIMIT_MS);
+        let late_issued = text_at(23, expiry, issued);
+        assert!(v3_lookup(&rig, &late_issued, before_expiry_ms).is_err());
+        assert!(v3_read(
+            &rig,
+            &late_issued,
+            before_expiry_ms,
+            Some(&label_roster),
+            allow_all_test_chars
+        )
+        .is_err());
+        assert!(rig
+            .store
+            .read_approver_text(
+                &v3_reader(&rig.fingerprint, before_expiry_ms, &no_fonso),
+                &late_issued,
+            )
+            .unwrap()
+            .is_err());
+    }
+    // One millisecond earlier (`issued = expiry - 1`) is still accepted at that clock.
+    let edge_ok = text_at(24, expiry, expiry - 1);
+    assert_eq!(
+        v3_lookup(&rig, &edge_ok, before_expiry_ms).unwrap(),
+        Some((V3_COMPUTER.to_owned(), expiry))
+    );
+    assert!(v3_read(
+        &rig,
+        &edge_ok,
+        before_expiry_ms,
+        Some(&label_roster),
+        allow_all_test_chars
+    )
+    .is_ok());
+
+    // v1 and v2 delete questions are unchanged and trigger no computer lookup.
+    let roster = json!({
+        "self": {"name": "Birch"},
+        "computers": [{"fingerprint": "22222222222222222222222222222222", "name": "Birch"}],
+    });
+    for (everywhere, expected) in [
+        (false, "Delete the secret hetzner."),
+        (true, "Delete the secret hetzner on all your computers."),
+    ] {
+        let text = v3_approval_text(
+            &rig.fingerprint,
+            vec![texts::delete_statement(1, everywhere)],
+            "delete",
+            "none",
+            texts::NOW,
+            expiry,
+        );
+        assert_eq!(v3_lookup(&rig, &text, texts::NOW as u64).unwrap(), None);
+        let plain = rig.read(&text).unwrap();
+        let with_roster = v3_read(
+            &rig,
+            &text,
+            texts::NOW as u64,
+            Some(&roster),
+            allow_all_test_chars,
+        )
+        .unwrap();
+        assert_eq!(plain.question(), expected);
+        assert_eq!(with_roster.question(), expected);
+        assert_eq!(plain.confirmed(), with_roster.confirmed());
+    }
+}

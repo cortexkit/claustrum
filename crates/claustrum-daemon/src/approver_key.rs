@@ -40,13 +40,16 @@ use crate::{
     fonso_names::fonso_names,
     invalid_params,
     operator_admission::{admitted_bind, valid_remove_summary, OperatorBind},
-    route_result_frame, send_live_operator_frame, uniform_not_found, wrap_result, ModuleError,
-    ReadSurface, RouteEpochs, RouteRequest,
+    route_result_frame,
+    secret_delete_names::{is_display_safe_char, Cutoff},
+    secret_phone::approval_clock,
+    send_live_operator_frame, uniform_not_found, wrap_result, ModuleError, ReadSurface,
+    RouteEpochs, RouteRequest,
 };
 
 #[cfg(test)]
 #[path = "approver_key_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) const STATUS: &str = "approver.key_status";
 pub(crate) const CREATE: &str = "approver.key_create";
@@ -567,14 +570,25 @@ async fn sign(
         fingerprint: key.fingerprint,
         text,
     });
-    let mut text = match read_text(surface, &request, HashMap::new()).await? {
+    let cutoff = match request.computer_cutoff(surface) {
+        Ok(cutoff) => cutoff,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let roster = match &cutoff {
+        Some(cutoff) => match cutoff.computers(admin.home().outbound()).await {
+            Ok(roster) => roster,
+            Err(_) => return Ok(Err(Refusal::NotSignable(None))),
+        },
+        None => None,
+    };
+    let mut text = match read_text(surface, &request, HashMap::new(), roster).await? {
         Ok(read) => read,
         Err(refusal) => return Ok(Err(refusal)),
     };
     if !text.fonsos.is_empty() {
         let names = fonso_names(surface, admin.home().outbound(), &text.fonsos).await;
         if !names.is_empty() {
-            text = match read_text(surface, &request, names).await? {
+            text = match read_text(surface, &request, names, None).await? {
                 Ok(read) => read,
                 Err(refusal) => return Ok(Err(refusal)),
             };
@@ -583,7 +597,15 @@ async fn sign(
     let text = text.text;
     // No `kind`: a named operation could be let through without a question.
     let question = OperatorConfirmRequest::new(text.question(), header.channel, header.epoch);
-    if let Err(refusal) = confirm_here(admin.desktop_confirmation(), question, SIGN).await {
+    let confirmation = confirm_here(admin.desktop_confirmation(), question, SIGN);
+    let answer = match &cutoff {
+        Some(cutoff) => match cutoff.while_live(confirmation).await {
+            Ok(answer) => answer,
+            Err(_) => return Ok(Err(Refusal::NotSignable(None))),
+        },
+        None => confirmation.await,
+    };
+    if let Err(refusal) = answer {
         return Ok(Err(match refusal {
             HereRefusal::Declined => Refusal::Declined,
             HereRefusal::PasswordMissing => Refusal::PasswordMissing,
@@ -596,7 +618,17 @@ async fn sign(
         return Ok(Ok(None));
     }
     let store = Arc::clone(surface.store());
-    let signed = blocking_task(move || store.sign_approver_text(&machine, text)).await?;
+    let clock = approval_clock();
+    let signed = blocking_task(move || match cutoff {
+        Some(cutoff) if cutoff.is_late(clock()) => Err(Refusal::NotSignable(None)),
+        Some(cutoff) => store
+            .sign_approver_text_while_live(&machine, text, || !cutoff.is_late(clock()))?
+            .map_err(|refused| Refusal::NotSignable(refused.part)),
+        None => store
+            .sign_approver_text(&machine, text)
+            .map_err(Refusal::from),
+    })
+    .await?;
     Ok(match signed {
         Ok(Some(signed)) => {
             let mut reply = json!({"signature_b64url": URL_SAFE_NO_PAD.encode(signed.input)});
@@ -606,7 +638,7 @@ async fn sign(
             Ok(Some(reply))
         }
         Ok(None) => Err(Refusal::KeyMissing),
-        Err(error) => Err(error.into()),
+        Err(refusal) => Err(refusal),
     })
 }
 
@@ -614,6 +646,32 @@ struct TextRequest {
     machine: String,
     fingerprint: String,
     text: ApprovalText,
+}
+
+impl TextRequest {
+    fn reader<'a>(
+        &'a self,
+        now_ms: i64,
+        fonso_name: &'a dyn Fn(&str) -> Option<String>,
+    ) -> Reader<'a> {
+        Reader {
+            machine: &self.machine,
+            fingerprint: &self.fingerprint,
+            now_ms: now_ms.max(0) as u64,
+            local_time: &local_time,
+            fonso_name,
+        }
+    }
+
+    fn computer_cutoff(&self, surface: &ReadSurface) -> Result<Option<Cutoff>, Refusal> {
+        let reader = self.reader(approval_clock()(), &|_| None);
+        surface
+            .store()
+            .approver_text_computer_lookup(&reader, &self.text)
+            // The final reader selects the label by decoding the same immutable bytes again.
+            .map(|lookup| lookup.map(|(_, cutoff_ms)| Cutoff::new(cutoff_ms)))
+            .map_err(|refused| Refusal::NotSignable(refused.part))
+    }
 }
 
 struct ReadText {
@@ -626,22 +684,24 @@ async fn read_text(
     surface: &Arc<ReadSurface>,
     request: &Arc<TextRequest>,
     names: HashMap<String, String>,
+    computers_reply: Option<Value>,
 ) -> Result<Result<ReadText, Refusal>, ModuleError> {
     let surface = Arc::clone(surface);
     let request = Arc::clone(request);
+    let clock = approval_clock();
     blocking_task(move || {
         let fonsos = RefCell::new(BTreeSet::new());
-        let reader = Reader {
-            machine: &request.machine,
-            fingerprint: &request.fingerprint,
-            now_ms: callosum_fleet::now_ms(),
-            local_time: &local_time,
-            fonso_name: &|id| {
-                fonsos.borrow_mut().insert(id.to_owned());
-                names.get(id).cloned()
-            },
+        let fonso_name = |id: &str| {
+            fonsos.borrow_mut().insert(id.to_owned());
+            names.get(id).cloned()
         };
-        match surface.store().read_approver_text(&reader, &request.text) {
+        let reader = request.reader(clock(), &fonso_name);
+        match surface.store().read_approver_text_with_computer_names(
+            &reader,
+            &request.text,
+            computers_reply.as_ref(),
+            is_display_safe_char,
+        ) {
             Ok(Ok(text)) if valid_remove_summary(text.question()) => Ok(ReadText {
                 text,
                 fonsos: fonsos.into_inner(),

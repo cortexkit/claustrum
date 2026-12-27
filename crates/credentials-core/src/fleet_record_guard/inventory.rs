@@ -5,7 +5,10 @@ use cortexkit_fleet_records::Computers;
 use serde_json::{json, Value};
 
 use super::{effect, Vocabulary, DEFAULT_GITHUB_VOCABULARY};
-use crate::agent_policy::github_vocabulary::{START_RUNS_ACTION, START_RUNS_GROUP};
+use crate::agent_policy::github_vocabulary::{
+    DELETE_COMMENTS_GROUP, DELETE_ISSUE_ACTION, DELETE_REVIEW_ACTION, START_RUNS_ACTION,
+    START_RUNS_GROUP,
+};
 use crate::store::fleet_records::{FleetRecordTransaction, GrantRow, RecordKey};
 
 #[derive(Debug)]
@@ -146,21 +149,77 @@ pub fn is_fleet_permission_id(id: &str) -> bool {
     id.starts_with(FLEET_PERMISSION_PREFIX)
 }
 
-/// The id of the row for starting test runs and releases beside a bot's main row. A row key
-/// can't contain `#`.
-fn start_permission_id(row_key: &str) -> String {
-    format!("{}#{START_RUNS_GROUP}", fleet_permission_id(row_key))
+/// A group that a person can remove independently of the bot's main row.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SplitPermissionGroup {
+    StartRuns,
+    DeleteComments,
 }
 
-/// Which row key a listed `fleet:` id is about and, for the row for starting, the one action
-/// that a removal of it ends. The signed removal names the action and not the group, because
-/// the evaluator compares it with the ids of the row's expanded actions.
-pub(crate) fn fleet_permission_target(id: &str) -> Option<(&str, Option<&'static str>)> {
+impl SplitPermissionGroup {
+    const ALL: [Self; 2] = [Self::StartRuns, Self::DeleteComments];
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::StartRuns => START_RUNS_GROUP,
+            Self::DeleteComments => DELETE_COMMENTS_GROUP,
+        }
+    }
+
+    fn actions(self) -> &'static [&'static str] {
+        match self {
+            Self::StartRuns => &[START_RUNS_ACTION],
+            Self::DeleteComments => &[DELETE_ISSUE_ACTION, DELETE_REVIEW_ACTION],
+        }
+    }
+
+    fn for_action(action: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|group| group.actions().contains(&action))
+    }
+}
+
+pub(crate) enum FleetPermissionTarget<'a> {
+    Row {
+        row_key: &'a str,
+        group: Option<SplitPermissionGroup>,
+    },
+    Unknown,
+}
+
+/// `None` means the id does not belong to fleet permissions. Fleet ids with unknown
+/// suffixes stay in the fleet namespace but never resolve to a removable row.
+pub(crate) fn fleet_permission_target(id: &str) -> Option<FleetPermissionTarget<'_>> {
     let row = id.strip_prefix(FLEET_PERMISSION_PREFIX)?;
-    Some(match row.rsplit_once('#') {
-        Some((row_key, START_RUNS_GROUP)) => (row_key, Some(START_RUNS_ACTION)),
-        _ => (row, None),
+    Some(match row.split_once('#') {
+        Some((row_key, suffix)) => match SplitPermissionGroup::ALL
+            .into_iter()
+            .find(|group| group.id() == suffix)
+        {
+            Some(group) => FleetPermissionTarget::Row {
+                row_key,
+                group: Some(group),
+            },
+            None => FleetPermissionTarget::Unknown,
+        },
+        None => FleetPermissionTarget::Row {
+            row_key: row,
+            group: None,
+        },
     })
+}
+
+/// Whole-row removal includes even the actions shown on split rows. Split removal
+/// names individual live actions so the signed cancellation matches expanded grants.
+pub(crate) fn permission_cancel_actions(
+    group: Option<SplitPermissionGroup>,
+) -> impl Iterator<Item = Option<&'static str>> {
+    group.is_none().then_some(None).into_iter().chain(
+        group
+            .into_iter()
+            .flat_map(|group| group.actions().iter().copied().map(Some)),
+    )
 }
 
 pub(crate) fn fleet_permission_rows(
@@ -169,17 +228,25 @@ pub(crate) fn fleet_permission_rows(
     now: u64,
 ) -> rusqlite::Result<Vec<Value>> {
     let pairs = fleet_inventory(tx, now)?;
+    render_permission_rows(tx, agent_id, &pairs)
+}
+
+pub(super) fn render_permission_rows(
+    tx: &FleetRecordTransaction<'_, '_>,
+    agent_id: Option<&str>,
+    pairs: &[FleetInventoryPair],
+) -> rusqlite::Result<Vec<Value>> {
     let mut rows = BTreeMap::<_, PermissionRow<'_>>::new();
     for (pair, action) in pairs
         .iter()
         .flat_map(|pair| pair.row.actions.iter().map(move |action| (pair, action)))
     {
-        let starts = action.id == START_RUNS_ACTION;
+        let group = SplitPermissionGroup::for_action(&action.id);
         let row = rows
-            .entry((pair.row.row_key.as_str(), starts))
+            .entry((pair.row.row_key.as_str(), group))
             .or_insert_with(|| PermissionRow {
                 primary: pair,
-                starts,
+                group,
                 actions: BTreeSet::new(),
                 groups: BTreeSet::new(),
             });
@@ -205,8 +272,7 @@ pub(crate) fn fleet_permission_rows(
 struct PermissionRow<'a> {
     /// The latest accepted of the grants that give the row an action.
     primary: &'a FleetInventoryPair,
-    /// This is the row for starting test runs and releases, not the bot's main row.
-    starts: bool,
+    group: Option<SplitPermissionGroup>,
     actions: BTreeSet<(&'a str, &'a str, &'a str)>,
     groups: BTreeSet<(&'a str, &'a str)>,
 }
@@ -278,13 +344,14 @@ impl PermissionRow<'_> {
         };
         let mut computers = computers.clone();
         computers.sort_unstable();
+        let mut id = fleet_permission_id(&primary.row.row_key);
+        if let Some(group) = self.group {
+            id.push('#');
+            id.push_str(group.id());
+        }
         let mut row = json!({
             "module": "claustrum",
-            "id": if self.starts {
-                start_permission_id(&primary.row.row_key)
-            } else {
-                fleet_permission_id(&primary.row.row_key)
-            },
+            "id": id,
             "holder": {"kind": "agent", "agent_id": agent_id},
             "agent_id": agent_id,
             "subject_label": subject_label,
@@ -293,7 +360,7 @@ impl PermissionRow<'_> {
             "granted_at_ms": primary.accepted_at_ms,
         });
         // Without this member Approvals offers "Remove" and not "On all computers".
-        if !self.starts {
+        if self.group.is_none() {
             row["fleet"] = json!({
                 "grant_id": primary.key.id,
                 "record_digest": primary.key.digest,

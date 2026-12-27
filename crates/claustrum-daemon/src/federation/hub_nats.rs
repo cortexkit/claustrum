@@ -444,6 +444,8 @@ mod tests {
         };
         assert_eq!(status, HealthStatus::Degraded);
         assert_eq!(detail.as_deref(), Some("bus_unreachable (hub)"));
+        let report = crate::health_check::probe_report(&surface);
+        assert_eq!(report.causes().unwrap().first().code, "bus_unreachable");
 
         hub.lock().observe(at_limit, Ok(State::Connected));
         assert_ne!(
@@ -453,6 +455,9 @@ mod tests {
         );
         refresh(at_limit);
         assert_eq!(wire_bytes(), healthy_bytes);
+        assert!(crate::health_check::probe_report(&surface)
+            .causes()
+            .is_none());
     }
 
     fn refresh_report(surface: &ReadSurface, hub: &HubHealth) -> serde_json::Value {

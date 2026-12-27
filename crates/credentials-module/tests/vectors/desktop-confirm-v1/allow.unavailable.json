@@ -5,13 +5,22 @@
       "error": {
         "class": "transient",
         "code": "approval_unavailable",
+        "detail": {
+          "causes": [
+            {
+              "code": "approval_unavailable",
+              "group": "wait",
+              "started": "no"
+            }
+          ]
+        },
         "reason": "no_presence"
       }
     }
   },
-  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJ0cmFuc2llbnQiLCJjb2RlIjoiYXBwcm92YWxfdW5hdmFpbGFibGUiLCJyZWFzb24iOiJub19wcmVzZW5jZSJ9fX0",
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJ0cmFuc2llbnQiLCJjb2RlIjoiYXBwcm92YWxfdW5hdmFpbGFibGUiLCJkZXRhaWwiOnsiY2F1c2VzIjpbeyJjb2RlIjoiYXBwcm92YWxfdW5hdmFpbGFibGUiLCJncm91cCI6IndhaXQiLCJzdGFydGVkIjoibm8ifV19LCJyZWFzb24iOiJub19wcmVzZW5jZSJ9fX0",
   "reply_frame_type": "response",
-  "reply_sha256": "76ba958bbed42df8fdf97791ff32b64bc125271be46cc95717ebbf4fdd9ee2c4",
+  "reply_sha256": "ff227fc23679b0a1ce5c5248e62bed4f7eeda609d911abb63e890cfee130d312",
   "request": {
     "method": "secret.approve",
     "params": {

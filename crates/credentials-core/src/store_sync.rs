@@ -130,6 +130,53 @@ pub(super) fn sync_schema_present(conn: &rusqlite::Connection) -> rusqlite::Resu
     Ok(read_schema_version(conn)? >= SYNC_SCHEMA_VERSION)
 }
 
+/// Backings that still describe a credential served by sync. The peer refs are
+/// written when sync applies its validated live lists; reading them avoids opening
+/// every retained list just to identify the item already in use.
+pub(super) fn scoped_credential_backings(
+    conn: &rusqlite::Connection,
+    schema_version: u32,
+) -> rusqlite::Result<BTreeMap<String, String>> {
+    use crate::federation::is_lower_hex_16_bytes;
+    if schema_version < SYNC_SCHEMA_VERSION
+        || !own_box(conn)?.is_some_and(|id| is_lower_hex_16_bytes(&id))
+    {
+        return Ok(BTreeMap::new());
+    }
+    let local_only = this_computer_only::ids(conn)?;
+    let mut stmt = conn.prepare(
+        "WITH unique_backing AS (
+           SELECT item_id FROM sync_name_backing GROUP BY item_id HAVING COUNT(*) = 1
+         )
+         SELECT b.name, b.item_id FROM sync_name_backing b JOIN unique_backing USING (item_id)
+         LEFT JOIN sync_owned_items o ON o.item_id = b.item_id
+         LEFT JOIN sync_live_peer_refs p ON p.item_id = b.item_id
+         LEFT JOIN sync_item_writers w ON w.item_id = p.item_id
+         WHERE b.domain = 'credential'
+           AND ((p.item_id IS NULL AND o.domain = b.domain AND o.name = b.name AND o.corrupt = 0)
+             OR (o.item_id IS NULL AND p.domain = b.domain AND p.name = b.name
+                 AND w.omitted = 0 AND w.last_version = p.version
+                 AND EXISTS (SELECT 1 FROM sync_retained_lists l
+                             WHERE l.fingerprint = w.fingerprint AND l.corrupt = 0)))
+           AND NOT EXISTS (SELECT 1 FROM sync_retired_items r WHERE r.item_id = b.item_id)
+           AND NOT EXISTS (SELECT 1 FROM sync_held_rows h WHERE h.domain = b.domain AND h.name = b.name)
+           AND NOT EXISTS (SELECT 1 FROM sync_deletion_memory d WHERE d.item_id = b.item_id
+                           AND d.version >= COALESCE(o.version, p.version))
+           AND NOT EXISTS (SELECT 1 FROM sync_replace_notes n WHERE n.item_id = b.item_id
+                           AND n.version = COALESCE(o.version, p.version))",
+    )?;
+    let mut backings = BTreeMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if let (Ok(name), Ok(item_id)) = (row.get::<_, String>(0), row.get::<_, String>(1)) {
+            if !local_only.contains(&name) && is_lower_hex_16_bytes(&item_id) {
+                backings.insert(name, item_id);
+            }
+        }
+    }
+    Ok(backings)
+}
+
 impl EncryptedStore {
     /// Check for sync activity without opening any envelopes or taking the writer lease.
     pub fn has_sync_activity_read_only(path: &std::path::Path) -> Result<bool, StoreOpError> {

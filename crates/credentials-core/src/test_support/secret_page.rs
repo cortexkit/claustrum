@@ -272,7 +272,22 @@ pub fn keep_inert_copy(
     input: GrantInput,
     issued: u64,
 ) -> RecordKey {
-    let (key, record, payload) = signed_bytes(&input, fleet, issued);
+    keep_inert_copy_with_replay_digest(store, fleet, input, issued, None)
+}
+
+/// Seed an inert copy for a wire-reply replay whose original record bytes are not in the
+/// sample. Use the recorded digest as the lookup key without changing the sample reply.
+pub fn keep_inert_copy_with_replay_digest(
+    store: &EncryptedStore,
+    fleet: &str,
+    input: GrantInput,
+    issued: u64,
+    replay_digest: Option<&str>,
+) -> RecordKey {
+    let (mut key, record, payload) = signed_bytes(&input, fleet, issued);
+    if let Some(digest) = replay_digest {
+        key.digest = digest.to_owned();
+    }
     store
         .with_fleet_record_transaction(|tx| {
             tx.test_execute(

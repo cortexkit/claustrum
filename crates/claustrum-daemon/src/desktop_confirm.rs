@@ -1,5 +1,9 @@
 //! System prompts for trusted desktop operations and approvals without a phone signature.
-use crate::secret_phone::{self, PhoneAnswer};
+use crate::{
+    federation::OutboundClient,
+    secret_delete_names::{is_display_safe_char, Cutoff},
+    secret_phone::{self, PhoneAnswer},
+};
 use credentials_core::{
     agent_secret::SecretError,
     store::{
@@ -194,6 +198,7 @@ pub(crate) async fn serve<Names>(
     route: EnvelopeHeader,
     method: &str,
     params: &Value,
+    outbound: Option<&OutboundClient>,
     fonso_names: impl FnOnce(BTreeSet<String>) -> Names,
 ) -> Option<PhoneAnswer>
 where
@@ -228,12 +233,43 @@ where
         Some(id) => fonso_names(BTreeSet::from([id.to_owned()])).await,
         None => HashMap::new(),
     };
-    let question = checked.question(&|id| names.get(id).cloned());
-    let request = OperatorConfirmRequest::new(question, route.channel, route.epoch);
-    match ask_while_it_counts(daemon, request, method, checked.late_from_ms()).await {
+    let late_from_ms = checked.late_from_ms();
+    let cutoff = checked
+        .elsewhere_computer()
+        .map(|_| Cutoff::new(late_from_ms));
+    let fonso_name = |id: &str| names.get(id).cloned();
+    let request = |question| OperatorConfirmRequest::new(question, route.channel, route.epoch);
+    let answer = if let Some(cutoff) = &cutoff {
+        match cutoff.computers(outbound).await {
+            Ok(roster) => {
+                let question = checked.question_with_computer_label(
+                    &fonso_name,
+                    roster.as_ref(),
+                    is_display_safe_char,
+                );
+                cutoff
+                    .while_live(require_confirmation(daemon, request(question), method))
+                    .await
+                    .ok()
+            }
+            Err(_) => None,
+        }
+    } else {
+        ask_while_it_counts(
+            daemon,
+            request(checked.question(&fonso_name)),
+            method,
+            late_from_ms,
+        )
+        .await
+    };
+    match answer {
         Some(Ok(())) => {}
         Some(Err(refusal)) => return Some(PhoneAnswer::Reply(refusal)),
         None => {
+            if cutoff.is_some() {
+                log_outcome(method, false);
+            }
             let now = secret_phone::approval_clock()();
             let refusal = tokio::task::spawn_blocking(move || {
                 store.refuse_late_desktop_approval(checked, now)
@@ -245,9 +281,18 @@ where
     }
 
     let clock = secret_phone::approval_clock();
-    let result = tokio::task::spawn_blocking(move || store.commit_desktop_approval(checked, clock))
-        .await
-        .unwrap_or(Err(SecretError::StoreError));
+    let result = tokio::task::spawn_blocking(move || {
+        store.commit_desktop_approval(checked, || {
+            let now = clock();
+            if cutoff.as_ref().is_some_and(|cutoff| cutoff.is_late(now)) {
+                now.max(late_from_ms)
+            } else {
+                now
+            }
+        })
+    })
+    .await
+    .unwrap_or(Err(SecretError::StoreError));
     Some(secret_phone::answer(result))
 }
 

@@ -1,9 +1,11 @@
 //! Desktop admission and the unsigned forms of the shared approval envelopes.
+use super::delete_elsewhere::ElsewhereDeleteTarget;
 use super::fonso_label::named_fonso;
 use super::*;
 use crate::agent_secret::{
     verify_approval_signature, ApprovalEnvelope, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS,
 };
+use crate::federation::{is_lower_hex_16_bytes, valid_member_id};
 use serde_json::{json, Value};
 
 #[path = "store_secret_batch.rs"]
@@ -155,6 +157,17 @@ pub struct DesktopApproval {
     late_from_ms: i64,
 }
 
+fn same_elsewhere_target(
+    left: Option<&ElsewhereDeleteTarget>,
+    right: Option<&ElsewhereDeleteTarget>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => left.same_review(right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl DesktopApproval {
     /// The first millisecond at which [`EncryptedStore::commit_desktop_approval`] refuses
     /// this answer as late. Whoever still asks the person then asks for nothing.
@@ -162,9 +175,20 @@ impl DesktopApproval {
         self.late_from_ms
     }
 
-    /// The sentence that describes the stored request, with whole Fonso ids.
+    /// The sentence that describes the stored request: for an elsewhere delete, the
+    /// canonical summary with the full target id and no display label.
     pub fn summary(&self) -> &str {
         &self.summary
+    }
+
+    /// The exact `secret.computer` target id when this plan is a v3 elsewhere delete.
+    /// Never the serving vault (`member_id`), a sync writer or a display label.
+    pub fn elsewhere_computer(&self) -> Option<&str> {
+        self.elsewhere_target().map(ElsewhereDeleteTarget::computer)
+    }
+
+    pub(in crate::store) fn elsewhere_target(&self) -> Option<&ElsewhereDeleteTarget> {
+        self.card.as_ref()?.elsewhere.as_ref()
     }
 
     /// The id of the Fonso that the sentence speaks of, if it speaks of one.
@@ -178,6 +202,34 @@ impl DesktopApproval {
         match &self.card {
             Some(card) => card.sentence(fonso_name),
             None => self.summary.clone(),
+        }
+    }
+
+    /// The question to put to the person for this checked plan. For a v3 elsewhere delete,
+    /// `computers_reply` is the raw `callosum.computers_read` reply (`None` when the lookup
+    /// failed or timed out, giving the full target id alone) and `display_safe` is the
+    /// daemon's display character check. The chosen label decorates the snapshot for this
+    /// confirmation only; [`Self::summary`] and the target stay label-free. Other plans
+    /// render exactly as [`Self::question`].
+    pub fn question_with_computer_label(
+        &self,
+        fonso_name: &dyn Fn(&str) -> Option<String>,
+        computers_reply: Option<&Value>,
+        display_safe: fn(char) -> bool,
+    ) -> String {
+        match self.elsewhere_target() {
+            Some(target) => {
+                let label = computers_reply.and_then(|roster| {
+                    select_elsewhere_label(
+                        target.computer(),
+                        Some(target.machine()),
+                        roster,
+                        display_safe,
+                    )
+                });
+                elsewhere_delete_question(target.name(), target.computer(), label.as_ref())
+            }
+            None => self.question(fonso_name),
         }
     }
 }
@@ -244,10 +296,17 @@ fn late_from_ms(
         Ok(read) => read,
         Err(error) => return Ok(Err(error)),
     };
-    // An answer still counts at the last millisecond of its window, a request no longer
-    // does at its expiry.
+    Ok(Ok(approval_cutoff_ms(issued_at_ms, expiries?)))
+}
+
+/// An answer still counts through `issued_at_ms + SECRET_ISSUE_SKEW_LIMIT_MS`, but not
+/// at the expiry of any request it answers.
+pub(in crate::store) fn approval_cutoff_ms(
+    issued_at_ms: u64,
+    expiries: impl IntoIterator<Item = i64>,
+) -> i64 {
     let too_old_from = (issued_at_ms as i64).saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS + 1);
-    Ok(Ok(expiries?.into_iter().fold(too_old_from, i64::min)))
+    expiries.into_iter().fold(too_old_from, i64::min)
 }
 
 fn secret_desktop_confirm_enabled(conn: &rusqlite::Connection) -> bool {
@@ -356,14 +415,20 @@ impl Asker {
     }
 }
 
-/// The saved secrets that one card asks for, and for how long.
+/// The saved secrets that one card asks for, and for how long. A v3 elsewhere delete has
+/// a typed target instead of items, so it never counts local grants for a same-named
+/// password on this computer.
 pub(in crate::store) struct SecretCard {
     pub(super) items: Vec<DesktopSecretItem>,
     pub(super) duration: String,
+    pub(super) elsewhere: Option<ElsewhereDeleteTarget>,
 }
 
 impl SecretCard {
     pub(super) fn sentence(&self, fonso_name: &dyn Fn(&str) -> Option<String>) -> String {
+        if let Some(target) = &self.elsewhere {
+            return elsewhere_delete_question(target.name(), target.computer(), None);
+        }
         secret_summary(&self.items, &self.duration, fonso_name)
     }
 
@@ -731,6 +796,150 @@ pub(in crate::store) fn clean_label(label: &str) -> String {
     }
 }
 
+const CUT_CODE_CHARS: usize = 6;
+/// Below this a cut name says too little to be a question about it.
+pub(in crate::store) const MIN_CUT_NAME: usize = 16;
+
+/// Cut a label to `allowed` scalars with a short code of the whole label, so two labels
+/// that share their ends still give different questions.
+pub(in crate::store) fn cut_name(text: &str, allowed: usize) -> String {
+    let length = text.chars().count();
+    if length <= allowed {
+        return text.to_owned();
+    }
+    let kept = allowed - CUT_CODE_CHARS - 2;
+    let tail = kept / 2;
+    let head: String = text.chars().take(kept - tail).collect();
+    let end: String = text.chars().skip(length - tail).collect();
+    let code = crate::store::sha256_hex_of_bytes(text.as_bytes());
+    format!("{head}…{}…{end}", &code[..CUT_CODE_CHARS])
+}
+
+/// A safe computer label for a v3 elsewhere-delete question, constructed only by
+/// [`select_elsewhere_label`] after checking the raw roster and the daemon's display
+/// predicate. Private fields keep callers from supplying an unchecked name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::store) struct ElsewhereComputerLabel {
+    name: String,
+    with_id: bool,
+}
+
+fn is_safe_computer_label(raw: &str, display_safe: fn(char) -> bool) -> bool {
+    // `clean_label` stability also rules out every character `valid_remove_summary`
+    // rejects; length alone never makes a name unsafe because only the label is cut.
+    if clean_label(raw) != raw || !raw.chars().all(display_safe) {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    !is_lower_hex_16_bytes(&lower) && !valid_member_id(&lower)
+}
+
+/// Select the optional display label for `computer` (the statement's exact
+/// `secret.computer` id) from a raw `callosum.computers_read` roster.
+///
+/// Returns `None` (the question shows the full id alone) when `computers` is missing or not
+/// an array, the reply is an error, the target has no entry in `self` or `computers` or no
+/// name string, its name is unsafe, or rows for the target id conflict. `self` and
+/// `computers` are searched together by fingerprint, and a target row in `self` is never
+/// counted as another computer for sharing. `pinned_machine` is `Some` on the trusted
+/// desktop, which also refuses a label on an entry naming another machine.
+pub(in crate::store) fn select_elsewhere_label(
+    computer: &str,
+    pinned_machine: Option<&str>,
+    roster: &Value,
+    display_safe: fn(char) -> bool,
+) -> Option<ElsewhereComputerLabel> {
+    let target_hex = computer
+        .strip_prefix(crate::federation::MEMBER_ID_PREFIX)
+        .filter(|_| valid_member_id(computer))?;
+    if roster.get("error").is_some_and(|error| !error.is_null()) {
+        return None;
+    }
+    let entries = roster.get("computers")?.as_array()?;
+    let self_entry = roster.get("self");
+    let mut uniqueness_known = self_entry.is_some_and(Value::is_object);
+    let mut first_target: Option<&Value> = None;
+    let mut conflict = false;
+    let mut other_names: Vec<&str> = Vec::new();
+    for entry in self_entry.into_iter().chain(entries.iter()) {
+        if entry.get("fingerprint").and_then(Value::as_str) == Some(target_hex) {
+            match first_target {
+                Some(first) => {
+                    if entry.get("name") != first.get("name")
+                        || entry.get("machine_id") != first.get("machine_id")
+                    {
+                        conflict = true;
+                    }
+                }
+                None => first_target = Some(entry),
+            }
+            // A target row (including `self` when it is the target) is not another computer.
+        } else if let Some(name) = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+        {
+            other_names.push(name);
+        }
+        if !entry.is_object() || entry.get("name").is_some_and(|name| !name.is_string()) {
+            uniqueness_known = false;
+        }
+    }
+    if conflict {
+        return None;
+    }
+    let first = first_target?;
+    if let Some(pinned_machine) = pinned_machine {
+        if first.get("machine_id").and_then(Value::as_str) != Some(pinned_machine) {
+            return None;
+        }
+    }
+    let raw_name = first.get("name").and_then(Value::as_str)?;
+    if !is_safe_computer_label(raw_name, display_safe) {
+        return None;
+    }
+    let target_clean = clean_label(raw_name).to_lowercase();
+    let shared = other_names
+        .into_iter()
+        .any(|name| clean_label(name).to_lowercase() == target_clean);
+    Some(ElsewhereComputerLabel {
+        name: raw_name.to_owned(),
+        with_id: shared || !uniqueness_known,
+    })
+}
+
+/// The one question both elsewhere-delete readers put to the person. The password name
+/// and the full `computer` id are never cut; only the computer label may be cut with the
+/// visible cut. Without a label, the full `computer` id stands alone.
+pub(in crate::store) fn elsewhere_delete_question(
+    password_name: &str,
+    computer: &str,
+    label: Option<&ElsewhereComputerLabel>,
+) -> String {
+    const PREFIX: &str = "Delete all synced copies of the saved password ";
+    match label {
+        None => format!("{PREFIX}{password_name} for {computer}?"),
+        Some(label) => {
+            let suffix = if label.with_id {
+                format!(" ({computer})?")
+            } else {
+                "?".to_owned()
+            };
+            let fixed = PREFIX.chars().count()
+                + password_name.chars().count()
+                + " for ".chars().count()
+                + suffix.chars().count();
+            let budget = MAX_OPERATOR_SUMMARY_SCALARS.saturating_sub(fixed);
+            debug_assert!(
+                budget >= MIN_CUT_NAME,
+                "elsewhere label budget too small: {budget}"
+            );
+            let shown = cut_name(&label.name, budget.max(MIN_CUT_NAME));
+            format!("{PREFIX}{password_name} for {shown}{suffix}")
+        }
+    }
+}
+
 impl EncryptedStore {
     /// Discover the home and the configured approval path on a trusted desktop route.
     pub fn secret_desktop_home_reply(&self) -> Result<Value, SecretError> {
@@ -822,10 +1031,16 @@ impl EncryptedStore {
                     return Ok(Err(Err(SecretError::ApprovalInvalid)));
                 }
                 match self.desktop_preview(tx, plan.op, &computer, &plan.bytes, now)? {
-                    Ok(
-                        DesktopPreview::Summary { text: summary, .. }
-                        | DesktopPreview::AccessSummary { text: summary, .. },
-                    ) if summary == plan.summary => {}
+                    Ok(DesktopPreview::Summary {
+                        text: summary,
+                        card,
+                    }) if summary == plan.summary
+                        && same_elsewhere_target(
+                            card.as_ref().and_then(|c| c.elsewhere.as_ref()),
+                            plan.elsewhere_target(),
+                        ) => {}
+                    Ok(DesktopPreview::AccessSummary { text: summary, .. })
+                        if summary == plan.summary => {}
                     Ok(DesktopPreview::Reply(reply) | DesktopPreview::Replay(reply)) => {
                         return Ok(Err(Ok(reply)))
                     }
@@ -987,8 +1202,12 @@ impl EncryptedStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{secret_summary, Asker, DesktopSecretItem, FleetSignature};
+    use super::{
+        clean_label, elsewhere_delete_question, secret_summary, select_elsewhere_label, Asker,
+        DesktopSecretItem, FleetSignature,
+    };
     use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
+    use serde_json::json;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
@@ -1286,5 +1505,515 @@ mod tests {
             listed.sort();
             assert_eq!(present, listed, "{version}");
         }
+    }
+
+    const LABEL_T_HEX: &str = "11111111111111111111111111111111";
+    const LABEL_T_ID: &str = "fed-computer:11111111111111111111111111111111";
+    const LABEL_M_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const LABEL_M_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const LABEL_F_SELF: &str = "33333333333333333333333333333333";
+    const LABEL_F_OTHER: &str = "22222222222222222222222222222222";
+
+    fn allow_all_chars(_: char) -> bool {
+        true
+    }
+
+    fn refuse_fff9(c: char) -> bool {
+        c != '\u{fff9}'
+    }
+
+    #[test]
+    fn delete_elsewhere_confirmation_binds_more_than_the_displayed_name() {
+        use super::{same_elsewhere_target, ElsewhereDeleteTarget};
+        use crate::store::{
+            store_agent_secrets::delete_elsewhere::ElsewhereDeleteBinding, SyncResolveCandidate,
+        };
+
+        let target = |machine, computer, item: &str, version| {
+            let binding = ElsewhereDeleteBinding::new("sudo", machine).unwrap();
+            let items = [SyncResolveCandidate {
+                item_id: item.into(),
+                version,
+            }];
+            ElsewhereDeleteTarget::from_binding(binding, computer, &items).unwrap()
+        };
+        let first = target(LABEL_M_A, LABEL_T_ID, LABEL_F_SELF, 1);
+        assert!(same_elsewhere_target(Some(&first), Some(&first)));
+        assert!(!same_elsewhere_target(Some(&first), None));
+        assert!(!same_elsewhere_target(None, Some(&first)));
+        for changed in [
+            target(LABEL_M_B, LABEL_T_ID, LABEL_F_SELF, 1),
+            target(
+                LABEL_M_A,
+                &format!("fed-computer:{LABEL_F_OTHER}"),
+                LABEL_F_SELF,
+                1,
+            ),
+            target(LABEL_M_A, LABEL_T_ID, LABEL_F_OTHER, 1),
+            target(LABEL_M_A, LABEL_T_ID, LABEL_F_SELF, 2),
+        ] {
+            assert!(!same_elsewhere_target(Some(&first), Some(&changed)));
+        }
+    }
+
+    fn target_row(name: Option<Value>, machine: &str) -> Value {
+        let mut row = json!({"fingerprint": LABEL_T_HEX, "machine_id": machine});
+        if let Some(name) = name {
+            row["name"] = name;
+        }
+        row
+    }
+
+    fn self_row(name: Option<Value>) -> Value {
+        let mut row = json!({"fingerprint": LABEL_F_SELF, "machine_id": LABEL_M_B});
+        if let Some(name) = name {
+            row["name"] = name;
+        }
+        row
+    }
+
+    fn roster(rows: Value, self_value: Option<Value>) -> Value {
+        let mut value = json!({"computers": rows});
+        if let Some(self_value) = self_value {
+            value["self"] = self_value;
+        }
+        value
+    }
+
+    fn assert_question_ok(question: &str) {
+        assert!(question.chars().count() <= 200, "{question}");
+        assert_eq!(clean_label(question), question, "{question}");
+    }
+
+    fn label_sentence(roster: &Value, pinned: Option<&str>, predicate: fn(char) -> bool) -> String {
+        let label = select_elsewhere_label(LABEL_T_ID, pinned, roster, predicate);
+        let sentence = elsewhere_delete_question("sudo", LABEL_T_ID, label.as_ref());
+        assert_question_ok(&sentence);
+        sentence
+    }
+
+    #[test]
+    fn delete_elsewhere_label_selector_name_modes_and_uniqueness_inputs() {
+        let birch = target_row(Some(json!("Birch")), LABEL_M_A);
+        // No label gives the full secret.computer id alone.
+        let id_only =
+            format!("Delete all synced copies of the saved password sudo for {LABEL_T_ID}?");
+        assert_eq!(elsewhere_delete_question("sudo", LABEL_T_ID, None), id_only);
+
+        // Safe, unique label stands alone; unnamed neighbours do not count against it.
+        for self_value in [
+            self_row(Some(json!("Oak"))),
+            self_row(None),
+            self_row(Some(json!(""))),
+        ] {
+            for neighbour in [
+                json!({"fingerprint": LABEL_F_OTHER}),
+                json!({"fingerprint": LABEL_F_OTHER, "name": ""}),
+                json!({"fingerprint": LABEL_F_OTHER, "name": "Willow"}),
+            ] {
+                let r = roster(json!([birch.clone(), neighbour]), Some(self_value.clone()));
+                assert_eq!(
+                    label_sentence(&r, Some(LABEL_M_A), allow_all_chars),
+                    "Delete all synced copies of the saved password sudo for Birch?"
+                );
+            }
+        }
+
+        // Shared labels (with self, another computer, a fingerprint-less entry, or case /
+        // invisible-character variants) and unconfirmed uniqueness add the full id.
+        let name_and_id = format!(
+            "Delete all synced copies of the saved password sudo for Birch ({LABEL_T_ID})?"
+        );
+        let other_named = |name: Value| json!({"fingerprint": LABEL_F_OTHER, "machine_id": LABEL_M_B, "name": name});
+        let other_no_fp = |fp: Value| json!({"fingerprint": fp, "name": "Birch"});
+        let cases = [
+            (vec![birch.clone()], Some(self_row(Some(json!("birch"))))),
+            (vec![birch.clone()], Some(self_row(Some(json!("Birch"))))),
+            (
+                vec![birch.clone(), other_named(json!("Birch"))],
+                Some(self_row(Some(json!("Oak")))),
+            ),
+            (
+                vec![birch.clone(), other_named(json!("BIRCH"))],
+                Some(self_row(Some(json!("Oak")))),
+            ),
+            (
+                vec![birch.clone(), other_named(json!("Bir\u{200b}ch"))],
+                Some(self_row(Some(json!("Oak")))),
+            ),
+            (
+                vec![birch.clone(), other_no_fp(json!(null))],
+                Some(self_row(Some(json!("Oak")))),
+            ),
+            (
+                vec![birch.clone(), other_no_fp(json!("not-a-fp"))],
+                Some(self_row(Some(json!("Oak")))),
+            ),
+            // self missing or malformed, or list entries malformed for uniqueness.
+            (vec![birch.clone()], None),
+            (vec![birch.clone()], Some(json!(null))),
+            (vec![birch.clone()], Some(json!("self"))),
+            (vec![birch.clone()], Some(self_row(Some(json!(null))))),
+            (vec![birch.clone()], Some(self_row(Some(json!(7))))),
+            (
+                vec![birch.clone(), json!(null)],
+                Some(self_row(Some(json!("Oak")))),
+            ),
+            (
+                vec![birch.clone(), json!(42)],
+                Some(self_row(Some(json!("Oak")))),
+            ),
+            (
+                vec![
+                    birch.clone(),
+                    json!({"fingerprint": LABEL_F_OTHER, "name": null}),
+                ],
+                Some(self_row(Some(json!("Oak")))),
+            ),
+            (
+                vec![
+                    birch.clone(),
+                    json!({"fingerprint": LABEL_F_OTHER, "name": 42}),
+                ],
+                Some(self_row(Some(json!("Oak")))),
+            ),
+        ];
+        for (rows, self_value) in cases {
+            let r = roster(json!(rows), self_value);
+            assert_eq!(
+                label_sentence(&r, Some(LABEL_M_A), allow_all_chars),
+                name_and_id,
+                "{r}"
+            );
+        }
+
+        // Unusable replies or missing/non-string target names give the id alone.
+        let id_alone_cases = [
+            json!([]),
+            json!({}),
+            json!({"computers": null}),
+            json!({"computers": {}}),
+            json!({"computers": "Birch"}),
+            json!({"error": {"code": "unavailable"}, "computers": [birch.clone()]}),
+        ];
+        for r in id_alone_cases {
+            assert_eq!(
+                label_sentence(&r, Some(LABEL_M_A), allow_all_chars),
+                id_only,
+                "{r}"
+            );
+        }
+        for rows in [
+            json!([]),
+            json!([target_row(None, LABEL_M_A)]),
+            json!([target_row(Some(json!(null)), LABEL_M_A)]),
+            json!([target_row(Some(json!(42)), LABEL_M_A)]),
+            json!([target_row(Some(json!("")), LABEL_M_A)]),
+        ] {
+            let r = roster(rows, Some(self_row(Some(json!("Oak")))));
+            assert_eq!(
+                label_sentence(&r, Some(LABEL_M_A), allow_all_chars),
+                id_only,
+                "{r}"
+            );
+        }
+    }
+
+    #[test]
+    fn delete_elsewhere_label_selector_unsafe_conflicting_predicate_and_pinned_machine() {
+        let id_only =
+            format!("Delete all synced copies of the saved password sudo for {LABEL_T_ID}?");
+        let self_ok = Some(self_row(Some(json!("Oak"))));
+        for raw in [
+            "",
+            " Birch",
+            "Birch ",
+            "Bi\tch",
+            "Bi\u{200b}rch",
+            "Bir\u{00ad}ch",
+            "Birch\u{2028}",
+            "Bi\nrch",
+            "0123456789abcdef0123456789abcdef",
+            "0123456789ABCDEF0123456789ABCDEF",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+            "fed-computer:11111111111111111111111111111111",
+            "FED-COMPUTER:11111111111111111111111111111111",
+            "Fed-Computer:11111111111111111111111111111111",
+        ] {
+            let r = roster(
+                json!([target_row(Some(json!(raw)), LABEL_M_A)]),
+                self_ok.clone(),
+            );
+            assert_eq!(
+                label_sentence(&r, Some(LABEL_M_A), allow_all_chars),
+                id_only,
+                "{raw:?}"
+            );
+        }
+        // A name that cleaning would make look safe is still refused on the raw name.
+        let padded = roster(
+            json!([target_row(Some(json!(" Birch ")), LABEL_M_A)]),
+            self_ok.clone(),
+        );
+        assert_eq!(label_sentence(&padded, None, allow_all_chars), id_only);
+
+        // Explicit daemon display predicate can refuse a character clean_label keeps.
+        let annotated = roster(
+            json!([target_row(Some(json!("Bi\u{fff9}rch")), LABEL_M_A)]),
+            self_ok.clone(),
+        );
+        assert_eq!(clean_label("Bi\u{fff9}rch"), "Bi\u{fff9}rch");
+        assert_eq!(
+            label_sentence(&annotated, Some(LABEL_M_A), allow_all_chars),
+            "Delete all synced copies of the saved password sudo for Bi\u{fff9}rch?"
+        );
+        assert_eq!(
+            label_sentence(&annotated, Some(LABEL_M_A), refuse_fff9),
+            id_only
+        );
+
+        // Length alone does not make a label unsafe.
+        let long_name = format!("Birch-{}", "x".repeat(200));
+        let long_r = roster(
+            json!([target_row(Some(json!(long_name)), LABEL_M_A)]),
+            self_ok.clone(),
+        );
+        assert!(
+            select_elsewhere_label(LABEL_T_ID, Some(LABEL_M_A), &long_r, refuse_fff9).is_some()
+        );
+
+        // Conflicting entries for the target's id, in either order.
+        let first = target_row(Some(json!("Birch")), LABEL_M_A);
+        let second_name = target_row(Some(json!("Alder")), LABEL_M_A);
+        let second_machine = target_row(Some(json!("Birch")), LABEL_M_B);
+        for other in [second_name, second_machine.clone()] {
+            for rows in [
+                json!([first.clone(), other.clone()]),
+                json!([other, first.clone()]),
+            ] {
+                let r = roster(rows, self_ok.clone());
+                assert_eq!(label_sentence(&r, None, allow_all_chars), id_only, "{r}");
+                assert_eq!(
+                    label_sentence(&r, Some(LABEL_M_A), allow_all_chars),
+                    id_only
+                );
+            }
+        }
+        // Identical duplicate rows for the target do not make its name shared.
+        let dup = roster(json!([first.clone(), first.clone()]), self_ok.clone());
+        assert_eq!(
+            label_sentence(&dup, Some(LABEL_M_A), allow_all_chars),
+            "Delete all synced copies of the saved password sudo for Birch?"
+        );
+
+        // Pinned machine is checked only where known (trusted desktop).
+        let other_machine_row = roster(json!([second_machine]), self_ok.clone());
+        assert_eq!(
+            label_sentence(&other_machine_row, Some(LABEL_M_A), allow_all_chars),
+            id_only
+        );
+        assert_eq!(
+            label_sentence(&other_machine_row, None, allow_all_chars),
+            "Delete all synced copies of the saved password sudo for Birch?"
+        );
+
+        // Lookup matches the full fed-computer fingerprint only, never a machine id or
+        // another entry's matching name.
+        let machine_id_as_id = format!("fed-computer:{LABEL_M_A}");
+        let by_machine_only = roster(
+            json!([{"fingerprint": LABEL_F_OTHER, "machine_id": LABEL_M_A, "name": "Birch"}]),
+            self_ok,
+        );
+        let label =
+            select_elsewhere_label(&machine_id_as_id, None, &by_machine_only, allow_all_chars);
+        assert!(label.is_none());
+        assert_eq!(
+            elsewhere_delete_question("sudo", &machine_id_as_id, label.as_ref()),
+            format!("Delete all synced copies of the saved password sudo for {machine_id_as_id}?")
+        );
+    }
+
+    #[test]
+    fn delete_elsewhere_question_cuts_only_label_and_stays_distinguishable() {
+        let password = "s".repeat(64);
+        let long_label = format!("Birch {}", "x".repeat(120));
+        let label = select_elsewhere_label(
+            LABEL_T_ID,
+            Some(LABEL_M_A),
+            &roster(
+                json!([
+                    target_row(Some(json!(long_label)), LABEL_M_A),
+                    json!({"fingerprint": LABEL_F_OTHER, "name": "Birch"}),
+                ]),
+                Some(self_row(Some(json!("Oak")))),
+            ),
+            allow_all_chars,
+        )
+        .unwrap();
+        // Force shared with self so the id suffix is present with the 64-char name.
+        let shared_label = select_elsewhere_label(
+            LABEL_T_ID,
+            Some(LABEL_M_A),
+            &roster(
+                json!([target_row(Some(json!(long_label)), LABEL_M_A)]),
+                Some(self_row(Some(json!(long_label)))),
+            ),
+            allow_all_chars,
+        )
+        .unwrap();
+        assert_eq!(label.name, long_label);
+        let cut_with_id = elsewhere_delete_question(&password, LABEL_T_ID, Some(&shared_label));
+        assert_eq!(cut_with_id.chars().count(), 200, "{cut_with_id}");
+        assert!(cut_with_id.starts_with(&format!(
+            "Delete all synced copies of the saved password {password} for "
+        )));
+        assert!(
+            cut_with_id.ends_with(&format!(" ({LABEL_T_ID})?")),
+            "{cut_with_id}"
+        );
+        assert_question_ok(&cut_with_id);
+
+        let name_alone = elsewhere_delete_question(&password, LABEL_T_ID, Some(&label));
+        assert_eq!(name_alone.chars().count(), 200, "{name_alone}");
+        assert!(!name_alone.contains(LABEL_T_ID));
+        assert!(name_alone.contains(&password));
+        assert_question_ok(&name_alone);
+
+        // Two long labels sharing head and tail get different visible cuts (code).
+        let make_label = |middle: &str| {
+            let raw = format!("{}{}{}", "B".repeat(80), middle, "e".repeat(80));
+            select_elsewhere_label(
+                LABEL_T_ID,
+                None,
+                &roster(
+                    json!([target_row(Some(json!(raw)), LABEL_M_A)]),
+                    Some(self_row(Some(json!("Oak")))),
+                ),
+                allow_all_chars,
+            )
+            .unwrap()
+        };
+        let one = elsewhere_delete_question(&password, LABEL_T_ID, Some(&make_label("1111")));
+        let two = elsewhere_delete_question(&password, LABEL_T_ID, Some(&make_label("2222")));
+        assert_ne!(one, two);
+        assert_eq!(one.chars().count(), 200);
+        assert_eq!(two.chars().count(), 200);
+
+        // Two computers with the same short display name stay distinguishable by full id.
+        let second_id = "fed-computer:99999999999999999999999999999999";
+        let shared_roster = |self_name: &str| {
+            roster(
+                json!([target_row(Some(json!("Birch")), LABEL_M_A)]),
+                Some(self_row(Some(json!(self_name)))),
+            )
+        };
+        let l1 = select_elsewhere_label(LABEL_T_ID, None, &shared_roster("Birch"), allow_all_chars)
+            .unwrap();
+        let l2 = select_elsewhere_label(second_id, None, &json!({"computers":[{"fingerprint":"99999999999999999999999999999999","name":"Birch"}],"self":{"name":"Birch"}}), allow_all_chars).unwrap();
+        let q1 = elsewhere_delete_question(&password, LABEL_T_ID, Some(&l1));
+        let q2 = elsewhere_delete_question(&password, second_id, Some(&l2));
+        assert_eq!(q1, format!("Delete all synced copies of the saved password {password} for Birch ({LABEL_T_ID})?"));
+        assert_eq!(q2, format!("Delete all synced copies of the saved password {password} for Birch ({second_id})?"));
+        assert_ne!(q1, q2);
+        assert_question_ok(&q1);
+        assert_question_ok(&q2);
+    }
+
+    #[test]
+    fn delete_elsewhere_label_selector_self_participates_as_target_without_double_counting() {
+        let id_only =
+            format!("Delete all synced copies of the saved password sudo for {LABEL_T_ID}?");
+        let name_alone =
+            "Delete all synced copies of the saved password sudo for Birch?".to_owned();
+        let name_and_id = format!(
+            "Delete all synced copies of the saved password sudo for Birch ({LABEL_T_ID})?"
+        );
+        let self_target = |name: Value, machine: &str| json!({"fingerprint": LABEL_T_HEX, "machine_id": machine, "name": name});
+
+        // Self-only match: target is found in `self` when `computers` is an empty array.
+        let self_only = roster(json!([]), Some(self_target(json!("Birch"), LABEL_M_A)));
+        assert_eq!(
+            label_sentence(&self_only, Some(LABEL_M_A), allow_all_chars),
+            name_alone
+        );
+        assert_eq!(
+            label_sentence(&self_only, None, allow_all_chars),
+            name_alone
+        );
+        // Another computer sharing the name still adds the id, while self is not a second computer.
+        let self_only_shared = roster(
+            json!([{"fingerprint": LABEL_F_OTHER, "machine_id": LABEL_M_B, "name": "Birch"}]),
+            Some(self_target(json!("Birch"), LABEL_M_A)),
+        );
+        assert_eq!(
+            label_sentence(&self_only_shared, Some(LABEL_M_A), allow_all_chars),
+            name_and_id
+        );
+
+        // Self matching the target plus an identical entry in `computers`: self is not counted twice.
+        let self_and_list = roster(
+            json!([target_row(Some(json!("Birch")), LABEL_M_A)]),
+            Some(self_target(json!("Birch"), LABEL_M_A)),
+        );
+        assert_eq!(
+            label_sentence(&self_and_list, Some(LABEL_M_A), allow_all_chars),
+            name_alone
+        );
+        assert_eq!(
+            label_sentence(&self_and_list, None, allow_all_chars),
+            name_alone
+        );
+
+        // Conflicting self vs computers entry for the target id, in either name order.
+        for (self_name, list_name) in [("Birch", "Alder"), ("Alder", "Birch")] {
+            let conflict = roster(
+                json!([target_row(Some(json!(list_name)), LABEL_M_A)]),
+                Some(self_target(json!(self_name), LABEL_M_A)),
+            );
+            assert_eq!(
+                label_sentence(&conflict, Some(LABEL_M_A), allow_all_chars),
+                id_only
+            );
+            assert_eq!(label_sentence(&conflict, None, allow_all_chars), id_only);
+        }
+        let machine_conflict = roster(
+            json!([target_row(Some(json!("Birch")), LABEL_M_B)]),
+            Some(self_target(json!("Birch"), LABEL_M_A)),
+        );
+        assert_eq!(
+            label_sentence(&machine_conflict, None, allow_all_chars),
+            id_only
+        );
+
+        // Self-only target row still undergoes name safety and pinned machine checks.
+        for bad_name in [json!(" Birch"), json!(null), json!("")] {
+            let bad_self = roster(json!([]), Some(self_target(bad_name, LABEL_M_A)));
+            assert_eq!(
+                label_sentence(&bad_self, Some(LABEL_M_A), allow_all_chars),
+                id_only
+            );
+        }
+        let no_name_self = roster(
+            json!([]),
+            Some(json!({"fingerprint": LABEL_T_HEX, "machine_id": LABEL_M_A})),
+        );
+        assert_eq!(
+            label_sentence(&no_name_self, Some(LABEL_M_A), allow_all_chars),
+            id_only
+        );
+        assert_eq!(
+            label_sentence(&self_only, Some(LABEL_M_B), allow_all_chars),
+            id_only
+        );
+
+        // When self has a different fingerprint it is another computer, not a target row.
+        let other_self = roster(
+            json!([target_row(Some(json!("Birch")), LABEL_M_A)]),
+            Some(self_row(Some(json!("Birch")))),
+        );
+        assert_eq!(
+            label_sentence(&other_self, Some(LABEL_M_A), allow_all_chars),
+            name_and_id
+        );
     }
 }

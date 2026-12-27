@@ -35,7 +35,7 @@ pub enum ClosedState {
 pub struct ClosedVault {
     pub state: ClosedState,
     pub source: KeySource,
-    has_recovery_key: bool,
+    has_recovery_key: Option<bool>,
     never_used: bool,
     /// Which folder the key file was made for, if the system encrypted it and it doesn't open.
     made_for: MadeFor,
@@ -66,63 +66,96 @@ impl ClosedVault {
     /// What is wrong and what to do about it, for a person. Health, commands and refusals
     /// all use these words.
     pub fn sentence(&self) -> String {
-        self.words(true)
+        self.advice(true).1
     }
 
     /// The same without any path, for a report that a person may send away, or where a long
     /// path would leave no room for the sentence.
     pub fn sentence_without_path(&self) -> String {
-        self.words(false)
+        self.advice(false).1
     }
 
-    /// Without a path, a sentence stays within the 200 characters that the vault's health
-    /// summary and a finding of `ck doctor` may have.
-    fn words(&self, with_path: bool) -> String {
+    /// The reason and the English diagnostic come from one decision. Without a path the
+    /// sentence fits the 200 characters of the health summary and a `ck doctor` finding.
+    pub fn advice(&self, with_path: bool) -> (&'static str, String) {
         const MISSING: &str = "The vault's key can't be found on this computer";
         match self.state {
-            ClosedState::PasswordNeeded => return LOCKED_SENTENCE.into(),
+            ClosedState::PasswordNeeded => return ("password_needed", LOCKED_SENTENCE.into()),
             ClosedState::KeyStoreUnavailable => {
-                return "This computer's password store is locked or doesn't answer. Unlock it, \
+                return (
+                    "key_store_unavailable",
+                    "This computer's password store is locked or doesn't answer. Unlock it, \
                         then the vault opens by itself."
-                    .into()
+                        .into(),
+                )
             }
             ClosedState::KeyMissing => {}
         }
+        // The existing diagnostic suggests recovery even if its availability could not be
+        // checked. In that case do not report a recovery key as a fact to an app.
+        let suggest_recovery = self.has_recovery_key.unwrap_or(true);
         if let KeySource::OperatorPath { path } = &self.source {
             let key_file = if with_path {
                 format!("The vault's key file `{}`", path.display())
             } else {
                 "The vault's key file".into()
             };
-            let recover = if self.has_recovery_key {
+            let recover = if suggest_recovery {
                 ", or run `ck auth recover` with your recovery key"
             } else {
                 ""
             };
-            return format!(
-                "{key_file} can't be found or doesn't fit this vault. Put it back{recover}."
+            let code = if self.has_recovery_key == Some(true) {
+                "key_file_recoverable"
+            } else {
+                "key_file_missing"
+            };
+            return (
+                code,
+                format!(
+                    "{key_file} can't be found or doesn't fit this vault. Put it back{recover}."
+                ),
             );
         }
         // An open log file keeps Windows from renaming the vault's folder, so there
         // `--replace-empty` doesn't work while the module runs.
         let can_replace = self.source != KeySource::CredentialManager;
-        if self.never_used && can_replace && !self.has_recovery_key {
-            return format!(
-                "{MISSING}. Nothing is saved in this vault yet: run `ck auth bootstrap \
+        if self.never_used && can_replace && !suggest_recovery {
+            return (
+                "empty_vault_key_missing",
+                format!(
+                    "{MISSING}. Nothing is saved in this vault yet: run `ck auth bootstrap \
                  --replace-empty`."
+                ),
             );
         }
         if let MadeFor::Elsewhere(from) = &self.made_for {
-            return moved_sentence(with_path.then_some(from.as_path()), self.has_recovery_key);
+            let code = if self.has_recovery_key == Some(true) {
+                "vault_folder_moved_recoverable"
+            } else {
+                "vault_folder_moved"
+            };
+            return (
+                code,
+                moved_sentence(with_path.then_some(from.as_path()), suggest_recovery),
+            );
         }
-        if self.has_recovery_key {
+        if suggest_recovery {
             let why = match self.source {
                 KeySource::CredentialManager => WINDOWS_RESET,
                 KeySource::SystemCredential => FIRMWARE,
                 _ => "",
             };
-            return format!(
-                "{MISSING}.{why} Bring it back with your recovery key: run `ck auth recover`."
+            let code = if self.has_recovery_key.is_some() {
+                "key_missing_recoverable"
+            } else {
+                "vault_locked"
+            };
+            return (
+                code,
+                format!(
+                    "{MISSING}.{why} Bring it back with your recovery key: run `ck auth recover`."
+                ),
             );
         }
         // No command makes a new vault in the place of one that holds something. All that a
@@ -133,9 +166,12 @@ impl ClosedVault {
             KeySource::CredentialManager => WINDOWS_RESET,
             _ => " If a backup of this computer has the key, restore it.",
         };
-        format!(
+        (
+            "key_missing_without_recovery",
+            format!(
             "{MISSING}, and this vault has no recovery key.{rest} Without the key, nothing in it \
              can be opened."
+        ),
         )
     }
 }
@@ -185,7 +221,7 @@ fn look(
         let vault = ClosedVault {
             state: ClosedState::PasswordNeeded,
             source: KeySource::Password,
-            has_recovery_key: false,
+            has_recovery_key: None,
             never_used: false,
             made_for: MadeFor::Unknown,
         };
@@ -204,8 +240,7 @@ fn look(
         let vault = ClosedVault {
             state,
             source,
-            // If the store can't tell, name the way back that most vaults have.
-            has_recovery_key: store.recovery_key.unwrap_or(true),
+            has_recovery_key: store.recovery_key,
             never_used: store.never_used,
             made_for,
         };

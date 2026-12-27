@@ -14,6 +14,13 @@ pub struct SyncResolveCandidate {
     pub version: u64,
 }
 
+impl SyncResolveCandidate {
+    /// Check the size before copying or sorting the items in a request.
+    pub fn valid_count(count: usize) -> bool {
+        (1..=MAX_SYNC_RESOLVE_CANDIDATES).contains(&count)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncResolve {
@@ -34,7 +41,7 @@ where
 
 /// A reviewed set is sorted by item ID, with each ID appearing once.
 pub fn valid_sync_items(items: &[SyncResolveCandidate]) -> bool {
-    (1..=MAX_SYNC_RESOLVE_CANDIDATES).contains(&items.len())
+    SyncResolveCandidate::valid_count(items.len())
         && items.iter().all(|c| apply::address(&c.item_id, c.version))
         && items
             .windows(2)

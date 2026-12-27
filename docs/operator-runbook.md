@@ -1164,15 +1164,56 @@ record's grants and its pending approval requests.
 
 `put`, `delete` and `revoke` are ordinary operator writes: through the master-key admin MAC
 when the daemon is running (`admin.secret_put`, `admin.secret_delete`,
-`admin.secret_revoke_grant`) and under the single-writer lease when it is stopped. `list`
-and `grants` never touch the daemon: they open the store read-only, so they work with the
-vault serving and need no key. On a store whose schema predates support for Fonso secrets
-they print `no Fonso secret tables yet` and exit 0.
+`admin.secret_revoke_grant`) and under the single-writer lease when it is stopped.
+
+`list` shows permissions under each saved key. `grants` shows one row per permission,
+including automations and SSH signing. Both ask the running vault for the same permissions
+as Alfonso's Secrets page. The first field of a `grants` row is the id for `revoke`.
+On a shared list, `live` means access works, `held` means it is paused, `removed` means it
+has ended and `unconfirmed` means the other computer hasn't given a recent answer.
+`computer=` marks another computer's permission, not access to a local key of the same
+name. `removing=true` means removal is on its way and access may still work there.
+
+Neither command takes the writer lease. Before the switch to shared permissions, both can
+read local grants with the vault stopped. If shared permissions are unavailable, `grants`
+reports that and exits unsuccessfully. `list` warns and shows the saved items without
+permissions. On a store that predates saved keys for Fonsos, both print `no Fonso secret tables yet`
+and exit 0.
 
 `list` also prints each registered phone's keys as `current as of <time>`, `superseded` or
 `unobserved`. That is the **last observed** pairing — when a lookup saw a different pairing,
 or the device absent, the keys read `superseded` — and never a validity checked now, because
-`list` makes no callosum call.
+the permission lookup does not refresh phone pairing observations.
+
+### Delete a saved password for another computer
+
+On the Secrets page in a compatible app, find the saved password, such as `sudo`, under the
+computer it was saved for. The vault showing the entry must be reachable; the
+password's computer can be offline. This works with either secret permissions
+mode, `forwarded` or `fleet`, from the trusted desktop, an attested paired phone
+or a paired desktop. The app offers the action only when the listing computer's
+vault entry in Connected Devices offers `secret.delete` and advertises
+`secret-delete-elsewhere/v1`. An older app, vault or transport may not offer it.
+If the entry says the vault needs an update, update it and refresh the list before
+reviewing again. If the entry changed, refresh it; do not try a name-only delete
+instead. The same name can be a different password on this computer.
+
+Check both the password and the computer in "Verify it's you", for example:
+"Delete all synced copies of the saved password sudo for Birch?" If the name
+isn't unique, the question also shows the full computer id. If the app can't
+get a safe, usable name, it shows the full id alone. Approve only when it names
+the intended computer. Confirm in the paired app or on the computer showing
+the list. Another vault's signing key cannot stand in for the paired app.
+
+The deletion removes only the reviewed copies. A same-named password for another
+computer keeps its value and permissions. This doesn't change your operating system
+password. When sync delivers the deletion, the unchanged version and its permissions
+are removed. If you saved a newer password on the other computer while it was
+offline, that newer version survives and may show up in the list again. If sync
+is off on the listing vault, its copies go at once and the deletion notes wait
+until sync is on again. A successful answer doesn't promise delivery to an
+unpaired computer. See the [app contract](wire-contract-v1.md#deleting-a-password-saved-on-another-computer)
+for the requests and refusals.
 
 ### Secret home: which vault holds the Fonso secrets
 
@@ -1191,15 +1232,15 @@ ck auth secret home set fed-computer:<fp>  # another member's vault is the home
 ck auth secret home unset                  # back to serving locally
 ```
 
-`show` reads the store without the daemon or the lease, like `list`. The stored value is
+`show` reads the store without the daemon or the lease. The stored value is
 `self`, a member id, or unset; the role is what that value resolves to with the live
 federation self id: `single` (unset: served locally, exactly as before), `home`, `remote`,
 or the refusal a secret op would answer when the setting is unusable
 (`remote_setup_incomplete`, `store_error`). On a remote-role vault nothing local is
 created: phone operations and `ck auth secret put` refuse
 `secret_home_elsewhere/permanent: remedy_member=<home id>`, so a stray phone profile
-cannot split the Secrets page. `delete`, `revoke-grant`, `list` and `grants` stay allowed,
-so leftover state can be inspected and cleaned up.
+cannot split the Secrets page. Check permissions on the home computer. `delete` and
+`revoke` stay available to clean up leftover local state.
 
 `set <member-id>` needs the running daemon. A member id equal to this vault's live self
 id is stored as `self` without a pairing lookup; any other member is checked against
@@ -2497,6 +2538,11 @@ It can read a stopped vault, including committed changes left in its write-ahead
 after a crash, without changing any files. `ck doctor --full` adds a SQLite quick check
 when the store can be read. Neither mode waits for a running vault or applies repairs.
 
+If the vault stops after an update and `ck health claustrum` reports only a crash,
+run `ck doctor` and check `ck module logs claustrum --lane stderr`. The service logs the
+exit code separately from the vault's startup error. If the store is newer than the
+program, update the program. Do not copy an older database over your current one.
+
 | Finding | What it means and what to do |
 |---|---|
 | `data.permissions` | The vault folder, `recovery/` in it, or one of their files is not owner-only. On macOS and Linux, run `chmod -R go-rwx` on the folder shown. On Windows, use Security / Advanced to ensure only the owner has access and disable inheritance. |
@@ -2728,7 +2774,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `secret_phone_replace` | A paired desktop, or a phone whose Connected Devices row says `attested_by: "android_key"`, replaces keys after proof moves to a new approval key; target `secret-phone\|<fp>`, payload fields: pairing id, old approval public key, new deposit public key, new approval public key. |
 | `secret_store` | Phone or operator stores a secret; target `secret\|<name>`, payload fields: kind, incarnation, sealed scope fields, and the deposit id for a phone deposit. The operator's `ck auth secret put` payload omits the deposit id, because there is none. |
 | `secret_grant_create` | Phone approves a grant; target `secret\|<name>`, payload hash is the SHA-256 of the exact accepted envelope bytes. |
-| `secret_delete` | Phone or operator deletes a secret; target `secret\|<name>`, payload hash is the phone envelope SHA-256, or framed incarnation and request id for the operator. For another computer's sudo password the target is `secret\|<name>@<machine id>` and the payload fields are kind, machine id and request id. |
+| `secret_delete` | Phone or operator deletes a secret; target `secret\|<name>`, payload hash is the phone envelope SHA-256, or framed incarnation and request id for the operator. For another computer's saved password, the target is `secret\|<name>@<machine id>`. The app deletion records the checked actor and the SHA-256 of the accepted envelope; the terminal deletion's payload fields are kind, machine id and request id. |
 | `secret_grant_revoke` | Phone, Cingulate or operator removes a grant; target `secret\|<name>`, payload fields: grant id, incarnation. |
 | `secret_grant_expire` | Vault sweeps an expired Fonso grant on an admitted Fonso use or a phone list, not on a flow release. Expired grants are never usable. Target `secret\|<name>`, payload fields: grant id, incarnation, expiry as u64 LE. |
 | `secret_first_release` | Sender module first exercises a grant; target `secret\|<name>`, payload fields: grant id, incarnation. The grant's `first_released` marker, not prunable diagnostics, deduplicates this transition. |
@@ -3903,7 +3949,18 @@ otherwise recreate them. To authorize a narrower or additional selector manually
 `ck auth member grant --member <B> --operation remote_read --id <login-id>` (or
 `--category <category>`). On B, run `ck auth remote add --id <login-id> --home <A>`.
 B's modules need their own local read grants. `ck auth remote list` shows home/version/
-fetch outcome; `remote remove --id <id>` removes it. Re-homing is remove then add.
+fetch outcome; `remote remove --id <id>` removes a manual copy. Removing and adding
+a copy does not move the sign-in. `ck auth move` needs a copy that arrived through
+the shared login list (`source home_watch`) and permission for A to read it from B
+after the move. A manual copy does not meet that requirement.
+
+If the login is absent, compare its categories on A with B's `remote_read` grants
+on A. For example, `devin-native` matches neither `llm-provider` nor `connector`. Don't add
+`llm-provider` to make a login appear: that would also grant access to programs
+allowed to read all model sign-ins. `ck auth sync status` reports saved items,
+not delivery of login lists. If the copy exists but its last fetch says `not_found`,
+check `ck auth events` on A for the refusal reason.
+
 Pairing a computer turns its vault-sharing switch on, and so does re-pairing it; the
 switch covers operations the vault declares later too. Turn it off per peer to stop sharing.
 After a re-pair or trust-backup restore, re-grant manual rows: old pairings do not apply.

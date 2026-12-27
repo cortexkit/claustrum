@@ -490,6 +490,8 @@ pub struct ListedCredential {
     pub shared_copy: Option<bool>,
     /// The vault credential ID, returned verbatim (for example `oauth:anthropic:team`).
     pub id: String,
+    /// Opaque reference to the current shared item, when known. Not an account or value ID.
+    pub same_key: Option<String>,
     pub categories: Vec<String>,
     pub credential_type: String,
     /// Model vendors, not Fusiform provider IDs. Never use these for reachability.
@@ -2388,6 +2390,21 @@ fn decode_listed_credential(row: &Value) -> Result<ListedCredential, String> {
             })
             .transpose()?,
         id: listing_string(row, "id")?,
+        same_key: row
+            .get("same_key")
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|value| {
+                        value.len() == 32
+                            && value
+                                .bytes()
+                                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    })
+                    .map(str::to_owned)
+                    .ok_or_else(|| "same_key is not 32 lowercase hex characters".to_string())
+            })
+            .transpose()?,
         categories: listing_strings(row, "categories", false)?,
         credential_type: listing_string(row, "type")?,
         serves: listing_strings(row, "serves", false)?,

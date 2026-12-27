@@ -1,18 +1,21 @@
 //! The isolated paired-device channel: grammar, an uncached pairing lookup, then dispatch.
 use crate::{
-    federation::{self, Lookup, OutboundClient},
+    federation::{self, secret_grant_states, Lookup, OutboundClient},
     push_keys,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     agent_secret::{self, SecretError, SecretScope},
     catalog::PROVIDER_CATALOG,
-    federation::{ApproverClass, ApproverDevice, ApproverPairing},
+    federation::{
+        is_lower_hex_16_bytes, ApproverClass, ApproverDevice, ApproverPairing, MEMBER_ID_PREFIX,
+    },
     recovery::passkey_phone::SealParams,
     store::{
-        fleet_records::GrantStateReports, flow_entries::valid_connect_ref, EncryptedStore,
-        FleetPageInputs, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation,
-        SignedDesktopApproval,
+        fleet_records::{CopyKey, GrantStateReports},
+        flow_entries::valid_connect_ref,
+        valid_sync_items, EncryptedStore, FleetPageInputs, KeyDeposit, KeyDepositEnvelope,
+        PhoneDeposit, PhoneOperation, SignedDesktopApproval, SyncResolveCandidate,
     },
     MAX_PROVIDER_ID_LEN,
 };
@@ -117,14 +120,16 @@ pub struct SecretPage {
     pub machine: Option<String>,
     pub reports: GrantStateReports,
     pub paired: BTreeMap<String, String>,
+    pub relayed_ends: BTreeSet<CopyKey>,
 }
 
 impl SecretPage {
-    fn inputs(&self) -> FleetPageInputs<'_> {
+    pub(crate) fn inputs(&self) -> FleetPageInputs<'_> {
         FleetPageInputs {
             machine: self.machine.as_deref(),
             reports: Some(&self.reports),
             paired: Some(&self.paired),
+            relayed_ends: Some(&self.relayed_ends),
         }
     }
 }
@@ -133,6 +138,38 @@ impl SecretPage {
 /// only for that op, after the caller is admitted.
 pub type SecretPageSource<'a> =
     Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = SecretPage> + Send + 'a>> + Send + 'a>;
+
+pub(crate) enum PageRead<'a> {
+    List(SecretPageSource<'a>),
+    DeleteRoster(Arc<dyn secret_grant_states::GrantStateAsker>),
+}
+
+impl PageRead<'_> {
+    fn applies_to(&self, op: &PhoneOperation) -> bool {
+        matches!(
+            (self, op),
+            (Self::List(_), PhoneOperation::List)
+                | (
+                    Self::DeleteRoster(..),
+                    PhoneOperation::DeleteElsewhereRequest { .. }
+                )
+        )
+    }
+
+    async fn load(self, store: &Arc<EncryptedStore>) -> Result<SecretPage, SecretError> {
+        match self {
+            Self::List(list) => Ok(list().await),
+            Self::DeleteRoster(asker) => {
+                let paired =
+                    secret_grant_states::delete_target_roster(Arc::clone(store), asker).await?;
+                Ok(SecretPage {
+                    paired,
+                    ..SecretPage::default()
+                })
+            }
+        }
+    }
+}
 
 pub enum PhoneAnswer {
     Reply(Value),
@@ -257,14 +294,14 @@ pub(crate) async fn serve_approver(
     serve_approver_with_page(store, client, caller, method, params, None).await
 }
 
-/// [`serve_approver`] with the daemon's source for a fleet-mode `secret.list` page.
+/// [`serve_approver`] with the daemon's inputs for listing and preparing a delete elsewhere.
 pub(crate) async fn serve_approver_with_page(
     store: Arc<EncryptedStore>,
     client: Option<&OutboundClient>,
     caller: &federation::ingress::PhoneCaller,
     method: &str,
     params: &Value,
-    page: Option<SecretPageSource<'_>>,
+    page: Option<PageRead<'_>>,
 ) -> PhoneAnswer {
     serve_with_passkey_and_page(store, client, caller, method, params, None, page).await
 }
@@ -304,7 +341,7 @@ async fn serve_with_passkey_and_page(
     method: &str,
     params: &Value,
     passkey_seal: Option<PasskeySealContinuation<'_>>,
-    page: Option<SecretPageSource<'_>>,
+    page: Option<PageRead<'_>>,
 ) -> PhoneAnswer {
     let deadline = tokio::time::Instant::now() + PHONE_OP_DEADLINE;
     let device = caller.device();
@@ -355,12 +392,12 @@ pub async fn serve_trusted_desktop(
     serve_trusted_desktop_with_page(store, method, params, None).await
 }
 
-/// [`serve_trusted_desktop`] with the daemon's source for a fleet-mode `secret.list` page.
-pub async fn serve_trusted_desktop_with_page(
+/// [`serve_trusted_desktop`] with the daemon's inputs for listing and preparing a delete elsewhere.
+pub(crate) async fn serve_trusted_desktop_with_page(
     store: Arc<EncryptedStore>,
     method: &str,
     params: &Value,
-    page: Option<SecretPageSource<'_>>,
+    page: Option<PageRead<'_>>,
 ) -> PhoneAnswer {
     let op = match parse(method, params, false) {
         Ok(op) => op,
@@ -384,9 +421,12 @@ pub async fn serve_trusted_desktop_with_page(
         .await
         .unwrap_or_else(|_| answer(Err(SecretError::StoreError)));
     }
-    let page = match (page, &op) {
-        (Some(source), PhoneOperation::List) => source().await,
-        _ => SecretPage::default(),
+    let page = match page.filter(|read| read.applies_to(&op)) {
+        Some(read) => match read.load(&store).await {
+            Ok(page) => page,
+            Err(error) => return answer(Err(error)),
+        },
+        None => SecretPage::default(),
     };
     let clock = approval_clock();
     answer(
@@ -396,6 +436,17 @@ pub async fn serve_trusted_desktop_with_page(
             PhoneOperation::DeleteRequest { name } => {
                 store.secret_desktop_delete_request(&name, clock)
             }
+            PhoneOperation::DeleteElsewhereRequest {
+                name,
+                computer,
+                items,
+            } => store.secret_desktop_delete_elsewhere_request(
+                &name,
+                &computer,
+                &items,
+                page.inputs().paired,
+                clock,
+            ),
             _ => Err(SecretError::NotFound),
         })
         .await
@@ -460,7 +511,7 @@ pub(crate) async fn serve_with_lookup_and_page(
         Some(Box::new(|_, _, _| {
             Box::pin(async { answer(Err(SecretError::NotFound)) })
         })),
-        page,
+        page.map(PageRead::List),
     )
     .await
 }
@@ -475,7 +526,7 @@ async fn serve_with_pairing(
     deadline: tokio::time::Instant,
     pairing: impl std::future::Future<Output = Lookup<ApproverPairing>>,
     passkey_seal: Option<PasskeySealContinuation<'_>>,
-    page: Option<SecretPageSource<'_>>,
+    page: Option<PageRead<'_>>,
 ) -> PhoneAnswer {
     if method == OP_PASSKEY_SEAL_PHONE && passkey_seal.is_none() {
         return answer(Err(SecretError::NotFound));
@@ -570,16 +621,19 @@ async fn serve_with_pairing(
             .await;
         }
     };
-    // A paired caller's fleet-mode `secret.list` first refreshes the other computers'
-    // grant-state reports, which waits at most two seconds. That wait is not taken from
-    // the op's own admission budget: the budget is moved back by the time it took.
-    let (page, deadline) = match (page, &op) {
-        (Some(source), PhoneOperation::List) if pairing.is_some() => {
+    // Both the list refresh and the delete prepare's roster read wait outside the
+    // operation's admission budget. Move the deadline back by the time spent there.
+    let read = page.filter(|read| pairing.is_some() && read.applies_to(&op));
+    let (page, deadline) = match read {
+        Some(read) => {
             let started = tokio::time::Instant::now();
-            let page = source().await;
+            let page = match read.load(&store).await {
+                Ok(page) => page,
+                Err(error) => return answer(Err(error)),
+            };
             (page, deadline + started.elapsed())
         }
-        _ => (SecretPage::default(), deadline),
+        None => (SecretPage::default(), deadline),
     };
     let now = clock();
     let fingerprint = device.fingerprint.to_owned();
@@ -1037,13 +1091,7 @@ pub(crate) fn parse(
                 },
             })
         }
-        DELETE_OP => {
-            keys(params, &["name"], &[])?;
-            agent_secret::validate_name(text(params, "name")?)?;
-            Ok(PhoneOperation::DeleteRequest {
-                name: text(params, "name")?.to_owned(),
-            })
-        }
+        DELETE_OP => parse_delete_request(params),
         "secret.revoke_grant" => {
             keys(params, &["grant_id"], &[])?;
             let grant_id = text(params, "grant_id")?;
@@ -1059,6 +1107,50 @@ pub(crate) fn parse(
         }
         _ => Err(SecretError::InvalidParams),
     }
+}
+
+fn parse_delete_request(params: &Value) -> Result<PhoneOperation, SecretError> {
+    if params.get("computer").is_none() && params.get("items").is_none() {
+        keys(params, &["name"], &[])?;
+        let name = text(params, "name")?;
+        agent_secret::validate_name(name)?;
+        return Ok(PhoneOperation::DeleteRequest {
+            name: name.to_owned(),
+        });
+    }
+
+    keys(params, &["name", "computer", "items"], &[])?;
+    let name = text(params, "name")?;
+    agent_secret::validate_name(name)?;
+    let computer = text(params, "computer")?;
+    if !computer
+        .strip_prefix(MEMBER_ID_PREFIX)
+        .is_some_and(is_lower_hex_16_bytes)
+    {
+        return Err(SecretError::InvalidParams);
+    }
+    let mut items = params["items"]
+        .as_array()
+        .filter(|items| SyncResolveCandidate::valid_count(items.len()))
+        .ok_or(SecretError::InvalidParams)?
+        .iter()
+        .map(|item| {
+            keys(item, &["item_id", "version"], &[])?;
+            Ok(SyncResolveCandidate {
+                item_id: text(item, "item_id")?.to_owned(),
+                version: item["version"].as_u64().ok_or(SecretError::InvalidParams)?,
+            })
+        })
+        .collect::<Result<Vec<_>, SecretError>>()?;
+    items.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
+    if !valid_sync_items(&items) {
+        return Err(SecretError::InvalidParams);
+    }
+    Ok(PhoneOperation::DeleteElsewhereRequest {
+        name: name.to_owned(),
+        computer: computer.to_owned(),
+        items,
+    })
 }
 
 fn is_fleet_record_id(id: &str) -> bool {

@@ -210,3 +210,20 @@ pub(super) fn member_id(conn: &Connection, machine: &str) -> rusqlite::Result<St
         fingerprint.as_deref().unwrap_or(machine)
     ))
 }
+
+/// The listed `fed-computer:` id of `machine`: the current roster's pairing fingerprint
+/// when the roster names `machine`, and otherwise `stored_member_id` (the result of
+/// [`member_id`], so the lowest live stored pairing or the machine id).
+///
+/// The listing and step 1 of deleting another computer's password both use this, so a
+/// listed id and a request's target id never come from two different mappings.
+pub(super) fn listed_computer_id(
+    machine: &str,
+    stored_member_id: &str,
+    paired: Option<&BTreeMap<String, String>>,
+) -> String {
+    match paired.and_then(|paired| paired.get(machine)) {
+        Some(fingerprint) => format!("{MEMBER_ID_PREFIX}{fingerprint}"),
+        None => stored_member_id.to_owned(),
+    }
+}

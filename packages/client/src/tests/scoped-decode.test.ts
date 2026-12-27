@@ -295,6 +295,7 @@ const OTHER_VALUES: Record<string, string> = {
   'credentials[].charge_basis': 'subscription_included',
   'credentials[].charge_basis_source': 'plan',
   'credentials[].charge_allowance.amount': '2500.00',
+  'credentials[].same_key': 'fedcba9876543210fedcba9876543210',
 }
 
 function otherValue(path: string, value: unknown): unknown {
@@ -336,6 +337,24 @@ test('every list_scoped member is shown with its value, or left out with a reaso
     } else {
       expect(changed).toEqual(whole)
     }
+  }
+})
+
+test('list_scoped same_key is optional and accepts only lowercase hex', () => {
+  const { result } = LIST_SCOPED_MEMBERS
+  const decode = (reply: Json) => decodeScopedInventory({ result: reply }, () => {})
+  const old = withoutMember(result, 'credentials[].same_key')
+  expect(decode(result).rows[0]!.sameKey).toBe('89abcdef0123456789abcdef01234567')
+  expect(Object.hasOwn(decode(old).rows[0]!, 'sameKey')).toBe(false)
+  const credentials = old.credentials as Json[]
+  for (const bad of [null, 123, '89ABCDEF0123456789ABCDEF01234567',
+    '89abcdef0123456789abcdef0123456g', '89abcdef0123456789abcdef0123456',
+    '89abcdef0123456789abcdef01234567\n']) {
+    const listing = decode({ ...old, credentials: [...credentials, {
+      ...credentials[0], id: 'oauth:unreadable', same_key: bad,
+    }] })
+    expect(listing.rows).toEqual(decode(old).rows)
+    expect(listing.undecodableRows).toEqual(['oauth:unreadable: invalid_response'])
   }
 })
 

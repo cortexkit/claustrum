@@ -650,6 +650,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
             credentials: vec![
                 ListedCredential {
                     provider: Some("antigravity".into()),
+                    same_key: None,
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
@@ -688,6 +689,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                 },
                 ListedCredential {
                     provider: Some("openrouter".into()),
+                    same_key: None,
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
@@ -743,6 +745,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                 },
                 ListedCredential {
                     provider: Some("openai".into()),
+                    same_key: None,
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
@@ -778,6 +781,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                 },
                 ListedCredential {
                     provider: None,
+                    same_key: None,
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
@@ -819,6 +823,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                 },
                 ListedCredential {
                     provider: Some("anthropic".into()),
+                    same_key: None,
                     incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
@@ -1175,6 +1180,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
         ScopedCredentialListing {
             credentials: vec![ListedCredential {
                 provider: Some("anthropic".into()),
+                same_key: None,
                 incarnation: Some("0123456789abcdef0123456789abcdef".into()),
                 plan_tier_observed_at_ms: None,
                 plan_tier_since_ms: None,
@@ -1930,6 +1936,7 @@ fn other_value(path: &str, value: &Value) -> Option<Value> {
         ("credentials[].charge_basis", _) => json!("subscription_included"),
         ("credentials[].charge_basis_source", _) => json!("plan"),
         ("credentials[].charge_allowance.amount", _) => json!("2500.00"),
+        ("credentials[].same_key", _) => json!("fedcba9876543210fedcba9876543210"),
         (_, Value::Number(number)) => json!(number.as_u64().unwrap() + 1),
         (_, Value::Array(_)) => json!(["another-value"]),
         _ => json!("another-value"),
@@ -1989,6 +1996,7 @@ fn public_value(listing: &ScopedCredentialListing, path: &str) -> Value {
         "credentials[].record_version" => json!(row.record_version),
         "credentials[].refresh_adapter" => json!(row.refresh_adapter),
         "credentials[].resource" => json!(row.resource),
+        "credentials[].same_key" => json!(row.same_key),
         "credentials[].scopes" => json!(row.scopes),
         "credentials[].serves" => json!(row.serves),
         "credentials[].shared_copy" => json!(row.shared_copy),
@@ -2066,6 +2074,38 @@ fn every_list_scoped_member_is_shown_with_its_value_or_left_out_with_a_reason() 
         paths.len(),
         "a list names a member that the vault does not send"
     );
+}
+
+#[test]
+fn list_scoped_same_key_is_optional_and_accepts_only_lower_hex() {
+    let members: Value = serde_json::from_str(LIST_SCOPED_MEMBERS).unwrap();
+    let result = &members["result"];
+    let old = without_member(result, "credentials[].same_key");
+    let decode = |result| decode_list_scoped_reply(json!({ "result": result })).unwrap();
+    assert_eq!(
+        decode(result.clone()).credentials[0].same_key.as_deref(),
+        Some("89abcdef0123456789abcdef01234567")
+    );
+    assert_eq!(decode(old.clone()).credentials[0].same_key, None);
+
+    for bad in [
+        Value::Null,
+        json!(123),
+        json!("89ABCDEF0123456789ABCDEF01234567"),
+        json!("89abcdef0123456789abcdef0123456g"),
+        json!("89abcdef0123456789abcdef0123456"),
+        json!("89abcdef0123456789abcdef01234567\n"),
+    ] {
+        let mut mixed = old.clone();
+        let mut malformed = old["credentials"][0].clone();
+        malformed["id"] = json!("oauth:unreadable");
+        malformed["same_key"] = bad;
+        mixed["credentials"].as_array_mut().unwrap().push(malformed);
+        let listing = decode(mixed);
+        assert_eq!(listing.credentials, decode(old.clone()).credentials);
+        assert_eq!(listing.undecodable_credentials.len(), 1);
+        assert!(listing.undecodable_credentials[0].contains("same_key"));
+    }
 }
 
 #[test]

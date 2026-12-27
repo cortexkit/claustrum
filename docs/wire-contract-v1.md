@@ -162,6 +162,17 @@ would reasonably conclude that every refusal carries a class, and one of these d
 | the credential answered no | `Response` | `result.error.{code, class}` (or `results[i].error` for `credential.get_many`) | yes |
 | the request never got that far | `Error` | `{code, message}` | **no** |
 
+Some app refusals include `result.error.detail.causes`, an array of facts for
+translated explanations. For example, a declined confirmation can carry
+`[{"code":"approval_declined","group":"permission","started":"unknown"}]`.
+On a failed `login.watch` event, look for `causes` on the event itself. The vault lists
+the codes and groups it can report with `ck-claustrum --causes`.
+
+These fields are optional. Ignore unknown facts. Keep using the original error
+class, code and reason or the sign-in event to decide what happened. Neither the
+absence of a cause nor `started: "unknown"` means a change is safe to repeat.
+The facts aren't part of an approval statement or its signature.
+
 The second shape is the transport refusal: a malformed frame, an unknown operation, or
 ordinary read params that failed to decode (`invalid_params`). Enrollment operations
 and `module_secret.*` are exceptions: their typed-param decode failures are classified
@@ -1412,6 +1423,33 @@ value that isn't a boolean makes both drop the row as undecodable. The member ad
 which does. The [`shared_copy` case](../crates/credentials-module/tests/vectors/list-scoped-v2.json)
 shows a copy beside a login of this computer with the same account.
 
+`same_key`, when present, is exactly 32 lowercase hexadecimal characters. It is an
+opaque reference for comparing the **current shared item** across vaults. It is not
+an account ID, a fingerprint of a credential's value, a stable key for history, or
+evidence of any grant. Compare only present, valid references; do not fall back to
+matching by name. `read` or `list` must reach the row. The field is absent (not null)
+when identity is uncertain, including for local-only, unbacked or corrupt rows,
+and for vault-held signing, KEM and token-minting keys, GitHub Apps, and standalone
+static items that have not joined sync.
+
+- For a static credential, take the first 16 bytes of SHA-256 over
+  `b"ck-list-same-key/item/v1\0" || ASCII(item_id)`, then lowercase hex-encode them.
+  The input ID is the validated 32-lowercase-hex sync item currently backing that
+  credential, not an item selected by name or by equal value. Different candidates
+  in a conflict can back the same name on different computers and have different
+  references. A new version of the same item keeps the reference; a new item ID
+  changes it. Retired and ambiguous backings are not disclosed.
+- For a shareable sign-in, take the first 16 bytes of SHA-256 over
+  `b"ck-list-same-key/login/v1\0" || ASCII(home_member) || b"\0" || UTF8(credential_id)`,
+  then lowercase hex-encode them. Use the full `fed-computer:` member ID of the
+  home, with its validated 32-lowercase-hex suffix, and the full credential ID at
+  that home. The home and its borrower can then name the same sign-in without
+  hashing account information, token material or any other secret.
+
+Older vaults omit the field. The Rust client exposes `same_key`; the TypeScript
+client exposes `sameKey`. Both treat a present malformed value as an undecodable
+row without dropping the other rows.
+
 Provider-id and tier edits do not bump `record_version`: observers use `view`. Its domain stays
 `claustrum.list_scoped.view.v1`. Inside each credential frame, immediately after the
 `org_name` optional-string frame, append a u32 provider-id count and each string-framed id
@@ -1425,6 +1463,9 @@ length-prefixed strings for `github_app.app_id` and `github_app.slug`, in that o
 only when `github_app` is visible. If it carries attestation, append byte 6 and
 length-prefixed strings for `created_by`, `created_at_ms` in decimal, and `agent`,
 in that order. An absent identity or attestation adds no bytes of its own.
+Then, only when `same_key` is present, append byte 17 and a length-prefixed
+`same_key` string. Its next frame always begins with 0 or 1, so it cannot be
+mistaken for this extension. A row without `same_key` adds no bytes for it.
 Next frame `fusiform_provider_id` as an optional string (byte 0 while unmapped), then `hosts`:
 byte 0 when absent, or byte 1, a u32 host count, and each host as a length-prefixed
 string in served order. The absent optional frame is used whenever the JSON key is
@@ -2622,9 +2663,15 @@ a module keep working. The reason clears as soon as they are read.
 A `failing` store or refresher still takes precedence. The vault starts and continues to
 serve operations that don't need the hub.
 
-Every answer that isn't `ok` carries a `summary`, one plain sentence for a person with the
-next step at the end, because `ck health` and the status page show only that. The names above
-stay in `detail` for support and for programs.
+Every answer that isn't `ok` carries a `summary` with the next step at the end. Older
+readers use this sentence. The names above stay in `detail` for support and for programs.
+
+For translation, `health.check` also carries `causes` when there is advice to give, even
+when a recovery warning alone leaves the status `ok`. Each entry has only `code` and
+`group` from the vault's cause list, never a path, account name or credential id. The
+vault sends up to eight, most important first. A failing vault puts its own failure first;
+otherwise open account requests take priority over sign-ins, sharing and recovery.
+Use `status` to decide health, not the presence or absence of `causes`.
 
 The `summary` for `needs_reauth`/`corrupt` names logins that need signing in again and ends
 with the next step for doctor: a `ck auth login` command with `--replace`. A single ID that
@@ -2725,6 +2772,7 @@ and answers, but it has no key. Its health is `degraded`, never `failing`:
 
 ```json
 { "op": "health.check", "status": "degraded",
+  "causes": [{"code": "password_needed", "group": "vault_locked"}],
   "summary": "Locked. Enter the vault's password with `ck auth unlock`.",
   "detail": "Locked. Enter the vault's password with `ck auth unlock`.",
   "metrics": { "locked": "password_needed" } }
@@ -3029,6 +3077,8 @@ route channel and binding epoch. Each notice is sheddable (`ADMISSION=2`):
   `charge_allowance` change moves `view` but not `keys`; the notice carries
   digests only, not the allowance itself. Replacing a visible local static API or
   gateway key moves `view`, not `keys`, even if the same value is written again.
+  A change in the visible `same_key` alone also moves `view`, not `keys`; read
+  `credential.list_scoped` to see the new reference.
   Token-only OAuth renewal and remote-login version changes alone stay quiet.
 - `keys` is standard padded base64 SHA-256 over the bytes of
   `claustrum.watch_scoped.keys.v1`, byte `1`, a big-endian u32 row count, then each
@@ -4170,6 +4220,12 @@ than five minutes, and about a removed copy on every listing until its computer 
 in daemon memory only, per (computer, record id, digest), and are dropped with the copy;
 after a restart copies list `unconfirmed` until a refresh answers. On the phone route
 this wait is not taken from the phone op's own admission budget.
+
+Only while a listed inert copy awaits removal, the vault also checks whether Connected
+Devices advertises `fleet-record-status-guards/v1` in its live catalog capabilities. If
+so, it reads `callosum.fleet_record_status` for those grant ids and digests, in batches
+of at most 64. This is a unary lookup alongside the direct refresh, within the same
+2-second listing budget. It does not poll, watch, or cache the relayed results.
 
 ### Transfers: delivery, body v1 and sender action
 
@@ -5475,15 +5531,15 @@ remove it alone:
 - `id` is `fleet:<row_key>#github.group.start_runs`. A row key can't contain `#`.
 - `scope_label` is `Start test runs and releases`.
 - `granted_at_ms` and `expires_at_ms` come from the latest accepted grant that gives this
-  permission. The main row takes its own from the latest accepted grant that gives any of the
-  others.
+  permission. The main row takes its own from the latest accepted grant that gives an action
+  on the main row.
 - There is no `fleet` member, so Approvals offers no removal on all computers for it.
 
 All other fields are those of the main row. `permissions.revoke` with this id takes only this
 permission out of every grant that gives it, on this computer. Each signed removal then cancels
 `{grant_id, row_key, action_id: "github.actions.workflow.dispatch"}`: the evaluator compares
 `action_id` with the actions of the expanded groups, so it names the group's one action and
-not the group. Removing the main row removes both rows.
+not the group. Removing the main row on this computer removes all its separate rows here too.
 
 Removing the row for starting is also a no to being asked: `manifest.propose_groups` doesn't
 offer it again for this bot and repository. To allow it after all, a person removes the bot's
@@ -5491,6 +5547,19 @@ main row and approves the card for that repository that follows.
 
 Producer samples, for removals by call and by event:
 [`crates/credentials-module/tests/fixtures/permissions-start-row-v1/`](../crates/credentials-module/tests/fixtures/permissions-start-row-v1/).
+
+##### The row for deleting comments
+
+`fleet:<row_key>#github.group.delete_comments` is a separate row for the bot's
+permission to delete harmful comments from strangers. It has its own acceptance
+time and no `fleet` member, like the row for starting test runs. With both actions
+in the group, `scope_label` is `Delete harmful comments from strangers`. If only one
+action remains, the label names only that action. `subject_label` names the repository.
+
+Removing this row ends `comment_delete` and `review_comment_delete` in every
+grant covered by the removal. The vault records a removal per granted action
+in one transaction. Other actions stay in effect. The vault remembers the refusal
+for this group only. [Examples for a direct call and a queued event](../crates/credentials-module/tests/fixtures/permissions-delete-comments-v1/).
 
 `applied_and_replacement_permissions_rows_keep_the_same_id` in
 [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
@@ -5922,7 +5991,8 @@ one confirmation on the desktop's own computer. The field is the lowercase 64-he
 SHA-256 of the raw decoded approval public key (SEC1 or DER as specified below). To register,
 the sent key must match that field. On every signed answer, including a retry, the
 stored key must still match it for the same fingerprint and current pairing id.
-Requesting a `secret.delete` statement with `{name}` also requires that match.
+Requesting a `secret.delete` statement, either for `{name}` or for another
+computer's password, also requires that match.
 A missing or nonmatching proof is permanent `approval_key_unproven`; the vault
 writes nothing, including no pairing observation, request decision or audit row.
 
@@ -6650,8 +6720,10 @@ It appears only on the routes that carry `sync`, and it
 needs no complete catch-up. An entry can name a computer that isn't paired any more: a computer
 that was removed for good keeps its secrets in the list until somebody deletes them. Such a
 computer is named by its machine id. The same `name` often stands in `secrets` and under
-several computers; these are different secrets. A paired phone can't delete another computer's
-secret yet, because a `secret.delete` statement doesn't name the computer.
+several computers; these are different secrets. A supported app can
+[delete the reviewed copies of a password saved on another computer](#deleting-a-password-saved-on-another-computer)
+from the vault that listed it, even when the password's computer is offline. This works
+with both the forwarded and fleet lists. The copies still can't be used here.
 
 A local-program grant includes `local_use: {program, use, target}`. `ssh_keys` lists
 keys with live SSH signing grants and is omitted when none exist. Each key's `grants`
@@ -6686,6 +6758,15 @@ envelope, and the exact reply bytes as unpadded base64url with their SHA-256. Th
 emits these samples from real deposits, signed approvals and listing; regenerate them
 with `CK_EMIT_SECRET_VECTORS=1` and the
 `secret_list_flow_ckios_vectors_are_emitted_by_vault_code_and_pinned` test.
+
+##### `secret.list` from the operator command
+
+`ck auth secret list` and `ck auth secret grants` send `{"op":"secret.list","v":1}`
+inside `admin.op`. Both operator gates apply, including the MAC over the exact body.
+No additional fields are accepted. This does not admit a direct caller to the phone
+or desktop route. The operator gets the desktop page, including its expiry sweep and
+current reports from other computers. If the vault cannot identify this computer in
+fleet mode, it refuses the operator read. An incomplete `catch_up` is not an empty list.
 
 ##### `secret.list` after the switch to fleet permissions
 
@@ -6734,7 +6815,19 @@ same name isn't listed. On another computer's grant it is `live` or
 [`federation.secret_grant_states`](#grant-states-federationsecret_grant_states) answer
 within the last five minutes for that exact record id and digest. It is `removed` when a
 removal has started (here with `secret.revoke_grant`, or by a verified revoke from
-elsewhere) and that computer has reported `absent` for the record. Everything else is
+elsewhere) and that computer has reported `absent` for the record, or Connected Devices
+relays that computer's verified result that the exact grant ended. A relayed end counts
+only for that listing, and a fresh direct `live` or `held` report takes precedence. The
+relayed result must name the copy's target machine (not its pairing fingerprint), be the
+current verified result for a known grant with a complete target list, and say `removed`,
+`expired`, `superseded` or `refused` for one of these reasons: `expired`, `signature_invalid`,
+`window_too_long`, `record_invalid`, `record_not_canonical`, `payload_missing`,
+`payload_not_canonical`, `payload_digest_mismatch`, `signer_form_refused`,
+`fleet_scope_refused`, `signer_removed`, `keep_existing_not_covered`, `display_mismatch`,
+or `window_ended`. An unavailable or unusable relay leaves the direct behavior unchanged.
+This changes only what the page displays; it does not revoke a grant or supply `sync`
+or `local`. The next page checks again and can show removal in progress if the current
+relayed result no longer confirms that the grant ended. Everything else is
 `unconfirmed`. So after `secret.revoke_grant` returns, the grant keeps its `live`, `held` or
 `unconfirmed` until its computer reports it gone: that computer keeps serving it until it
 has received the signed revoke. For that time the copy carries `removing: true` on every
@@ -6756,7 +6849,8 @@ computer's grant, and a `federation.secret_grant_states` request and reply.
 
 #### `secret.delete`
 
-Two steps, told apart by their key sets. Step 1 is `{name}`; it answers
+Two steps, told apart by their key sets. For a secret in `secrets`, step 1 is exactly
+`{name}`; it answers
 `{status: "approval_required", request_id, statement_b64url, expires_at_ms}` for a delete
 statement. A name with no row answers the uniform `not_found`; an unset self member id
 answers `secret_setup_incomplete`. A repeat while a live delete request exists for that
@@ -6768,7 +6862,11 @@ asks for the statement, the phone's and the trusted desktop's alike.
 
 The trusted desktop route may request this same statement without pairing or phone keys.
 Step 1 does not delete the secret and is available even when desktop confirmation is off.
-Other direct routes get the uniform `not_found`.
+A direct caller without the required `operator_app: "alfonso-desktop"` stamp gets
+the classless `operator_carrier_required` route `Error` before parameter decoding,
+even for malformed parameters (see [Gates and caller matrix](#gates-and-caller-matrix)).
+A paired phone without the daemon's `peer_build: "production"` route mark gets
+`phone_not_attested` before the request is read.
 
 <!-- golden:delete.request.name -->
 ```json
@@ -6780,8 +6878,8 @@ Other direct routes get the uniform `not_found`.
 {"status":"approval_required","request_id":"01HF7YAT000000000000000001","statement_b64url":"eyJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMTQ5Iiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoia2V5In0sInYiOiJjay1zZWNyZXQtZGVsZXRlLXN0YXRlbWVudC92MSJ9","expires_at_ms":1700000600000}
 ```
 
-On the phone, step 2 is `{envelope_b64url, signature_b64url}` with a `delete` envelope
-(no `card_ref`).
+On a paired phone or paired desktop, step 2 is `{envelope_b64url, signature_b64url}`
+with a `delete` envelope (no `card_ref`).
 It answers the same `{results: […]}` shape as `secret.approve`, where `granted` means the
 deletion committed.
 
@@ -6845,6 +6943,193 @@ place of the signature. With `secret.desktop_confirm` off, the commit gets the u
 ```json
 {"results":[{"request_id":"01HF7YAT000000000000000001","outcome":"granted"}]}
 ```
+
+##### Deleting a password saved on another computer
+
+**When to offer it.** In Connected Devices' catalog, use the vault entry for the
+computer that served the list, not the computer that owns the password. Offer the
+action only if that entry offers `secret.delete` and includes
+`secret-delete-elsewhere/v1` in `capabilities.provides`. The capability is static:
+it describes what the build implements, not the vault's or route's current state,
+and is separate from `manage-desktop/v1`. An absent capability, including when
+an older transport doesn't carry it, means no button. There is no new
+capability read on the vault and no extra field in `secret.list`. Also hide the
+action if `sync.update_needed` is `true`, or if
+`sync.items` is empty or has more than 256 items. An older vault on an admitted
+route rejects the new parameters with `invalid_params`; never probe for support
+with a delete request, and never retry a refused request as `{name}`. That form
+deletes only from `secrets`, which may hold a different password with the same name.
+
+**Step 1.** Send `secret.delete` to the vault that listed the entry with exactly
+`{name, computer, items: [{item_id, version}, …]}`. Copy `computer` exactly from
+`programs_elsewhere` (`fed-computer:` followed by 32 lowercase hex digits) and
+the name from the selected password, using the
+[usual secret name rules](#phone-operations-closed-key-sets-and-golden-examples).
+Project **every** `sync.items` entry to `item_id` and `version`; leave out `owner`,
+`in_use` and `created_at_ms`. Send 1–256 unique item ids (each 32 lowercase hex
+digits), with integer versions from 1 to 9007199254740991, in any order. The vault
+sorts by item id in ascending byte order. Null or malformed values, duplicate item
+ids, extra members (including in an item), or supplying just one of `computer`
+and `items` are `invalid_params`; existing length limits still give `limit_exceeded`.
+None of these requests can fall back to a local delete.
+
+The vault resolves the listed id the same way as the list: the current roster
+when available, then a live stored pairing (the lowest fingerprint if several),
+then the machine id. The roster is requested only when the list would request
+it: an asker is available and the vault is listing signed copies of current fleet
+permissions for other computers after catch-up. Sealed password copies alone do
+not cause a roster read. If the read fails or times out after two seconds, the vault
+uses stored information. It doesn't contact the password's computer or refresh
+its permissions to prepare the delete.
+
+After the usual admission, parameter and self-member checks, the vault checks
+the target in this order:
+
+1. An ambiguous computer id is `not_found`, even if the second machine has no
+   password of that name. A live stored pairing can conflict even if it is not
+   that machine's lowest fingerprint; an unpaired machine with a password held
+   here and the same machine id can also conflict. Removed pairings don't count.
+2. No selected computer, the vault's own machine, or a local row for the selected
+   address (including a row kept from another computer) is `not_found`.
+3. If a vault update would make waiting data at that address readable, the reply
+   is `sync_update_needed`, even if no version there is readable or listed.
+4. A missing password or a well-formed set that isn't the complete current set
+   is `not_found`. Different values in that set don't block the delete: none is kept.
+
+An unset self member id gives `secret_setup_incomplete`. Success has the same
+`approval_required` reply as the local form, but with a v3 statement. A repeat
+for the same live target, serving member and complete reviewed set returns the
+same request and exact statement bytes, without extending the ten-minute expiry.
+
+**The v3 statement.** `ck-secret-delete-statement/v3` uses the
+[canonical statement and envelope encodings](#signed-statement-and-envelope).
+It is v2 with a new tag and an exact `secret` object that names the target
+computer in place of `incarnation`. The complete shape, with placeholder values:
+
+```json
+{"all_computers":true,"items":[{"item_id":"<item id>","version":1}],"member_id":"<serving vault>","request_expires_at_ms":1700000600000,"request_id":"<id>","secret":{"computer":"<listed computer>","kind":"local_program","name":"<name>"},"v":"ck-secret-delete-statement/v3"}
+```
+
+Use the exact canonical bytes, including member order in the nested objects
+and the sorted item set. Unknown or duplicate keys and noncanonical bytes
+are invalid. There is no `incarnation`, `asking_member_id`, display name or
+password material. `member_id` is the vault that issued and checks the request,
+not the password's computer; the writer of an item is not the target either.
+V3 is only for deleting the named other computer's local-program password,
+never for use approval. A synced password in `secrets` still uses v2.
+
+**Step 2.** Use the same `ck-secret-use-envelope/v1` with `decision: "delete"`,
+`duration: "none"`, and `grant_expires_at_ms` equal to the request's expiry.
+The v3 request must be the **only** item. Send the normal signed answer on the
+paired route, or the normal [confirmed answer](#desktop-confirmed-answers) on the
+trusted desktop. Both steps keep the existing admission and home-role checks.
+Paired routes check the caller's current pairing via `callosum.paired_devices_read`
+on both steps; failure to get that answer is `pairing_unavailable`, distinct from
+an unavailable roster or name for the target. The key proof for Android and
+paired desktop applies to both the statement request and the signed answer,
+including a retry. There is no tap approval or `operator.op` shortcut.
+
+The paired delete envelope's `device_fingerprint` is the 32-hex fingerprint of
+the paired route, with the [signature](#secretphone_keys_register) from the approval
+key registered for that route's current pairing. Do not use a different vault's
+[`approver.sign`](#this-computers-approval-key-in-the-vault) for this route. That
+signer requires the 64-hex SHA-256 fingerprint of its key, not the paired route id.
+Even if the key is registered, its envelope gets `approval_invalid` on a paired
+delete, for both v2 and v3. Never rewrite a signed fingerprint. The trusted desktop
+on the listing vault instead confirms locally with the vault's own computer
+fingerprint. The vault refuses local confirmation with `not_found` when
+`secret.desktop_confirm` is off.
+
+The commit checks the pinned address from step 1, never resolves a new target
+from a roster, and applies these outcomes in order:
+
+| Condition | Reply |
+| --- | --- |
+| Route admission or signature fails | Existing refusal, unchanged. |
+| Exact envelope already answered and its reply is still kept | Return the kept reply; no new deletion. |
+| More than one envelope item and any is v3, in any position | Every item is `refused` with `approval_invalid`, before per-item sync checks or a prompt. |
+| Request unknown, expired or consumed (including by another envelope), or statement check fails | That item is `refused` with `approval_invalid`. |
+| The pinned address is this computer's own or has a local row | Whole reply: `not_found`. |
+| A vault update would make data at the pinned address readable, with or without a readable version beside it | Whole reply: `sync_update_needed`. |
+| Password gone, items changed, or another machine now conflicts with the statement's id | Whole reply: `not_found`. |
+| Store or I/O error | Existing store error, not absence. |
+| Otherwise, including while sync is off | `granted`. |
+
+An item counts as v3 as long as its stored request row holds a v3 statement,
+even if that request is expired, consumed or otherwise invalid. Once cleanup
+removes the row, the request is unknown. Unpairing alone doesn't invalidate the
+pinned target. If removal drops a reviewed item or transfers it under a new id,
+the set no longer matches: refresh the list and review again. A contradictory
+local mapping still refuses even if the pinned machine also has the signed id.
+
+No refusal deletes a password, ends a permission, audits a deletion or consumes
+the request. Whole-reply `not_found` and `sync_update_needed` from the address
+and version checks store no pairing observation or replay entry. Other refusals
+keep the existing route-specific bookkeeping: paired routes retain their usual
+observations and kept per-item refusals (including a mixed envelope) for exact
+resends in the issue window; the trusted desktop has no pairing observation and
+stores nothing for a refusal.
+
+**What is deleted.** The listing vault removes its copies of the password at
+that address and queues versioned sync deletion notes in the same transaction.
+It consumes that request and writes one deletion audit entry for the checked
+actor and address, with the hash of the accepted envelope. It does not
+touch a local namesake or its grants, or change the actual operating system
+password. When another vault receives a note, it deletes only a covered version
+and ends that version's permissions in the normal way. The target needn't be
+online for approval. A newer password saved offline is not covered; it survives
+and can appear in the list again. With sync off on the listing vault, its copies
+still go and the notes wait until sync is on again. Success doesn't promise
+delivery to an unpaired computer or deletion of an unseen newer version.
+
+The [recorded samples](../crates/credentials-module/tests/fixtures/secret-delete-elsewhere-v1/README.md)
+include both list modes, attested Android and paired desktop answers, trusted
+desktop confirmation, and stale, unreadable and replay cases. They include the
+exact statement and envelope bytes, and a derived example of an entry without
+the catalog capability.
+
+##### Confirming a delete on another computer
+
+The trusted desktop and the vault-held signer use the question
+"Delete all synced copies of the saved password sudo for Birch?" An app that signs
+with its own system key renders from the verified statement bytes and its own trusted names.
+There is one "Verify it's you" on the approving device; the serving vault
+doesn't prompt again for an already signed delete. The question doesn't mention
+the serving vault, count a local namesake's grants or say whether the versions
+hold different values (the list's `sync_conflict` says that).
+
+For a valid v3 question, the vault that asks looks up `secret.computer` by its
+full id in the trusted local Connected Devices roster (`callosum.computers_read`),
+including the local computer. It does not look up the writer, use a caller's name,
+or contact the target. The name decorates the verified id; it never authorizes or
+selects the target. The lookup takes at most two seconds and stops at the earlier
+of the request expiry and the end of the envelope's issue window. At the cutoff
+there is no question or usable approval: the trusted desktop gives its usual
+late `approval_invalid` refusal and `approver.sign` gives `text_not_signable`.
+Old statements, replayed replies and envelopes mixing v3 with another item do
+not cause this lookup.
+
+- **Name alone** (`for Birch?`) when the exact target has a safe name known to be unique.
+- **Name and full id** (`for Birch (<id>)?`) when another computer, including this
+  one or one without a usable fingerprint, shares the name ignoring case after
+  display cleaning. Also show both if uniqueness can't be checked: `self` is
+  missing, `self` or a list element isn't an object, or any of them has a
+  non-string `name`. An absent or empty name doesn't count as a duplicate.
+- **Full id alone** (`for <id>?`) when the lookup fails or times out before the
+  cutoff, the reply has no usable `computers` array, or the exact id has no
+  usable name. This includes names changed by display cleaning, characters
+  barred by the display checks, names that are themselves computer ids (with or
+  without `fed-computer:`, in any case), and conflicting names or machine ids
+  among entries for the exact id. On the trusted desktop it also includes a
+  roster entry that names a different machine from the pinned one. Never fall
+  back to a historical name or use a different computer's name after unpairing.
+
+The password name and any displayed id are always whole; only the computer
+name can be shortened, with the visible cut used for other approval text, to
+fit 200 characters. The friendly name is a snapshot for the question, not part
+of the statement. A rename alone doesn't invalidate confirmation. The trusted
+desktop rechecks the full-id summary, pinned target and reviewed versions at
+commit, without looking up the display name again.
 
 #### `secret.revoke_grant`
 
@@ -7908,13 +8193,16 @@ request_expires_at_ms}`:
 {"agent_id":"agent-A","coverage":"scope","durations":["once","hour","session","permanent"],"member_id":"fed-computer:22222222222222222222222222222222","request_expires_at_ms":1700000600000,"request_id":"01HF7YAT000000000000000001","scope":{"epoch":7,"kind":"head","owner":"reserved:prefrontal-core","ref":"H"},"secret":{"incarnation":"00000000000000000000000000000149","kind":"agent_api_key","name":"key"},"use":{"host":"x.test","location":"header:X-Api-Key","path_prefix":"/repos/a"},"v":"ck-secret-use-statement/v1"}
 ```
 
-Delete statement, exactly `{v, request_id, member_id, secret: {name, kind, incarnation},
+V1 delete statement, exactly `{v, request_id, member_id, secret: {name, kind, incarnation},
 request_expires_at_ms}`:
 
 <!-- golden:statement.delete -->
 ```json
 {"member_id":"fed-computer:22222222222222222222222222222222","request_expires_at_ms":1700000600000,"request_id":"01HF7YAT000000000000000001","secret":{"incarnation":"00000000000000000000000000000149","kind":"agent_api_key","name":"key"},"v":"ck-secret-delete-statement/v1"}
 ```
+
+See [`secret.delete`](#secretdelete) for v2 (a synced secret in `secrets`) and
+[v3](#deleting-a-password-saved-on-another-computer) (a password in `programs_elsewhere`).
 
 Envelope, exactly `{v, items: [{request_id, statement_sha256}], decision, duration,
 grant_expires_at_ms, device_fingerprint, issued_at_ms}`. `statement_sha256` is the lowercase
@@ -7929,7 +8217,8 @@ vault's computer-check sentence ("… to use the secret ‹name› for a day.").
 In fleet mode the statement is `ck-secret-use-statement/v4`. For a login it can have the member
 `"sign_in": true`, which is part of the signed digest and otherwise absent: see
 [signing in with a saved login](#signing-in-with-a-saved-login).
-An envelope carries at most `MAX_ENVELOPE_ITEMS` = 16 items. Approval and delete
+An envelope carries at most `MAX_ENVELOPE_ITEMS` = 16 items. A v3 delete must
+be the only item in its envelope. Approval and delete
 commits use the [paired approval signature](#secretphone_keys_register) over the
 decoded envelope bytes, by the approval key registered for the fingerprint under
 its current pairing. An approval that shares its signature with other parts of a card is
@@ -7961,10 +8250,11 @@ envelope is answered before these checks). A device whose own clock may be wrong
 does this only when that vault runs on the computer that served the time, and for
 [vault access](#accessapprove) envelopes the same way. Times inside a record that the vault
 prepared stay as they are. The statement's `member_id` must equal the current
-self member id; the duration must be
-offered and `grant_expires_at_ms` exact; a live record must have the statement's
-incarnation, and for approval the statement's `secret.kind` and `use` must equal the
-record's sealed scope. A pending request the envelope does not list stays pending.
+self member id; the duration must be offered and `grant_expires_at_ms` exact. A live
+record must have the statement's incarnation, except that a v3 delete checks its
+pinned address and reviewed versions instead. For approval the statement's
+`secret.kind` and `use` must equal the record's sealed scope. A pending request
+the envelope does not list stays pending.
 
 ### Binary byte layouts
 
@@ -8007,8 +8297,8 @@ the message is fixed text and never echoes the request.
 | `invalid_params` | none | transport Error | request grammar or key set, stamp shape, coverage not permitted, malformed `card_ref`, bearer params on a phone channel |
 | `not_found` | `permanent` | result error | uniform refusal: not a sender or phone channel, unknown or unusable name, unmapped scope, target mismatch, wrong member id or unopenable deposit; a delete whose v2 set is no longer current. `secret.use` for a Fonso scope may add [`reason`](#secretuse-the-sender-contract) for AFT and Cerebellum |
 | `statement_outdated` | `permanent` | result error | an admitted delete commit carries a v1 statement, which has no reviewed set, for a name that exists and is synced; nothing changed; the message is fixed text |
-| `sync_update_needed` | `permanent` | result error | A delete statement request, or a delete commit, for a synced name that a newer vault changed in a way that this one can't read. Nothing changed; the message is fixed text. |
-| `sync_conflict_unresolved` | `permanent` | result error | A delete statement request for a synced name whose live versions hold different values; or a delete commit whose reviewed set matches but includes different live values. Resolve before deleting. |
+| `sync_update_needed` | `permanent` | result error | A delete statement request or commit for a synced name or address with data that a vault update would make readable. Nothing changed; the message is fixed text. |
+| `sync_conflict_unresolved` | `permanent` | result error | A local-name delete statement request whose live versions hold different values; or a local-name delete commit whose reviewed set matches but includes different values. Resolve before deleting. V3 names every version and keeps none. |
 | `ambiguous` | `permanent` | result error | more than one active Basic sign-in secret covers a name-less web-request target |
 | `limit_exceeded` | `context_overflow` | result error | a length or size over its limit |
 | `approval_invalid` | `permanent` | result error, or the `code` of a refused `results` item | an envelope or item failed a check; never says which |
@@ -8224,7 +8514,7 @@ remains for every secret: a forwarded flow_id equal to either v2 tag is refused 
 request and commit, while a local flow_id equal to a v2 tag remains accepted.
 
 Delete carries no scope or asker. Unsynced deletes still use
-`ck-secret-delete-statement/v1`; synced deletes use v2 with
+`ck-secret-delete-statement/v1`; synced deletes from `secrets` use v2 with
 `all_computers: true` and the sorted `items` set.
 Its commit branch decodes no scope and removes even a corrupt extended row, its
 grants and pending requests. A corrupt scope on an approve instead takes
@@ -8895,6 +9185,11 @@ App Store Connect's field order is `issuer_id` (Issuer ID, `text`, 36 bytes),
 `key_id` (Key ID, `text`, 10 bytes), and `private_key` (Private key (.p8),
 `file`, 4096 bytes).
 
+A token-key field with `kind: "text"` in `connect.describe` or `login.providers`
+is a name or identifier that may be shown while typed, never secret material. A
+missing, unknown, or other kind gives no such permission. All fields are still
+protected in transit and storage.
+
 All eight hosted MCP sign-ins store `oauth` credentials with group and inventory
 category `connector`. Each uses its provider name as the default routing provider
 id, including for labeled ids.
@@ -9057,8 +9352,9 @@ Every `refused` entry has `class: "permanent"`. A refused repository does not af
 others.
 
 For the `pending` repositories the vault keeps at most one open card for each `app_id`. A
-card asks for at most 64 repositories, the first ones in the byte order of their lower-case
-names. The others wait for the next card and are `pending` as well; the reply doesn't say
+card asks for as many repositories as fit, up to 64 rows and 65,536 bytes of canonical
+grant payload, in the byte order of their lower-case names. A row is never split.
+The others wait for the next card and are `pending` as well; the reply doesn't say
 which ones wait.
 
 - No `pending` repository: the open card is withdrawn.
@@ -9111,8 +9407,9 @@ and those [for more than 64 names](../crates/credentials-module/tests/fixtures/m
 #### One card for new groups
 
 `manifest.propose_groups {}` asks for the groups that the vault has learned since the bots
-got their permissions. In GitHub vocabulary v1.5 these are Cancel and repeat test runs, and
-Start test runs and releases. Service Connections calls it at its regular look, after its
+got their permissions. GitHub vocabulary v1.5 adds Cancel and repeat test runs
+and Start test runs and releases. Version 1.6 adds Delete harmful comments from
+strangers. Service Connections calls it at its regular look, after its
 calls of `manifest.propose_bindings`. A vault that serves it advertises
 `bot-group-proposals/v1`. Admission is as for `manifest.propose_bindings`. The
 parameters are an empty object; anything else is `invalid_params`.
@@ -9121,14 +9418,16 @@ The vault takes every live permission of a bot in a repository that lacks one of
 groups, and drops:
 
 - a group that the person said no to for this bot, this repository and this group digest;
-- a group whose GitHub permissions the App's installation doesn't have. The two groups need
-  `actions: write`.
+- a group whose GitHub permissions the App's installation doesn't have. Both test-run
+  groups need `actions: write`. Deleting comments needs `issues: write`,
+  `pull_requests: write` and `metadata: read`.
 
 All that is left goes on one card for all bots. A row names the holder, bot and repository,
 and only the missing groups. Read, Change and Send are never on this card. Otherwise it is a
 card like those for repositories: `grant-payload/v2`, `decision: "use"`, no replacements, no
-grant expiry, only this computer, open for 24 hours. A card has at most 64 rows, in the order
-of their row keys. The rows beyond that go on the next card, after this one is answered.
+grant expiry, only this computer, open for 24 hours. A card has at most 64 rows and 65,536
+bytes of canonical grant payload. The vault takes whole rows in row-key order. The rows beyond
+either limit go on the next card, after this one is answered.
 
 At most one such card is open:
 
@@ -9152,7 +9451,8 @@ repositories, never groups. The groups show in `permissions.list` and decide
 `credential.policy_token`.
 
 A no is remembered for each row and group of the card and never asked again by itself. So is
-the removal of the [row for starting](#the-row-for-starting-test-runs). To get
+the removal of the [row for starting](#the-row-for-starting-test-runs) or
+the [row for deleting comments](#the-row-for-deleting-comments). To get
 such a group after all, a person removes the bot's row for the repository on the Permissions
 page and approves the card for that repository that follows; that yes also clears the no.
 
@@ -9528,6 +9828,7 @@ at build time. Their identity is the SHA-256 of the canonical JSON bytes with th
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
 | 12 (selectable, not the default) | `cortexkit-defaults-2026.12.9` | `github-2026.12.9.json` | `62114b1435fa24708e223bb64a667f42c04462ae7f66eb2435ca0aead90addd3` | 72 |
+| 13 (selectable, not the default) | `cortexkit-defaults-2026.12.10` | `github-2026.12.10.json` | `50a15d2c8c5dd69195a4ef77b9c0a13cf5504cbbc9d848c41c573f9be15ee018` | 76 |
 | 11 (selectable, not the default) | `cortexkit-defaults-2026.12.8` | `github-2026.12.8.json` | `8a8681529f846c5ef3a88c03c56d792602d08f2ed6c8620a7b99d750169d5a42` | 66 |
 | 10 (selectable, not the default) | `cortexkit-defaults-2026.12.7` | `github-2026.12.7.json` | `9bb8e59cbcee26734a9b9250f9596fed5d3371543931b03edede0e513912797b` | 60 |
 | 9 (current default) | `cortexkit-defaults-2026.12.6` | `github-2026.12.6.json` | `6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515` | 59 |
@@ -9589,6 +9890,11 @@ and adds six REST `POST` kinds with only `actions: write`: cancel and force-canc
 a run, repeat a run, repeat its failed jobs, repeat one job, and dispatch a
 workflow. [GitHub vocabulary v1.5](../test-vectors/github-vocabulary-v1.5/README.md)
 defines the new actions and their groups without changing Read, Change or Send.
+Release `cortexkit-defaults-2026.12.10` adds two reads and two writes for
+deleting harmful discussion and review comments from strangers. Only the new
+`github.group.delete_comments` group contains the two actions. The five earlier
+groups keep their digests. [GitHub vocabulary v1.6](../test-vectors/github-vocabulary-v1.6/README.md)
+defines the request paths and required permissions.
 Policies that cite an earlier release are still checked against its unchanged rules.
 
 Narrowing may remove kinds or actions, change an approval from
@@ -9625,7 +9931,10 @@ ordinary kind.
   Each pre-read names a `read` kind in this rule set and uses that kind's token.
   In order, there is one pre-read for `own_comment`, `own_issue`, `own_pull_request`,
   `own_pull_requests`, `own_stack_pull_requests` or `thread_in_repository`, and two
-  for `own_last_comment` or `own_thread_pull_request`. Other checks are refused.
+  for `own_last_comment`, `own_thread_pull_request` or `strangers_comment`.
+  The last checks the exact comment, then its author's permission in the same
+  repository. Service Connections checks both replies. The vault checks grant
+  membership, not whether the caller made the reads. Other checks are refused.
 - `consent` is null unless `approval` is `once`. A non-null value is
   `{ "fields": ["<name>", ...] }`. The kind must declare each name as a path
   parameter or a required, optional or fixed body field. The approval prompt uses
@@ -10782,6 +11091,14 @@ once after the answer. It accepts:
 | `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
 | `ck-tap-key/v1`: the statement about [the key for everyday permissions](#the-key-for-everyday-permissions) | the same bytes as `input` | absent | absent |
 
+To sign a [v3 delete](#deleting-a-password-saved-on-another-computer), supply the
+canonical `ck-secret-use-envelope/v1` as `input` and its single v3 statement in
+`statements_b64url`. It cannot be part of a card, combined with another item or
+approved with a tap. The vault validates the exact bytes before looking up the
+target's display name, renders [the delete question](#confirming-a-delete-on-another-computer),
+and signs those same bytes. This doesn't change which fingerprint the key can
+sign for or which fingerprint a paired route accepts.
+
 **One card, one check.** For a card with several signed things the person answers
 once and the vault signs once, over the [list text](#one-signature-for-a-whole-card)
 `{"digests":[…],"kind":"signature-list/v1","signer":{"fingerprint":…,"key":"device"}}`.
@@ -11193,19 +11510,19 @@ grant that first arrives later is refused, also if it was held for a while first
 
 In both modes the guard accepts `grant-payload/v2` as well as v1. A v2 delivery
 does not itself change mode. A group resolves only by exact id and recomputed
-digest in the carried vocabulary. The group digest is SHA-256 of the RFC 8785
-JSON Canonicalization Scheme encoding of
-`{members, matcher_version}`, where `members` is the list of the group's `(id,
-definition_digest)` pairs sorted by id then digest. A known group's wrong label
+digest in the carried vocabulary. The GitHub group digest is SHA-256 of the RFC 8785
+canonical JSON encoding of `{"group":"<group id>","kind":"github-action-group/v1","members":[...]}`.
+Each member is an object with `id` and `definition_digest`, in action ID order.
+The matcher version contributes to the action digest, not directly to the group digest.
+A known group's wrong label
 or effect is `display_mismatch`. If a group does not resolve, a not-yet-accepted
 grant stays held as `vocabulary_unknown`: none of its rows takes effect and its
 `replaces` list is not applied. If a group in an already accepted record later
 stops resolving, all rows of that record go out of effect, but prior
 replacements stay in force. Only restoring the exact group brings its rows
-back. The migration and new bot grants use the groups of GitHub vocabulary v1.4;
-grants that name earlier carried groups stay valid. Changing or withdrawing the pinned
-v1.4 would take every migrated row out of effect at once; additions belong to a
-new version.
+back. The migration offers the three groups from GitHub vocabulary v1.4.
+New bot grants can also include [additional groups](#one-card-for-new-groups).
+Grants keep working while the exact groups they name remain in a carried version.
 
 In grants mode an incoming grant that would bind a repository already held by
 another Fonso is refused as a whole, including a mixed grant with other valid
@@ -13971,10 +14288,12 @@ the 120 s issue-time window.
 
 The prompt is a single line of 1–200 Unicode scalars, without leading or trailing
 whitespace, control, zero-width or bidi characters. It is built from the stored
-requests, never from a caller's label. The only words from elsewhere are a Fonso's name:
-[below](#a-fonsos-name-in-the-prompt). Long names are shortened with `…` while
-preserving the fixed wording. For a single envelope with several secret-use or
-delete items, list names in envelope order without duplicates. The prompts are:
+requests, never from a caller's label. The vault can look up a
+[Fonso's name](#a-fonsos-name-in-the-prompt) or, for a v3 delete, the
+[target computer's name](#confirming-a-delete-on-another-computer). Long display
+names are shortened with `…` while preserving the fixed wording. For a single
+envelope with several secret-use or local-name delete items, list names in envelope
+order without duplicates. The prompts are:
 
 | Card | Sentence |
 | --- | --- |
@@ -13987,6 +14306,7 @@ delete items, list names in envelope order without duplicates. The prompts are:
 | Added access | `Give {principal's plain name} {operation} access to {selector}.` |
 | Single delete | `Delete the secret {name} and its {n} grants.` Count live grants, in fleet mode also this computer's fleet permissions that the [deletion ends](#deleting-a-secret-ends-its-permissions), as `secret.list` shows them. |
 | Batch delete | `Delete {n} secrets and their {g} grants: {name}, {name}, …` Count live grants as above, across all targets. A delete envelope that includes a use item is refused before prompting. |
+| Delete a password saved on another computer | `Delete all synced copies of the saved password {name} for {computer}?` Only one v3 item is allowed. Show the target's [name, id or both](#confirming-a-delete-on-another-computer). |
 
 <a id="a-fonsos-name-in-the-prompt"></a>**A Fonso's name in the prompt.** After the checks and
 before the prompt, with no transaction open, the vault asks Agents and Projects

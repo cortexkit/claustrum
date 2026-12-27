@@ -1,0 +1,271 @@
+{
+  "schema": "cortexkit.causes/v1",
+  "owner": "claustrum",
+  "causes": [
+    {
+      "code": "account_changed",
+      "group": "sign_in",
+      "about": "The new sign-in is for a different account, organization, workspace or person. Check which sign-in you want to keep. Nothing was replaced."
+    },
+    {
+      "code": "account_deletion_requested",
+      "group": "permission",
+      "about": "Someone asked to delete your account. If that wasn’t you, cancel the request in Alfonso now."
+    },
+    {
+      "code": "account_device_requested",
+      "group": "permission",
+      "about": "A new device wants to join your account. If you don’t recognize it, stop the request in Alfonso."
+    },
+    {
+      "code": "account_link_requested",
+      "group": "permission",
+      "about": "Someone asked to link another account to yours. If that wasn’t you, stop the request in Alfonso."
+    },
+    {
+      "code": "account_removal_requested",
+      "group": "permission",
+      "about": "Someone asked to remove a device from your account. If that wasn’t you, stop the request in Alfonso."
+    },
+    {
+      "code": "approval_declined",
+      "group": "permission",
+      "about": "You declined the confirmation."
+    },
+    {
+      "code": "approval_unavailable",
+      "group": "wait",
+      "about": "The vault couldn’t get confirmation. Check whether the change went through before trying again."
+    },
+    {
+      "code": "bus_unreachable",
+      "group": "connection",
+      "about": "Your computers can’t share updates right now. If this continues, run ck doctor."
+    },
+    {
+      "code": "claude_ended",
+      "group": "sign_in",
+      "about": "A Claude sign-in has ended. Sign in again to keep using it."
+    },
+    {
+      "code": "claude_ending",
+      "group": "sign_in",
+      "about": "A Claude sign-in ends soon. Sign in again to keep using it."
+    },
+    {
+      "code": "earlier_recovery_key",
+      "group": "vault_locked",
+      "about": "An earlier recovery key is in use again. Check which recovery key opens this vault. A newer one may no longer work."
+    },
+    {
+      "code": "empty_vault_key_missing",
+      "group": "vault_locked",
+      "about": "The key for this empty vault is missing. Start again with ck auth bootstrap --replace-empty."
+    },
+    {
+      "code": "grant_revocations_pending",
+      "group": "wait",
+      "about": "The vault is checking permissions removed while it was off. Some permissions already given have to wait. If this continues, run ck doctor."
+    },
+    {
+      "code": "key_file_missing",
+      "group": "vault_locked",
+      "about": "The vault’s key file is missing or doesn’t open this vault. Put the original key file back."
+    },
+    {
+      "code": "key_file_recoverable",
+      "group": "vault_locked",
+      "about": "The vault’s key file is missing or doesn’t open this vault. Put the original key file back or use your recovery key."
+    },
+    {
+      "code": "key_missing_recoverable",
+      "group": "vault_locked",
+      "about": "This computer can’t find a key that opens the vault. Use your recovery key with ck auth recover."
+    },
+    {
+      "code": "key_missing_without_recovery",
+      "group": "vault_locked",
+      "about": "This computer can’t open the vault, and there’s no recovery key. Without the original key, the saved items can’t be opened."
+    },
+    {
+      "code": "key_source_unreadable",
+      "group": "disk",
+      "about": "The vault can’t read the record of where its key is kept. Send a diagnostic report so the record can be repaired."
+    },
+    {
+      "code": "key_store_unavailable",
+      "group": "vault_locked",
+      "about": "This computer’s password store is locked or isn’t responding. Unlock the password store. The vault opens by itself when it can read the key."
+    },
+    {
+      "code": "needs_sign_in",
+      "group": "sign_in",
+      "about": "A saved key or sign-in needs your attention. Check which key to replace or which account to sign in to again."
+    },
+    {
+      "code": "password_needed",
+      "group": "vault_locked",
+      "about": "The vault needs its password. Enter the password for the vault, not the password for a recovery file."
+    },
+    {
+      "code": "recovery_busy",
+      "group": "wait",
+      "about": "The vault is busy with another recovery operation. Wait for it to finish."
+    },
+    {
+      "code": "recovery_change_unfinished",
+      "group": "vault_locked",
+      "about": "A recovery key change didn’t finish. Check the recovery key before relying on it."
+    },
+    {
+      "code": "recovery_file_invalid",
+      "group": "input",
+      "about": "The vault can’t read this recovery file. Choose the original recovery file."
+    },
+    {
+      "code": "recovery_input_invalid",
+      "group": "input",
+      "about": "The vault couldn’t open the recovery data. Check your recovery words, file password or passkey. The file may also have changed."
+    },
+    {
+      "code": "recovery_key_absent",
+      "group": "settings",
+      "about": "This vault doesn’t have a recovery key. Set one up before you need to restore the vault."
+    },
+    {
+      "code": "recovery_key_elsewhere",
+      "group": "settings",
+      "about": "Another computer has a recovery key this vault doesn’t use yet. Use the same recovery key here."
+    },
+    {
+      "code": "recovery_key_unreadable",
+      "group": "vault_locked",
+      "about": "The vault can’t read its saved recovery key. Check the recovery key before relying on it."
+    },
+    {
+      "code": "recovery_write_failed",
+      "group": "disk",
+      "about": "The vault couldn’t finish checking or saving its recovery data. Check disk space and folder permissions, then restart the vault."
+    },
+    {
+      "code": "renewal_delayed",
+      "group": "wait",
+      "about": "A sign-in is taking too long to renew. Restart the vault to check whether you need to sign in again."
+    },
+    {
+      "code": "renewal_failing",
+      "group": "provider",
+      "about": "The vault has been unable to renew a sign-in for more than a day. If the sign-in stops working, sign in again."
+    },
+    {
+      "code": "renewal_interrupted",
+      "group": "sign_in",
+      "about": "The vault stopped during a sign-in renewal. Sign in again. The service may already have replaced the old sign-in."
+    },
+    {
+      "code": "saved_account_unknown",
+      "group": "sign_in",
+      "about": "The vault can’t tell which account the saved sign-in belongs to. Check before you replace it. Nothing was replaced."
+    },
+    {
+      "code": "saved_item_unreadable",
+      "group": "disk",
+      "about": "The vault can’t read a saved item. Check which item needs to be replaced."
+    },
+    {
+      "code": "secret_key_placeholder",
+      "group": "input",
+      "about": "This looks like example text rather than a key. Paste the key from the service."
+    },
+    {
+      "code": "secret_key_too_short",
+      "group": "input",
+      "about": "This key is too short. Paste the complete key from the service."
+    },
+    {
+      "code": "secret_key_unsendable",
+      "group": "input",
+      "about": "The key contains a character that can’t be sent to the service. Copy the key again and check for extra characters."
+    },
+    {
+      "code": "shared_login_update_needed",
+      "group": "update",
+      "about": "Some shared sign-ins are missing or out of date here. Update CortexKit on this computer."
+    },
+    {
+      "code": "store_damaged",
+      "group": "disk",
+      "about": "The vault’s data failed its integrity check. Send a diagnostic report before changing anything. A recovery key can’t repair damaged data."
+    },
+    {
+      "code": "store_newer",
+      "group": "update",
+      "about": "A newer version of the vault saved this data. Update CortexKit to open it."
+    },
+    {
+      "code": "store_not_private",
+      "group": "permission",
+      "about": "Other accounts on this computer can access some vault files. Restrict access to your account."
+    },
+    {
+      "code": "store_unreadable",
+      "group": "disk",
+      "about": "The vault can’t read its data. Check that the disk isn’t full, then restart the vault."
+    },
+    {
+      "code": "sync_failed",
+      "group": "connection",
+      "about": "Saved keys aren’t syncing with another computer. Run ck auth sync status to see why."
+    },
+    {
+      "code": "sync_item_unreadable",
+      "group": "disk",
+      "about": "A saved key can’t be opened here, so this computer isn’t sending changes. Run ck auth sync status to check the problem."
+    },
+    {
+      "code": "sync_key_unverified",
+      "group": "update",
+      "about": "The vault can’t verify the key used to sync with another computer. Update CortexKit on both computers."
+    },
+    {
+      "code": "sync_too_many_keys",
+      "group": "limit",
+      "about": "This computer has too many saved keys to sync. Check which keys you no longer need."
+    },
+    {
+      "code": "sync_update_needed",
+      "group": "update",
+      "about": "This vault can’t read a change made on another computer. Update CortexKit here."
+    },
+    {
+      "code": "vault_folder_moved",
+      "group": "vault_locked",
+      "about": "The vault’s key only works at the folder’s original location. Put the folder back at its original path. A shortcut won’t work."
+    },
+    {
+      "code": "vault_folder_moved_recoverable",
+      "group": "vault_locked",
+      "about": "The vault’s key only works at the folder’s original location. Put the folder back at its original path or use your recovery key."
+    },
+    {
+      "code": "vault_in_roaming_folder",
+      "group": "update",
+      "about": "The vault is still in the Windows Roaming folder. Move it to the Local folder before starting the vault."
+    },
+    {
+      "code": "vault_locked",
+      "group": "vault_locked",
+      "about": "The vault is locked. Check the vault’s status on this computer."
+    },
+    {
+      "code": "vault_stalled",
+      "group": "defect",
+      "about": "The vault stopped checking its own status. Restart the vault."
+    },
+    {
+      "code": "writer_changed",
+      "group": "disk",
+      "about": "Another program took over the vault’s data. This vault is no longer saving changes. Restart the vault."
+    }
+  ]
+}

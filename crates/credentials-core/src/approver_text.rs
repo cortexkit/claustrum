@@ -4,8 +4,8 @@
 //! The caller claims nothing: everything in the question comes from the signed bytes and
 //! from the documents whose digests they hold. A statement is accepted only if the vault's
 //! own encoder writes the same bytes from what was read, so an unknown version or member is
-//! refused instead of being signed unseen. The only words from elsewhere are the names of a
-//! Fonso and a bot, which stand beside or for an id that the text itself holds.
+//! refused instead of being signed unseen. The only words from elsewhere are the names of
+//! a Fonso, a bot and a target computer, which stand beside or for an id the text holds.
 
 use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 use cingulate_grant::{
@@ -35,7 +35,11 @@ use crate::{
         access_request::AccessStatement,
         federation_store, sha256_hex_of_bytes,
         store_agent_secrets::{
-            desktop::{clean_label, MAX_OPERATOR_SUMMARY_SCALARS},
+            delete_elsewhere::statement_has_v3_tag,
+            desktop::{
+                approval_cutoff_ms, clean_label, cut_name, elsewhere_delete_question,
+                select_elsewhere_label, MAX_OPERATOR_SUMMARY_SCALARS, MIN_CUT_NAME,
+            },
             fonso_label::named_fonso,
         },
         valid_sync_items, EncryptedStore, StoreOpError, SyncResolveCandidate,
@@ -243,11 +247,90 @@ impl Known<'_> {
 }
 
 impl EncryptedStore {
+    /// Expose the real approval label cleaning rule for cross-crate display safety tests.
+    #[cfg(feature = "test-support")]
+    pub fn clean_approval_label_for_test(label: &str) -> String {
+        clean_label(label)
+    }
+
     /// Read `text` completely for the key that is to sign it.
+    ///
+    /// For a single valid v3 elsewhere-delete envelope this compatible entry point asks
+    /// without a computer display label, showing the full target id alone; callers that
+    /// looked up the target's roster use [`Self::read_approver_text_with_computer_names`].
     pub fn read_approver_text(
         &self,
         reader: &Reader<'_>,
         text: &ApprovalText,
+    ) -> Result<Result<SignableText, TextNotSignable>, StoreOpError> {
+        self.read_approver_text_inner(reader, text, ComputerLabels::Absent)
+    }
+
+    /// Read `text` for signing with the target computer's display label selected from a
+    /// raw `callosum.computers_read` reply (`None` when the lookup failed or timed out,
+    /// which gives the full target id alone). `display_safe` is the daemon's display
+    /// character check. Only a v3 item's decoded `secret.computer` selects a label, and
+    /// the final `SignableText` signs the same validated envelope bytes. v1 and v2 texts
+    /// render identically to [`Self::read_approver_text`] and ignore the roster.
+    pub fn read_approver_text_with_computer_names(
+        &self,
+        reader: &Reader<'_>,
+        text: &ApprovalText,
+        computers_reply: Option<&Value>,
+        display_safe: fn(char) -> bool,
+    ) -> Result<Result<SignableText, TextNotSignable>, StoreOpError> {
+        self.read_approver_text_inner(
+            reader,
+            text,
+            ComputerLabels::Roster {
+                reply: computers_reply,
+                display_safe,
+            },
+        )
+    }
+
+    /// Before fetching computer names, classify `text` without holding a store lock or
+    /// calling any network route:
+    /// - `Ok(None)`: no statement carries the v3 tag; the caller uses its normal path and
+    ///   does no computer name lookup.
+    /// - `Ok(Some((target_computer, cutoff_ms)))`: a valid single v3 elsewhere-delete
+    ///   envelope before its approval cutoff (the earlier of the request's expiry and the
+    ///   first millisecond after the envelope's issue window). The target id comes only
+    ///   from the strictly decoded statement. A lookup that runs must not pass `cutoff_ms`.
+    /// - `Err(TextNotSignable)`: a mixed or multiple v3 envelope, a malformed v3 envelope,
+    ///   or a request already at or after its cutoff. Refuse without a lookup or prompt.
+    pub fn approver_text_computer_lookup(
+        &self,
+        reader: &Reader<'_>,
+        text: &ApprovalText,
+    ) -> Result<Option<(String, i64)>, TextNotSignable> {
+        let v3_count = text
+            .statements
+            .iter()
+            .filter(|bytes| statement_has_v3_tag(bytes))
+            .count();
+        if v3_count == 0 {
+            return Ok(None);
+        }
+        let head: Value =
+            serde_json::from_slice(&text.input).map_err(|_| TextNotSignable::default())?;
+        if head.get("kind").is_some()
+            || head.get("v").and_then(Value::as_str) != Some("ck-secret-use-envelope/v1")
+            || v3_count != 1
+        {
+            return Err(TextNotSignable::default());
+        }
+        let (statement, cutoff) =
+            validate_v3_envelope_for_signing(reader.fingerprint, reader.now_ms, text)
+                .map_err(|_| TextNotSignable::default())?;
+        Ok(Some((statement.computer().to_owned(), cutoff)))
+    }
+
+    fn read_approver_text_inner(
+        &self,
+        reader: &Reader<'_>,
+        text: &ApprovalText,
+        computer_labels: ComputerLabels<'_>,
     ) -> Result<Result<SignableText, TextNotSignable>, StoreOpError> {
         let (member, tap_key) = self
             .store
@@ -269,24 +352,57 @@ impl EncryptedStore {
         let denies = text.denies.as_deref().unwrap_or_default();
         let approves_tap_key =
             text.tap_statement.is_some() || known.tap_statement.as_ref() == Some(&text.input);
-        Ok(read_question(&known, text).map(|question| SignableText {
-            input: text.input.clone(),
-            tap_statement: text.tap_statement.clone(),
-            denies: denies.to_vec(),
-            question,
-            question_digest: question_digest(&text.input, text.tap_statement.as_deref(), denies),
-            key_fingerprint: reader.fingerprint.to_owned(),
-            tap_key: tap_key.filter(|_| approves_tap_key),
-        }))
+        Ok(
+            read_question(&known, text, computer_labels).map(|question| SignableText {
+                input: text.input.clone(),
+                tap_statement: text.tap_statement.clone(),
+                denies: denies.to_vec(),
+                question,
+                question_digest: question_digest(
+                    &text.input,
+                    text.tap_statement.as_deref(),
+                    denies,
+                ),
+                key_fingerprint: reader.fingerprint.to_owned(),
+                tap_key: tap_key.filter(|_| approves_tap_key),
+            }),
+        )
     }
 }
 
-fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextNotSignable> {
+#[derive(Clone, Copy)]
+enum ComputerLabels<'a> {
+    Absent,
+    Roster {
+        reply: Option<&'a Value>,
+        display_safe: fn(char) -> bool,
+    },
+}
+
+fn read_question(
+    known: &Known<'_>,
+    text: &ApprovalText,
+    computer_labels: ComputerLabels<'_>,
+) -> Result<String, TextNotSignable> {
     let (input, statements) = (text.input.as_slice(), text.statements.as_slice());
     let head: Value = serde_json::from_slice(input).map_err(|_| Unreadable)?;
     need(text.tap_statement.is_none() || text.tap_statement == known.tap_statement)?;
     let kind = head.get("kind").and_then(Value::as_str);
     need(text.denies.is_none() || kind == Some("fleet-signature/v1"))?;
+    // A v3 statement may only stand alone in a secret delete envelope. Check before any
+    // name callback or per-item handling so mixed and multiple v3 texts never prompt.
+    let v3_count = statements
+        .iter()
+        .filter(|bytes| statement_has_v3_tag(bytes))
+        .count();
+    if v3_count > 0 {
+        need(
+            head.get("kind").is_none()
+                && head.get("v").and_then(Value::as_str) == Some("ck-secret-use-envelope/v1")
+                && v3_count == 1
+                && statements.len() == 1,
+        )?;
+    }
     match kind {
         Some("fleet-signature/v1") => {
             need(statements.len() == 1 && text.envelope.is_none())?;
@@ -321,8 +437,27 @@ fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextN
     // Each branch hands the tag it matched to the reader that also verifies this envelope.
     let question = match head.get("v").and_then(Value::as_str) {
         Some("ck-secret-use-envelope/v1") => {
-            let card = secret_envelope(known, input, statements)?;
-            compose(with_number(card.first, card.count, "requests"))
+            if v3_count > 0 {
+                let (statement, _) =
+                    validate_v3_envelope_for_signing(known.fingerprint, known.now_ms, text)?;
+                let label = match computer_labels {
+                    ComputerLabels::Absent => None,
+                    ComputerLabels::Roster {
+                        reply,
+                        display_safe,
+                    } => reply.and_then(|roster| {
+                        select_elsewhere_label(statement.computer(), None, roster, display_safe)
+                    }),
+                };
+                Ok(elsewhere_delete_question(
+                    statement.name(),
+                    statement.computer(),
+                    label.as_ref(),
+                ))
+            } else {
+                let card = secret_envelope(known, input, statements)?;
+                compose(with_number(card.first, card.count, "requests"))
+            }
         }
         Some("ck-vault-access-envelope/v1") => access_envelope(known, input, one()?),
         Some("ck-vault-recovery-passkey-envelope/v1") => passkey_envelope(known, input, one()?),
@@ -366,9 +501,6 @@ fn name(text: impl Into<String>) -> Part {
     Name(text.into())
 }
 
-const CUT_CODE_CHARS: usize = 6;
-/// Below this a cut name says too little to be a question about it.
-const MIN_CUT_NAME: usize = 16;
 const MIN_DETAIL: usize = 24;
 /// The part of a name that comes before the rest of a destination. Ordinary names fit.
 const NAME_FIRST: usize = 64;
@@ -444,17 +576,42 @@ fn compose(parts: Vec<Part>) -> Read<String> {
     Ok(question)
 }
 
-fn cut_name(text: &str, allowed: usize) -> String {
-    let length = text.chars().count();
-    if length <= allowed {
-        return text.to_owned();
-    }
-    let kept = allowed - CUT_CODE_CHARS - 2;
-    let tail = kept / 2;
-    let head: String = text.chars().take(kept - tail).collect();
-    let end: String = text.chars().skip(length - tail).collect();
-    let code = sha256_hex_of_bytes(text.as_bytes());
-    format!("{head}…{}…{end}", &code[..CUT_CODE_CHARS])
+/// Validate a single v3 elsewhere-delete envelope and statement for `approver.sign` and
+/// return the decoded statement with its approval cutoff (the earlier of the request's
+/// expiry and the first millisecond after the envelope's issue window).
+fn validate_v3_envelope_for_signing(
+    fingerprint: &str,
+    now_ms: u64,
+    text: &ApprovalText,
+) -> Read<(agent_secret::DeleteStatementV3, i64)> {
+    need(
+        text.payloads.is_none()
+            && text.envelope.is_none()
+            && text.tap_statement.is_none()
+            && text.denies.is_none(),
+    )?;
+    let [statement_bytes] = text.statements.as_slice() else {
+        return Err(Unreadable);
+    };
+    need(statement_has_v3_tag(statement_bytes))?;
+    let envelope =
+        ApprovalEnvelope::parse_canonical(&text.input, fingerprint).map_err(|_| Unreadable)?;
+    let [item] = envelope.items.as_slice() else {
+        return Err(Unreadable);
+    };
+    need(envelope.decision == "delete" && envelope.duration == "none")?;
+    not_from_the_future(now_ms, envelope.issued_at_ms)?;
+    need(sha256_hex_of_bytes(statement_bytes) == item.statement_sha256)?;
+    let statement =
+        agent_secret::DeleteStatementV3::decode(statement_bytes).map_err(|_| Unreadable)?;
+    need(statement.request_id() == item.request_id)?;
+    need(envelope.grant_expires_at_ms == statement.request_expires_at_ms() as u64)?;
+    let issued = envelope.issued_at_ms as i64;
+    // Same issue-time bounds as preview: issued before expiry, and `now` before the cutoff.
+    need(issued < statement.request_expires_at_ms())?;
+    let cutoff = approval_cutoff_ms(envelope.issued_at_ms, [statement.request_expires_at_ms()]);
+    need(i64::try_from(now_ms).is_ok_and(|now| now < cutoff))?;
+    Ok((statement, cutoff))
 }
 
 /// A question about several things names the first one and the number.

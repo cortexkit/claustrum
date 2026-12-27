@@ -4,6 +4,15 @@
       "error": {
         "class": "permanent",
         "code": "approval_declined",
+        "detail": {
+          "causes": [
+            {
+              "code": "approval_declined",
+              "group": "permission",
+              "started": "no"
+            }
+          ]
+        },
         "reason": "person"
       }
     }

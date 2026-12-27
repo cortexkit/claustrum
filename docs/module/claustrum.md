@@ -10,7 +10,7 @@ You use it with `ck auth` commands. Run them in a terminal on the computer where
 - **Keeps logins working.** Most logins must be renewed every few hours. Many providers end the whole login if two programs try that at the same time. So only the vault renews them, and it never hands out what is needed for it.
 - **Gives each module only what you allow.** A module or plugin can use a credential only if you gave it that permission, and each permission allows one action, such as reading or signing. The commands call a permission a "grant".
 - **Lets Fonsos use secrets without seeing them.** After you approve, the vault puts the password or API key into the Fonso's request.
-- **Shares with your paired computers.** A login stays in the vault where you signed in, and your other computers borrow access from it. Saved keys and secrets are copied, encrypted, to the paired computers you share with.
+- **Shares with your paired computers.** By default, your other computers can borrow access to sign-ins for AI models and connected services. The sign-ins stay where you made them. The vault sends encrypted copies of saved keys and secrets to the computers you share with.
 
 Modules that use it:
 
@@ -212,8 +212,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | A login needs signing in again | `ck auth login --provider <provider> --id <id> --replace` |
 | A login couldn't be renewed for more than a day | Check the internet connection. `ck auth events` shows the provider's answer. |
 | A login "is on its way to" another computer | Turn that computer on. The move then ends by itself. To stop it: `ck auth move --cancel --id <id>`. If that computer is gone for good, sign in again here with `--replace`. |
-| "Your computers can't share right now" | Everything on this computer works, and sharing goes on by itself once the computers reach each other again. If it stays so, run `ck doctor`. |
-| "New permissions from approval cards wait" | The vault doesn't know yet which ones you removed while it was off. Run `ck doctor`: the Message Bus module, which carries these messages, must run. |
+| "Your computers can't share right now" | Changes may take longer to reach your other computers. If this continues, run `ck doctor`. |
+| "Some permissions you already gave are on hold" | Before using those permissions, the vault checks which ones you removed while it was off. If this continues, run `ck doctor`. |
 | `failing` | The vault can't read its data. Check that the disk isn't full, then run `ck module restart claustrum`. |
 
 **`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login --provider <provider> --id <id> --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. If it shows `ck auth usable` instead, run that: it looks into each login and says how to sign in again. Credentials it says can't be read must be added again.
@@ -244,5 +244,8 @@ Doctor can check a stopped vault's saved data, including changes saved just befo
 - *A plugin can't see a credential.* Check `ck auth enroll list` and `ck auth grants`. A category grant reaches only credentials in that category.
 - *"… belongs to …, but you signed in as …"* The browser was signed in to another account than the one you saved. Answer no to keep the saved login, and pick the right account in the browser. `ck auth` also asks when you chose another organization of the same Claude account, another ChatGPT workspace, or when the saved login doesn't say which account it belongs to. To keep both accounts, save one under another name, such as `oauth:anthropic:work`.
 - *"The login … lives on Mac Studio."* Another of your computers holds this login and renews it. Sign in to it again there, with the command from the message. To use another account on this computer, save it under another name, such as `oauth:anthropic:work`.
-- *Shared logins don't appear on another computer.* Both computers need Connected Devices, must be paired, and must have `/login_sharing` on. Member mapping must be on too; it is, unless you ran `ck auth federation mapping off`. Check `ck auth remote list` there.
+- *A sign-in doesn't appear on another computer.*
+  1. On the computer where you signed in, check `categories` in `ck auth list --json`. Automatic sharing covers `llm-provider` and `connector`. By default this includes Cursor, but not Devin, DigitalOcean or Snowflake. Check `ck auth member list` for access you granted separately.
+  2. In Connected Devices, check that the computers are paired and share the vault. Check [`login_sharing`](#login_sharing) on both computers. If you ran `ck auth federation mapping off`, that vault no longer accepts requests from paired devices.
+  3. On the other computer, run `ck auth remote list` to see which sign-ins reached it.
 - *The audit check fails.* A message about no key slot means the wrong key or vault, not tampering.

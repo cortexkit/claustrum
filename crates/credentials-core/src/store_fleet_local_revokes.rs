@@ -4,9 +4,11 @@ use std::sync::atomic::Ordering;
 
 use super::{EncryptedStore, FleetRecordTransaction, StoreOpError};
 use crate::{
-    fleet_record_guard::{fleet_inventory, fleet_permission_target},
+    fleet_record_guard::{
+        fleet_inventory, fleet_permission_target, permission_cancel_actions, FleetPermissionTarget,
+    },
     store::{
-        bot_grant_proposals::remember_removed_start,
+        bot_grant_proposals::remember_removed_group,
         get_sql_uint,
         grant_revoke::{
             invalid_stored_value, is_invalid_stored_value, record_matches,
@@ -540,15 +542,16 @@ impl FleetRecordTransaction<'_, '_> {
         intent.insert(self, fleet, machine, rows)
     }
 
-    /// Remove the listed row `id`: for a bot's main row, that row in every grant that has
-    /// it; for the row for starting, only this action.
+    /// Remove the bot's row in every grant that has it, or only the surviving actions of
+    /// a separately listed group.
     pub(crate) fn revoke_local_fleet_row(
         &self,
         id: &str,
         machine: Option<&str>,
         now: u64,
     ) -> rusqlite::Result<bool> {
-        let Some((row_key, action)) = fleet_permission_target(id) else {
+        let Some(FleetPermissionTarget::Row { row_key, group }) = fleet_permission_target(id)
+        else {
             return Ok(false);
         };
         let fleet = self.current_fleet()?;
@@ -557,15 +560,21 @@ impl FleetRecordTransaction<'_, '_> {
             if pair.row.row_key != row_key {
                 continue;
             }
-            if let Some(action) = action {
-                if !pair.row.actions.iter().any(|given| given.id == action) {
+            let mut removed_from_pair = false;
+            for action in permission_cancel_actions(group) {
+                if action.is_some_and(|id| !pair.row.actions.iter().any(|given| given.id == id)) {
                     continue;
                 }
-                remember_removed_start(self.tx, &pair.row)?;
+                let intent = Intent::new(&pair.key.id, Some(row_key), now)?.for_action(action);
+                intent.insert(self, &fleet, machine, &[row_key.to_owned()])?;
+                removed_from_pair = true;
             }
-            let intent = Intent::new(&pair.key.id, Some(row_key), now)?.for_action(action);
-            intent.insert(self, &fleet, machine, &[row_key.to_owned()])?;
-            removed = true;
+            if removed_from_pair {
+                if let Some(group) = group {
+                    remember_removed_group(self.tx, &pair.row, group)?;
+                }
+                removed = true;
+            }
         }
         Ok(removed)
     }

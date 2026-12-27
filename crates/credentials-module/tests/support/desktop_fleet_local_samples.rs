@@ -401,7 +401,8 @@ impl ScriptedSubc {
             assert_eq!(
                 call["reply"],
                 json!({"result":{"error":{
-                "code":"approval_declined", "class":"permanent", "reason":"person"}}})
+                "code":"approval_declined", "class":"permanent", "reason":"person",
+                "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}}})
             );
             assert_eq!(call["vault_after"], before, "decline wrote to the vault");
             assert_eq!(before["grant_count"], 0);

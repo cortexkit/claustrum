@@ -1,0 +1,449 @@
+use std::sync::{Arc, Mutex};
+
+use credentials_core::admin_auth::{generate_admin_nonce, AdminMacKey, TranscriptParts};
+use credentials_core::enrollment::decode_lower_hex_32;
+use credentials_core::resolver::{self, KeySource, ResolverConfig};
+use credentials_core::test_support::secret_page;
+use serde_json::{json, Value};
+use subc_protocol::{Flags, Frame, FrameType, Priority};
+use subc_transport::{read_frame, write_frame};
+
+use super::{
+    add_flow_grant, agent_secret_listing, cli, material_file, open_leased_store, GrantCliVault,
+    HANG_GUARD,
+};
+use super::{common::route_daemon::spawn_route_server, isolated_cli};
+
+const SECRET: &str = "deploy-key";
+const FLOW_GRANT: &str = "04040404040404040404040404040404";
+const LAPTOP: &str = "fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb";
+const STUDIO: &str = "fed-computer:3333cccc3333cccc3333cccc3333cccc";
+const MATERIAL: &str = "fleet-listing-synthetic-material-canary";
+
+fn desktop_cases() -> Value {
+    serde_json::from_str(include_str!("../fixtures/secrets-page-fleet-v1/cases.json")).unwrap()
+}
+
+fn seed_vault(tag: &str, cases: &Value) -> GrantCliVault {
+    let vault = GrantCliVault::new(tag);
+    vault.bootstrap();
+    let material = material_file(&vault.root, 0o600, MATERIAL);
+    let secret = &cases["fleet_own_grants"]["desktop"]["reply"]["result"]["secrets"][0];
+    assert_eq!(secret["name"], SECRET);
+    let put = vault.run(&[
+        "secret",
+        "put",
+        SECRET,
+        "--kind",
+        "api-key",
+        "--host",
+        secret["host"].as_str().unwrap(),
+        "--path-prefix",
+        secret["path_prefix"].as_str().unwrap(),
+        "--material-file",
+        material.to_str().unwrap(),
+    ]);
+    let (stdout, stderr) = checked_text(&put);
+    assert!(put.status.success(), "secret put: {stdout}{stderr}");
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    secret_page::switched(&store, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+    vault
+}
+
+fn checked_text(out: &std::process::Output) -> (&str, &str) {
+    let stdout = std::str::from_utf8(&out.stdout).unwrap();
+    let stderr = std::str::from_utf8(&out.stderr).unwrap();
+    let encoded =
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, MATERIAL);
+    for text in [stdout, stderr] {
+        assert!(
+            !text.contains(MATERIAL) && !text.contains(&encoded),
+            "CLI output revealed secret material"
+        );
+    }
+    (stdout, stderr)
+}
+
+fn desktop_reply(vault: &GrantCliVault, cases: &Value, case: &str) -> Value {
+    let desktop = &cases[case]["desktop"];
+    assert_eq!(
+        desktop["request"],
+        json!({"method":"secret.list","params":{}})
+    );
+    let mut reply = desktop["reply"].clone();
+    // Keep the Desktop reply's envelope and grants intact. The genuine put in this
+    // test generates its own incarnation, so name and incarnation must agree.
+    let local = agent_secret_listing(&vault.data_dir);
+    let incarnation = &local
+        .secrets
+        .iter()
+        .find(|row| row.name == SECRET)
+        .unwrap()
+        .incarnation;
+    let row = reply["result"]["secrets"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["name"] == SECRET)
+        .unwrap();
+    row["incarnation"] = json!(incarnation);
+    reply
+}
+
+fn list_online(vault: &GrantCliVault, verb: &str, reply: Value) -> std::process::Output {
+    let key = resolver::resolve(
+        &ResolverConfig {
+            data_dir: vault.data_dir.clone(),
+            source: KeySource::OperatorPath {
+                path: vault.key_path.clone(),
+            },
+        },
+        None,
+    )
+    .unwrap();
+    let mac = AdminMacKey::derive(&key);
+    let key_id = key.key_id();
+    let vault_id = credentials_core::vault_id_for(&vault.data_dir).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&seen);
+    let peer = spawn_route_server(&vault.root, move |mut stream| async move {
+        let mut nonce = None;
+        loop {
+            let Some(frame) = tokio::time::timeout(HANG_GUARD, read_frame(&mut stream))
+                .await
+                .expect("CLI route stopped responding")
+                .expect("read CLI route")
+            else {
+                break;
+            };
+            let body: Value = serde_json::from_slice(&frame.body).unwrap();
+            let response = match (body["op"].as_str(), body["method"].as_str()) {
+                (Some("catalog.list"), _) => {
+                    json!({"modules":[{"module_id":credentials_core::MODULE_ID}]})
+                }
+                (Some("route.open"), _) => {
+                    assert_eq!(body["target"]["module_id"], credentials_core::MODULE_ID);
+                    json!({"route_channel":7,"route_epoch":3})
+                }
+                (_, Some("admin.challenge")) => {
+                    assert_eq!((frame.header.channel, frame.header.epoch), (7, 3));
+                    let fresh = generate_admin_nonce().unwrap();
+                    nonce = Some(fresh);
+                    recorded.lock().unwrap().push("admin.challenge");
+                    json!({"result": {
+                        "nonce_hex": hex(&fresh), "key_id_hex": key_id.to_hex(),
+                        "vault_id_hex": hex(&vault_id),
+                    }})
+                }
+                (_, Some("admin.op")) => {
+                    assert_eq!((frame.header.channel, frame.header.epoch), (7, 3));
+                    let signed = body["params"]["op_body"].as_str().unwrap();
+                    let tag =
+                        decode_lower_hex_32(body["params"]["tag_hex"].as_str().unwrap()).unwrap();
+                    assert!(mac.verify(
+                        &TranscriptParts {
+                            vault_id: &vault_id,
+                            key_id,
+                            nonce: &nonce.take().expect("admin.op follows its challenge"),
+                            op_body: signed.as_bytes(),
+                        },
+                        &tag,
+                    ));
+                    assert_eq!(
+                        serde_json::from_str::<Value>(signed).unwrap(),
+                        json!({"op":"secret.list","v":1})
+                    );
+                    recorded.lock().unwrap().push("admin.op");
+                    // This is the Desktop's complete result envelope, not another
+                    // object nested inside an admin result.
+                    reply.clone()
+                }
+                _ => panic!("expected a vault route and its signed secret.list operation"),
+            };
+            let response = Frame::build(
+                FrameType::Response,
+                Flags::new(false, Priority::Passive, false),
+                frame.header.channel,
+                frame.header.epoch,
+                frame.header.corr,
+                serde_json::to_vec(&response).unwrap(),
+            )
+            .unwrap();
+            write_frame(&mut stream, &response).await.unwrap();
+        }
+    });
+    let mut command = cli();
+    isolated_cli::assert_isolated(&command);
+    let out = command
+        .args(["secret", verb])
+        .arg("--data-dir")
+        .arg(&vault.data_dir)
+        .arg("--key-path")
+        .arg(&vault.key_path)
+        .arg("--subc")
+        .arg(&peer.connection)
+        .output()
+        .unwrap();
+    drop(peer);
+    let (stdout, stderr) = checked_text(&out);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["admin.challenge", "admin.op"],
+        "secret {verb} did not read the running vault's Secrets page:\n{stdout}{stderr}"
+    );
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn assert_no_empty_claim(stdout: &str, stderr: &str) {
+    for text in [stdout, stderr] {
+        let text = text.to_ascii_lowercase();
+        assert!(
+            !text.contains("no fonso secret grants")
+                && !text.contains("no secret permissions")
+                && !text.contains("no permissions"),
+            "CLI claimed the permissions were empty:\n{text}"
+        );
+    }
+}
+
+fn grant_row<'a>(stdout: &'a str, id: &str, holder: &str, state: &str) -> &'a str {
+    let rows: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.split_whitespace().any(|field| field == id))
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "expected exactly one row for {id}:\n{stdout}"
+    );
+    let row = rows[0];
+    assert!(row.contains(holder), "wrong holder for {id}: {row}");
+    assert!(
+        row.split_whitespace().any(|field| field == state),
+        "wrong state for {id}: {row}"
+    );
+    row
+}
+
+fn assert_local_metadata(stdout: &str) {
+    assert!(
+        stdout.lines().any(|line| {
+            line.starts_with("deploy-key agent_api_key active ")
+                && line.contains("prefix=/v1")
+                && line.contains("location=authorization_bearer")
+        }),
+        "secret list dropped local metadata:\n{stdout}"
+    );
+}
+
+fn check_desktop_permissions(verb: &str) {
+    use credentials_core::agent_secret::{
+        LocalProgram, LocalProgramTarget, LocalProgramUse, SecretScope,
+    };
+    let cases = desktop_cases();
+    let vault = seed_vault(verb, &cases);
+    // The local page also lists the password used by sudo. Match both local
+    // incarnations, but never add a local item for a remote-only permission.
+    let sudo = &cases["fleet_own_grants"]["desktop"]["reply"]["result"]["secrets"][1];
+    secret_page::agent_secret(
+        &open_leased_store(&vault.data_dir, &vault.key_path),
+        sudo["name"].as_str().unwrap(),
+        sudo["incarnation"].as_str().unwrap(),
+        &SecretScope::LocalProgram {
+            program: LocalProgram::Sudo,
+            r#use: LocalProgramUse::SudoPassword,
+            targets: vec![LocalProgramTarget::Sudo {
+                user: "root".into(),
+            }],
+        },
+    );
+    // The local table still has an old flow row with the live flow's grant id.
+    // The fleet listing must show the live holder once, not append the old row.
+    add_flow_grant(&vault.data_dir, FLOW_GRANT, SECRET, "stale-install");
+    let own = list_online(
+        &vault,
+        verb,
+        desktop_reply(&vault, &cases, "fleet_own_grants"),
+    );
+    let (stdout, stderr) = checked_text(&own);
+    assert!(own.status.success(), "secret {verb}: {stderr}");
+    assert_no_empty_claim(stdout, stderr);
+    if verb == "list" {
+        assert_local_metadata(stdout);
+    }
+    assert!(!stdout.contains("stale-install"), "{stdout}");
+    for (id, holder) in [
+        ("01010101010101010101010101010101", "agent_head"),
+        ("02020202020202020202020202020202", "agent_lead"),
+        ("03030303030303030303030303030303", "agent_quick"),
+        ("01JFWD00000000000000001NCE", "agent_head"),
+        ("01JFWD0000000000000000SESS", "agent_head"),
+        (FLOW_GRANT, "flow:nightly-deploy@3/install-1"),
+    ] {
+        let row = grant_row(stdout, id, holder, "state=live");
+        assert!(
+            !row.contains("computer="),
+            "local grant attributed to another computer: {row}"
+        );
+        if verb == "grants" {
+            assert!(row.contains("secret|deploy-key"), "wrong subject: {row}");
+        } else {
+            let local_rows = stdout
+                .lines()
+                .skip_while(|line| !line.starts_with("deploy-key agent_api_key active "))
+                .skip(1)
+                .take_while(|line| line.starts_with(' '));
+            assert!(
+                local_rows.into_iter().any(|line| line == row),
+                "wrong subject: {row}\n{stdout}"
+            );
+        }
+    }
+
+    assert!(grant_row(
+        stdout,
+        "01JFWD0000000000000000R00T",
+        "agent_head",
+        "state=live"
+    )
+    .contains("sudo_password"));
+    assert!(grant_row(
+        stdout,
+        "01JFWD00000000000000000SSH",
+        "agent_head",
+        "state=live"
+    )
+    .contains("ssh_sign"));
+    assert!(grant_row(
+        stdout,
+        "02020202020202020202020202020202",
+        "agent_lead",
+        "state=live"
+    )
+    .contains("agent_and_workers"));
+    assert!(grant_row(
+        stdout,
+        FLOW_GRANT,
+        "flow:nightly-deploy@3/install-1",
+        "state=live"
+    )
+    .contains("methods=GET,POST"));
+    drop(vault);
+
+    let vault = seed_vault(&format!("remote-{verb}"), &cases);
+    add_flow_grant(&vault.data_dir, FLOW_GRANT, SECRET, "stale-install");
+    const REMOVING_GRANT: &str = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c";
+    for (case, state, pending) in [
+        ("copy_removal_pending", "state=live", true),
+        ("copy_removed", "state=removed", false),
+    ] {
+        let out = list_online(&vault, verb, desktop_reply(&vault, &cases, case));
+        let (stdout, stderr) = checked_text(&out);
+        assert!(out.status.success(), "secret {verb} ({case}): {stderr}");
+        let row = grant_row(stdout, REMOVING_GRANT, "agent_build", state);
+        assert!(row.contains(&format!("computer={LAPTOP}")), "{row}");
+        assert_eq!(row.contains("removing=true"), pending, "{row}");
+        if !pending {
+            assert!(
+                !row.contains("state=live"),
+                "removed grant still reported live: {row}"
+            );
+            assert!(
+                !stdout.contains(FLOW_GRANT),
+                "an unrelated local row leaked into the view: {stdout}"
+            );
+        }
+    }
+
+    let out = list_online(
+        &vault,
+        verb,
+        desktop_reply(&vault, &cases, "copy_secret_missing_here"),
+    );
+    let (stdout, stderr) = checked_text(&out);
+    assert!(out.status.success(), "secret {verb}: {stderr}");
+    // These are separate computer grants for the same holder; one of the secrets
+    // does not exist in this vault's local metadata at all.
+    for (id, computer, subject) in [
+        ("0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", LAPTOP, SECRET),
+        (
+            "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+            STUDIO,
+            "studio-only-key",
+        ),
+    ] {
+        let row = grant_row(stdout, id, "agent_build", "state=unconfirmed");
+        assert!(
+            row.contains(&format!("computer={computer}")),
+            "wrong computer: {row}"
+        );
+        assert!(row.contains(subject), "wrong subject: {row}");
+        assert!(
+            !row.contains("state=live"),
+            "unconfirmed grant reported live: {row}"
+        );
+    }
+}
+
+#[test]
+fn list_matches_the_running_vaults_secrets_page() {
+    check_desktop_permissions("list");
+}
+
+#[test]
+fn grants_matches_the_running_vaults_secrets_page() {
+    check_desktop_permissions("grants");
+}
+
+#[test]
+fn a_fleet_vault_without_a_daemon_does_not_claim_to_know_its_permissions() {
+    let vault = seed_vault("fleet-listing-offline", &desktop_cases());
+    let list = vault.run(&["secret", "list"]);
+    let grants = vault.run(&["secret", "grants"]);
+    let (stdout, stderr) = checked_text(&grants);
+    assert!(
+        !grants.status.success(),
+        "secret grants succeeded without the running fleet vault:\n{stdout}{stderr}"
+    );
+    for (verb, out) in [("list", &list), ("grants", &grants)] {
+        let (stdout, stderr) = checked_text(out);
+        assert_no_empty_claim(stdout, stderr);
+        let warning = stderr.to_ascii_lowercase();
+        assert!(
+            warning.contains("permissions") && warning.contains("cannot be shown"),
+            "secret {verb} did not explain unavailable fleet permissions on stderr:\n{stdout}{stderr}"
+        );
+    }
+    assert!(list.status.success());
+    assert_local_metadata(checked_text(&list).0);
+}
+
+#[test]
+fn live_fleet_catch_up_does_not_mean_no_permissions() {
+    let cases = desktop_cases();
+    let vault = seed_vault("fleet-listing-catching-up", &cases);
+    for verb in ["list", "grants"] {
+        let out = list_online(
+            &vault,
+            verb,
+            desktop_reply(&vault, &cases, "catch_up_incomplete"),
+        );
+        let (stdout, stderr) = checked_text(&out);
+        assert_no_empty_claim(stdout, stderr);
+        let warning = stderr.to_ascii_lowercase();
+        assert!(
+            warning.contains("catch-up") || warning.contains("catching up"),
+            "secret {verb} did not explain incomplete catch-up on stderr:\n{stdout}{stderr}"
+        );
+        if verb == "list" {
+            assert!(out.status.success(), "secret {verb}: {stderr}");
+            assert_local_metadata(stdout);
+        } else {
+            assert!(!out.status.success());
+        }
+    }
+}

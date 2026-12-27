@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.0 (not published yet)
+
+- `listScoped` rows can carry `sameKey` for a shared key or sign-in. A malformed
+  reference makes only that row undecodable. Older vaults omit the field.
+
 ## 0.28.0 (not published yet)
 
 - **Removed:** the readers of the old signed bot policy, `policyActive()`, `ActivePolicy` and

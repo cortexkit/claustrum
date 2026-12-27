@@ -84,6 +84,38 @@ impl Kind {
 pub(crate) struct OpenRequests([usize; 4]);
 
 impl OpenRequests {
+    /// One warning per kind, with the most important first. The summary has room for one.
+    pub(crate) fn warnings(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + '_ {
+        const STOP: &str = "`ck account devices list`";
+        [Kind::Deletion, Kind::Link, Kind::Join, Kind::Removal]
+            .into_iter()
+            .filter(|kind| self.0[*kind as usize] > 0)
+            .map(|kind| match kind {
+                Kind::Deletion => (
+                    "account_deletion_requested",
+                    "Somebody asked to delete your account",
+                    "`ck account delete --cancel`",
+                ),
+                Kind::Link => (
+                    "account_link_requested",
+                    "Somebody asked to link another account to yours",
+                    STOP,
+                ),
+                Kind::Join => (
+                    "account_device_requested",
+                    "A new device wants to join your account",
+                    STOP,
+                ),
+                Kind::Removal => (
+                    "account_removal_requested",
+                    "Somebody asked to remove a device from your account",
+                    STOP,
+                ),
+            })
+    }
+
     pub(crate) fn total(&self) -> usize {
         self.0.iter().sum()
     }
@@ -91,16 +123,7 @@ impl OpenRequests {
     /// What the health `summary` says, or `None` when nothing is open. The supervisor
     /// relays a summary only if its one command in backticks stands at the very end.
     pub(crate) fn text(&self) -> Option<String> {
-        const STOP: &str = "`ck account devices list`";
-        let (sentence, command) = match self.0.iter().position(|count| *count > 0)? {
-            0 => (
-                "Somebody asked to delete your account",
-                "`ck account delete --cancel`",
-            ),
-            1 => ("Somebody asked to link another account to yours", STOP),
-            2 => ("A new device wants to join your account", STOP),
-            _ => ("Somebody asked to remove a device from your account", STOP),
-        };
+        let (_, sentence, command) = self.warnings().next()?;
         let more = match self.total() - 1 {
             0 => String::new(),
             1 => " and 1 more request is open".to_owned(),

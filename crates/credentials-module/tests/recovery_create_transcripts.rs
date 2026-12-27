@@ -135,18 +135,20 @@ async fn capture_approval_refusals(
     route: Route,
     create: &[u8],
 ) {
-    for (code, class, supervisor_code, reason) in [
+    for (code, class, supervisor_code, reason, group) in [
         (
             "approval_declined",
             "permanent",
             "operator_declined",
             "person",
+            "permission",
         ),
         (
             "approval_unavailable",
             "transient",
             "operator_presence_unavailable",
             "no_presence",
+            "wait",
         ),
     ] {
         let corr = daemon.send(route, create).await;
@@ -161,7 +163,8 @@ async fn capture_approval_refusals(
             code,
             class,
             FrameType::Response,
-            &json!({"result":{"error":{"code":code,"class":class,"reason":reason}}}),
+            &json!({"result":{"error":{"code":code,"class":class,"reason":reason,
+                "detail":{"causes":[{"code":code,"group":group,"started":"no"}]}}}}),
             daemon.reply(route, corr).await,
         );
     }

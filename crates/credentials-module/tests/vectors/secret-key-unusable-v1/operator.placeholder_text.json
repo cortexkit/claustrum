@@ -5,13 +5,22 @@
       "error": {
         "class": "permanent",
         "code": "secret_key_unusable",
+        "detail": {
+          "causes": [
+            {
+              "code": "secret_key_placeholder",
+              "group": "input",
+              "started": "no"
+            }
+          ]
+        },
         "reason": "placeholder_text"
       }
     }
   },
-  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2tleV91bnVzYWJsZSIsInJlYXNvbiI6InBsYWNlaG9sZGVyX3RleHQifX19",
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2tleV91bnVzYWJsZSIsImRldGFpbCI6eyJjYXVzZXMiOlt7ImNvZGUiOiJzZWNyZXRfa2V5X3BsYWNlaG9sZGVyIiwiZ3JvdXAiOiJpbnB1dCIsInN0YXJ0ZWQiOiJubyJ9XX0sInJlYXNvbiI6InBsYWNlaG9sZGVyX3RleHQifX19",
   "reply_frame_type": "response",
-  "reply_sha256": "fd1fa1ae39f31f989636d9d6a05c4152c189f531e77d7a61f2c820572d03464b",
+  "reply_sha256": "0bdc1bbe0822a3215984279dc9c59b52c40a0c5bd4a61b4a5c1c470dc5418f65",
   "request": {
     "method": "operator.op",
     "params": {

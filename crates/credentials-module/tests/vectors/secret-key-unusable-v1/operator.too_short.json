@@ -5,14 +5,23 @@
       "error": {
         "class": "permanent",
         "code": "secret_key_unusable",
+        "detail": {
+          "causes": [
+            {
+              "code": "secret_key_too_short",
+              "group": "input",
+              "started": "no"
+            }
+          ]
+        },
         "min_length": 16,
         "reason": "too_short"
       }
     }
   },
-  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2tleV91bnVzYWJsZSIsIm1pbl9sZW5ndGgiOjE2LCJyZWFzb24iOiJ0b29fc2hvcnQifX19",
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2tleV91bnVzYWJsZSIsImRldGFpbCI6eyJjYXVzZXMiOlt7ImNvZGUiOiJzZWNyZXRfa2V5X3Rvb19zaG9ydCIsImdyb3VwIjoiaW5wdXQiLCJzdGFydGVkIjoibm8ifV19LCJtaW5fbGVuZ3RoIjoxNiwicmVhc29uIjoidG9vX3Nob3J0In19fQ",
   "reply_frame_type": "response",
-  "reply_sha256": "1b0cd8b182097d5a6e630444d3b91675b791359e288ad61f8253611674c33732",
+  "reply_sha256": "bb0dd158e2c278c01df5cb87f462d66ab5a2ef3c0747360fa38b589f7ff48087",
   "request": {
     "method": "operator.op",
     "params": {

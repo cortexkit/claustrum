@@ -1,1 +1,1 @@
-{"result":{"error":{"class":"permanent","code":"recovery_file_invalid"}}}
+{"result":{"error":{"class":"permanent","code":"recovery_file_invalid","detail":{"causes":[{"code":"recovery_file_invalid","group":"input","started":"no"}]}}}}

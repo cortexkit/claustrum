@@ -229,6 +229,13 @@
         },
         {
           "body": {
+            "causes": [
+              {
+                "code": "account_changed",
+                "group": "sign_in",
+                "started": "yes"
+              }
+            ],
             "detail": {
               "difference": "account",
               "new_name": "fixture@example.test",

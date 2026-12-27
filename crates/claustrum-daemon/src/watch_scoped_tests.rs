@@ -14,6 +14,448 @@ mod scoped_watch {
         include!("../../credentials-module/tests/support/charge_allowance_scoped_samples.rs");
     }
 
+    mod same_key_samples {
+        use super::*;
+        use base64::Engine as _;
+        use credentials_core::federation::{RemoteHomeState, RemoteWatchApplyMode, RemoteWatchRow};
+        use credentials_core::store::{SyncApplyOutcome, SyncReadContext, SyncRestoreOutcome, SyncWriteTarget};
+        use std::collections::BTreeMap;
+
+        const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        const KEY: &str = "apikey:sample-shared";
+        const LOCAL: &str = "apikey:sample-local";
+        const CONFLICT: &str = "apikey:sample-conflict";
+        const LOGIN: &str = "oauth:anthropic:sample-home";
+        const MATERIAL: &str = "sample-only-not-a-credential";
+        const STREAM: &str = "same-key-fixture-stream";
+
+        fn db(rig: &Rig) -> rusqlite::Connection {
+            rusqlite::Connection::open(&rig.db_path).unwrap()
+        }
+
+        fn key_record(variant: &str) -> VaultRecord {
+            VaultRecord::new_static(
+                CredentialKind::ApiKey,
+                "fixture",
+                format!("{MATERIAL}-{variant}").into_bytes(),
+                None,
+            )
+        }
+
+        fn empty_sync_rig() -> Rig {
+            let rig = Rig::new();
+            for id in ["apikey:active", "apikey:dead"] {
+                rig.store.remove_audited(id, AuditCtx::admin(AuditOp::Remove)).unwrap();
+            }
+            rig
+        }
+
+        fn pair(rig: &Rig, member: &str) {
+            rig.store
+                .set_federation_self_member_audited(
+                    &format!("fed-computer:{member}"),
+                    AuditCtx::admin(AuditOp::FederationSelfSet),
+                )
+                .unwrap();
+            rig.store.set_login_sharing_audited(true, "fixture").unwrap();
+            rig.store.record_secrets_sync(true).unwrap();
+            rig.store
+                .set_federation_member_mapping_audited(
+                    true,
+                    AuditCtx::admin(AuditOp::FederationGateSet),
+                )
+                .unwrap();
+            let startup = rig.store.sync_recovery_token(false).unwrap().expect("startup recovery check");
+            // Neither newly created vault has an earlier list waiting in the hub.
+            assert_eq!(rig.store.check_sync_restore(member, Some(&startup), &[], || true).unwrap(),
+                SyncRestoreOutcome::Current);
+        }
+
+        // The stores use their normal write and apply transactions. The test passes
+        // the list directly instead of sending and authenticating a hub envelope.
+        #[track_caller]
+        fn exchange(sender: &Rig, sender_id: &str, recipient: &Rig, recipient_id: &str) {
+            assert!(sender.store.sync_transport_ready(sender_id).unwrap(),
+                "fixture sync transport is not ready");
+            let public = recipient.store.ensure_sync_key().unwrap();
+            let sender_public = sender.store.ensure_sync_key().unwrap();
+            let target = SyncWriteTarget {
+                fingerprint: recipient_id,
+                stream_key: STREAM,
+                box_id: recipient_id,
+                key: &public,
+            };
+            sender.store.record_verified_sync_target(&target, None, || true).unwrap();
+            let write = sender.store.prepare_sync_write(&target, sender_id, &sender_public.key_id(), true, true)
+                .unwrap().expect("fixture sends a list");
+            let _reservation = sender.store.reserve_sync_write(&target, sender_id, &write)
+                .unwrap().expect("reserve the fixture list");
+            sender.store.record_sync_delivery(&target, sender_id, &write).unwrap();
+            assert_eq!(recipient.store.apply_verified_sync_list(
+                &SyncReadContext {
+                    fingerprint: sender_id,
+                    stream_key: STREAM,
+                    writer_box: sender_id,
+                    own_box: recipient_id,
+                    generation: write.generation().get() as u64,
+                },
+                write.plaintext(),
+            ).unwrap(), SyncApplyOutcome::Applied);
+        }
+
+        fn pin_incarnation(rig: &Rig, id: &str, n: u128) {
+            rig.store.force_credential_incarnation_for_test(id, &format!("{n:032x}"));
+        }
+
+        async fn list(rig: &Rig, channel: u16) -> Value {
+            scoped_route_request(&rig.surface, &rig.admin, channel, OP_LIST_SCOPED, json!({})).await
+        }
+
+        fn row<'a>(reply: &'a Value, id: &str) -> &'a Value {
+            reply["result"]["credentials"].as_array().unwrap().iter()
+                .find(|row| row["id"] == id).expect("credential is visible")
+        }
+
+        fn assert_backed(rig: &Rig, reply: &Value, id: &str) -> String {
+            let item = backing(rig, id);
+            let digest = hex_digest(format!("ck-list-same-key/item/v1\0{item}").as_bytes());
+            assert_eq!(row(reply, id)["same_key"], digest[..32]);
+            assert!(!reply.to_string().contains(&item), "raw backing leaked");
+            digest[..32].to_string()
+        }
+
+        fn backing(rig: &Rig, id: &str) -> String {
+            db(rig).query_row(
+                "SELECT item_id FROM sync_name_backing WHERE domain = 'credential' AND name = ?1",
+                [id], |row| row.get(0),
+            ).unwrap()
+        }
+
+        #[derive(Default)]
+        struct Recordings {
+            cases: Vec<Value>,
+            static_refs: BTreeMap<String, String>,
+            views: BTreeMap<String, String>,
+        }
+
+        impl Recordings {
+            fn list(&mut self, case: &str, computer: &str, mut reply: Value) {
+                let mut normalized = false;
+                for row in reply["result"]["credentials"].as_array_mut().unwrap() {
+                    if row["id"] == LOGIN {
+                        continue;
+                    }
+                    if let Some(key) = row["same_key"].as_str() {
+                        let number = self.static_refs.len() + 1;
+                        row["same_key"] = json!(self.static_refs.entry(key.to_string())
+                            .or_insert_with(|| format!("{number:032x}")));
+                        normalized = true;
+                    }
+                }
+                if normalized {
+                    let view = &mut reply["result"]["view"];
+                    let number = self.views.len() + 1;
+                    let alias = base64::engine::general_purpose::STANDARD.encode(
+                        ring::digest::digest(&ring::digest::SHA256, format!("fixture-view-{number}").as_bytes())
+                            .as_ref(),
+                    );
+                    *view = json!(self.views.entry(view.as_str().unwrap().to_string()).or_insert(alias));
+                }
+                self.capture(case, computer, OP_LIST_SCOPED, reply);
+            }
+
+            fn watch(&mut self, case: &str, mut notice: Value) {
+                notice["epoch"] = json!("00000000000000000000000000000000");
+                if let Some(view) = self.views.get(notice["view"].as_str().unwrap()) {
+                    notice["view"] = json!(view);
+                }
+                self.capture(case, "a", OP_WATCH_SCOPED, notice);
+            }
+
+            fn capture(&mut self, case: &str, computer: &str, method: &str, reply: Value) {
+                self.cases.push(json!({
+                    "case": case, "computer": computer,
+                    "request": {"method": method, "params": {}}, "reply": reply,
+                }));
+            }
+        }
+
+        #[tokio::test]
+        async fn same_key_scoped_two_store_recordings() {
+            let mut a = empty_sync_rig();
+            let b = empty_sync_rig();
+            assert_ne!(a.db_path, b.db_path);
+            for rig in [&a, &b] {
+                rig.bind(1, reserved("inventory"));
+                for id in [KEY, LOCAL, CONFLICT, LOGIN] {
+                    rig.grant("inventory", id);
+                }
+            }
+            a.bind(2, reserved("reader"));
+            a.bind(3, reserved("signer"));
+            a.bind(4, reserved("no-grant"));
+            grant_for(&a.store, "reader", KEY, GrantOperation::Read);
+            grant_for(&a.store, "signer", KEY, GrantOperation::Sign);
+
+            a.store.create(KEY, &key_record("first")).unwrap();
+            a.store.create(LOCAL, &key_record("local")).unwrap();
+            pin_incarnation(&a, KEY, 1);
+            pin_incarnation(&a, LOCAL, 2);
+            // Even a leftover live backing cannot identify a row marked local-only.
+            assert_eq!(db(&a).execute(
+                "UPDATE credentials SET this_computer_only = 1 WHERE credential_id = ?1", [LOCAL],
+            ).unwrap(), 1);
+            let mut samples = Recordings::default();
+            let initial = list(&a, 1).await;
+            assert_eq!(row(&initial, KEY)["operations"], json!(["list"]));
+            assert!(row(&initial, KEY).get("same_key").is_none());
+            assert!(row(&initial, LOCAL).get("same_key").is_none());
+            a.open(1, 41, json!({})).await;
+            let first = a.notice(1, 41, 1).await;
+            assert_eq!(first["view"], initial["result"]["view"]);
+            samples.list("standalone_seed", "a", initial.clone());
+            samples.watch("before_sync", first.clone());
+
+            pair(&a, A);
+            pair(&b, B);
+            exchange(&a, A, &b, B);
+            pin_incarnation(&b, KEY, 3);
+            let a_shared = list(&a, 1).await;
+            let b_shared = list(&b, 1).await;
+            let first_key = assert_backed(&a, &a_shared, KEY);
+            assert_eq!(assert_backed(&b, &b_shared, KEY), first_key);
+            assert!(row(&a_shared, LOCAL).get("same_key").is_none());
+            assert_eq!(b_shared["result"]["credentials"].as_array().unwrap().len(), 1);
+
+            // All list bytes except the shared identity and the cursor stay the same.
+            let mut before_shape = a_shared.clone();
+            let rows = before_shape["result"]["credentials"].as_array_mut().unwrap();
+            for row in rows {
+                row.as_object_mut().unwrap().remove("same_key");
+            }
+            before_shape["result"]["view"] = initial["result"]["view"].clone();
+            assert_eq!(before_shape, initial);
+            let changed = a.notice(1, 41, 2).await;
+            assert_ne!(changed["view"], first["view"]);
+            assert_eq!(changed["view"], a_shared["result"]["view"]);
+            assert_eq!(changed["keys"], first["keys"]);
+            a.surface.watches.close_all();
+
+            let read = list(&a, 2).await;
+            assert_eq!(row(&read, KEY)["operations"], json!(["read"]));
+            assert_eq!(assert_backed(&a, &read, KEY), first_key);
+            let sign = list(&a, 3).await;
+            assert_eq!(row(&sign, KEY)["operations"], json!(["sign"]));
+            assert!(row(&sign, KEY).get("same_key").is_none());
+            assert_eq!(list(&a, 4).await["result"]["credentials"], json!([]));
+            let get = |channel| scoped_route_request(
+                &a.surface, &a.admin, channel, OP_GET_SCOPED, json!({"credential_id": KEY}),
+            );
+            assert_eq!(get(1).await["result"]["error"]["code"], "not_found");
+            let read_value = get(2).await;
+            assert_eq!(read_value["result"]["credential_id"], KEY);
+            assert!(read_value["result"].get("same_key").is_none());
+
+            samples.list("shared_static_owner", "a", a_shared);
+            samples.list("shared_static_other_computer", "b", b_shared);
+            samples.watch("identity_disclosed", changed);
+            samples.list("read_only", "a", read);
+            samples.list("sign_only", "a", sign);
+
+            a.store.overwrite_unconditional_audited(KEY, &key_record("owner-update"),
+                AuditCtx::admin(AuditOp::Overwrite)).unwrap();
+            exchange(&a, A, &b, B);
+            for (name, rig) in [("a", &a), ("b", &b)] {
+                let updated = list(rig, 1).await;
+                assert_eq!(assert_backed(rig, &updated, KEY), first_key);
+                assert_eq!(row(&updated, KEY)["record_version"], 2);
+                samples.list("owner_bumps_version", name, updated);
+            }
+
+            a.store.remove_audited(KEY, AuditCtx::admin(AuditOp::Remove)).unwrap();
+            a.store.create(KEY, &key_record("owner-replacement")).unwrap();
+            exchange(&a, A, &b, B);
+            pin_incarnation(&a, KEY, 4);
+            pin_incarnation(&b, KEY, 5);
+            let a_replaced = list(&a, 1).await;
+            let b_replaced = list(&b, 1).await;
+            let replacement_key = assert_backed(&a, &a_replaced, KEY);
+            assert_ne!(replacement_key, first_key);
+            assert_eq!(assert_backed(&b, &b_replaced, KEY), replacement_key);
+            samples.list("owner_replaces_item", "a", a_replaced);
+            samples.list("owner_replacement_received", "b", b_replaced);
+
+            b.store.overwrite_unconditional_audited(KEY, &key_record("borrower-replacement"),
+                AuditCtx::admin(AuditOp::Overwrite)).unwrap();
+            exchange(&b, B, &a, A);
+            pin_incarnation(&a, KEY, 6);
+            pin_incarnation(&b, KEY, 7);
+            let a_replaced = list(&a, 1).await;
+            let b_replaced = list(&b, 1).await;
+            let borrower_key = assert_backed(&b, &b_replaced, KEY);
+            assert_ne!(borrower_key, replacement_key);
+            assert_eq!(assert_backed(&a, &a_replaced, KEY), borrower_key);
+            samples.list("other_computer_replaces_item", "b", b_replaced);
+            samples.list("other_computer_replacement_received", "a", a_replaced);
+
+            a.store.create(CONFLICT, &key_record("conflict-a")).unwrap();
+            b.store.create(CONFLICT, &key_record("conflict-b")).unwrap();
+            exchange(&a, A, &b, B);
+            exchange(&b, B, &a, A);
+            pin_incarnation(&a, CONFLICT, 8);
+            pin_incarnation(&b, CONFLICT, 9);
+            let a_conflict = list(&a, 1).await;
+            let b_conflict = list(&b, 1).await;
+            for rig in [&a, &b] {
+                assert_eq!(rig.store.sync_conflict_for("credential", CONFLICT)
+                    .unwrap().expect("both values are retained").candidates.len(), 2);
+            }
+            assert_ne!(assert_backed(&a, &a_conflict, CONFLICT), assert_backed(&b, &b_conflict, CONFLICT));
+            samples.list("same_name_a_uses_its_own_item", "a", a_conflict);
+            samples.list("same_name_b_uses_its_own_item", "b", b_conflict);
+
+            record_login(&a, &b, &mut samples).await;
+            pin_samples(&samples);
+        }
+
+        #[tokio::test]
+        async fn same_key_scoped_withholds_untrusted_backings() {
+            use p256::pkcs8::{EncodePrivateKey, LineEnding};
+            use credentials_core::store::TokenKeyWriteMode;
+
+            const TOKEN: &str = "tokenkey:appstoreconnect";
+            let a = empty_sync_rig();
+            let b = empty_sync_rig();
+            a.store.create(KEY, &key_record("original")).unwrap();
+            let signing_key = p256::ecdsa::SigningKey::from_slice(&[42; 32]).unwrap();
+            let pem = signing_key.to_pkcs8_pem(LineEnding::LF).unwrap();
+            a.store.store_token_key_audited(TOKEN, serde_json::to_vec(&json!({
+                "issuer_id": "00000000-0000-0000-0000-000000000001", "key_id": "FIXTURE001",
+                "private_key": pem.as_str(),
+            })).unwrap(), &[], &["connector".into()], TokenKeyWriteMode::Create { media: None },
+                "fixture", credentials_core::admin_approval::ApprovalGuard::EXEMPT,
+            ).unwrap();
+            for rig in [&a, &b] {
+                rig.bind(1, reserved("inventory"));
+                rig.grant("inventory", KEY);
+                rig.grant("inventory", TOKEN);
+            }
+            pair(&a, A);
+            pair(&b, B);
+            exchange(&a, A, &b, B);
+            let positive = list(&a, 1).await;
+            let expected = assert_backed(&a, &positive, KEY);
+            assert!(credentials_core::federation::is_lower_hex_16_bytes(&backing(&a, TOKEN)));
+            assert_eq!(backing(&a, TOKEN), backing(&b, TOKEN));
+            assert!(row(&positive, TOKEN).get("same_key").is_none());
+            assert!(row(&list(&b, 1).await, TOKEN).get("same_key").is_none());
+            let db = db(&a);
+            let item: String = db.query_row(
+                "SELECT item_id FROM sync_name_backing WHERE domain = 'credential' AND name = ?1",
+                [KEY], |row| row.get(0),
+            ).unwrap();
+            for (damage, repair) in [
+                ("UPDATE credentials SET state = 'corrupt' WHERE credential_id = ?1 AND ?2 IS NOT NULL",
+                 "UPDATE credentials SET state = 'active' WHERE credential_id = ?1 AND ?2 IS NOT NULL"),
+                ("UPDATE sync_owned_items SET corrupt = 1 WHERE name = ?1 AND item_id = ?2",
+                 "UPDATE sync_owned_items SET corrupt = 0 WHERE name = ?1 AND item_id = ?2"),
+                ("INSERT INTO sync_retired_items SELECT item_id, version FROM sync_owned_items WHERE name = ?1 AND item_id = ?2",
+                 "DELETE FROM sync_retired_items WHERE item_id = ?2 AND ?1 IS NOT NULL"),
+                ("INSERT INTO sync_held_rows VALUES ('credential', ?1, ?2, 'held-stream')",
+                 "DELETE FROM sync_held_rows WHERE name = ?1 AND fingerprint = ?2"),
+                ("INSERT INTO sync_name_backing VALUES ('secret', ?1, ?2)",
+                 "DELETE FROM sync_name_backing WHERE domain = 'secret' AND name = ?1 AND item_id = ?2"),
+                ("DELETE FROM sync_name_backing WHERE domain = 'credential' AND name = ?1 AND item_id = ?2",
+                 "INSERT INTO sync_name_backing VALUES ('credential', ?1, ?2)"),
+            ] {
+                assert_eq!(db.execute(damage, (KEY, &item)).unwrap(), 1);
+                assert!(row(&list(&a, 1).await, KEY).get("same_key").is_none(), "{damage}");
+                assert_eq!(db.execute(repair, (KEY, &item)).unwrap(), 1);
+                assert_eq!(assert_backed(&a, &list(&a, 1).await, KEY), expected);
+            }
+            let invalid = "ABCDEF0123456789ABCDEF0123456789";
+            for table in ["sync_owned_items", "sync_name_backing"] {
+                assert_eq!(db.execute(&format!("UPDATE {table} SET item_id = ?1 WHERE item_id = ?2"),
+                    (invalid, &item)).unwrap(), 1);
+            }
+            assert!(row(&list(&a, 1).await, KEY).get("same_key").is_none());
+        }
+
+        async fn record_login(a: &Rig, b: &Rig, samples: &mut Recordings) {
+            use credentials_core::store::HomeWatchCache;
+
+            let mut login = roster_oauth_record();
+            login.identity = Default::default();
+            // An import has no sign-in wall clock to normalize.
+            a.store.create_audited(LOGIN, &login, AuditCtx::admin(AuditOp::Import)).unwrap();
+            pin_incarnation(a, LOGIN, 10);
+            let candidate = a.store.home_watch_candidates_cached(&mut HomeWatchCache::default())
+                .unwrap().into_iter().find(|row| row.credential_id == LOGIN).unwrap();
+            assert!(candidate.is_refreshable());
+            let home = format!("fed-computer:{A}");
+            b.store.remote_watch_apply_audited(
+                &home, "fixture-pair", &[RemoteWatchRow {
+                    credential_id: candidate.credential_id,
+                    state: RemoteHomeState::Active,
+                    refresh_adapter: candidate.refresh_adapter,
+                    identity: candidate.identity,
+                    categories: a.store.categories(LOGIN).unwrap(),
+                    provider_ids: Some(vec![]),
+                    detected_plan: candidate.detected_plan,
+                    home_version: candidate.record_version,
+                    condition: None,
+                    resource: candidate.resource,
+                }], RemoteWatchApplyMode::Full, &[],
+            ).unwrap();
+            b.store.force_remote_incarnation_for_test(LOGIN, &format!("{:032x}", 11));
+            let a_login = list(a, 1).await;
+            let b_login = list(b, 1).await;
+            let digest = hex_digest(format!("ck-list-same-key/login/v1\0{home}\0{LOGIN}").as_bytes());
+            for listing in [&a_login, &b_login] {
+                assert_eq!(row(listing, LOGIN)["same_key"], digest[..32]);
+                assert!(!listing.to_string().contains(&home));
+            }
+            assert_eq!(row(&b_login, LOGIN)["shared_copy"], true);
+            assert!(row(&a_login, LOGIN).get("shared_copy").is_none());
+            samples.list("home_sign_in", "a", a_login);
+            samples.list("remote_sign_in", "b", b_login);
+
+            grant_for(&b.store, "signer", LOGIN, GrantOperation::Sign);
+            b.bind(3, reserved("signer"));
+            let sign = list(b, 3).await;
+            assert_eq!(row(&sign, LOGIN)["operations"], json!(["sign"]));
+            assert!(row(&sign, LOGIN).get("same_key").is_none());
+            samples.list("remote_sign_in_sign_only", "b", sign);
+
+            assert_eq!(db(a).execute("UPDATE settings SET value = ?1 WHERE name = ?2",
+                ("fed-computer:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", credentials_core::federation::SELF_MEMBER_SETTING)).unwrap(), 1);
+            assert!(row(&list(a, 1).await, LOGIN).get("same_key").is_none());
+        }
+
+        fn pin_samples(samples: &Recordings) {
+            let directory = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module"))
+                .join("tests/fixtures/same-key-v1");
+            let body = serde_json::to_string_pretty(&json!({"v": "same-key/v1", "cases": samples.cases})).unwrap()
+                + "\n";
+            assert!(!body.contains(MATERIAL));
+            assert!(!body.contains("sk-ant-oat01-roster"));
+            for forbidden in ["\"payload\"", "\"item_id\"", "\"account_id\"", "\"email\""] {
+                assert!(!body.contains(forbidden));
+            }
+            let readme = std::fs::read(directory.join("README.md")).unwrap();
+            let sums = format!("{}  README.md\n{}  samples.json\n", hex_digest(&readme), hex_digest(body.as_bytes()));
+            for (file, bytes) in [("samples.json", body.as_bytes()), ("SHA256SUMS", sums.as_bytes())] {
+                let path = directory.join(file);
+                if std::env::var("CK_EMIT_SAME_KEY_VECTORS").as_deref() == Ok("1") {
+                    std::fs::write(path, bytes).unwrap();
+                } else {
+                    assert_eq!(std::fs::read(path).unwrap(), bytes, "changed fixture: {file}");
+                }
+            }
+        }
+    }
+
     struct Rig {
         surface: Arc<ReadSurface>,
         admin: Arc<admin_surface::AdminSurface>,

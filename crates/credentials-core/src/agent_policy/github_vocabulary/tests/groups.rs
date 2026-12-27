@@ -37,6 +37,7 @@ fn published_group_digests_resolve_member_action_pairs() {
         PUBLISHED_V1_3,
         PUBLISHED_V1_4,
         PUBLISHED_V1_5,
+        PUBLISHED_V1_6,
     ] {
         let document: Value = serde_json::from_slice(published).unwrap();
         let digests = action_digests(&document);
@@ -238,7 +239,7 @@ fn published_pairs(bytes: &[u8]) -> Vec<(String, String)> {
 
 #[test]
 fn github_policy_migration_offers_only_read_change_and_send() {
-    for version in [V1_3.kind, V1_4.kind, V1_5.kind] {
+    for version in [V1_3.kind, V1_4.kind, V1_5.kind, V1_6.kind] {
         assert!(
             CARRIED_VERSIONS
                 .iter()
@@ -268,11 +269,126 @@ fn github_first_card_offers_only_groups_that_the_installation_can_use() {
     let three: BTreeSet<_> = published_pairs(PUBLISHED_V1_4).into_iter().collect();
     let five: BTreeSet<_> = published_pairs(PUBLISHED_V1_5).into_iter().collect();
     assert_eq!((three.len(), five.len()), (3, 5));
-    // Read, Change and Send are always offered. The others need `actions: write`.
+    // Read, Change and Send are always offered. The two workflow groups need
+    // Actions write. Comment deletion is independent of those two groups.
     assert_eq!(offered(json!({})), three);
     assert_eq!(offered(json!({"actions":"read", "issues":"write"})), three);
     assert_eq!(offered(json!({"actions":"write"})), five);
     assert_eq!(offered(json!({"actions":"admin"})), five);
+    let six: BTreeSet<_> = published_pairs(PUBLISHED_V1_6).into_iter().collect();
+    assert_eq!(six.len(), 6);
+    assert_eq!(
+        offered(json!({
+            "actions":"write", "issues":"write", "pull_requests":"write", "metadata":"read"
+        })),
+        six
+    );
+    let mut four = three;
+    four.extend(six.difference(&five).cloned());
+    assert_eq!(
+        offered(json!({
+            "issues":"write", "pull_requests":"write", "metadata":"read"
+        })),
+        four
+    );
+}
+
+#[test]
+fn deletion_keeps_every_earlier_definition_and_requires_both_writes() {
+    let before: Value = serde_json::from_slice(PUBLISHED_V1_5).unwrap();
+    let current: Value = serde_json::from_slice(PUBLISHED_V1_6).unwrap();
+    for (field, extra) in [("kinds", 4), ("actions", 2), ("groups", 1)] {
+        let old = before[field].as_array().unwrap();
+        let new = current[field].as_array().unwrap();
+        assert_eq!(new.len(), old.len() + extra);
+        for entry in old {
+            assert!(new.contains(entry), "changed {field}: {entry}");
+        }
+    }
+    let carry = &*DEFAULT_GITHUB_VOCABULARY;
+    let id = "github.group.delete_comments";
+    let digest = published_pairs(PUBLISHED_V1_6)
+        .into_iter()
+        .find(|(name, _)| name == id)
+        .unwrap()
+        .1;
+    let group = carry.find_group(id, &digest).unwrap();
+    assert_eq!(group.effect, Effect::Change);
+    assert_eq!(group.label, "Delete harmful comments from strangers");
+    let actions = carry.group_actions(id, &digest).unwrap();
+    assert_eq!(actions.len(), 2);
+    let old = CarriedGithubVocabulary::new(&[V1_5]);
+    assert!(old.find_group(id, &digest).is_none());
+    for (index, action, kind, read, path, permission) in [
+        (
+            0,
+            "comment_delete",
+            "delete_issue_comment",
+            "github.issue_comment.get",
+            "issues",
+            "issues",
+        ),
+        (
+            1,
+            "review_comment_delete",
+            "delete_review_comment",
+            "github.review_comment.get",
+            "pulls",
+            "pull_requests",
+        ),
+    ] {
+        let role = "github.collaborator_permission.get";
+        assert_eq!(actions[index].id, action);
+        let digest = &actions[index].definition_digest;
+        assert!(old.find(action, digest).is_none());
+        let definition = &carry.find(action, digest).unwrap().definition;
+        assert_eq!(definition, &BTreeSet::from([kind, read, role]));
+        let write = release_kind(kind).unwrap();
+        let ownership = write.ownership.as_ref().unwrap();
+        assert_eq!(ownership.reads, [read, role]);
+        assert_eq!(
+            serde_json::to_value(ownership.check).unwrap(),
+            "strangers_comment"
+        );
+        assert_eq!(write.class, Class::Speech);
+        let write_path = format!("/repos/{{owner}}/{{repo}}/{path}/comments/{{id}}");
+        assert_eq!(
+            serde_json::to_value(&write.requests).unwrap(),
+            json!([{"rest":{
+                "method":"DELETE", "host":"api.github.com", "path": write_path, "query":{}, "body":{}
+            }}])
+        );
+        assert_eq!(
+            serde_json::to_value(write.agent_permissions()).unwrap(),
+            json!({(permission):"write"})
+        );
+        for (lookup, expected) in [
+            (read, write_path.as_str()),
+            (
+                role,
+                "/repos/{owner}/{repo}/collaborators/{name}/permission",
+            ),
+        ] {
+            let step = release_kind(lookup).unwrap();
+            assert_eq!(step.class, Class::Read);
+            assert_eq!(
+                serde_json::to_value(&step.requests).unwrap(),
+                json!([{"rest":{
+                    "method":"GET", "host":"api.github.com", "path":expected, "query":{}
+                }}])
+            );
+        }
+    }
+    let mut permissions: BTreeMap<String, String> = serde_json::from_value(json!({
+        "issues":"write", "pull_requests":"write", "metadata":"read"
+    }))
+    .unwrap();
+    assert!(carry.group_is_usable(group, &permissions));
+    for permission in ["issues", "pull_requests", "metadata"] {
+        let level = permissions.remove(permission).unwrap();
+        assert!(!carry.group_is_usable(group, &permissions));
+        permissions.insert(permission.into(), level);
+    }
 }
 
 #[test]

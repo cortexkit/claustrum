@@ -20,17 +20,22 @@ mod presentation;
 /// person can remove it there alone. The group has only this action.
 pub(crate) const START_RUNS_GROUP: &str = "github.group.start_runs";
 pub(crate) const START_RUNS_ACTION: &str = "github.actions.workflow.dispatch";
+pub(crate) const DELETE_COMMENTS_GROUP: &str = "github.group.delete_comments";
+pub(crate) const DELETE_ISSUE_ACTION: &str = "comment_delete";
+pub(crate) const DELETE_REVIEW_ACTION: &str = "review_comment_delete";
 
 const V1_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 const V1_3_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.7";
 const V1_4_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.8";
 const V1_5_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.9";
+const V1_6_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.10";
 static RELEASE_RULES: LazyLock<Vec<RuleSet>> = LazyLock::new(|| {
     [
         V1_RULES_RELEASE,
         V1_3_RULES_RELEASE,
         V1_4_RULES_RELEASE,
         V1_5_RULES_RELEASE,
+        V1_6_RULES_RELEASE,
     ]
     .into_iter()
     .filter_map(|release| github_rule_set_for_named_release(release).ok())
@@ -46,11 +51,11 @@ fn release_rules(release: &str) -> Option<&'static RuleSet> {
 /// A kind from the newest release behind a vocabulary version. That release keeps
 /// every kind of the older one unchanged, so it answers for all versions.
 pub(crate) fn release_kind(kind: &str) -> Option<&'static Kind> {
-    release_rules(V1_5_RULES_RELEASE)?.kind(kind)
+    release_rules(V1_6_RULES_RELEASE)?.kind(kind)
 }
 
 pub(crate) fn release_kinds() -> Option<&'static [Kind]> {
-    Some(&release_rules(V1_5_RULES_RELEASE)?.kinds)
+    Some(&release_rules(V1_6_RULES_RELEASE)?.kinds)
 }
 
 type DisplayEntry = (&'static str, &'static str, Effect);
@@ -72,8 +77,14 @@ pub(crate) struct Version<'a> {
     added: &'static [DisplayEntry],
     /// The original groups, selected by action effect when there is no explicit group.
     groups: &'static [DisplayEntry],
-    extra_groups: &'static [DisplayEntry],
-    grouped_actions: &'static [GroupedAction],
+    extra_groups: &'static [&'static [DisplayEntry]],
+    grouped_actions: &'static [&'static [GroupedAction]],
+}
+
+impl Version<'_> {
+    fn grouped_actions(&self) -> impl Iterator<Item = &'static GroupedAction> {
+        self.grouped_actions.iter().copied().flatten()
+    }
 }
 
 pub(crate) const V1: Version<'static> = Version {
@@ -113,18 +124,26 @@ pub(crate) const V1_4: Version<'static> = Version {
 pub(crate) const V1_5: Version<'static> = Version {
     kind: "github-vocabulary/v1.5",
     rules_release: V1_5_RULES_RELEASE,
-    extra_groups: presentation::V1_5_GROUPS,
-    grouped_actions: presentation::V1_5_ACTIONS,
+    extra_groups: &[presentation::V1_5_GROUPS],
+    grouped_actions: &[presentation::V1_5_ACTIONS],
     ..V1_4
+};
+
+pub(crate) const V1_6: Version<'static> = Version {
+    kind: "github-vocabulary/v1.6",
+    rules_release: V1_6_RULES_RELEASE,
+    extra_groups: &[presentation::V1_5_GROUPS, presentation::V1_6_GROUPS],
+    grouped_actions: &[presentation::V1_5_ACTIONS, presentation::V1_6_ACTIONS],
+    ..V1_5
 };
 
 #[cfg(test)]
 pub(crate) const LATER_READ: &str = "github.later.get";
 
-pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3, V1_4, V1_5];
+pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3, V1_4, V1_5, V1_6];
 /// The version whose groups the vault offers a bot. It only decides what is offered:
 /// grants of every carried version stay valid.
-const GRANTED_VERSION: Version<'static> = V1_5;
+const GRANTED_VERSION: Version<'static> = V1_6;
 /// The version whose groups replace an old signed policy: Read, Change and Send. A person
 /// chose that policy before the newer groups existed, so the migration never adds them.
 const MIGRATED_VERSION: Version<'static> = V1_4;
@@ -515,7 +534,7 @@ fn vocabulary<'a>(
         .iter()
         .chain(version.added)
         .copied()
-        .chain(version.grouped_actions.iter().map(|action| action.display))
+        .chain(version.grouped_actions().map(|action| action.display))
     {
         if display.insert(id, (label, effect)).is_some() {
             return Err(format!("duplicate vocabulary display entry for {id}").into());
@@ -524,8 +543,7 @@ fn vocabulary<'a>(
     require_read_effect_for_equivalent_kinds(rules, &definitions, &display)?;
     for (id, pre_reads) in version.pre_reads.iter().copied().chain(
         version
-            .grouped_actions
-            .iter()
+            .grouped_actions()
             .map(|action| (action.display.0, action.pre_reads)),
     ) {
         let definition = definitions
@@ -609,12 +627,16 @@ fn compile_groups<'a>(
     actions: &[VocabularyAction<'a>],
     version: &Version<'_>,
 ) -> Result<Vec<GithubActionGroup<'a>>, Box<dyn Error>> {
-    let display = || version.groups.iter().chain(version.extra_groups);
+    let display = || {
+        version
+            .groups
+            .iter()
+            .chain(version.extra_groups.iter().copied().flatten())
+    };
     let mut group_members: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for action in actions {
         let group = match version
-            .grouped_actions
-            .iter()
+            .grouped_actions()
             .find(|entry| entry.display.0 == action.id)
         {
             Some(entry) => {

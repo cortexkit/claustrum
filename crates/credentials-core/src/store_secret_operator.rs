@@ -740,6 +740,9 @@ pub struct OperatorPhoneRow {
 /// Everything `ck auth secret list` prints, read without a writer lease.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OperatorSecretListing {
+    /// Read in the same snapshot as the local rows. Once shared permissions are
+    /// enabled, those rows alone cannot establish that nobody has permission.
+    pub fleet_permissions: bool,
     pub secrets: Vec<OperatorSecretRow>,
     /// Secrets for local programs that work only on other computers. Only a listing with
     /// the master key has them.
@@ -967,6 +970,8 @@ pub fn agent_secret_inventory_read_only(
         None => Vec::new(),
     };
     Ok(Some(OperatorSecretListing {
+        fleet_permissions: crate::store::fleet_records::secrets::permission_mode_is_fleet(&conn)
+            .map_err(map)?,
         secrets,
         other_computers,
         ssh_keys,

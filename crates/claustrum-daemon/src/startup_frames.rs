@@ -14,7 +14,8 @@ use credentials_core::resolver::{self, ClosedState, ClosedVault, KeySource, Star
 use serde_json::{json, Value};
 use subc_protocol::{
     session::{
-        HealthStatus, ModuleControlRequest, ModuleControlResponse, MODULE_CONTROL_OP_HEALTH_CHECK,
+        HealthAnswer, HealthReport, HealthStatus, ModuleControlRequest, ModuleControlResponse,
+        MODULE_CONTROL_OP_HEALTH_CHECK,
     },
     EnvelopeHeader, Frame, FrameType,
 };
@@ -303,18 +304,21 @@ impl LockedFrames<'_> {
 }
 
 /// Degraded, never failing: restarting the vault doesn't help, only a person does.
-fn locked_health(vault: &ClosedVault) -> ModuleControlResponse {
-    let sentence = vault.sentence();
+fn locked_health(vault: &ClosedVault) -> HealthAnswer {
+    let (code, sentence) = vault.advice(true);
     // The service drops a summary that is too long, and then a person would read nothing.
     let summary = Some(sentence.clone())
         .filter(|sentence| crate::health_summary::fits(sentence))
         .unwrap_or_else(|| vault.sentence_without_path());
-    ModuleControlResponse::HealthCheck {
-        status: HealthStatus::Degraded,
-        detail: Some(sentence),
-        metrics: Some(json!({ "locked": vault.metric() })),
-        summary: Some(summary),
-    }
+    crate::health_check::answer(
+        HealthReport {
+            status: HealthStatus::Degraded,
+            detail: Some(sentence),
+            metrics: Some(json!({ "locked": vault.metric() })),
+            summary: Some(summary),
+        },
+        [code],
+    )
 }
 
 /// Refuse one route request as `vault_locked`, class `transient`, in the shape that this

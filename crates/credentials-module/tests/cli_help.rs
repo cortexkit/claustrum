@@ -452,6 +452,26 @@ fn check_daemon_refusal(home: &Home, args: &[&str], token: &str) {
 }
 
 #[test]
+fn both_programs_print_the_same_cause_list_without_setup() {
+    let home = Home::new();
+    let args = ["--causes"];
+    for program in [DAEMON, AUTH] {
+        let output = home.run(program, &args);
+        assert!(output.status.success(), "{program}: {output:?}");
+        assert!(output.stderr.is_empty(), "{program}: {output:?}");
+        let list = cortexkit_causes::CauseList::parse(&output.stdout).unwrap();
+        assert_eq!(list.file_name(), "causes-claustrum.json");
+        assert_eq!(list.to_json().as_bytes(), output.stdout);
+        assert_eq!(
+            output.stdout,
+            include_bytes!("../../../causes-claustrum.json")
+        );
+        home.assert_empty(&args);
+    }
+    check_daemon_refusal(&home, &["--causes", "extra"], "--causes");
+}
+
+#[test]
 fn daemon_manifest_is_offline_and_matches_the_protocol_version() {
     use subc_protocol::{manifest::ModuleManifest, PROTOCOL_VERSION};
 

@@ -15,7 +15,7 @@ use crate::{
     federation::hub_recovery_key::FleetRecovery,
     operator_admission,
     read_surface::ReadSurface,
-    recovery_create_route::{no_key_detail, require_lease, Refusal},
+    recovery_create_route::{no_key_confirmed, require_lease, Refusal},
     RouteEpochs,
 };
 
@@ -119,7 +119,7 @@ fn discard(
         .as_ref()
         .ok()
         .filter(|reply| reply["recovery_key_unreadable"] == true)
-        .map(|_| RecoveryHealError::UnopenableConfirmed.health_detail());
-    surface.update_recovery_health_details(no_key_detail(data_dir), heal_detail, report.is_ok());
+        .map(|_| RecoveryHealError::UnopenableConfirmed);
+    surface.update_recovery_health_details(no_key_confirmed(data_dir), heal_detail, report.is_ok());
     report
 }

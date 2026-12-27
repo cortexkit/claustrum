@@ -8,8 +8,13 @@ use crate::store::{
 };
 use serde_json::json;
 
+#[path = "inventory_group_tests.rs"]
+mod inventory_group_tests;
 #[path = "removed_computer_tests.rs"]
 mod removed_computer_tests;
+
+#[path = "comment_permission_tests.rs"]
+mod comment_permission_tests;
 
 const ROW_KEY: &str =
     "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo";
@@ -1742,7 +1747,15 @@ async fn delivered_own_revoke_replaces_local_removal_atomically_and_signed_is_te
 
 const START_ID: &str = "fleet:agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo#github.group.start_runs";
 
-/// A bot in one repository with Read from an older card and both newer groups from a second.
+fn added_group(id: &str) -> cingulate_grant::Group {
+    DEFAULT_GITHUB_VOCABULARY
+        .added_groups()
+        .find(|group| group.id == id)
+        .unwrap()
+        .grant_group()
+}
+
+/// A bot in one repository with Read from one grant and both test-run groups from another.
 async fn with_two_grants() -> (Fixture, StorageDescriptor, [RecordKey; 2]) {
     let (f, storage) = Fixture::with_storage();
     let mut first = grant_input(1);
@@ -1750,9 +1763,9 @@ async fn with_two_grants() -> (Fixture, StorageDescriptor, [RecordKey; 2]) {
     first.rows[0].actions.clear();
     let mut second = first.clone();
     second.grant_id = grant_input(2).grant_id;
-    second.rows[0].groups = DEFAULT_GITHUB_VOCABULARY
-        .added_groups()
-        .map(|group| group.grant_group())
+    second.rows[0].groups = ["github.group.start_runs", "github.group.test_runs"]
+        .into_iter()
+        .map(added_group)
         .collect();
     let first = f.accept(first, 20).await;
     let second = f.accept(second, 30).await;
@@ -1785,11 +1798,27 @@ async fn permissions_start_row_is_removed_alone_before_and_after_its_signed_remo
     assert_eq!(rows[0]["fleet"]["grant_id"], json!(second.id));
     assert!(rows[1].get("fleet").is_none());
 
+    let unknown = format!("{ROW_ID}#github.group.future");
+    assert_eq!(
+        f.revoke_here(&unknown, Some(MACHINE), 32),
+        json!({"outcome":"not_found"})
+    );
+    assert_eq!(f.list(None, 32), rows);
+
     assert_eq!(
         f.revoke_here(START_ID, Some(MACHINE), 32),
         json!({"outcome":"revoked"})
     );
     assert_eq!(f.list(None, 32), rows[..1]);
+    let declined: String = f
+        .intent_db()
+        .query_row(
+            "SELECT group_concat(group_digest) FROM bot_grant_declined_groups",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(declined, added_group("github.group.start_runs").digest);
     // Not only the list: the bot can't start a run any more, and can still repeat one.
     let in_effect = f.effective(32).await.0;
     let actions = &in_effect[ROW_KEY];

@@ -92,7 +92,8 @@ pub(crate) async fn capture_operator_remove() -> Value {
         (
             "declined",
             refused("operator_declined", json!({"reason":"person"})),
-            json!({"error":{"code":"approval_declined","class":"permanent","reason":"person"}}),
+            json!({"error":{"code":"approval_declined","class":"permanent","reason":"person",
+                "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}}),
         ),
         (
             "unavailable",
@@ -100,7 +101,8 @@ pub(crate) async fn capture_operator_remove() -> Value {
                 "operator_presence_unavailable",
                 json!({"reason":"no_presence"}),
             ),
-            json!({"error":{"code":"approval_unavailable","class":"transient","reason":"no_presence"}}),
+            json!({"error":{"code":"approval_unavailable","class":"transient","reason":"no_presence",
+                "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}}),
         ),
     ] {
         let rig = Rig::new(vec![]);

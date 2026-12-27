@@ -1097,11 +1097,13 @@ mod tests {
         for (confirmation, expected) in [
             (
                 Err(desktop_confirm::ConfirmFailure::Refused(decline)),
-                json!({"error": {"code": "approval_declined", "class": "permanent", "reason": "person"}}),
+                json!({"error": {"code": "approval_declined", "class": "permanent", "reason": "person",
+                    "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}}),
             ),
             (
                 Err(desktop_confirm::ConfirmFailure::Unavailable("timeout")),
-                json!({"error": {"code": "approval_unavailable", "class": "transient", "reason": "timeout"}}),
+                json!({"error": {"code": "approval_unavailable", "class": "transient", "reason": "timeout",
+                    "detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]}}}),
             ),
             (
                 confirmed(),

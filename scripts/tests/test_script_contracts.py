@@ -22,6 +22,8 @@ import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+CAUSES = 'causes-claustrum.json'
+CAUSES_BYTES = '{"sample":"café"}\n'.encode()
 RELEASE_RUNNERS = {
     'darwin-arm64': 'macos-15',
     'linux-x64': 'ubuntu-latest',
@@ -29,6 +31,17 @@ RELEASE_RUNNERS = {
     'windows-x64': 'windows-latest',
     'windows-arm64': 'windows-11-arm',
 }
+
+
+def commit_causes(root):
+    (root / CAUSES).write_bytes(CAUSES_BYTES)
+    git = ['git', '-C', os.fspath(root)]
+    subprocess.run([*git, 'init', '-q'], check=True, capture_output=True)
+    subprocess.run([*git, 'add', CAUSES], check=True, capture_output=True)
+    subprocess.run([*git, '-c', 'user.name=Release Test', '-c', 'user.email=test@example.invalid',
+                    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture causes'], check=True, capture_output=True)
+    subprocess.run([*git, '-c', 'tag.gpgsign=false', 'tag', 'v1.2.3'], check=True, capture_output=True)
+    return subprocess.check_output([*git, 'rev-parse', 'v1.2.3^{commit}'], text=True).strip()
 
 
 def module(name):
@@ -677,6 +690,26 @@ print('  [test progress] running $(second)')
         source.write_text(source.read_text().replace('const MAX_4: usize = 1;', ''))
         self.assertEqual(controls.main(), 1)
 
+    def test_same_named_limits_need_independent_manifest_rows(self):
+        controls = module('threshold-controls')
+        controls.ROOT = self.root
+        controls.NAME_RULE_BLIND = {}
+        controls.MANIFEST = self.root / 'manifest'
+        crates = self.root / 'crates'
+        crates.mkdir()
+        for n in range(5):
+            (crates / f'{n}.rs').write_text(f'const MAX_SIZE: usize = {n};\nfn check_{n}() {{}}')
+        rows = [f'MAX_SIZE crates/{n}.rs check_{n}\n' for n in range(5)]
+        controls.MANIFEST.write_text(''.join(rows[1:]))
+        self.assertEqual(controls.main(), 1)
+        controls.MANIFEST.write_text(''.join(rows))
+        self.assertEqual(controls.main(), 0)
+        controls.MANIFEST.write_text(''.join(rows).replace('check_2', 'missing'))
+        self.assertEqual(controls.main(), 1)
+        controls.MANIFEST.write_text(''.join(rows + rows[:1]))
+        with self.assertRaises(SystemExit):
+            controls.main()
+
     def test_inline_and_catalog_url_hosts_are_discovered(self):
         endpoints = module('endpoint-hosts')
         endpoints.ROOT = self.root
@@ -909,6 +942,29 @@ print('  [test progress] running $(second)')
                 self.assertEqual({name: archive.read(name).decode() for name in archive.namelist()}, {
                     binary: f'target/release/{binary}',
                     'THIRD-PARTY-NOTICES.md': 'target/notices/THIRD-PARTY-NOTICES.md'})
+
+        (self.root / 'scripts').mkdir()
+        shutil.copyfile(ROOT / 'scripts/tested-run.py', self.root / 'scripts/tested-run.py')
+        check = self.release_step('Verify the platform package inventory')
+        env = dict(self.env, PLATFORM='linux-x64')
+        result = self.run_shell(check['run'], env, cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        (dist / CAUSES).write_bytes(CAUSES_BYTES)
+        result = self.run_shell(check['run'], env, cwd=self.root)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f'unexpected {CAUSES}', result.stdout)
+        (dist / CAUSES).unlink()
+
+        path = dist / 'ck-auth-linux-x64.zip'
+        original = path.read_bytes()
+        for name in (CAUSES, CAUSES + '.sha256'):
+            with self.subTest(name=name):
+                path.write_bytes(original)
+                with zipfile.ZipFile(path, 'a') as archive:
+                    archive.writestr(f'package/{name}', CAUSES_BYTES)
+                result = self.run_shell(check['run'], env, cwd=self.root)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f'contains package/{name}, which belongs beside the ZIPs', result.stdout)
 
     def test_release_pins_linux_tool_archives_and_checks_before_extracting(self):
         entries = json.loads(self.release_matrix())['include']
@@ -1333,12 +1389,14 @@ fi
 
         steps = {step.get('name'): step for job in jobs.values() for step in job['steps']}
         for name in ('Generate release manifest', 'Resolve the crate version',
-                     'Require the module documentation page', 'Package module page and checksum',
+                     'Require the checked causes source', 'Require the module documentation page',
+                     'Package module page and checksum',
                      'Verify uploaded asset names and checksums',
                      "Write the release's title and text"):
             self.assertNotIn('if', steps[name], name)
         # These two run on every platform's own leg; the test legs beside them build nothing.
-        for name in ('Build release binaries', 'Verify packaged versions and revisions'):
+        for name in ('Build release binaries', 'Verify the platform package inventory',
+                     'Verify packaged versions and revisions'):
             self.assertEqual(steps[name]['if'], 'matrix.platform', name)
         # The shared packager still runs in every non-macOS rehearsal. macOS uses
         # its signing, notarization and packaging lane.
@@ -1364,14 +1422,14 @@ fi
         download = steps['Download rehearsal artifacts']
         self.assertEqual(download['if'], 'inputs.rehearse')
         self.assertTrue(download['uses'].startswith('actions/download-artifact@'))
-        self.assertEqual(download['with']['path'], '${{ env.ASSET_DIR }}')
-        self.assertEqual(download['with']['merge-multiple'], 'true')
+        self.assertEqual(download['with']['path'], 'rehearsal-artifacts')
+        self.assertNotEqual(download['with'].get('merge-multiple'), 'true')
         # The rehearsal release text artifact shares the rehearsal- prefix but holds
         # prose, not release assets; verify's download must leave it out of ASSET_DIR.
         pattern = download['with']['pattern']
         self.assertTrue(artifact_pattern_matches('rehearsal-*', 'rehearsal-release-text'))
         self.assertFalse(artifact_pattern_matches(pattern, 'rehearsal-release-text'))
-        expected_downloads = ['rehearsal-manifest', 'rehearsal-module-page'] + [
+        expected_downloads = ['rehearsal-manifest', 'rehearsal-module-page', 'rehearsal-causes'] + [
             f'rehearsal-{platform}' for platform in RELEASE_RUNNERS]
         for artifact_name in expected_downloads:
             self.assertTrue(artifact_pattern_matches(pattern, artifact_name), artifact_name)
@@ -1452,7 +1510,8 @@ fi
         self.assertEqual(clean.returncode, 0, clean.stdout)
 
     def release_verify_env(self, assets):
-        return dict(self.env, ASSET_DIR=os.fspath(assets), ASSET_MATRIX=self.release_matrix())
+        return dict(self.env, ASSET_DIR=os.fspath(assets), ASSET_MATRIX=self.release_matrix(),
+                    CHECKED_SHA=self.causes_sha)
 
     def test_release_refuses_a_missing_module_page_before_creating_the_draft(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
@@ -1494,12 +1553,70 @@ fi
         self.assertEqual((self.root / 'module-claustrum.md.sha256').read_bytes(),
                          f'{digest}  module-claustrum.md\n'.encode())
 
+    def test_rehearsal_packages_causes_from_the_checked_commit_with_a_two_field_sidecar(self):
+        sha = commit_causes(self.root)
+        (self.root / CAUSES).write_bytes(b'uncommitted working tree edit\n')
+        package = self.release_step('Package causes and checksum')
+        upload = self.release_step('Upload rehearsal causes')
+        self.assertEqual(package['env']['CHECKED_SHA'], '${{ needs.prepare.outputs.checked_sha }}')
+        self.assertEqual(upload['with']['name'], 'rehearsal-causes')
+        self.assertEqual(upload['with']['path'], 'causes-assets/')
+        self.assertEqual(upload['with']['if-no-files-found'], 'error')
+
+        result = self.run_shell(package['run'], dict(self.env, CHECKED_SHA=sha), cwd=self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f'{CAUSES}: OK', result.stdout)
+        directory = self.root / 'causes-assets'
+        self.assertEqual({path.name for path in directory.iterdir()}, {CAUSES, CAUSES + '.sha256'})
+        self.assertEqual((directory / CAUSES).read_bytes(), CAUSES_BYTES)
+        digest = hashlib.sha256(CAUSES_BYTES).hexdigest()
+        self.assertEqual((directory / (CAUSES + '.sha256')).read_bytes(), f'{digest}  {CAUSES}\n'.encode())
+
+    def test_release_refuses_an_explicit_legacy_replacement_before_redrafting(self):
+        legacy_picker = self.root / 'scripts/tested-run.py'
+        legacy_picker.parent.mkdir()
+        legacy_picker.write_text('print(42)\n')
+        git = ['git', '-C', os.fspath(self.root), '-c', 'user.name=Release Test',
+               '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false']
+        for args in (('init', '-q'), ('add', 'scripts/tested-run.py'), ('commit', '-qm', 'Legacy release'),
+                     ('tag', 'v1.2.2')):
+            subprocess.run([*git, *args], check=True, capture_output=True)
+        legacy = subprocess.check_output([*git, 'rev-parse', 'v1.2.2^{commit}'], text=True).strip()
+        current = commit_causes(self.root)
+        self.stub_release_gh()
+
+        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
+        labels = [step.get('name') for step in workflow['jobs']['prepare']['steps']]
+        guard = 'Require the checked causes source'
+        pick = 'Find the tested run'
+        replace = 'Refuse to replace a published release'
+        draft = 'Create or update the draft release'
+        self.assertLess(labels.index('Refuse a commit that is not on master'), labels.index(guard))
+        self.assertLess(labels.index(guard), labels.index(pick))
+        self.assertEqual(self.release_step(guard)['env']['CHECKED_SHA'], '${{ steps.checked.outputs.sha }}')
+        env = dict(self.env, CHECKED_SHA=legacy, TAG='v1.2.2', REPLACE_PUBLISHED='true', GITHUB_REPOSITORY='scratch/repo',
+                   GITHUB_OUTPUT=os.fspath(self.root / 'output'), STUB_IS_DRAFT='false', TITLE='Legacy release',
+                   TEXT_FILE=os.fspath(self.root / 'release-text'))
+        for label in (name for name in labels if name in (guard, pick, replace, draft)):
+            result = self.run_shell(self.release_step(label)['run'], env, cwd=self.root)
+            if result.returncode:
+                break
+        self.assertEqual(label, guard)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f'{CAUSES} is missing from checked commit {legacy}', result.stdout)
+        self.assertEqual(self.gh_calls(), [])
+        current_result = self.run_shell(self.release_step(guard)['run'], dict(env, CHECKED_SHA=current), cwd=self.root)
+        self.assertEqual(current_result.returncode, 0, current_result.stdout)
+
     def uploaded_release(self):
+        self.causes_sha = commit_causes(self.root)
+        (self.root / 'scripts').mkdir()
+        shutil.copyfile(ROOT / 'scripts/tested-run.py', self.root / 'scripts/tested-run.py')
         assets = self.root / 'uploaded'
         assets.mkdir()
         names = [f'{binary}-{platform}.zip' for platform in RELEASE_RUNNERS for binary in ('ck-auth', 'ck-claustrum')]
-        for name in [*names, 'module-claustrum.md']:
-            payload = (name + ' uploaded bytes').encode()
+        for name in [*names, 'module-claustrum.md', CAUSES]:
+            payload = CAUSES_BYTES if name == CAUSES else (name + ' uploaded bytes').encode()
             (assets / name).write_bytes(payload)
             digest = hashlib.sha256(payload).hexdigest()
             (assets / (name + '.sha256')).write_text(f'{digest}  {name}\n')
@@ -1622,16 +1739,28 @@ fi
         (dist / 'artifact.zip').touch()
         self.executable('unzip', 'cp -p "$HOME/bin/ck-auth" "$HOME/bin/ck-claustrum" .')
         for binary in ('ck-auth', 'ck-claustrum'):
-            self.executable(binary, f'''[ "$*" = --version ] || exit 99
-printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV"''')
-        sha = 'a' * 40
+            self.executable(binary, f'''case "$*" in
+  --version) printf '%s %s (%s)\\n' '{binary}' "$STUB_VERSION" "$STUB_REV" ;;
+  --causes) if [ "$STUB_BAD_CAUSES" = '{binary}' ]; then
+              printf '%s' "$(< "$HOME/printed-causes")"
+            else
+              cat "$HOME/printed-causes"
+            fi ;;
+  *) exit 99 ;;
+esac''')
+        sha = commit_causes(self.root)
+        (self.root / CAUSES).write_bytes(b'working tree changes must not affect packaged probes\n')
+        (self.root / 'printed-causes').write_bytes(CAUSES_BYTES)
         env = dict(self.env, RUNNER_OS='Linux', CRATE_VERSION='1.2.3', BUILT_REV=sha)
-        for version, revision, refusal in (
-                ('1.2.3', sha, None),
-                ('1.2.30', sha, 'does not report crate version'),
-                ('1.2.3', 'b' * 40, 'reports a revision that is not the checked-out source')):
-            with self.subTest(version=version, revision=revision):
-                result = self.run_shell(step['run'], dict(env, STUB_VERSION=version, STUB_REV=revision), cwd=self.root)
+        for version, revision, bad_causes, refusal in (
+                ('1.2.3', sha, '', None),
+                ('1.2.30', sha, '', 'does not report crate version'),
+                ('1.2.3', 'b' * 40, '', 'reports a revision that is not the checked-out source'),
+                *(('1.2.3', sha, binary, f'{binary} --causes does not emit the committed {CAUSES} bytes')
+                  for binary in ('ck-auth', 'ck-claustrum'))):
+            with self.subTest(version=version, revision=revision, bad_causes=bad_causes):
+                result = self.run_shell(step['run'], dict(env, STUB_VERSION=version, STUB_REV=revision,
+                                                         STUB_BAD_CAUSES=bad_causes), cwd=self.root)
                 if refusal is None:
                     self.assertEqual(result.returncode, 0, result.stdout)
                     self.assertIn('ck-auth ->', result.stdout)
@@ -1893,6 +2022,7 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         # A trial only warns about the address, whatever it answers.
         warning = steps['Warn about the docs address']
         self.assertEqual(warning['if'], 'inputs.rehearse_publish')
+        self.assertIn('--location', warning['run'])
         for curl, warns in (('echo -n 200', False), ('echo -n 404', True), ('echo -n 000; exit 7', True)):
             self.executable('curl', curl)
             result = self.run_shell(warning['run'], self.env)
@@ -1930,7 +2060,7 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         env = self.release_verify_env(assets)
         for asset in sorted(assets.iterdir()):
             with self.subTest(asset=asset.name):
-                hold = self.root / asset.name
+                hold = self.root / 'held-asset'
                 asset.rename(hold)
                 result = self.run_shell(step['run'], env, cwd=self.root)
                 hold.rename(asset)

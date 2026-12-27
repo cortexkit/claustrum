@@ -1123,10 +1123,17 @@ pub(crate) async fn read_computer_names(
     outbound: Option<&federation::OutboundClient>,
     deadline: tokio::time::Instant,
 ) -> ComputerNames {
-    match federation::callosum_lookup(outbound, COMPUTERS_READ, deadline).await {
+    match read_computers(outbound, deadline).await {
         Ok(reply) => decode_computer_names(&reply),
         Err(_) => ComputerNames::default(),
     }
+}
+
+pub(crate) async fn read_computers(
+    outbound: Option<&federation::OutboundClient>,
+    deadline: tokio::time::Instant,
+) -> Result<Value, federation::OutboundError> {
+    federation::callosum_lookup(outbound, COMPUTERS_READ, deadline).await
 }
 
 /// Decode a `callosum.computers_read` reply,

@@ -1,0 +1,395 @@
+//! Only the running vault knows which shared permissions count on this computer.
+//! Use its Secrets page, not a reconstruction from the signed records on disk.
+
+use crate::{admin_client, GlobalArgs, MasterKey};
+use credentials_core::store::OperatorSecretListing;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+const INCOMPLETE: &str = "Saved-key permissions cannot be shown. Check that the vault is running and up to date, then try again.";
+const CATCHING_UP: &str = "The vault is catching up on shared permissions. Try again in a moment.";
+const CHANGED: &str = "Saved keys or permissions changed during the check. Run the command again.";
+
+#[derive(Default)]
+pub(super) struct Permissions {
+    by_name: BTreeMap<String, Vec<Grant>>,
+    ssh: Vec<SshKey>,
+    elsewhere: Vec<Computer>,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    secrets: Vec<Secret>,
+    #[serde(default)]
+    ssh_keys: Vec<SshKey>,
+    #[serde(default)]
+    other_computers: Vec<Computer>,
+}
+
+#[derive(Deserialize)]
+struct Secret {
+    name: String,
+    incarnation: String,
+    grants: Vec<LocalId>,
+    flow_grants: Vec<LocalId>,
+    fleet_grants: Option<Vec<Grant>>,
+}
+
+#[derive(Deserialize)]
+struct LocalId {
+    grant_id: String,
+}
+
+#[derive(Deserialize)]
+struct SshKey {
+    credential_id: String,
+    fingerprint: String,
+    grants: Vec<LocalId>,
+    fleet_grants: Option<Vec<Grant>>,
+}
+
+#[derive(Deserialize)]
+struct Computer {
+    computer: String,
+    secrets: Vec<RemoteSecret>,
+}
+
+#[derive(Deserialize)]
+struct RemoteSecret {
+    name: String,
+    fleet_grants: Vec<Grant>,
+}
+
+#[derive(Deserialize)]
+struct Grant {
+    grant_id: String,
+    holder: Holder,
+    duration: String,
+    state: String,
+    expires_at_ms: Option<i64>,
+    last_use_ms: Option<i64>,
+    methods: Option<Vec<String>>,
+    local_use: Option<Value>,
+    #[serde(default)]
+    sign_in: bool,
+    #[serde(default)]
+    removing: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Holder {
+    Agent {
+        agent_id: Option<String>,
+        workers: bool,
+    },
+    Flow {
+        flow_id: String,
+        version: u64,
+        install_id: String,
+    },
+}
+
+impl Grant {
+    fn summary(&self) -> String {
+        let holder = match &self.holder {
+            Holder::Agent { agent_id, workers } => format!(
+                "agent:{} {}",
+                agent_id.as_deref().unwrap_or("unknown"),
+                if *workers {
+                    "agent_and_workers"
+                } else {
+                    "agent_only"
+                }
+            ),
+            Holder::Flow {
+                flow_id,
+                version,
+                install_id,
+            } => format!("flow:{flow_id}@{version}/{install_id}"),
+        };
+        let mut line = format!("{holder} {} state={}", self.duration, self.state);
+        if self.removing {
+            line.push_str(" removing=true");
+        }
+        if self.sign_in {
+            line.push_str(" sign_in=true");
+        }
+        if let Some(methods) = &self.methods {
+            write!(line, " methods={}", methods.join(",")).unwrap();
+        }
+        if let Some(local) = &self.local_use {
+            let scope = serde_json::json!({"program":local["program"], "use":local["use"], "target":local["target"]});
+            write!(line, " local_use={scope}").unwrap();
+        }
+        write!(
+            line,
+            " expiry={} last_use={}",
+            self.expires_at_ms
+                .map_or_else(|| "none".into(), |n| n.to_string()),
+            self.last_use_ms
+                .map_or_else(|| "never".into(), |n| n.to_string())
+        )
+        .unwrap();
+        line
+    }
+}
+
+impl Permissions {
+    pub(super) fn read(
+        global: &GlobalArgs,
+        listing: &mut OperatorSecretListing,
+        key: Option<&MasterKey>,
+        with_inventory: bool,
+    ) -> Result<Self, &'static str> {
+        use admin_client::RouteCommit;
+        let result = global
+            .subc_conn
+            .as_deref()
+            .map(|conn| admin_client::secret_list(global, conn, key));
+        match result {
+            Some(RouteCommit::Committed(body)) => Self::from_page(body, listing, with_inventory),
+            None | Some(RouteCommit::NoLiveModule(_)) if !listing.fleet_permissions => {
+                Ok(Self::default())
+            }
+            Some(RouteCommit::VaultClosed(_)) => {
+                Err("The vault is locked. Unlock it to check saved-key permissions.")
+            }
+            _ => Err(INCOMPLETE),
+        }
+    }
+
+    fn from_page(
+        body: Value,
+        listing: &mut OperatorSecretListing,
+        with_inventory: bool,
+    ) -> Result<Self, &'static str> {
+        if body.get("error").is_some() {
+            return Err(if body["error"]["code"] == "secret_home_elsewhere" {
+                "Check saved-key permissions on the computer that keeps your secrets."
+            } else {
+                INCOMPLETE
+            });
+        }
+        // A partial reply must not look like a page from before fleet mode.
+        if body.get("mode").is_none() && body.get("catch_up").is_some() {
+            return Err(INCOMPLETE);
+        }
+        let fleet = match body.get("mode") {
+            None if !listing.fleet_permissions => false,
+            Some(mode) if mode == "fleet" => {
+                if body["catch_up"]["complete"] != true {
+                    return Err(CATCHING_UP);
+                }
+                true
+            }
+            _ => return Err(INCOMPLETE),
+        };
+        let page: Page = serde_json::from_value(body).map_err(|_| INCOMPLETE)?;
+        // The two lists have the same ordering. Never attach grants to a new
+        // incarnation of the same name if the secret changed between reads.
+        if (with_inventory || !fleet)
+            && !listing
+                .secrets
+                .iter()
+                .map(|s| (&s.name, &s.incarnation))
+                .eq(page.secrets.iter().map(|s| (&s.name, &s.incarnation)))
+        {
+            return Err(CHANGED);
+        }
+        if !fleet {
+            reconcile_local(page, listing)?;
+            return Ok(Self::default());
+        }
+        let mut by_name = BTreeMap::new();
+        for secret in page.secrets {
+            let grants = secret.fleet_grants.ok_or(INCOMPLETE)?;
+            if !secret.grants.is_empty()
+                || !secret.flow_grants.is_empty()
+                || by_name.insert(secret.name, grants).is_some()
+            {
+                return Err(INCOMPLETE);
+            }
+        }
+        if page
+            .ssh_keys
+            .iter()
+            .any(|k| k.fleet_grants.is_none() || !k.grants.is_empty())
+        {
+            return Err(INCOMPLETE);
+        }
+        // The page already includes local once/session rows in fleet_grants.
+        clear_local(listing);
+        Ok(Self {
+            by_name,
+            ssh: page.ssh_keys,
+            elsewhere: page.other_computers,
+        })
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.by_name.values().all(Vec::is_empty)
+            && self
+                .ssh
+                .iter()
+                .all(|k| k.fleet_grants.as_ref().is_none_or(Vec::is_empty))
+            && self
+                .elsewhere
+                .iter()
+                .flat_map(|peer| &peer.secrets)
+                .all(|s| s.fleet_grants.is_empty())
+    }
+
+    pub(super) fn print_under(&self, name: &str) {
+        for grant in self.by_name.get(name).into_iter().flatten() {
+            println!("  grant {} {}", grant.grant_id, grant.summary());
+        }
+    }
+
+    pub(super) fn print(&self, with_inventory: bool) {
+        if !with_inventory {
+            for (name, grants) in &self.by_name {
+                for grant in grants {
+                    println!("{} secret|{name} {}", grant.grant_id, grant.summary());
+                }
+            }
+        }
+        for key in &self.ssh {
+            let subject = format!("{} {}", key.credential_id, key.fingerprint);
+            if with_inventory {
+                println!("ssh-key {subject}");
+            }
+            for grant in key.fleet_grants.iter().flatten() {
+                if with_inventory {
+                    println!("  grant {} {}", grant.grant_id, grant.summary());
+                } else {
+                    println!("{} {subject} {}", grant.grant_id, grant.summary());
+                }
+            }
+        }
+        // A remote copy is not necessarily the same key as a local one of that name.
+        for peer in &self.elsewhere {
+            for secret in &peer.secrets {
+                for grant in &secret.fleet_grants {
+                    println!(
+                        "{} secret|{} computer={} {}",
+                        grant.grant_id,
+                        secret.name,
+                        peer.computer,
+                        grant.summary()
+                    );
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn clear_local(listing: &mut OperatorSecretListing) {
+    for secret in &mut listing.secrets {
+        secret.grants.clear();
+        secret.flow_grants.clear();
+    }
+    listing.ssh_keys.clear();
+}
+
+// The forwarded page sweeps expired grants. Keep the operator-only asking-member
+// column from the local snapshot, but never a permission the page no longer lists.
+fn reconcile_local(page: Page, listing: &mut OperatorSecretListing) -> Result<(), &'static str> {
+    if !page.other_computers.is_empty() {
+        return Err(INCOMPLETE);
+    }
+    for (local, live) in listing.secrets.iter_mut().zip(page.secrets) {
+        if live.fleet_grants.is_some() {
+            return Err(INCOMPLETE);
+        }
+        let mut grants: BTreeSet<_> = live.grants.into_iter().map(|g| g.grant_id).collect();
+        let mut flows: BTreeSet<_> = live.flow_grants.into_iter().map(|g| g.grant_id).collect();
+        local.grants.retain(|g| grants.remove(&g.grant_id));
+        local.flow_grants.retain(|g| flows.remove(&g.grant_id));
+        if !grants.is_empty() || !flows.is_empty() {
+            return Err(CHANGED);
+        }
+    }
+    let mut ssh = BTreeSet::new();
+    for key in page.ssh_keys {
+        if key.fleet_grants.is_some() {
+            return Err(INCOMPLETE);
+        }
+        for grant in key.grants {
+            ssh.insert(grant.grant_id);
+        }
+    }
+    for key in &mut listing.ssh_keys {
+        key.grants.retain(|g| ssh.remove(&g.grant_id));
+    }
+    listing.ssh_keys.retain(|key| !key.grants.is_empty());
+    if !ssh.is_empty() {
+        return Err(CHANGED);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn desktop(case: &str) -> Value {
+        let cases: Value = serde_json::from_str(include_str!(
+            "../../../credentials-module/tests/fixtures/secrets-page-fleet-v1/cases.json"
+        ))
+        .unwrap();
+        cases[case]["desktop"]["reply"]["result"].clone()
+    }
+
+    #[test]
+    fn a_partial_page_or_a_changed_key_is_not_an_empty_permission_list() {
+        let mut inventory = OperatorSecretListing {
+            fleet_permissions: true,
+            ..Default::default()
+        };
+        let page = desktop("fleet_own_grants");
+        let read =
+            |body| Permissions::from_page(body, &mut OperatorSecretListing::default(), false);
+        assert!(matches!(
+            read(desktop("catch_up_incomplete")),
+            Err(CATCHING_UP)
+        ));
+        assert!(matches!(
+            Permissions::from_page(page.clone(), &mut inventory, true),
+            Err(CHANGED)
+        ));
+        for path in [
+            "/catch_up/complete",
+            "/mode",
+            "/secrets/0/fleet_grants",
+            "/ssh_keys/0/fleet_grants",
+            "/secrets/0/fleet_grants/0/holder/kind",
+        ] {
+            let mut damaged = page.clone();
+            *damaged.pointer_mut(path).unwrap() = json!("unknown");
+            assert!(read(damaged).is_err(), "{path}");
+        }
+        let grants = read(page).unwrap();
+        assert_eq!(grants.by_name["deploy-key"].len(), 6);
+        assert_eq!(grants.ssh.len(), 1);
+        let rows = read(desktop("two_digests")).unwrap();
+        assert_eq!(rows.elsewhere[0].secrets[0].fleet_grants.len(), 2);
+        let remote_only = read(desktop("copy_secret_missing_here")).unwrap();
+        assert!(!remote_only.is_empty());
+    }
+
+    #[test]
+    fn a_local_grant_only_prints_its_approved_use_not_the_command() {
+        let mut page = desktop("fleet_own_grants");
+        let usage = &mut page["secrets"][1]["fleet_grants"][0]["local_use"];
+        usage["command"] = json!("not-for-display");
+        let grants =
+            Permissions::from_page(page, &mut OperatorSecretListing::default(), false).unwrap();
+        let line = grants.by_name["root-sudo"][0].summary();
+        assert!(line.contains("sudo_password"));
+        assert!(!line.contains("not-for-display"));
+    }
+}

@@ -58,8 +58,6 @@ NAME_RULE_BLIND = {
     "KEM_PUBLIC_BYTES": "crates/recovery-file/src/statement.rs",
     "KEM_CIPHERTEXT_BYTES": "crates/recovery-file/src/answer.rs",
     "SEALED_PRF_BYTES": "crates/recovery-file/src/answer.rs",
-    # The store has a wider limit of the same name; the recorded one is the sender's.
-    "MAX_REPLY_CODE_LEN": "crates/claustrum-daemon/src/federation/transfer.rs",
 }
 
 NOT_THRESHOLDS = {
@@ -70,9 +68,12 @@ NOT_THRESHOLDS = {
 }
 
 
-def scan_source() -> dict[str, str]:
-    """Every threshold constant in the crates, mapped to its file."""
-    found: dict[str, str] = {}
+Threshold = tuple[str, str]
+
+
+def scan_source() -> set[Threshold]:
+    """Keep both declarations when different files use the same constant name."""
+    found: set[Threshold] = set()
     for path in sorted((ROOT / "crates").rglob("*.rs")):
         # as_posix() here too, and this line is why the rule needs a checker rather
         # than a comment: it sat ONE LINE ABOVE the comment warning about exactly
@@ -88,18 +89,18 @@ def scan_source() -> dict[str, str]:
                 # endpoint-hosts.py on 2026-08-11 -- and pinning shell: bash does
                 # NOT help, because the separator comes from Python's path
                 # rendering rather than from the shell.
-                found[name] = path.relative_to(ROOT).as_posix()
+                found.add((name, path.relative_to(ROOT).as_posix()))
     for name, rel in NAME_RULE_BLIND.items():
         text = (ROOT / rel).read_text(encoding="utf-8")
         if not re.search(rf"\bconst\s+{re.escape(name)}\s*:", text):
             raise SystemExit(f"REFUSING: listed threshold {name} no longer exists in {rel}")
-        found[name] = rel
+        found.add((name, rel))
     return found
 
 
-def read_manifest() -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
-    rows: dict[str, tuple[str, str]] = {}
-    unchecked: dict[str, str] = {}
+def read_manifest() -> tuple[dict[Threshold, str], set[Threshold]]:
+    rows: dict[Threshold, str] = {}
+    unchecked: set[Threshold] = set()
     for lineno, raw in enumerate(MANIFEST.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -108,9 +109,10 @@ def read_manifest() -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
         if parts[0] == "UNCHECKED":
             if len(parts) != 8 or parts[3:] != ["no", "exact", "boundary", "test", "yet"]:
                 sys.exit(f"{MANIFEST}:{lineno}: invalid unchecked row")
-            if parts[1] in unchecked or parts[1] in rows:
+            key = (parts[1], parts[2])
+            if key in unchecked or key in rows:
                 sys.exit(f"{MANIFEST}:{lineno}: duplicate threshold {parts[1]}")
-            unchecked[parts[1]] = parts[2]
+            unchecked.add(key)
             continue
         # REFUSE AN UNREADABLE ROW rather than skipping it. A parser that
         # silently drops rows it cannot read reports success while checking
@@ -119,9 +121,10 @@ def read_manifest() -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
             sys.exit(
                 f"{MANIFEST}:{lineno}: expected '<constant> <file> <test>', got: {raw}"
             )
-        if parts[0] in rows or parts[0] in unchecked:
+        key = (parts[0], parts[1])
+        if key in rows or key in unchecked:
             sys.exit(f"{MANIFEST}:{lineno}: duplicate threshold {parts[0]}")
-        rows[parts[0]] = (parts[1], parts[2])
+        rows[key] = parts[2]
     return rows, unchecked
 
 
@@ -129,17 +132,16 @@ def main() -> int:
     source = scan_source()
 
     if "--list" in sys.argv:
-        for name, path in sorted(source.items()):
+        for name, path in sorted(source):
             print(f"{name} {path}")
         return 0
 
     manifest, unchecked = read_manifest()
     problems: list[str] = []
     if unchecked:
-        print(f"WARNING: {len(unchecked)} UNCHECKED thresholds (no exact boundary test yet): " + ", ".join(sorted(unchecked)))
-    for name, path in sorted(unchecked.items()):
-        if source.get(name) != path:
-            problems.append(f"  unchecked threshold {name} missing or moved from {path}")
+        print(f"WARNING: {len(unchecked)} UNCHECKED thresholds (no exact boundary test yet): " + ", ".join(sorted(name for name, _ in unchecked)))
+    for name, path in sorted(unchecked - source):
+        problems.append(f"  unchecked threshold {name} missing or moved from {path}")
 
     # An empty scan is indistinguishable from a broken pattern, so require the
     # population to be non-trivial before believing any of its answers.
@@ -149,42 +151,24 @@ def main() -> int:
             f"pattern is broken rather than that the codebase has that few"
         )
 
-    for name, path in sorted(source.items()):
-        if name in unchecked:
-            continue
-        if name not in manifest:
-            problems.append(
-                f"  {name} ({path})\n"
-                f"      No boundary test recorded. Where does its negative control sit?\n"
-                f"      It must exercise the value JUST BELOW the threshold and AT it --\n"
-                f"      a control at zero or empty tests the input, not the predicate.\n"
-                f"      Add a row to {MANIFEST.relative_to(ROOT)} naming the test."
-            )
-        elif manifest[name][0] != path:
-            problems.append(
-                f"  {name} moved: manifest says {manifest[name][0]}, found in {path}"
-            )
-
-    for name in sorted(manifest):
-        if name not in source:
-            problems.append(
-                f"  {name} is in the manifest but no longer in the source.\n"
-                f"      Delete the row if the threshold is gone."
-            )
+    for name, path in sorted(source - unchecked - manifest.keys()):
+        problems.append(
+            f"  {name} ({path})\n"
+            f"      No boundary test recorded. Exercise the values on both sides of the limit.\n"
+            f"      Add a row to {MANIFEST.relative_to(ROOT)} naming the test."
+        )
+    for name, path in sorted(manifest.keys() - source):
+        problems.append(f"  {name} missing or moved from {path}. Update its manifest row.")
 
     # The named test must EXIST. Without this the manifest degrades into prose:
     # a renamed or deleted test leaves a row that reads as coverage.
-    for name, (path, test) in sorted(manifest.items()):
-        if name not in source:
-            continue
-        hits = [
-            p
-            for p in (ROOT / "crates").rglob("*.rs")
-            if f"fn {test}(" in p.read_text(encoding="utf-8")
-        ]
-        if not hits:
+    functions = set()
+    for p in (ROOT / "crates").rglob("*.rs"):
+        functions.update(re.findall(r"\bfn (\w+)\(", p.read_text(encoding="utf-8")))
+    for (name, path), test in sorted(manifest.items()):
+        if test not in functions:
             problems.append(
-                f"  {name}: named boundary test '{test}' does not exist.\n"
+                f"  {name} ({path}): named boundary test '{test}' does not exist.\n"
                 f"      A row naming a missing test reads as coverage and is not."
             )
 

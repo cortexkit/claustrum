@@ -52,13 +52,6 @@ impl OpenGroupCard {
         })
     }
 
-    /// Whether the card may stay. Its order never matters. A full card also stays when more
-    /// rows are waiting: they are asked on the next one.
-    fn still_asks_for(&self, wanted: &BTreeSet<GroupRow>) -> bool {
-        self.rows == *wanted
-            || (self.rows.len() >= MAX_BOT_GRANT_REPOSITORIES && self.rows.is_subset(wanted))
-    }
-
     fn keep(self, ended_grant_ids: Vec<String>) -> BotGroupCard {
         BotGroupCard {
             rows: self.rows.len(),
@@ -170,12 +163,21 @@ impl EncryptedStore {
         if let Some(open) = open {
             // The signed record of an answered card is on its way. Another card now would
             // ask the person the same again.
-            if open.answered || open.still_asks_for(&wanted) {
+            if open.answered
+                || same_or_full(
+                    &open.rows,
+                    &wanted,
+                    &open.proposal.grant_id,
+                    machine,
+                    now,
+                    GroupRow::input,
+                )?
+            {
                 return Ok(Ok(open.keep(ended)));
             }
             ended.push(end_card(tx, open.proposal.grant_id, EndedState::Withdrawn)?);
         }
-        let rows: Vec<GroupRow> = wanted
+        let mut rows: Vec<GroupRow> = wanted
             .into_iter()
             .take(MAX_BOT_GRANT_REPOSITORIES)
             .collect();
@@ -193,8 +195,9 @@ impl EncryptedStore {
         let inputs = rows
             .iter()
             .map(GroupRow::input)
-            .collect::<rusqlite::Result<_>>()?;
-        let card = insert_proposal(tx, None, inputs, fleet, machine, now)?;
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (card, count) = insert_proposal(tx, None, &inputs, fleet, machine, now)?;
+        rows.truncate(count);
         let mut insert = tx.prepare(
             "INSERT INTO bot_grant_proposal_groups (grant_id, agent_id, app_id, repo, group_id, group_digest)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

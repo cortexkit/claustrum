@@ -8,6 +8,11 @@ artifacts, and people install and test those. The release job must publish the s
                                    comparing its release manifest with MANIFEST
   tested-run.py fetch DIRECTORY    download the files of TESTED_RUN, check them, and put
                                    them into DIRECTORY for the upload
+  tested-run.py flatten DIRECTORY  verify rehearsal artifact folders and copy the files to ASSET_DIR
+  tested-run.py check-assets DIRECTORY
+                                   check the flat inventory and its causes file against CHECKED_SHA
+  tested-run.py check-platform DIRECTORY
+                                   check the ZIPs and sidecars of PLATFORM before storing them
   tested-run.py compare DIRECTORY  compare the files downloaded from the draft release
                                    with TESTED_SHA256, which `fetch` handed over
   tested-run.py report             end a trial with the files a release would have uploaded
@@ -21,30 +26,37 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 WORKFLOW = ".github/workflows/release.yml"
 MANIFEST = "release-manifest.json"
+CAUSES = "causes-claustrum.json"
+CAUSES_ARTIFACT = "rehearsal-causes"
+
+
+def platform_files(platform: str) -> list[str]:
+    return [f"{program}-{platform}.zip{suffix}"
+            for program in ("ck-auth", "ck-claustrum") for suffix in ("", ".sha256")]
 
 
 def expected_artifacts(matrix: str) -> dict[str, list[str]]:
     """Map each artifact a release needs to the files it must hold, no more and no fewer."""
     artifacts = {
         "rehearsal-manifest": [MANIFEST],
+        CAUSES_ARTIFACT: [CAUSES, f"{CAUSES}.sha256"],
         "rehearsal-module-page": ["module-claustrum.md", "module-claustrum.md.sha256"],
     }
     platforms = [entry["platform"] for entry in json.loads(matrix)["include"]]
     if not platforms:
         raise ValueError("the release matrix names no platform")
     for platform in platforms:
-        artifacts[f"rehearsal-{platform}"] = [
-            f"{program}-{platform}.zip{suffix}"
-            for program in ("ck-auth", "ck-claustrum") for suffix in ("", ".sha256")]
+        artifacts[f"rehearsal-{platform}"] = platform_files(platform)
     return artifacts
 
 
@@ -103,9 +115,13 @@ def pick(manifest: Path) -> None:
     runs = [(run, api_list(f"{actions}/runs/{run['id']}/artifacts?", "artifacts")) for run in found]
     run_id = choose(runs, sha, needed, named)
 
-    with tempfile.TemporaryDirectory() as directory:
-        gh("run", "download", str(run_id), "--repo", repository, "--name", "rehearsal-manifest", "--dir", directory)
-        tested = json.loads((Path(directory) / MANIFEST).read_text(encoding="utf-8"))
+    # Check the causes file against its checksum and the commit before touching a draft.
+    metadata = {name: needed[name] for name in ("rehearsal-manifest", CAUSES_ARTIFACT)}
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        download_artifacts(str(run_id), directory, metadata)
+        check_download(directory, metadata)
+        tested = json.loads((directory / "rehearsal-manifest" / MANIFEST).read_text(encoding="utf-8"))
     if tested != json.loads(manifest.read_text(encoding="utf-8")):
         raise ValueError(f"the {MANIFEST} of run {run_id} says something else than this commit")
     print(run_id)
@@ -122,14 +138,34 @@ def same_names(found: set[str], wanted: set[str]) -> None:
         raise ValueError(f"unexpected {', '.join(sorted(found - wanted))}")
 
 
-def files_below(directory: Path) -> set[str]:
-    return {path.relative_to(directory).as_posix() for path in directory.rglob("*")
-            if path.is_symlink() or not path.is_dir()}
+def check_inventory(directory: Path, names: set[str]) -> None:
+    parents = {parent.as_posix() for name in names for parent in PurePosixPath(name).parents
+               if parent != PurePosixPath(".")}
+    found = set()
+    for path in directory.rglob("*"):
+        relative = path.relative_to(directory).as_posix()
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError(f"unexpected file type for {relative}")
+        if not (path.is_dir() and relative in parents):
+            found.add(relative)
+        if path.is_dir() and relative in names:
+            raise ValueError(f"expected a file for {relative}")
+    same_names(found, names)
+
+
+def check_causes(path: Path) -> None:
+    revision = os.environ["CHECKED_SHA"]
+    try:
+        source = subprocess.check_output(["git", "cat-file", "blob", f"{revision}:{CAUSES}"])
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"cannot read {CAUSES} from the checked commit {revision}") from error
+    if path.read_bytes() != source:
+        raise ValueError(f"{CAUSES} differs from the checked commit {revision}")
 
 
 def check_download(directory: Path, needed: dict[str, list[str]]) -> dict[str, str]:
     """Check the downloaded artifacts, one folder each, and return every file's sha256."""
-    same_names(files_below(directory), {f"{artifact}/{name}" for artifact, names in needed.items() for name in names})
+    check_inventory(directory, {f"{artifact}/{name}" for artifact, names in needed.items() for name in names})
     digests = {name: sha256(directory / artifact / name) for artifact, names in needed.items() for name in names}
     for artifact, names in needed.items():
         for sidecar in (name for name in names if name.endswith(".sha256")):
@@ -141,6 +177,7 @@ def check_download(directory: Path, needed: dict[str, list[str]]) -> dict[str, s
                 raise ValueError(f"{sidecar} must describe {name}")
             if line.group(1).lower() != digests[name]:
                 raise ValueError(f"{name} doesn't match its checksum file")
+    check_causes(directory / CAUSES_ARTIFACT / CAUSES)
     return digests
 
 
@@ -152,29 +189,61 @@ def summarize(title: str, digests: dict[str, str]) -> None:
         output.write(summary)
 
 
+def download_artifacts(run_id: str, directory: Path, needed: dict[str, list[str]]) -> None:
+    # With several names, gh gives each artifact its own folder.
+    names = [argument for name in needed for argument in ("--name", name)]
+    gh("run", "download", run_id, "--repo", os.environ["GITHUB_REPOSITORY"], "--dir", str(directory), *names)
+
+
+def copy_download(directory: Path, output: Path, needed: dict[str, list[str]]) -> dict[str, str]:
+    digests = check_download(directory, needed)
+    output.mkdir()
+    for artifact, files in needed.items():
+        for name in files:
+            shutil.copyfile(directory / artifact / name, output / name)
+    return digests
+
+
 def fetch(upload: Path) -> None:
     run_id = os.environ["TESTED_RUN"]
     needed = expected_artifacts(os.environ["ASSET_MATRIX"])
-    upload.mkdir()
     with tempfile.TemporaryDirectory() as temporary:
-        # With several names, gh gives each artifact its own folder.
-        names = [argument for name in needed for argument in ("--name", name)]
-        gh("run", "download", run_id, "--repo", os.environ["GITHUB_REPOSITORY"], "--dir", temporary, *names)
-        digests = check_download(Path(temporary), needed)
-        for artifact, files in needed.items():
-            for name in files:
-                shutil.copyfile(Path(temporary) / artifact / name, upload / name)
+        directory = Path(temporary)
+        download_artifacts(run_id, directory, needed)
+        digests = copy_download(directory, upload, needed)
     summarize(f"Packages of tested run {run_id}", digests)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"sha256={json.dumps(digests)}\n")
 
 
+def flatten(directory: Path) -> None:
+    copy_download(directory, Path(os.environ["ASSET_DIR"]), expected_artifacts(os.environ["ASSET_MATRIX"]))
+
+
+def asset_names() -> set[str]:
+    return {name for names in expected_artifacts(os.environ["ASSET_MATRIX"]).values() for name in names}
+
+
+def check_assets(directory: Path) -> None:
+    check_inventory(directory, asset_names())
+    check_causes(directory / CAUSES)
+
+
+def check_platform(directory: Path) -> None:
+    names = platform_files(os.environ["PLATFORM"])
+    check_inventory(directory, set(names))
+    for name in (name for name in names if name.endswith(".zip")):
+        with zipfile.ZipFile(directory / name) as archive:
+            for entry in archive.namelist():
+                if PurePosixPath(entry).name in (CAUSES, f"{CAUSES}.sha256"):
+                    raise ValueError(f"{name} contains {entry}, which belongs beside the ZIPs")
+
+
 def compare(directory: Path) -> None:
     tested = json.loads(os.environ["TESTED_SHA256"])
-    needed = expected_artifacts(os.environ["ASSET_MATRIX"])
     # An empty or partial list of checksums must not make the comparison pass.
-    same_names(set(tested), {name for names in needed.values() for name in names})
-    same_names(files_below(directory), set(tested))
+    same_names(set(tested), asset_names())
+    check_inventory(directory, set(tested))
     changed = [name for name, digest in sorted(tested.items()) if sha256(directory / name) != digest]
     if changed:
         raise ValueError(f"the draft release holds other bytes than the tested run for {', '.join(changed)}")
@@ -188,9 +257,11 @@ def report() -> None:
 
 def main() -> int:
     arguments = sys.argv[1:]
-    commands = {"pick": pick, "fetch": fetch, "compare": compare}
+    commands = {"pick": pick, "fetch": fetch, "flatten": flatten, "check-assets": check_assets,
+                "check-platform": check_platform, "compare": compare}
     if arguments != ["report"] and (len(arguments) != 2 or arguments[0] not in commands):
-        print(f"usage: {sys.argv[0]} pick MANIFEST | fetch DIRECTORY | compare DIRECTORY | report", file=sys.stderr)
+        directory_commands = " | ".join(f"{name} DIRECTORY" for name in commands if name != "pick")
+        print(f"usage: {sys.argv[0]} pick MANIFEST | {directory_commands} | report", file=sys.stderr)
         return 2
     try:
         if arguments == ["report"]:
@@ -200,7 +271,7 @@ def main() -> int:
     except subprocess.CalledProcessError as error:
         print(f"REFUSING: gh {' '.join(error.cmd[1:3])} failed; see its message above", file=sys.stderr)
         return 1
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, zipfile.BadZipFile) as error:
         print(f"REFUSING: {error}", file=sys.stderr)
         return 1
     return 0

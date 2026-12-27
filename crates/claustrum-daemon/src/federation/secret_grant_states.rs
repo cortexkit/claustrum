@@ -19,6 +19,7 @@ use std::{
 };
 
 use credentials_core::{
+    agent_secret::SecretError,
     federation::MEMBER_ID_PREFIX,
     store::{
         fleet_records::{
@@ -29,6 +30,7 @@ use credentials_core::{
     },
 };
 use serde_json::{json, Value};
+use tokio::time::{timeout_at, Instant};
 
 use super::{
     hub_binding::computers_by_machine, ingress::OP_SECRET_GRANT_STATES, management_surface,
@@ -41,6 +43,11 @@ pub const GRANT_STATE_WAIT_LIMIT_MS: u64 = 2_000;
 /// How long one asked target may take before its answer is given up. It is longer than the
 /// listing's wait so that a late answer still reaches the next listing.
 const GRANT_STATE_ANSWER_DEADLINE: Duration = Duration::from_secs(10);
+
+const STATUS_CAPABILITY: &str = "fleet-record-status-guards/v1";
+const STATUS_METHOD: &str = "callosum.fleet_record_status";
+/// THRESHOLD: the most records Connected Devices accepts in one status request.
+const MAX_RELAY_STATUS_RECORDS: usize = 64;
 
 /// Parse a `federation.secret_grant_states` request: exactly `{records: [{grant_id,
 /// record_digest}]}`, 1 to [`MAX_GRANT_STATE_RECORDS`] entries, each a 32-hex record id and
@@ -137,6 +144,111 @@ fn parse_reply(records: &[RecordKey], reply: &Value) -> Option<Vec<AnsweredRecor
         .collect()
 }
 
+type PendingRemovals = BTreeMap<RecordKey, BTreeSet<String>>;
+type StatusLookup<'a> = (&'a RecordKey, &'a BTreeSet<String>);
+
+fn status_request(records: &[StatusLookup<'_>]) -> Value {
+    json!({
+        "method": STATUS_METHOD,
+        "params": {"records": records.iter().map(|(key, _)| json!({
+            "id": key.id, "digest": key.digest,
+        })).collect::<Vec<_>>()},
+    })
+}
+
+fn parse_status_reply(records: &[StatusLookup<'_>], reply: &Value) -> Option<BTreeSet<CopyKey>> {
+    let rows = reply.get("records")?.as_array()?;
+    if rows.len() != records.len() || reply.get("error").is_some() {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut ended = BTreeSet::new();
+    for row in rows {
+        let id = row.get("id")?.as_str()?;
+        let digest = row.get("digest")?.as_str()?;
+        let (key, computers) = records
+            .iter()
+            .copied()
+            .find(|(key, _)| key.id == id && key.digest == digest)?;
+        if !seen.insert(key) {
+            return None;
+        }
+        // Connected Devices can return unknown for a grant the vault holds locally, for
+        // instance if it has no record container. That row supplies no usable status.
+        if row.get("known")?.as_bool()? {
+            if row.get("kind")?.as_str()? != "fleet-grant/v1"
+                || !row.get("targets_complete")?.as_bool()?
+            {
+                continue;
+            }
+            if let Some(targets) = ended_targets(row.get("targets")?, computers) {
+                ended.extend(targets.into_iter().map(|computer| CopyKey {
+                    computer,
+                    key: key.clone(),
+                }));
+            }
+        }
+    }
+    Some(ended)
+}
+
+fn ended_targets(targets: &Value, computers: &BTreeSet<String>) -> Option<Vec<String>> {
+    let mut seen = BTreeSet::new();
+    let mut ended = Vec::new();
+    for target in targets.as_array()? {
+        let computer = target.get("machine_id")?.as_str()?;
+        if !lower_hex(computer, 32) || !seen.insert(computer) {
+            return None;
+        }
+        let state = target.get("state")?.as_str()?;
+        let reason = match target.get("reason") {
+            Some(reason) => Some(reason.as_str()?),
+            None => None,
+        };
+        if computers.contains(computer)
+            && match state {
+                "removed" | "expired" | "superseded" => true,
+                "refused" => reason.is_some_and(permanent_refusal),
+                _ => false,
+            }
+        {
+            if !valid_status_integer(target.get("revision"))
+                || !valid_status_integer(target.get("result_at_ms"))
+            {
+                return None;
+            }
+            ended.push(computer.to_owned());
+        }
+    }
+    Some(ended)
+}
+
+fn valid_status_integer(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_u64)
+        .is_some_and(|n| (1..=9_007_199_254_740_991).contains(&n))
+}
+
+fn permanent_refusal(reason: &str) -> bool {
+    matches!(
+        reason,
+        "expired"
+            | "signature_invalid"
+            | "window_too_long"
+            | "record_invalid"
+            | "record_not_canonical"
+            | "payload_missing"
+            | "payload_not_canonical"
+            | "payload_digest_mismatch"
+            | "signer_form_refused"
+            | "fleet_scope_refused"
+            | "signer_removed"
+            | "keep_existing_not_covered"
+            | "display_mismatch"
+            | "window_ended"
+    )
+}
+
 /// How the refresh reaches the paired computers' vaults. `ask` sends one request and
 /// returns its reply body, or `None` when no usable reply came back.
 pub trait GrantStateAsker: Send + Sync {
@@ -148,6 +260,21 @@ pub trait GrantStateAsker: Send + Sync {
         member: String,
         request: Value,
     ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>>;
+
+    fn relay_catalog(
+        &self,
+        _budget: Duration,
+    ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
+        Box::pin(async { None })
+    }
+
+    fn relay_status(
+        &self,
+        _request: Value,
+        _budget: Duration,
+    ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
+        Box::pin(async { None })
+    }
 }
 
 /// The daemon's asker: a member-route call over the outbound client.
@@ -192,9 +319,122 @@ impl GrantStateAsker for OutboundAsker {
                 .ok()
         })
     }
+
+    fn relay_catalog(
+        &self,
+        budget: Duration,
+    ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
+        let client = self.0.clone();
+        Box::pin(async move {
+            client
+                .control_request(&json!({"op": "catalog.list"}), budget)
+                .await
+                .ok()
+        })
+    }
+
+    fn relay_status(
+        &self,
+        request: Value,
+        budget: Duration,
+    ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
+        let client = self.0.clone();
+        Box::pin(async move {
+            client
+                .call(
+                    "grant-state-relay",
+                    RouteCall {
+                        target: management_surface("callosum"),
+                        prelude: None,
+                        request,
+                    },
+                    budget,
+                )
+                .await
+                .ok()
+        })
+    }
+}
+
+fn supports_relay(catalog: &Value) -> bool {
+    use crate::supervisor_catalog::{module_id, modules, provides};
+
+    let mut callosum = modules(catalog)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| module_id(entry) == Some("callosum"));
+    let capability = callosum.next().and_then(provides).is_some_and(|caps| {
+        caps.iter().all(Value::is_string) && caps.iter().any(|cap| cap == STATUS_CAPABILITY)
+    });
+    capability && callosum.next().is_none()
+}
+
+async fn relayed_ends(
+    asker: &dyn GrantStateAsker,
+    pending: &PendingRemovals,
+    limit: Instant,
+) -> BTreeSet<CopyKey> {
+    let mut ended = BTreeSet::new();
+    let remaining = || limit.saturating_duration_since(Instant::now());
+    if pending.is_empty() || remaining().is_zero() {
+        return ended;
+    }
+    let catalog = timeout_at(limit, asker.relay_catalog(remaining())).await;
+    if !catalog.ok().flatten().as_ref().is_some_and(supports_relay) {
+        return ended;
+    }
+    // Keep only one status call in flight per refresh. The direct member queries run
+    // independently; even a relay that never answers cannot extend their page deadline.
+    let records: Vec<_> = pending.iter().collect();
+    for batch in records.chunks(MAX_RELAY_STATUS_RECORDS) {
+        let budget = remaining();
+        if budget.is_zero() {
+            break;
+        }
+        let result = timeout_at(limit, asker.relay_status(status_request(batch), budget)).await;
+        if let Some(ends) = result
+            .ok()
+            .flatten()
+            .and_then(|reply| parse_status_reply(batch, &reply))
+        {
+            ended.extend(ends);
+        }
+    }
+    ended
 }
 
 pub type GrantStateClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+fn wait_limit() -> Instant {
+    Instant::now() + Duration::from_millis(GRANT_STATE_WAIT_LIMIT_MS)
+}
+
+async fn paired_for_copies(
+    asker: &dyn GrantStateAsker,
+    limit: Instant,
+) -> BTreeMap<String, String> {
+    timeout_at(limit, asker.paired()).await.unwrap_or_default()
+}
+
+/// Use the same roster as the Secrets page, without refreshing any grant-state reports.
+pub(crate) async fn delete_target_roster(
+    store: Arc<EncryptedStore>,
+    asker: Arc<dyn GrantStateAsker>,
+) -> Result<BTreeMap<String, String>, SecretError> {
+    let limit = wait_limit();
+    let has_copies = tokio::task::spawn_blocking(move || {
+        store
+            .fleet_secret_inert_listing()
+            .map(|listing| !listing.copies.is_empty())
+    })
+    .await
+    .map_err(|_| SecretError::StoreError)?
+    .map_err(|_| SecretError::StoreError)?;
+    if !has_copies {
+        return Ok(BTreeMap::new());
+    }
+    Ok(paired_for_copies(asker.as_ref(), limit).await)
+}
 
 /// The latest report per copy, held only in daemon memory.
 #[derive(Default)]
@@ -216,7 +456,8 @@ impl GrantStateCache {
 
     /// Refresh stale reports for the copies the Secrets page lists and return the reports
     /// for those copies, with the paired computers' fingerprints by machine id. A copy's
-    /// computer that isn't paired now is not asked.
+    /// computer that isn't paired now is not asked directly. Relayed ends are returned
+    /// separately from the cached direct reports and count only for this listing.
     /// Reports for copies that no longer exist are dropped first, so the
     /// map never holds more entries than there are copies. Without an `asker` (no outbound
     /// client yet) nothing is asked and the stored reports are returned as they are.
@@ -225,8 +466,12 @@ impl GrantStateCache {
         store: Arc<EncryptedStore>,
         asker: Option<Arc<dyn GrantStateAsker>>,
         clock: GrantStateClock,
-    ) -> (GrantStateReports, BTreeMap<String, String>) {
-        let limit = tokio::time::Instant::now() + Duration::from_millis(GRANT_STATE_WAIT_LIMIT_MS);
+    ) -> (
+        GrantStateReports,
+        BTreeMap<String, String>,
+        BTreeSet<CopyKey>,
+    ) {
+        let limit = wait_limit();
         let listing = tokio::task::spawn_blocking(move || store.fleet_secret_inert_listing())
             .await
             .ok()
@@ -241,6 +486,7 @@ impl GrantStateCache {
             })
             .collect();
         let mut stale = BTreeMap::<String, Vec<RecordKey>>::new();
+        let mut pending = PendingRemovals::new();
         {
             let mut reports = self.reports();
             reports.retain(|key, _| listed.contains(key));
@@ -249,9 +495,19 @@ impl GrantStateCache {
                     computer: copy.target_computer_id.clone(),
                     key: copy.key.clone(),
                 };
-                // The page says `removed` only once the target reports the grant gone, so a
-                // removed copy is asked about on every listing until it does.
-                if reports.get(&key).is_none_or(|report| {
+                let report = reports.get(&key);
+                if copy.removed
+                    && copy.expires_at_ms.is_none_or(|end| end > now)
+                    && report.is_none_or(|report| report.state != ReportedGrantState::Absent)
+                {
+                    pending
+                        .entry(key.key.clone())
+                        .or_default()
+                        .insert(key.computer.clone());
+                }
+                // Keep asking directly about pending removals, even if a status from
+                // Connected Devices ended the previous page's removal indicator.
+                if report.is_none_or(|report| {
                     !report.fresh_at(now)
                         || (copy.removed && report.state != ReportedGrantState::Absent)
                 }) {
@@ -259,66 +515,79 @@ impl GrantStateCache {
                 }
             }
         }
-        let mut paired = BTreeMap::new();
-        if let Some(asker) = asker.filter(|_| !listed.is_empty()) {
-            // Also without a stale report, because the page names each copy's computer.
-            paired = tokio::time::timeout_at(limit, asker.paired())
-                .await
-                .unwrap_or_default();
-            let mut answers = Vec::new();
-            for (computer, records) in stale {
-                let Some(fingerprint) = paired.get(&computer) else {
-                    continue;
-                };
-                for chunk in records.chunks(MAX_GRANT_STATE_RECORDS) {
-                    let cache = Arc::clone(self);
-                    let asker = Arc::clone(&asker);
-                    let clock = Arc::clone(&clock);
-                    let computer = computer.clone();
-                    let member = format!("{MEMBER_ID_PREFIX}{fingerprint}");
-                    let chunk = chunk.to_vec();
-                    answers.push(tokio::spawn(async move {
-                        let Some(reply) = asker.ask(member, request_body(&chunk)).await else {
-                            return;
-                        };
-                        let Some(states) = parse_reply(&chunk, &reply) else {
-                            return;
-                        };
-                        let received_at_ms = clock();
-                        let mut reports = cache.reports();
-                        for (key, state, sync, local) in states {
-                            reports.insert(
-                                CopyKey {
-                                    computer: computer.clone(),
-                                    key,
-                                },
-                                GrantStateReport {
-                                    state,
-                                    sync,
-                                    local,
-                                    received_at_ms,
-                                },
-                            );
-                        }
-                    }));
-                }
-            }
-            // Dropping a join handle does not stop its task, so an answer that misses
-            // this wait is still stored for the next listing.
-            let _ = tokio::time::timeout_at(limit, async {
-                for answer in answers {
-                    let _ = answer.await;
-                }
-            })
-            .await;
-        }
+        let (paired, ended) = if let Some(asker) = asker.filter(|_| !listed.is_empty()) {
+            tokio::join!(
+                self.refresh_direct(&asker, clock, stale, limit),
+                relayed_ends(asker.as_ref(), &pending, limit),
+            )
+        } else {
+            (BTreeMap::new(), BTreeSet::new())
+        };
         let reports = self
             .reports()
             .iter()
             .filter(|(key, _)| listed.contains(key))
             .map(|(key, report)| (key.clone(), report.clone()))
             .collect();
-        (reports, paired)
+        (reports, paired, ended)
+    }
+
+    async fn refresh_direct(
+        self: &Arc<Self>,
+        asker: &Arc<dyn GrantStateAsker>,
+        clock: GrantStateClock,
+        stale: BTreeMap<String, Vec<RecordKey>>,
+        limit: Instant,
+    ) -> BTreeMap<String, String> {
+        // Also without a stale report, because the page names each copy's computer.
+        let paired = paired_for_copies(asker.as_ref(), limit).await;
+        let mut answers = Vec::new();
+        for (computer, records) in stale {
+            let Some(fingerprint) = paired.get(&computer) else {
+                continue;
+            };
+            for chunk in records.chunks(MAX_GRANT_STATE_RECORDS) {
+                let cache = Arc::clone(self);
+                let asker = Arc::clone(asker);
+                let clock = Arc::clone(&clock);
+                let computer = computer.clone();
+                let member = format!("{MEMBER_ID_PREFIX}{fingerprint}");
+                let chunk = chunk.to_vec();
+                answers.push(tokio::spawn(async move {
+                    let Some(reply) = asker.ask(member, request_body(&chunk)).await else {
+                        return;
+                    };
+                    let Some(states) = parse_reply(&chunk, &reply) else {
+                        return;
+                    };
+                    let received_at_ms = clock();
+                    let mut reports = cache.reports();
+                    for (key, state, sync, local) in states {
+                        reports.insert(
+                            CopyKey {
+                                computer: computer.clone(),
+                                key,
+                            },
+                            GrantStateReport {
+                                state,
+                                sync,
+                                local,
+                                received_at_ms,
+                            },
+                        );
+                    }
+                }));
+            }
+        }
+        // Dropping a join handle does not stop its task, so an answer that misses
+        // this wait is still stored for the next listing.
+        let _ = timeout_at(limit, async {
+            for answer in answers {
+                let _ = answer.await;
+            }
+        })
+        .await;
+        paired
     }
 }
 

@@ -1,1 +1,1 @@
-{"result":{"error":{"class":"transient","code":"approval_unavailable","reason":"no_presence"}}}
+{"result":{"error":{"class":"transient","code":"approval_unavailable","detail":{"causes":[{"code":"approval_unavailable","group":"wait","started":"no"}]},"reason":"no_presence"}}}

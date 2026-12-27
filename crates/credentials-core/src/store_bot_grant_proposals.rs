@@ -15,8 +15,8 @@ use super::{
     EncryptedStore, PolicyTokenError,
 };
 use crate::{
-    agent_policy::github_vocabulary::{DEFAULT_GITHUB_VOCABULARY, START_RUNS_GROUP},
-    fleet_record_guard::{fleet_inventory_for, FleetInventoryPair},
+    agent_policy::github_vocabulary::DEFAULT_GITHUB_VOCABULARY,
+    fleet_record_guard::{fleet_inventory_for, FleetInventoryPair, SplitPermissionGroup},
     refresh_adapters::github_app::MAX_INSTALLATION_REPOSITORIES,
 };
 
@@ -249,10 +249,22 @@ impl EncryptedStore {
         if let Some(card) = join::asked_bot(tx, bot.app_id, bot.agent_id, now)? {
             return list(Some(join_proposal(card)), ended);
         }
+        let groups = std::cell::LazyCell::new(|| {
+            DEFAULT_GITHUB_VOCABULARY.first_card_groups(&input.installation_permissions)
+        });
         if let Some(open) = open_card(tx, &bot)? {
             // The signed record of an answered card is on its way. Another card now would
             // ask the person about the same repositories again.
-            if open.answered || open.still_asks_for(&pending) {
+            if open.answered
+                || same_or_full(
+                    &open.repos,
+                    &pending,
+                    &open.grant_id,
+                    machine,
+                    now,
+                    |repo| Ok(card_row(bot.agent_id, bot.app_id, repo, groups.to_vec())),
+                )?
+            {
                 return list(Some(open.into_proposal()), ended);
             }
             ended.push(end_card(tx, open.grant_id, EndedState::Withdrawn)?);
@@ -264,15 +276,7 @@ impl EncryptedStore {
         let Some(machine) = machine else {
             return Ok(Err(Error::StoreError));
         };
-        let card = insert_card(
-            tx,
-            &bot,
-            &asked,
-            &input.installation_permissions,
-            fleet,
-            machine,
-            now,
-        )?;
+        let card = insert_card(tx, &bot, &asked, &groups, fleet, machine, now)?;
         list(Some(card), ended)
     }
 
@@ -519,15 +523,6 @@ struct OpenCard {
 }
 
 impl OpenCard {
-    /// Whether the card may stay: it asks for what a new card would ask for now, or it is
-    /// full and nothing on it is settled. A repository that appears while the card is full
-    /// waits for the next one, even if its name comes first: replacing the card would only
-    /// swap one repository for another under the person's hands.
-    fn still_asks_for(&self, pending: &BTreeSet<String>) -> bool {
-        self.repos == first_card(pending)
-            || (self.repos.len() >= MAX_BOT_GRANT_REPOSITORIES && self.repos.is_subset(pending))
-    }
-
     fn into_proposal(self) -> BotGrantProposal {
         BotGrantProposal {
             proposal_id: self.proposal_id,
@@ -539,7 +534,32 @@ impl OpenCard {
     }
 }
 
-/// The repositories that one card asks for: the first ones by name, as many as fit.
+/// A full card stays open even when a new name comes first. Replacing it would
+/// swap one repository for another under the person's hands. The byte limit can
+/// fill a card before the row limit, so try the first waiting row too.
+fn same_or_full<T: Ord>(
+    open: &BTreeSet<T>,
+    wanted: &BTreeSet<T>,
+    grant_id: &str,
+    machine: Option<&str>,
+    now: i64,
+    row: impl Fn(&T) -> rusqlite::Result<RowInput>,
+) -> rusqlite::Result<bool> {
+    if !open.is_subset(wanted) {
+        return Ok(false);
+    }
+    if open.len() == wanted.len() || open.len() >= MAX_BOT_GRANT_REPOSITORIES {
+        return Ok(true);
+    }
+    let rows = open
+        .iter()
+        .chain(wanted.difference(open).take(1))
+        .map(row)
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(encode_card(grant_id, machine.ok_or_else(invalid)?, now, rows)?.is_none())
+}
+
+/// Candidates for one card, in repository order. The encoded size may cut this list further.
 fn first_card(pending: &BTreeSet<String>) -> BTreeSet<String> {
     pending
         .iter()
@@ -841,54 +861,89 @@ fn insert_card(
     tx: &Transaction<'_>,
     bot: &Bot<'_>,
     repos: &BTreeSet<String>,
-    installation_permissions: &BTreeMap<String, String>,
+    groups: &[Group],
     fleet: String,
     machine: &str,
     now: i64,
 ) -> rusqlite::Result<BotGrantProposal> {
-    let groups = DEFAULT_GITHUB_VOCABULARY.first_card_groups(installation_permissions);
     let rows = repos
         .iter()
-        .map(|repo| card_row(bot.agent_id, bot.app_id, repo, groups.clone()))
-        .collect();
-    let card = insert_proposal(tx, Some(bot), rows, fleet, machine, now)?;
+        .map(|repo| card_row(bot.agent_id, bot.app_id, repo, groups.to_vec()))
+        .collect::<Vec<_>>();
+    let (card, count) = insert_proposal(tx, Some(bot), &rows, fleet, machine, now)?;
     let mut insert =
         tx.prepare("INSERT INTO bot_grant_proposal_repos (grant_id, repo) VALUES (?1, ?2)")?;
-    for repo in repos {
+    for repo in repos.iter().take(count) {
         insert.execute([&card.grant_id, repo])?;
     }
     Ok(card)
 }
 
-/// Store the signed parts of a new open card. `bot` is `None` for the card that asks for new
-/// groups for several bots. The caller stores what the rows ask for.
+/// Only an oversized payload can be split. A malformed row is an error, not
+/// permission to skip it or repeatedly ask for a smaller set.
+fn encode_card(
+    grant_id: &str,
+    machine: &str,
+    now: i64,
+    rows: Vec<RowInput>,
+) -> rusqlite::Result<Option<GrantPayload>> {
+    let input = GrantInput {
+        grant_id: grant_id.to_owned(),
+        issuer: "claustrum".into(),
+        decision: Decision::Use,
+        rows,
+        computers: vec![machine.into()],
+        expires_at_ms: None,
+        replaces: Vec::new(),
+    };
+    match GrantPayload::encode(input, now) {
+        Ok(payload) => Ok(Some(payload)),
+        Err(error) if error.code == "payload_too_large" => Ok(None),
+        Err(_) => Err(invalid()),
+    }
+}
+
+/// Most cards fit in one pass. Otherwise search for the longest prefix the
+/// encoder accepts. No trial is persisted or submitted for approval.
+fn fitting_payload(
+    grant_id: &str,
+    machine: &str,
+    now: i64,
+    rows: &[RowInput],
+) -> rusqlite::Result<(GrantPayload, usize)> {
+    let mut best = None;
+    let mut low = 1;
+    let mut high = rows.len();
+    let mut count = high;
+    while low <= high {
+        if let Some(payload) = encode_card(grant_id, machine, now, rows[..count].to_vec())? {
+            best = Some((payload, count));
+            low = count + 1;
+        } else {
+            high = count - 1;
+        }
+        count = (low + high) / 2;
+    }
+    best.ok_or_else(invalid)
+}
+
+/// Store one open card. `bot` is `None` when one card asks for new permissions
+/// for several bots. Store only the returned number of rows alongside the payload.
 fn insert_proposal(
     tx: &Transaction<'_>,
     bot: Option<&Bot<'_>>,
-    rows: Vec<RowInput>,
+    rows: &[RowInput],
     fleet: String,
     machine: &str,
     now: i64,
-) -> rusqlite::Result<BotGrantProposal> {
+) -> rusqlite::Result<(BotGrantProposal, usize)> {
     let deliver_until_ms = now
         .checked_add(GRANT_CARD_DELIVERY_WINDOW_MS)
         .ok_or_else(invalid)?;
     let mut random = [0; 16];
     getrandom::getrandom(&mut random).map_err(|_| invalid())?;
     let grant_id = format!("{:032x}", u128::from_be_bytes(random));
-    let payload = GrantPayload::encode(
-        GrantInput {
-            grant_id: grant_id.clone(),
-            issuer: "claustrum".into(),
-            decision: Decision::Use,
-            rows,
-            computers: vec![machine.into()],
-            expires_at_ms: None,
-            replaces: Vec::new(),
-        },
-        now,
-    )
-    .map_err(|_| invalid())?;
+    let (payload, count) = fitting_payload(&grant_id, machine, now, rows)?;
     let record_bytes = Record::Grant(Grant {
         id: grant_id.clone(),
         fleet_id: fleet,
@@ -916,13 +971,16 @@ fn insert_proposal(
             deliver_until_ms
         ],
     )?;
-    Ok(BotGrantProposal {
-        proposal_id,
-        grant_id,
-        card_id: None,
-        attempted: false,
-        ended_grant_ids: Vec::new(),
-    })
+    Ok((
+        BotGrantProposal {
+            proposal_id,
+            grant_id,
+            card_id: None,
+            attempted: false,
+            ended_grant_ids: Vec::new(),
+        },
+        count,
+    ))
 }
 
 /// A filing reply that arrives after its card was ended still names the card to take back.
@@ -1062,9 +1120,13 @@ pub(super) fn bot_grant_card_answer(
     Ok(answered.len())
 }
 
-/// Removing the row for starting is a no to asking for that group again for this bot and
+/// Removing a separate group row is a no to asking for that group again for this bot and
 /// repository, like a declined card.
-pub(super) fn remember_removed_start(tx: &Transaction<'_>, row: &GrantRow) -> rusqlite::Result<()> {
+pub(super) fn remember_removed_group(
+    tx: &Transaction<'_>,
+    row: &GrantRow,
+    group: SplitPermissionGroup,
+) -> rusqlite::Result<()> {
     let (Some(app_id), Some(repo)) = (
         row.subject["id"]
             .as_str()
@@ -1076,15 +1138,11 @@ pub(super) fn remember_removed_start(tx: &Transaction<'_>, row: &GrantRow) -> ru
     ) else {
         return Err(invalid());
     };
-    for group in row
-        .groups
-        .iter()
-        .filter(|group| group.id == START_RUNS_GROUP)
-    {
+    for grant_group in row.groups.iter().filter(|given| given.id == group.id()) {
         tx.execute(
             "INSERT OR IGNORE INTO bot_grant_declined_groups (app_id, repo, group_digest)
              VALUES (?1, lower(?2), ?3)",
-            params![app_id, repo, group.digest],
+            params![app_id, repo, grant_group.digest],
         )?;
     }
     Ok(())

@@ -10,7 +10,16 @@
       "result": {
         "error": {
           "class": "transient",
-          "code": "recovery_busy"
+          "code": "recovery_busy",
+          "detail": {
+            "causes": [
+              {
+                "code": "recovery_busy",
+                "group": "wait",
+                "started": "no"
+              }
+            ]
+          }
         }
       }
     }

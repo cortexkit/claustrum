@@ -55,8 +55,8 @@ pub use inventory::{
     fleet_inventory, fleet_permission_id, is_fleet_permission_id, FleetInventoryPair,
 };
 pub(crate) use inventory::{
-    fleet_inventory_for, fleet_permission_rows, fleet_permission_target,
-    withhold_uncovered_fallbacks,
+    fleet_inventory_for, fleet_permission_rows, fleet_permission_target, permission_cancel_actions,
+    withhold_uncovered_fallbacks, FleetPermissionTarget, SplitPermissionGroup,
 };
 pub(crate) use join_keep::note_join;
 pub use keybook::{FleetKeyBook, KeyBookSnapshot};

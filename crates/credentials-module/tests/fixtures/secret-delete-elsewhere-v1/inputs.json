@@ -1,0 +1,75 @@
+{
+  "callosum_computers_read": {
+    "named": {
+      "computers": [
+        {
+          "fingerprint": "00000000000000000000000000000042",
+          "machine_id": "00000000000000000000000000000041",
+          "name": "Birch",
+          "online": false
+        }
+      ],
+      "self": {
+        "fingerprint": "00000000000000000000000000000011",
+        "machine_id": "00000000000000000000000000000040",
+        "name": "Cedar"
+      }
+    },
+    "unnamed": {
+      "computers": [],
+      "self": {
+        "fingerprint": "00000000000000000000000000000011",
+        "machine_id": "00000000000000000000000000000040",
+        "name": "Cedar"
+      }
+    }
+  },
+  "callosum_paired_devices_read": {
+    "devices": [
+      {
+        "approval_key_fingerprint": "5b2d20791aa1fa663899ead84cbed74d9e37cfc70f97ff854f9d80be661fee1c",
+        "attested_by": "android_key",
+        "class": "phone",
+        "fingerprint": "00000000000000000000000000000031",
+        "pairing_id": "pair-home"
+      },
+      {
+        "approval_key_fingerprint": "5b2d20791aa1fa663899ead84cbed74d9e37cfc70f97ff854f9d80be661fee1c",
+        "class": "app",
+        "fingerprint": "00000000000000000000000000000044",
+        "pairing_id": "pair-app"
+      }
+    ]
+  },
+  "callosum_peer_keys_read": {
+    "peers": [
+      {
+        "class": "computer",
+        "fingerprint": "00000000000000000000000000000043",
+        "machine_id": "00000000000000000000000000000041"
+      }
+    ]
+  },
+  "changed_item_version": 3,
+  "clock_ms": 1700000000000,
+  "fleet_id": "00000000000000000000000000000045",
+  "fleet_target_fingerprint": "00000000000000000000000000000043",
+  "listing_machine_id": "00000000000000000000000000000040",
+  "local_sudo_incarnation": "00000000000000000000000000000071",
+  "paired_device_approval_public_key_sec1_b64url": "BP5TuOQXKatS3rRc7goOJ8p3HFkQ2ZDm39r4CL8rl_3bbp_oeJ469toMpPmEVa9w2T7h-EGFf6yj6eiVrvynilk",
+  "profile": "secret-delete-elsewhere-v1",
+  "serving_member_id": "fed-computer:00000000000000000000000000000011",
+  "stored_target_fingerprint": "00000000000000000000000000000042",
+  "synthetic_target_items": [
+    {
+      "item_id": "00000000000000000000000000000001",
+      "version": 1
+    },
+    {
+      "item_id": "00000000000000000000000000000002",
+      "version": 2
+    }
+  ],
+  "target_machine_id": "00000000000000000000000000000041",
+  "trusted_desktop_fingerprint": "00000000000000000000000000000011"
+}

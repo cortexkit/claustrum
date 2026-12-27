@@ -879,6 +879,76 @@ pub(in crate::store) fn inventory_from_snapshot(
     Ok(inventory)
 }
 
+/// Live state at one local-program address, for a reviewed deletion of another
+/// computer's password.
+pub(in crate::store) struct LocalProgramAddressLive {
+    pub(in crate::store) needs_update: bool,
+    /// Every readable live item at the address, sorted by item id, as in `sync.items`.
+    /// Items in `Live::unavailable` are not readable and never appear here.
+    pub(in crate::store) items: Vec<SyncResolveCandidate>,
+}
+
+/// Live state of local-program addresses that have a backing row or unreadable data an
+/// update of this vault makes readable, and every machine those addresses name.
+///
+/// Unlike [`inventory_from_snapshot`], this also covers addresses with no readable item
+/// and no backing row: an address that was never readable is named only in
+/// `Live::update_needed`, and the caller must still answer `sync_update_needed` for it.
+/// A waiting note or a need recorded only for a peer writer names no address, so it
+/// adds neither an address nor a machine here.
+pub(in crate::store) fn local_program_live_snapshot(
+    conn: &Connection,
+    key: &MasterKey,
+) -> rusqlite::Result<(BTreeSet<String>, BTreeMap<String, LocalProgramAddressLive>)> {
+    let mut machines = BTreeSet::new();
+    let mut by_address = BTreeMap::<String, LocalProgramAddressLive>::new();
+    if !sync_schema_present(conn)? {
+        return Ok((machines, by_address));
+    }
+    // As in programs_elsewhere, no password can be identified as another
+    // computer's while both local identities are unknown.
+    let Some(own_box) = super::local_program_items::reading_box(conn)? else {
+        return Ok((machines, by_address));
+    };
+    let backing = backings(conn)?;
+    let retained = apply::load_retained(conn, key)?;
+    let live = read_live(conn, key, &own_box, &retained)?;
+
+    for name in backing.keys().chain(live.update_needed.iter()) {
+        if name.domain != Domain::Secret {
+            continue;
+        }
+        let Some((_, machine)) = local_programs::split_address(&name.id) else {
+            continue;
+        };
+        machines.insert(machine.to_owned());
+        by_address
+            .entry(name.id.clone())
+            .or_insert_with(|| LocalProgramAddressLive {
+                needs_update: live.needs_update(name),
+                items: Vec::new(),
+            });
+    }
+    for (name, candidates) in &live.by_name {
+        if name.domain != Domain::Secret {
+            continue;
+        }
+        let Some(entry) = by_address.get_mut(&name.id) else {
+            continue;
+        };
+        let mut items: Vec<_> = candidates
+            .iter()
+            .map(|candidate| SyncResolveCandidate {
+                item_id: candidate.id.clone(),
+                version: candidate.version,
+            })
+            .collect();
+        items.sort_by(|a, b| a.item_id.cmp(&b.item_id));
+        entry.items = items;
+    }
+    Ok((machines, by_address))
+}
+
 /// What a listing shows about the live items of one name, of which `backing` is in use.
 pub(super) fn row_inventory(
     candidates: Vec<Candidate<'_>>,

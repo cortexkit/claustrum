@@ -3,6 +3,7 @@ use super::{AuthDescriptor, CredentialCategory, ModelVendor, BEARER_AUTH};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TokenKeyFieldKind {
+    /// A non-secret identifier or name that may be shown while entered, never secret material.
     Text,
     File,
 }
@@ -73,3 +74,30 @@ pub const TOKEN_KEY_PROVIDERS: &[TokenKeyProvider] = &[TokenKeyProvider {
     audience: "appstoreconnect-v1",
     lifetime_secs: 1140,
 }];
+
+#[cfg(test)]
+mod tests {
+    use super::{TokenKeyFieldKind, TOKEN_KEY_PROVIDERS};
+
+    #[test]
+    fn text_fields_are_only_approved_identifiers() {
+        let mut fields: Vec<_> = TOKEN_KEY_PROVIDERS
+            .iter()
+            .flat_map(|provider| {
+                provider
+                    .fields
+                    .iter()
+                    .filter(|field| field.kind == TokenKeyFieldKind::Text)
+                    .map(move |field| (provider.key, field.name))
+            })
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            [
+                ("appstoreconnect", "issuer_id"),
+                ("appstoreconnect", "key_id")
+            ]
+        );
+    }
+}

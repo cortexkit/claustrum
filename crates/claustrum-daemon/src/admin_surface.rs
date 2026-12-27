@@ -721,7 +721,7 @@ impl AdminSurface {
             phone,
             method,
             params,
-            Some(Box::new(|| Box::pin(self.secret_page()))),
+            self.secret_page_read(method),
         )
         .await
     }
@@ -739,15 +739,24 @@ impl AdminSurface {
             Arc::clone(self.engine.store()),
             method,
             params,
-            Some(Box::new(|| Box::pin(self.secret_page()))),
+            self.secret_page_read(method),
         )
         .await
+    }
+
+    fn secret_page_read(&self, method: &str) -> Option<crate::secret_phone::PageRead<'_>> {
+        use crate::secret_phone::{PageRead, DELETE_OP, LIST_OP};
+        match method {
+            LIST_OP => Some(PageRead::List(Box::new(|| Box::pin(self.secret_page())))),
+            DELETE_OP => self.grant_state_asker().map(PageRead::DeleteRoster),
+            _ => None,
+        }
     }
 
     /// What a fleet-mode `secret.list` needs besides the store: this computer's machine
     /// id and the other computers' grant-state reports, refreshed first where stale.
     pub(crate) async fn secret_page(&self) -> crate::secret_phone::SecretPage {
-        let (reports, paired) = self
+        let (reports, paired, relayed_ends) = self
             .grant_states
             .refresh(
                 Arc::clone(self.engine.store()),
@@ -759,6 +768,7 @@ impl AdminSurface {
             machine: self.fleet_machine.clone(),
             reports,
             paired,
+            relayed_ends,
         }
     }
 
@@ -1463,6 +1473,33 @@ impl AdminSurface {
         // Operator permissions calls use the same authenticated transcript as admin writes.
         // The provider's public parameters remain unchanged for Cingulate.
         if let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(op_body) {
+            // Only this read is available here, not the other phone or desktop
+            // operations. Recheck the bind after refreshing peer reports.
+            if body["op"] == crate::secret_phone::LIST_OP {
+                if body != serde_json::json!({"op": crate::secret_phone::LIST_OP, "v": 1}) {
+                    return AdminOutcome::Refused("invalid secret list parameters".into());
+                }
+                let page = self.secret_page().await;
+                let store = Arc::clone(self.engine.store());
+                let clock = crate::secret_phone::approval_clock();
+                let Some(worker) = self.while_direct(channel, epoch, || {
+                    tokio::task::spawn_blocking(move || {
+                        let reply = store.secret_desktop_list_with(page.inputs(), clock)?;
+                        // Without a machine identity the page cannot select this
+                        // computer's grants. Empty rows would be misleading.
+                        if reply["mode"] == "fleet" && page.machine.is_none() {
+                            return Err(credentials_core::agent_secret::SecretError::StoreError);
+                        }
+                        Ok(reply)
+                    })
+                }) else {
+                    return approval_unavailable("route_closed");
+                };
+                return match worker.await {
+                    Ok(Ok(reply)) => AdminOutcome::Ok(reply),
+                    _ => store_err(StoreOpError::Store("secret list unavailable".into())),
+                };
+            }
             if let Some(method) = body
                 .get("op")
                 .and_then(serde_json::Value::as_str)
@@ -3625,6 +3662,7 @@ mod tests {
         for body in [
             r#"{"op":"permissions.list","v":1}"#,
             r#"{"op":"permissions.revoke","v":1,"id":"unknown"}"#,
+            r#"{"op":"secret.list","v":1}"#,
         ] {
             let (tag, _) = challenge_and_sign(&r, 77, body);
             assert!(matches!(
@@ -3636,6 +3674,29 @@ mod tests {
                 AdminOutcome::Ok(_)
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn secret_list_operator_wrapper_only_accepts_the_unfiltered_page() {
+        let r = rig(94);
+        r.admin.record_bind(77, Principal::Direct);
+        for body in [
+            r#"{"op":"secret.list","v":2}"#,
+            r#"{"op":"secret.list","v":1,"machine":"elsewhere"}"#,
+            r#"{"op":"secret.list","v":1,"handle":null}"#,
+        ] {
+            let (tag, _) = challenge_and_sign(&r, 77, body);
+            assert!(matches!(
+                r.admin.execute(77, body.as_bytes(), &tag).await,
+                AdminOutcome::Refused(_)
+            ));
+        }
+        let body = r#"{"op":"secret.list","v":1}"#;
+        let (tag, _) = challenge_and_sign(&r, 77, body);
+        let AdminOutcome::Ok(reply) = r.admin.execute(77, body.as_bytes(), &tag).await else {
+            panic!("the authenticated secret list was refused");
+        };
+        assert_eq!(reply, r.store.secret_desktop_list(|| 0).unwrap());
     }
 
     #[tokio::test]

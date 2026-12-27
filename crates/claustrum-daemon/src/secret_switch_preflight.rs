@@ -11,7 +11,7 @@
 //! 3. the bot permission switch has run on this vault;
 //! 4. this vault's applied `secrets_sync` is true (never `login_sharing`);
 //! 5. this vault's Approvals declares every capability the fleet cards need;
-//! 6. Code Tools, and Browser and Computer Use where it is installed, declare that they
+//! 6. Agent Foundational Toolkit, and Browser and Computer Use where it is installed, declare that they
 //!    can wait for a card the vault files itself. In `fleet` mode the vault answers a
 //!    first use with a short `approval_required`; a module that reads only the longer
 //!    answer of `forwarded` mode would fail every first use of a saved key;
@@ -86,11 +86,11 @@ pub(crate) const CARD_FEATURES: [&str; 4] = [
 /// reads the `approval_required` of `fleet` mode and waits for the vault's own card.
 pub(crate) const REQUIRED_SENDER_CAPABILITY: &str = "secret-use-fleet/v1";
 
-/// A module that sends secret calls for a Fonso: `aft` is Code Tools, `cerebellum` is
+/// A module that sends secret calls for a Fonso: `aft` is Agent Foundational Toolkit, `cerebellum` is
 /// Browser and Computer Use.
 struct Sender {
     module_id: &'static str,
-    /// Whether the switch waits when the module is not installed. Without Code Tools no
+    /// Whether the switch waits when the module is not installed. Without Agent Foundational Toolkit no
     /// Fonso can use a saved key, so a catalog without it is one that is not ready yet.
     /// Many computers have no Browser and Computer Use.
     always: bool,

@@ -42,7 +42,7 @@ after it.
 | `list.json` | `secret.list` on the phone route. `rule_ports: true` says that a deposit with a port or an IP address would be taken now; without the member it would be refused, so don't offer a port. The cases: each form, a vault that would refuse a port, a key that another computer doesn't have yet, and one whose address isn't allowed any more |
 | `use.json` | For each key: `secret.use` without a permission, the statement, the phone's approval, the released key, and the refusal for the same address on another port |
 | `flow.json` | `secret.request_flow_approval`. An automation always means port 443, so a statement for it never has a `port`, and an IP address stands in it only if the automation asked for it |
-| `targets.json` | `secret.targets`, for Code Tools |
+| `targets.json` | `secret.targets`, for Agent Foundational Toolkit |
 | `sync-features.json` | The signed entry on the hub that tells a person's other vaults what this one can read |
 
 A single rule with a port is sent in `rules` and comes back flat, with `port` beside `host`.

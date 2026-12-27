@@ -3880,8 +3880,10 @@ sharing status` prints the path and local file's resolved value without a daemon
 vault key, not the gate's approved value. Use `ck auth status` for the recorded
 [vault safety settings](#vault-safety-settings).
 
-Off revokes all `sharing_switch` member grants and removes all `home_watch` automatic copies
-in one audited transaction with the applied setting. The home publishes an authenticated
+Turning sharing off revokes the permissions that sharing gave other computers
+(`sharing_switch`) and removes the login copies this computer received automatically
+(`home_watch`). The vault records both changes and the setting in one audited transaction.
+The home publishes an authenticated
 `ended` value to the hub for affected members, which then remove only automatic copies
 of that home's logins. A member that cannot reach the hub keeps its copies until it
 receives `ended` or learns of an unpair or re-pair from Callosum. A vault does not apply

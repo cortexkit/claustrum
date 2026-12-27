@@ -4,6 +4,13 @@ Standing rules for workers in this repository. They answer the questions workers
 so you can act without waiting for a reply. If your brief contradicts this file, follow the
 brief.
 
+## Repository boundary
+
+Read and search only this checkout. The same rule applies to searches you delegate
+through the `sidekick` tool. If you need to know whether another project depends on
+particular words or examples, ask the agent who assigned the work to check with that
+project's owner. You can use the contract copies and examples supplied here.
+
 ## Building and testing
 
 - Hand-written source files must stay below 5,000 lines (excluding Rust in-file test modules); `python3 scripts/check-file-size.py` checks the limit and existing exceptions.

@@ -218,6 +218,13 @@ pub(crate) enum ReplacementReconciliation {
     Orphan,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartupIntentAction {
+    CheckReplacement,
+    Invalidate,
+    Retain,
+}
+
 impl RefreshRow {
     fn read(tx: &rusqlite::Transaction<'_>, credential_id: &str) -> rusqlite::Result<Option<Self>> {
         let sign_in_id = super::login_moves::SIGN_IN_ID;
@@ -334,47 +341,63 @@ impl EncryptedStore {
         Ok(result.is_some())
     }
 
-    pub(crate) fn reconcile_replacement_intent(
+    pub(crate) fn reconcile_startup_intent(
         &self,
         intent: &RefreshIntent,
         incarnation: &str,
         sign_in_id: &str,
         record: &VaultRecord,
+        action: StartupIntentAction,
     ) -> Result<ReplacementReconciliation, StoreOpError> {
         use ReplacementReconciliation::*;
 
-        let Some(fingerprint) = super::replacement::login_fingerprint(&self.audit_key, record)
-        else {
-            return Ok(Unaffected);
-        };
+        let fingerprint = super::replacement::login_fingerprint(&self.audit_key, record);
         let id = &intent.credential_id;
         let (outcome, _) = self.fenced_write_after_commit(
             |tx| {
                 let version = sql_i64(record.record_version)?;
                 if !reconciliation_snapshot_matches(tx, intent, incarnation, sign_in_id, version)? {
-                    return Ok((Orphan, false));
+                    return Ok((Ok(Orphan), false));
                 }
-                match super::replacement::committed_replacement_blocks(
-                    tx,
-                    Some(sign_in_id),
-                    &fingerprint,
-                ) {
-                    Ok(false) => return Ok((Unaffected, false)),
-                    Err(_) => return Ok((Retained, false)),
-                    Ok(true) => {}
+                // A probe never holds a store transaction. Recheck replacement state before
+                // acting on its result, but don't depend on the ledger for keys or Apps.
+                let blocked = if let Some(fingerprint) = &fingerprint {
+                    match super::replacement::committed_replacement_blocks(
+                        tx,
+                        Some(sign_in_id),
+                        fingerprint,
+                    ) {
+                        Ok(blocked) => blocked,
+                        Err(_) => return Ok((Ok(Retained), false)),
+                    }
+                } else {
+                    false
+                };
+                if !blocked {
+                    if action == StartupIntentAction::CheckReplacement {
+                        return Ok((Ok(Unaffected), false));
+                    }
+                    if super::handles::vault_key_mutation_refusal(tx, id)?.is_some() {
+                        return Ok((Err(StoreOpError::TransferKeyProtected), false));
+                    }
+                    if let Err(error) = super::agent_moves::check_app_mutation(tx, id) {
+                        return Ok((Err(error), false));
+                    }
                 }
-                if clear_flight_intent_tx(tx, intent)? == 0 {
+                let clear_intent = blocked || action == StartupIntentAction::Invalidate;
+                if clear_intent && clear_flight_intent_tx(tx, intent)? == 0 {
                     return Err(rusqlite_err(
-                        "replacement reconciliation could not clear its intent",
+                        "startup reconciliation could not clear its intent",
                     ));
                 }
-                // A stale intent does not belong to the successor, even if it kept the
-                // same refresh token. Only remove the old intent, not the successor's state.
-                if record.record_version != intent.record_version {
-                    return Ok((Orphan, false));
+                // For a replacement, a stale intent does not belong to the successor,
+                // even if it kept the same refresh token. Only remove the old intent.
+                if blocked && record.record_version != intent.record_version {
+                    return Ok((Ok(Orphan), false));
                 }
+
                 let parked = mark_active_needs_reauth_tx(tx, id, version, now_ms())?;
-                if parked {
+                if parked && clear_intent {
                     audit_invalidation_tx(
                         tx,
                         id,
@@ -382,7 +405,7 @@ impl EncryptedStore {
                         AuditCtx::vault(AuditOp::Invalidate),
                     )?;
                 }
-                Ok((Parked, parked))
+                Ok((Ok(if blocked { Parked } else { Unaffected }), parked))
             },
             |(_, parked)| {
                 if *parked {
@@ -390,7 +413,7 @@ impl EncryptedStore {
                 }
             },
         )?;
-        Ok(outcome)
+        outcome
     }
 
     /// Clear a checked intent and restore a credential parked by a prior check.

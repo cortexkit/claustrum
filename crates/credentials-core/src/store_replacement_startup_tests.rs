@@ -5,23 +5,25 @@ use crate::refresh_adapters::{
     HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens, ValidityOutcome,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const LOGIN: &str = "first-login";
 const APP: &str = "github_app:interrupted";
 
-struct ValidProbe {
+struct StartupProbe {
     name: &'static str,
     calls: AtomicUsize,
     before_reply: Option<Box<dyn Fn() + Send + Sync>>,
+    reply: Option<Result<ValidityOutcome, ()>>,
 }
 
-impl ValidProbe {
+impl StartupProbe {
     fn new(name: &'static str) -> Arc<Self> {
         Arc::new(Self {
             name,
             calls: AtomicUsize::new(0),
             before_reply: None,
+            reply: Some(Ok(ValidityOutcome::Valid)),
         })
     }
 
@@ -31,7 +33,7 @@ impl ValidProbe {
 }
 
 #[async_trait::async_trait]
-impl RefreshAdapter for ValidProbe {
+impl RefreshAdapter for StartupProbe {
     fn name(&self) -> &str {
         self.name
     }
@@ -53,7 +55,8 @@ impl RefreshAdapter for ValidProbe {
         if let Some(before_reply) = &self.before_reply {
             before_reply();
         }
-        Some(Ok(ValidityOutcome::Valid))
+        self.reply
+            .map(|reply| reply.map_err(|()| RefreshError::Transport("probe unavailable".into())))
     }
 }
 
@@ -96,8 +99,8 @@ async fn startup_never_probes_an_interrupted_replaced_login_but_continues_to_the
         let intent = store.read_intent(LOGIN).unwrap().unwrap();
         drop(store);
 
-        let login_probe = ValidProbe::new("stub");
-        let app_probe = ValidProbe::new(APP_ADAPTER);
+        let login_probe = StartupProbe::new("stub");
+        let app_probe = StartupProbe::new(APP_ADAPTER);
         let store = Arc::new(open_store(&desc, SEED));
         assert!(store.store.epoch() > intent.lease_epoch);
         assert_eq!(store.meta(LOGIN).unwrap().state, first_state);
@@ -213,8 +216,8 @@ async fn startup_retains_a_login_when_replacement_state_is_unreadable() {
         rename_table(&store, table, "unreadable_at_start");
         drop(store);
 
-        let login_probe = ValidProbe::new("stub");
-        let app_probe = ValidProbe::new(APP_ADAPTER);
+        let login_probe = StartupProbe::new("stub");
+        let app_probe = StartupProbe::new(APP_ADAPTER);
         let eng = RefreshEngine::new(
             Arc::new(open_store(&desc, SEED)),
             vec![login_probe.clone(), app_probe.clone()],
@@ -279,7 +282,7 @@ async fn startup_preserves_the_hash_mismatch_alarm_even_when_fenced() {
     assert_eq!(apply(&store, A, 10, Replaced), Applied);
     open_fixture_intent(&store, LOGIN, "different-refresh");
     drop(store);
-    let probe = ValidProbe::new("stub");
+    let probe = StartupProbe::new("stub");
     let eng = RefreshEngine::new(
         Arc::new(open_store(&desc, SEED)),
         vec![probe.clone()],
@@ -320,7 +323,7 @@ async fn startup_with_a_stale_version_only_orphans_it_if_replacement_blocks_the_
         let before = credential_row(&store, LOGIN);
         drop(store);
 
-        let probe = ValidProbe::new("stub");
+        let probe = StartupProbe::new("stub");
         let eng = RefreshEngine::new(
             Arc::new(open_store(&desc, SEED)),
             vec![probe.clone()],
@@ -357,9 +360,10 @@ async fn startup_confirmation_orphans_an_old_intent_if_replacement_arrives_durin
     let store = Arc::new(open_store(&desc, SEED));
     let before = credential_row(&store, LOGIN);
     let probe_store = store.clone();
-    let probe = Arc::new(ValidProbe {
+    let probe = Arc::new(StartupProbe {
         name: "stub",
         calls: AtomicUsize::new(0),
+        reply: Some(Ok(ValidityOutcome::Valid)),
         before_reply: Some(Box::new(move || {
             let bytes = saved_bytes(&probe_store, LOGIN);
             replace_bytes(&probe_store, LOGIN, &[0]);
@@ -383,6 +387,27 @@ async fn startup_confirmation_orphans_an_old_intent_if_replacement_arrives_durin
 
 #[tokio::test]
 async fn startup_confirmation_cannot_touch_a_deleted_and_recreated_login_or_its_intent() {
+    assert_startup_probe_leaves_recreated_login_unchanged(Some(Ok(ValidityOutcome::Valid))).await;
+}
+
+#[tokio::test]
+async fn startup_invalid_probe_cannot_touch_a_recreated_login_or_its_intent() {
+    assert_startup_probe_leaves_recreated_login_unchanged(Some(Ok(ValidityOutcome::Invalid))).await;
+}
+
+#[tokio::test]
+async fn startup_transient_probe_cannot_touch_a_recreated_login_or_its_intent() {
+    assert_startup_probe_leaves_recreated_login_unchanged(Some(Err(()))).await;
+}
+
+#[tokio::test]
+async fn startup_missing_validity_check_cannot_touch_a_recreated_login_or_its_intent() {
+    assert_startup_probe_leaves_recreated_login_unchanged(None).await;
+}
+
+async fn assert_startup_probe_leaves_recreated_login_unchanged(
+    reply: Option<Result<ValidityOutcome, ()>>,
+) {
     let (_root, desc) = tmp_descriptor();
     let store = open_store(&desc, SEED);
     store
@@ -394,9 +419,12 @@ async fn startup_confirmation_cannot_touch_a_deleted_and_recreated_login_or_its_
 
     let store = Arc::new(open_store(&desc, SEED));
     let probe_store = store.clone();
-    let probe = Arc::new(ValidProbe {
+    let successor = Arc::new(OnceLock::new());
+    let snapshot = successor.clone();
+    let probe = Arc::new(StartupProbe {
         name: "stub",
         calls: AtomicUsize::new(0),
+        reply,
         before_reply: Some(Box::new(move || {
             probe_store
                 .remove_audited(LOGIN, AuditCtx::admin(AuditOp::Remove))
@@ -405,28 +433,149 @@ async fn startup_confirmation_cannot_touch_a_deleted_and_recreated_login_or_its_
                 .create(LOGIN, &login("stub", "new-access", "new-refresh"))
                 .unwrap();
             open_fixture_intent(&probe_store, LOGIN, "new-refresh");
-            probe_store
-                .mark_needs_reauth_retaining_intent(LOGIN)
+            snapshot
+                .set((
+                    credential_row(&probe_store, LOGIN),
+                    probe_store.read_intent(LOGIN).unwrap().unwrap(),
+                    probe_store.read_audit(None).unwrap().len(),
+                ))
                 .unwrap();
         })),
     });
     let eng = RefreshEngine::new(store.clone(), vec![probe.clone()], Arc::new(NoHttp));
     let outcomes = eng.reconcile().await.unwrap();
-    assert!(
-        matches!(outcomes.as_slice(), [Reconciliation::OrphanCleared { credential_id }] if credential_id == LOGIN)
-    );
     assert_eq!(probe.calls(), 1);
     assert_ne!(
         store.credential_incarnation(LOGIN).unwrap(),
         old_incarnation
     );
-    assert_eq!(store.meta(LOGIN).unwrap().state, RecordState::NeedsReauth);
-    let successor_intent = store.read_intent(LOGIN).unwrap().unwrap();
-    assert_eq!(successor_intent.record_version, 1);
     assert_eq!(
-        successor_intent.old_refresh_hash,
-        refresh_token_hash("new-refresh")
+        store.meta(LOGIN).unwrap().state,
+        RecordState::Active,
+        "stale probe must not park a recreated login"
     );
+    let successor_intent = store.read_intent(LOGIN).unwrap().unwrap();
+    let (row, intent, audit_count) = successor.get().unwrap();
+    assert_eq!(&credential_row(&store, LOGIN), row);
+    assert_eq!(&successor_intent, intent);
+    assert_eq!(store.read_audit(None).unwrap().len(), *audit_count);
+    assert!(
+        matches!(outcomes.as_slice(), [Reconciliation::OrphanCleared { credential_id }] if credential_id == LOGIN),
+        "{outcomes:?}"
+    );
+}
+
+#[tokio::test]
+async fn startup_nonvalid_probe_rechecks_replacement_before_writing() {
+    for reply in [None, Some(Ok(ValidityOutcome::Invalid)), Some(Err(()))] {
+        for ledger_unreadable in [false, true] {
+            let (_root, desc) = tmp_descriptor();
+            let store = Arc::new(open_store(&desc, SEED));
+            store
+                .create(LOGIN, &login("stub", "access", "refresh"))
+                .unwrap();
+            open_fixture_intent(&store, LOGIN, "refresh");
+            let row = credential_row(&store, LOGIN);
+            let intent = store.read_intent(LOGIN).unwrap();
+            let probe_store = store.clone();
+            let probe = Arc::new(StartupProbe {
+                name: "stub",
+                calls: AtomicUsize::new(0),
+                reply,
+                before_reply: Some(Box::new(move || {
+                    if ledger_unreadable {
+                        rename_table(&probe_store, "replacement_ledger", "unreadable_at_start");
+                    } else {
+                        // An unreadable row is fenced by replacement but keeps its state and intent.
+                        let bytes = saved_bytes(&probe_store, LOGIN);
+                        replace_bytes(&probe_store, LOGIN, &[0]);
+                        assert_eq!(apply(&probe_store, A, 10, Replaced), Applied);
+                        replace_bytes(&probe_store, LOGIN, &bytes);
+                    }
+                })),
+            });
+            let eng = RefreshEngine::new(store.clone(), vec![probe.clone()], Arc::new(NoHttp));
+            let outcomes = eng.reconcile().await.unwrap();
+            assert_eq!(probe.calls(), 1);
+            let invalidations = store
+                .read_audit(None)
+                .unwrap()
+                .iter()
+                .filter(|entry| {
+                    entry.op == "invalidate" && entry.credential_id.as_deref() == Some(LOGIN)
+                })
+                .count();
+            if ledger_unreadable {
+                assert!(
+                    matches!(outcomes.as_slice(), [Reconciliation::Retained { credential_id }] if credential_id == LOGIN),
+                    "{outcomes:?}"
+                );
+                assert_eq!(credential_row(&store, LOGIN), row);
+                assert_eq!(store.read_intent(LOGIN).unwrap(), intent);
+                assert_eq!(invalidations, 0);
+            } else {
+                assert_eq!(outcomes.len(), 1);
+                assert_replaced(&outcomes[0], LOGIN);
+                assert_eq!(store.meta(LOGIN).unwrap().state, RecordState::NeedsReauth);
+                assert!(store.read_intent(LOGIN).unwrap().is_none());
+                assert_eq!(invalidations, 1);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn startup_nonvalid_app_probe_keeps_ordinary_state_and_audit_rules_without_the_ledger() {
+    for (reply, reason) in [
+        (None, Some(ReauthReason::NoValidityCheck)),
+        (
+            Some(Ok(ValidityOutcome::Invalid)),
+            Some(ReauthReason::CheckInvalid),
+        ),
+        (Some(Err(())), None),
+    ] {
+        let (_root, desc) = tmp_descriptor();
+        let store = Arc::new(open_store(&desc, SEED));
+        store
+            .create(APP, &login(APP_ADAPTER, "access", "signing-fixture"))
+            .unwrap();
+        open_fixture_intent(&store, APP, "signing-fixture");
+        let intent = store.read_intent(APP).unwrap();
+        rename_table(&store, "replacement_ledger", "unreadable_at_start");
+        let probe = Arc::new(StartupProbe {
+            name: APP_ADAPTER,
+            calls: AtomicUsize::new(0),
+            reply,
+            before_reply: None,
+        });
+        let eng = RefreshEngine::new(store.clone(), vec![probe.clone()], Arc::new(NoHttp));
+        let outcomes = eng.reconcile().await.unwrap();
+        assert_eq!(probe.calls(), 1);
+        assert_eq!(store.meta(APP).unwrap().state, RecordState::NeedsReauth);
+        let invalidations: Vec<_> = store
+            .read_audit(None)
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.op == "invalidate" && entry.credential_id.as_deref() == Some(APP))
+            .collect();
+        if let Some(reason) = reason {
+            assert!(
+                matches!(outcomes.as_slice(), [Reconciliation::NeedsReauth { credential_id, reason: actual }] if credential_id == APP && *actual == reason),
+                "{outcomes:?}"
+            );
+            assert!(store.read_intent(APP).unwrap().is_none());
+            assert_eq!(invalidations.len(), 1);
+            assert_eq!(invalidations[0].actor, "vault");
+            assert!(invalidations[0].alarm_reason.is_none());
+        } else {
+            assert!(
+                matches!(outcomes.as_slice(), [Reconciliation::Retained { credential_id }] if credential_id == APP),
+                "{outcomes:?}"
+            );
+            assert_eq!(store.read_intent(APP).unwrap(), intent);
+            assert!(invalidations.is_empty());
+        }
+    }
 }
 
 #[tokio::test]
@@ -453,7 +602,7 @@ async fn startup_takes_the_ordinary_orphan_path_for_unreadable_retired_and_corru
     }
     drop(store);
 
-    let probe = ValidProbe::new("stub");
+    let probe = StartupProbe::new("stub");
     let eng = RefreshEngine::new(
         Arc::new(open_store(&desc, SEED)),
         vec![probe.clone()],

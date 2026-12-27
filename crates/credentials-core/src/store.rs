@@ -220,7 +220,7 @@ pub use conditions::{
 
 #[path = "store_refresh.rs"]
 mod refresh;
-pub(crate) use refresh::ReplacementReconciliation;
+pub(crate) use refresh::{ReplacementReconciliation, StartupIntentAction};
 
 #[path = "store_handles.rs"]
 mod handles;

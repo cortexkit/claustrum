@@ -76,7 +76,7 @@ use crate::refresh_adapters::{
 };
 use crate::store::{
     refresh_token_hash, AuthObservation, ClaudeProfileProbe, EncryptedStore, RefreshIntent,
-    ReplacementReconciliation, StoreOpError,
+    ReplacementReconciliation, StartupIntentAction, StoreOpError,
 };
 
 #[path = "engine_renewals.rs"]
@@ -1509,11 +1509,12 @@ impl RefreshEngine {
             let candidate = intent.clone();
             let (outcome, snapshot) = self
                 .blocking_store(move |store| {
-                    let outcome = store.reconcile_replacement_intent(
+                    let outcome = store.reconcile_startup_intent(
                         &candidate,
                         &incarnation,
                         &sign_in_id,
                         &record,
+                        StartupIntentAction::CheckReplacement,
                     )?;
                     Ok((outcome, (record, incarnation, sign_in_id)))
                 })
@@ -1543,19 +1544,11 @@ impl RefreshEngine {
         let intent = intent.clone();
         self.blocking_store(move |store| {
             let id = intent.credential_id.as_str();
-            match check {
-                // Without a non-mutating check, treat the result as indeterminate and fail safe.
-                None => {
-                    store.invalidate(id)?;
-                    Ok(Reconciliation::NeedsReauth {
-                        credential_id: id.to_string(),
-                        reason: ReauthReason::NoValidityCheck,
-                    })
-                }
+            let (action, ordinary) = match check {
                 // The check proved the stored grant still valid, including if an
                 // earlier check left it in needs_reauth.
                 Some(Ok(ValidityOutcome::Valid)) => {
-                    match store.confirm_refresh_intent_valid(
+                    return match store.confirm_refresh_intent_valid(
                         &intent,
                         &incarnation,
                         record.record_version,
@@ -1568,34 +1561,48 @@ impl RefreshEngine {
                         }),
                         Err(error @ (StoreOpError::NeedsReauth | StoreOpError::Store(_))) => {
                             // The replacement decision may have changed during the probe.
-                            let outcome = store.reconcile_replacement_intent(
+                            let outcome = store.reconcile_startup_intent(
                                 &intent,
                                 &incarnation,
                                 &sign_in_id,
                                 &record,
+                                StartupIntentAction::CheckReplacement,
                             )?;
                             replacement_reconciliation(id, outcome).ok_or(error)
                         }
                         Err(error) => Err(error),
-                    }
+                    };
                 }
-                // The check proved it invalid: needs_reauth.
-                Some(Ok(ValidityOutcome::Invalid)) => {
-                    store.invalidate(id)?;
-                    Ok(Reconciliation::NeedsReauth {
-                        credential_id: id.to_string(),
+                None => (
+                    StartupIntentAction::Invalidate,
+                    Reconciliation::NeedsReauth {
+                        credential_id: id.to_owned(),
+                        reason: ReauthReason::NoValidityCheck,
+                    },
+                ),
+                Some(Ok(ValidityOutcome::Invalid)) => (
+                    StartupIntentAction::Invalidate,
+                    Reconciliation::NeedsReauth {
+                        credential_id: id.to_owned(),
                         reason: ReauthReason::CheckInvalid,
-                    })
-                }
-                // The check could not run (transient): mark needs_reauth to fail closed
-                // NOW, but RETAIN the intent so a later retry can re-check and restore.
-                Some(Err(_transient)) => {
-                    store.mark_needs_reauth_retaining_intent(id)?;
-                    Ok(Reconciliation::Retained {
-                        credential_id: id.to_string(),
-                    })
-                }
-            }
+                    },
+                ),
+                // Retain the intent on a transient probe failure so a later start can retry.
+                Some(Err(_transient)) => (
+                    StartupIntentAction::Retain,
+                    Reconciliation::Retained {
+                        credential_id: id.to_owned(),
+                    },
+                ),
+            };
+            let outcome = store.reconcile_startup_intent(
+                &intent,
+                &incarnation,
+                &sign_in_id,
+                &record,
+                action,
+            )?;
+            Ok(replacement_reconciliation(id, outcome).unwrap_or(ordinary))
         })
         .await
         .map_err(EngineError::from)

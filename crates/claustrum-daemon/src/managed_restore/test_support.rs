@@ -32,7 +32,10 @@ use super::{
     destination::Destination,
     handoff::VerifiedHandoff,
     place::PlaceInputs,
-    plan::{AdmittedPlan, BackupSelection, RECOVERY_ENTRY, STORE_ENTRY},
+    plan::{
+        AdmittedPlan, BackupSelection, RECOVERY_ENTRY, SIGNED_ENVELOPES_ENTRY,
+        SIGNED_PAYLOADS_ENTRY, STORE_ENTRY,
+    },
     scratch::with_verified_copy,
     step::VerifiedStep,
     working_source::WorkingSource,
@@ -215,6 +218,7 @@ pub(super) fn running_reply(
 
 pub(super) const ITEM: &str = "opaque:synthetic-restored-item";
 pub(super) const OLD_MACHINE: &str = "synthetic-lost-machine";
+pub(super) const INHERITED_EPOCH: i64 = 1_000_000;
 
 pub(super) struct Fixture {
     _root: TestTempDir,
@@ -223,12 +227,25 @@ pub(super) struct Fixture {
     pub(super) database: PathBuf,
     pub(super) wrap: PathBuf,
     pub(super) document_digest: String,
-    recovery_key: RecoveryKey,
+    entries: Vec<FolderEntry>,
+    recovery_key: Option<RecoveryKey>,
     pub(super) live: TestDestination,
 }
 
 impl Fixture {
     pub(super) fn new() -> Self {
+        Self::with_seed(true, |source| {
+            let record = VaultRecord::new_static(
+                CredentialKind::Opaque,
+                "synthetic-provenance",
+                b"synthetic-private-value".to_vec(),
+                None,
+            );
+            source.create(ITEM, &record).unwrap();
+        })
+    }
+
+    pub(super) fn with_seed(damaged: bool, seed_records: impl FnOnce(&EncryptedStore)) -> Self {
         let root = TestTempDir::new("managed-restore-fixture");
         let prepared = root.join("prepared");
         let scratch = root.join("scratch");
@@ -252,23 +269,25 @@ impl Fixture {
             MasterKey::from_bytes([61; 32]),
         )
         .unwrap();
-        let record = VaultRecord::new_static(
-            CredentialKind::Opaque,
-            "synthetic-provenance",
-            b"synthetic-private-value".to_vec(),
-            None,
-        );
-        source.create(ITEM, &record).unwrap();
+        seed_records(&source);
         drop(source);
-        Connection::open(&seed)
-            .unwrap()
-            .execute(
+        let seed_db = Connection::open(&seed).unwrap();
+        assert_eq!(
+            seed_db
+                .execute("UPDATE cortexkit_fence SET epoch = ?1", [INHERITED_EPOCH])
+                .unwrap(),
+            1,
+        );
+        if damaged {
+            seed_db.execute(
                 "INSERT INTO credentials (credential_id, record_version, key_id, state, envelope,
                                           updated_at_ms, created_at_ms)
                  VALUES ('opaque:synthetic-damaged', 1, ?1, 'corrupt', x'', 1, 1)",
                 [master.key_id().to_hex()],
             )
             .unwrap();
+        }
+        drop(seed_db);
         let database = prepared.join("backup-db/source.sqlite");
         fs::copy(seed, &database).unwrap();
 
@@ -277,35 +296,59 @@ impl Fixture {
             .join("backup-wraps")
             .join(format!("master-key.{}.wrapped", master.key_id().to_hex()));
         fs::write(&wrap, seal_wrap_file(&recovery_key, &master).unwrap()).unwrap();
-        Handoff::new(
-            MODULE_ID,
-            vec![
-                single_file_entry(STORE_ENTRY, "backup-db", "store.db", "file", &database),
-                single_file_entry(RECOVERY_ENTRY, "backup-wraps", "recovery", "folder", &wrap),
-            ],
-        )
-        .with_restore_run(RUN)
-        .with_computer(Computer {
-            machine_id: Some(OLD_MACHINE.into()),
-            ..Computer::default()
-        })
-        .write(&prepared)
-        .unwrap();
-        let document_digest = format!(
-            "{:x}",
-            Sha256::digest(fs::read(prepared.join(DOCUMENT_NAME)).unwrap())
-        );
-
-        Self {
+        let entries = vec![
+            single_file_entry(STORE_ENTRY, "backup-db", "store.db", "file", &database),
+            single_file_entry(RECOVERY_ENTRY, "backup-wraps", "recovery", "folder", &wrap),
+        ];
+        let mut fixture = Self {
             _root: root,
             prepared,
             scratch,
             database,
             wrap,
-            document_digest,
-            recovery_key,
+            document_digest: String::new(),
+            entries,
+            recovery_key: Some(recovery_key),
             live: TestDestination::new("fixture-live"),
+        };
+        fixture.write_handoff();
+        fixture
+    }
+
+    pub(super) fn with_historical_entries(mut self) -> Self {
+        for (id, path, to) in [
+            (SIGNED_PAYLOADS_ENTRY, "old-payloads", "signed-payloads"),
+            (SIGNED_ENVELOPES_ENTRY, "old-envelopes", "signed-envelopes"),
+        ] {
+            fs::create_dir(self.prepared.join(path)).unwrap();
+            let file = self.prepared.join(path).join("historical.bin");
+            fs::write(&file, b"synthetic-historical-content").unwrap();
+            self.entries
+                .push(single_file_entry(id, path, to, "folder", &file));
         }
+        self.write_handoff();
+        self
+    }
+
+    pub(super) fn remove_copy_inputs(&mut self) {
+        fs::remove_dir_all(&self.prepared).unwrap();
+        fs::remove_dir(&self.scratch).unwrap();
+        assert!(self.recovery_key.take().is_some());
+    }
+
+    fn write_handoff(&mut self) {
+        Handoff::new(MODULE_ID, self.entries.clone())
+            .with_restore_run(RUN)
+            .with_computer(Computer {
+                machine_id: Some(OLD_MACHINE.into()),
+                ..Computer::default()
+            })
+            .write(&self.prepared)
+            .unwrap();
+        self.document_digest = format!(
+            "{:x}",
+            Sha256::digest(fs::read(self.prepared.join(DOCUMENT_NAME)).unwrap())
+        );
     }
 
     pub(super) fn call(&self, phase: Phase) -> Call {
@@ -320,6 +363,7 @@ impl Fixture {
         let mut reply = running_reply(phase, &self.prepared, &live.destination());
         reply.step.as_mut().unwrap().document_sha256 = Some(self.document_digest.clone());
         let plan = reply.plan.as_mut().unwrap();
+        plan.modules[0].entries = self.entries.iter().map(|entry| entry.id.clone()).collect();
         let mut other = plan.modules[0].clone();
         other.module = "synthetic-other".into();
         other.how = How::Command;
@@ -353,7 +397,11 @@ impl Fixture {
             &selection(),
             Some(&serde_json::to_vec(reply).unwrap()),
             with_copy_inputs.then_some(self.scratch.as_path()),
-            with_copy_inputs.then_some(&self.recovery_key),
+            if with_copy_inputs {
+                self.recovery_key.as_ref()
+            } else {
+                None
+            },
             place,
         )
         .unwrap()
@@ -371,7 +419,7 @@ impl Fixture {
         let (report, cleanup_failed) = with_verified_copy(Some(&self.scratch), &handoff, |copy| {
             Ok(WorkingSource::prepare(copy)?.restore(
                 &destination,
-                &self.recovery_key,
+                self.recovery_key.as_ref().unwrap(),
                 plan.context(),
                 RestoreMode::Apply,
             )?)
@@ -417,7 +465,7 @@ pub(super) fn destination_state(db: &Connection) -> (i64, i64, i64, i64) {
     .unwrap()
 }
 
-fn wire(outcome: &Outcome, call: &Call, exit: i32) -> Value {
+pub(super) fn wire(outcome: &Outcome, call: &Call, exit: i32) -> Value {
     let mut bytes = Vec::new();
     assert_eq!(outcome.answer.write_to(&mut bytes).unwrap(), exit);
     let decoded = read_lines(bytes.as_slice(), call, exit).unwrap();

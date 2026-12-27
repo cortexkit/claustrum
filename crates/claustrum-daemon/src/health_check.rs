@@ -82,7 +82,7 @@ fn sentence_for_other_states(
          computers. If this continues, run `ck doctor`"
     } else {
         "Some permissions you already gave are on hold. The vault is checking which ones you \
-         removed while it was off. If this continues, run `ck doctor`"
+         revoked while it was off. If this continues, run `ck doctor`"
     }
 }
 
@@ -447,6 +447,11 @@ mod tests {
         let degraded = report();
         assert_eq!(degraded["status"], "degraded");
         assert_eq!(degraded["detail"], "permission_removals_unread");
+        assert_eq!(
+            degraded["summary"],
+            "Some permissions you already gave are on hold. The vault is checking which ones \
+             you revoked while it was off. If this continues, run `ck doctor`"
+        );
         assert_eq!(
             degraded["causes"],
             serde_json::json!([{"code":"grant_revocations_pending", "group":"wait"}])

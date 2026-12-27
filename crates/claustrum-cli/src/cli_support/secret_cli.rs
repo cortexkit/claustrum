@@ -194,7 +194,7 @@ pub fn help_text() -> &'static str {
       \x20 --use <use>                  optional; must match --program\n\
       \x20 --target <user>              repeat for each approved local user\n\
       \x20 --computer <id or name>      delete: a sudo password of this other computer\n\
-      \x20 --grant-id <id>              remove one grant by id (revoke)\n\
+      \x20 --grant-id <id>              revoke one grant by id\n\
       \x20 --this-computer-only         put: keep the new secret on this computer\n\
       \x20 --off                        this-computer-only: let the secret sync\n\
       \x20                             again\n\
@@ -202,7 +202,7 @@ pub fn help_text() -> &'static str {
       VERBS\n\
       put creates a secret. list shows secrets, scopes and permissions. grants shows\n\
       who has each permission. delete removes a secret with its grants and pending\n\
-      requests. revoke removes one grant. home set <member-id>|self names the\n\
+      requests. revoke ends one grant. home set <member-id>|self names the\n\
       vault that holds Fonso secrets, home unset clears it, and home show prints it.\n\
       switch dry-run|status|start moves this vault's secret permissions to\n\
       device-signed fleet records; see ck auth help secret switch.\n\

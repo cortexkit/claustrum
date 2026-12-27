@@ -574,7 +574,7 @@ fn explain_automatic(state: AutomaticSwitchState, refusal: Option<&Value>) -> Op
         if let Hold::PermissionsHeld { count } = hold {
             // The person's command would refuse now, so what is missing comes first.
             return Some(format!(
-                "your other computers can't see or remove this computer's secret permissions yet, and this is still missing: {} \
+                "your other computers can't see or revoke this computer's secret permissions yet, and this is still missing: {} \
                  After that, {count} old permission{} your approval again.",
                 sentence(refusal),
                 if count == 1 { " needs" } else { "s need" },
@@ -582,7 +582,7 @@ fn explain_automatic(state: AutomaticSwitchState, refusal: Option<&Value>) -> Op
         }
         if let Some(first) = ends_first(hold, refusal) {
             return Some(format!(
-                "your other computers can't see or remove this computer's secret permissions yet, because {first}, and then this \
+                "your other computers can't see or revoke this computer's secret permissions yet, because {first}, and then this \
                  is still missing: {}",
                 sentence(refusal)
             ));
@@ -640,7 +640,7 @@ fn explain_automatic(state: AutomaticSwitchState, refusal: Option<&Value>) -> Op
         },
     };
     Some(format!(
-        "your other computers can't see or remove this computer's secret permissions yet: {reason}"
+        "your other computers can't see or revoke this computer's secret permissions yet: {reason}"
     ))
 }
 
@@ -864,7 +864,7 @@ mod tests {
             );
             assert_eq!(
                 explain_automatic(AutomaticSwitchState::Clear, Some(&refusal)).unwrap(),
-                format!("your other computers can't see or remove this computer's secret permissions yet: {sentence}")
+                format!("your other computers can't see or revoke this computer's secret permissions yet: {sentence}")
             );
         }
         for code in [
@@ -914,7 +914,7 @@ mod tests {
             assert_eq!(
                 explain_automatic(state, Some(&approvals)).unwrap(),
                 format!(
-                    "your other computers can't see or remove this computer's secret permissions yet, because {first}, and then \
+                    "your other computers can't see or revoke this computer's secret permissions yet, because {first}, and then \
                      this is still missing: Approvals does not declare consent-app-features/v1. \
                      Update Approvals."
                 )
@@ -941,7 +941,7 @@ mod tests {
             assert_eq!(
                 explain_automatic(held, Some(&refusal)).unwrap(),
                 format!(
-                    "your other computers can't see or remove this computer's secret permissions yet, and this is still missing: \
+                    "your other computers can't see or revoke this computer's secret permissions yet, and this is still missing: \
                      Browser and Computer Use on this computer can't wait for the vault's \
                      approval card yet. Update CortexKit, then try again. After that, {again} \
                      your approval again."

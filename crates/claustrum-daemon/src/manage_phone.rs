@@ -98,7 +98,7 @@ pub(crate) const TITLES: [(&str, &str); 10] = [
     (SET_PLAN, "Set a plan"),
     (SET_CHARGE_BASIS, "Set how a key is charged"),
     (CLEAR_CONDITION, "Clear a sign-in problem"),
-    (REVOKE_GRANT, "Remove access to a sign-in or key"),
+    (REVOKE_GRANT, "Revoke access to a sign-in or key"),
     (SYNC_RESOLVE, "Keep one synced key copy"),
     (SET_THIS_COMPUTER_ONLY, "Keep a key on one computer"),
     (
@@ -138,7 +138,7 @@ pub(crate) fn with_operations(
         ),
         (
             REVOKE_GRANT,
-            "Remove a permission to use a sign-in or key, after the device confirms.",
+            "Revoke a permission to use a sign-in or key, after the device confirms.",
         ),
         (
             SYNC_RESOLVE,
@@ -1536,7 +1536,7 @@ pub(crate) fn permission_label(holder: &PermissionHolder, modules: &ModuleNames)
     .unwrap_or_else(|| principal_text(&holder.principal_id))
 }
 
-/// "Remove a permission on <computer>: <label>.", where the label is the holder's
+/// "Revoke a permission on <computer>: <label>.", where the label is the holder's
 /// name as the permission list shows it: an enrolled consumer's display name, or a
 /// module's display name from the daemon's catalog. Without one it reads "<principal
 /// id> access to <subject>".
@@ -1548,7 +1548,7 @@ fn grant_summary(
 ) -> String {
     // A permission is a row of this vault's own grants, which sync never carries.
     let sentence = Sentence::default()
-        .words("Remove a permission ")
+        .words("Revoke a permission ")
         .on(this_computer)
         .words(": ");
     let sentence = match holder.and_then(sanitized) {

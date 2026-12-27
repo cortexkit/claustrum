@@ -199,7 +199,7 @@ supervisor core first by construction. The binaries live in
 **Claustrum releases require subc-core (the supervisor core), version 0.25.48 or newer.**
 Before installing v0.7.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
 If you undo the update at the standard safety level, core 0.25.48 through 0.25.50 starts the rollback without asking.
-It can restore permissions you removed on this computer since the update. A removal shared
+It can restore permissions you revoked on this computer since the update. A revocation shared
 across computers can still apply. Check Permissions afterwards.
 
 The supervisor runs the daemon from its `subc.jsonc`, with the vault module marked
@@ -969,7 +969,7 @@ Bot permissions come only from approved cards. An older vault that still has
 signed bot permissions does not use them: approve a card for every bot and
 repository that should keep access. If an App was saved by hand and has no
 recorded Fonso, create an App for the Fonso with `ck auth github-app create`.
-Remove a bot’s permission on the Permissions page.
+Revoke a bot’s permission on the Permissions page.
 
 ### Create a GitHub App for a Fonso
 
@@ -1174,7 +1174,7 @@ as Alfonso's Secrets page. The first field of a `grants` row is the id for `revo
 On a shared list, `live` means access works, `held` means it is paused, `removed` means it
 has ended and `unconfirmed` means the other computer hasn't given a recent answer.
 `computer=` marks another computer's permission, not access to a local key of the same
-name. `removing=true` means removal is on its way and access may still work there.
+name. `removing=true` means the permission is being revoked and access may still work there.
 
 Neither command takes the writer lease. Before the switch to shared permissions, both can
 read local grants with the vault stopped. If shared permissions are unavailable, `grants`
@@ -2028,12 +2028,12 @@ the updated label. Phone and desktop apps receive it as `holder.label` on
 `permissions.list` grant rows for that enrolled consumer.
 
 `revoke` stops the token from resolving immediately; a revoked enrollment answers like an
-unknown token. In the same transaction it removes every grant on `enrolled:<name>` and
-appends one `grant_revoke` audit row per removed grant, preserving the history without
-letting a later consumer inherit the reach. The CLI prints each removed grant.
+unknown token. In the same transaction it revokes every grant on `enrolled:<name>` and
+appends one `grant_revoke` audit row per revoked grant, preserving the history without
+letting a later consumer inherit the reach. The CLI prints each revoked grant.
 
 An unused name may still have grants from an older revocation or from preprovisioning.
-`enroll approve` lists those grants and refuses unless you either remove them with
+`enroll approve` lists those grants and refuses unless you either revoke them with
 `ck auth revoke-grant` or pass `--keep-grants` to explicitly give them to the new consumer:
 
 ```sh
@@ -2177,7 +2177,7 @@ empty durable is not evidence that these prerequisites are met.
   safety from the old store's acknowledgements. A box account match does not
   prove intact broker storage. An older snapshot, lost retention, reset cursor,
   or loss of the one-store continuity makes a drain untrustworthy. Reissue the
-  affected removals through Approvals; do not copy suppression state between
+  affected revocations through Approvals; do not copy suppression state between
   independent stores. Ordinary supported vault recovery keeps committed
   confirmations and suppression in that store; it is not permission to restore
   a snapshot from before an acknowledged revoke.
@@ -2193,7 +2193,7 @@ empty durable is not evidence that these prerequisites are met.
 - **Unattended readers.** Verify that Automations and other unattended consumers
   handle the transient reply defined in the [wire contract](wire-contract-v1.md#durable-grant-revocation-grant-revokev1).
   The vault does not retry the caller's operation for it.
-- **Removals on all computers.** A build that also advertises
+- **Revocations on all computers.** A build that also advertises
   `grant-revoke-fleet/v1` needs an Approvals and apps that handle the terminal
   fleet errors, including `recovery_reset`.
 
@@ -2231,7 +2231,7 @@ installed.
 
 The vault keeps checking in the background. If Message Bus is later installed,
 the vault starts its reader without closing the gate for the first box account.
-A removal already pending when someone uninstalls Message Bus stays visible as
+A revocation already pending when someone uninstalls Message Bus stays visible as
 pending in Approvals and does not hold a barrier opened under this rule.
 
 Gated grants are lasting saved allows from a person's card, including timed
@@ -2254,7 +2254,7 @@ the [structurally excluded grants](grant-revoke-inventory.md) (including exact
 `signing:`/`kem:` and `module-runtime` grants) do not wait. Recorded operator and
 built-in/default grants and stored `once` grants also do not wait: as an accepted
 residual, a listed grant in one of these categories can serve before a delayed
-removal requested through Approvals while the vault was down takes effect.
+revocation requested through Approvals while the vault was down takes effect.
 
 #### Invalid deliveries and confirmation lifetime
 
@@ -2271,7 +2271,7 @@ close a barrier that previously opened on this account, but restarting in this
 state stops gated access again until remediation and drain.
 
 A publish receipt confirms one specific publication, not that any other
-computer removed a grant. The vault waits for it before acknowledging, even for
+computer revoked a grant. The vault waits for it before acknowledging, even for
 terminal fleet errors. It keeps application bindings and committed confirmation
 bytes for the store's lifetime, and can republish the same confirmation on
 redelivery on the original box account. Broker duplicate detection is not a
@@ -2777,7 +2777,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `secret_store` | Phone or operator stores a secret; target `secret\|<name>`, payload fields: kind, incarnation, sealed scope fields, and the deposit id for a phone deposit. The operator's `ck auth secret put` payload omits the deposit id, because there is none. |
 | `secret_grant_create` | Phone approves a grant; target `secret\|<name>`, payload hash is the SHA-256 of the exact accepted envelope bytes. |
 | `secret_delete` | Phone or operator deletes a secret; target `secret\|<name>`, payload hash is the phone envelope SHA-256, or framed incarnation and request id for the operator. For another computer's saved password, the target is `secret\|<name>@<machine id>`. The app deletion records the checked actor and the SHA-256 of the accepted envelope; the terminal deletion's payload fields are kind, machine id and request id. |
-| `secret_grant_revoke` | Phone, Cingulate or operator removes a grant; target `secret\|<name>`, payload fields: grant id, incarnation. |
+| `secret_grant_revoke` | Phone, Cingulate or operator revokes a grant; target `secret\|<name>`, payload fields: grant id, incarnation. |
 | `secret_grant_expire` | Vault sweeps an expired Fonso grant on an admitted Fonso use or a phone list, not on a flow release. Expired grants are never usable. Target `secret\|<name>`, payload fields: grant id, incarnation, expiry as u64 LE. |
 | `secret_first_release` | Sender module first exercises a grant; target `secret\|<name>`, payload fields: grant id, incarnation. The grant's `first_released` marker, not prunable diagnostics, deduplicates this transition. |
 | `secret_local_release` | Release a sudo password; target `secret\|<name>`, payload fields: grant id, incarnation, canonical JSON object containing `program`, `use` and `target`, and the asking member id when forwarded. |
@@ -2794,7 +2794,7 @@ Secret grants are also visible through the `permissions/v1` provider. Cingulate 
 `permissions.list` and `permissions.revoke`; the local operator uses those operation
 names inside the existing MAC-authenticated `admin.op` body with `v: 1`. A plain Direct
 permissions call is refused. Listing returns live grant metadata only, never usernames
-or material. Revocation removes access without a phone signature and records the
+or material. Revoking access needs no phone signature and records the
 calling actor (`fed-phone:<fingerprint>`, `reserved:cingulate`, or `route-admin`).
 
 The `set_category`, `set_providers`, `deposit_cookie_create` and `deposit_cookie_replace` ops
@@ -3382,11 +3382,11 @@ dead rather than deleting rows, and re-check keys other machines remember
 ([section 11](#keys-other-machines-see-rotate-with---replace)).
 
 After `ck auth recover`, the permissions of your Fonsos, bots and automations come back by
-themselves. They stay on hold until Connected Devices has delivered them and every removal
+themselves. They stay on hold until Connected Devices has delivered them and every revocation
 again, usually within a few minutes of both programs running. Until then, a program that
-needs one is told to try again shortly. A bot permission you removed on this computer
-shortly before the backup can come back if its removal had not been sent yet, so check the
-list and remove it again if you see it. Permissions that had ended stay ended.
+needs one is told to try again shortly. A bot permission you revoked on this computer
+shortly before the backup can come back if its revocation had not been sent yet, so check the
+list and revoke it again if you see it. Permissions that had ended stay ended.
 
 If the backup was made while a Fonso with a GitHub App was moving to or from this computer, the
 restored vault has that move open again. At its start it asks Agents and Projects where the
@@ -3880,8 +3880,8 @@ sharing status` prints the path and local file's resolved value without a daemon
 vault key, not the gate's approved value. Use `ck auth status` for the recorded
 [vault safety settings](#vault-safety-settings).
 
-Off removes all `sharing_switch` member grants and `home_watch` automatic copies in
-one audited transaction with the applied setting. The home publishes an authenticated
+Off revokes all `sharing_switch` member grants and removes all `home_watch` automatic copies
+in one audited transaction with the applied setting. The home publishes an authenticated
 `ended` value to the hub for affected members, which then remove only automatic copies
 of that home's logins. A member that cannot reach the hub keeps its copies until it
 receives `ended` or learns of an unpair or re-pair from Callosum. A vault does not apply
@@ -3937,8 +3937,8 @@ with the older binary, losing subsequent writes.
 On A, B's Callosum vault-sharing switch turns on when the two computers pair. The switch
 means **B may use A's vault**, not the reverse. A's daemon creates four pairing-bound grants for
 `fed-computer:<B>`: `remote_read` on the categories `llm-provider` and `connector`, and
-selector-free `secret_use` and `transfer_deliver`. Turning the switch off removes those grants; disappearance, re-pairing
-or changing to a non-computer class removes obsolete switch grants too. A live switch
+selector-free `secret_use` and `transfer_deliver`. Turning the switch off revokes those grants; disappearance, re-pairing
+or changing to a non-computer class revokes obsolete switch grants too. A live switch
 can change when the vault's declared operations change; the daemon follows either
 direction without requiring another operator action. A failed discovery or malformed
 snapshot changes nothing. The watch reopens with a full read after a connection loss.

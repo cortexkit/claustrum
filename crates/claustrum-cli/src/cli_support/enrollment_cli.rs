@@ -224,7 +224,7 @@ pub(super) fn cmd_enroll(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             }))?;
             for grant in grants {
                 println!(
-                    "removed grant {}:{} {} {}:{}",
+                    "revoked grant {}:{} {} {}:{}",
                     grant.principal_kind,
                     grant.principal_id,
                     grant.operation,

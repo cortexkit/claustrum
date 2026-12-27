@@ -647,7 +647,7 @@ fn approver_tap_sentence_always_ends_the_question_whole() {
     assert_eq!(
         ask(texts::permission(fp, secret)),
         "Allow Cedar (agent …4444) to use the secret hetzner for api.hetzner.cloud until you \
-         remove it. From then on, everyday permissions need only a press."
+         revoke it. From then on, everyday permissions need only a press."
     );
     let bot = ask(texts::permission(fp, texts::one_bot()));
     assert!(bot.contains(" Allowed: Change, Read"), "{bot}");
@@ -680,7 +680,7 @@ fn approver_tap_sentence_always_ends_the_question_whole() {
         "{question}"
     );
     assert!(
-        question.ends_with(&format!(" until you remove it, and 31 more.{SENTENCE}")),
+        question.ends_with(&format!(" until you revoke it, and 31 more.{SENTENCE}")),
         "{question}"
     );
 

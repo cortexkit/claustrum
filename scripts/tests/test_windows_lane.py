@@ -351,6 +351,7 @@ windows_ci
                 self.assertEqual(command, ["bash", "scripts/gate.sh", "--lane", "windows-ci"])
                 self.assertEqual(os.environ["CK_WINDOWS_GATE_OFFLINE"], "1")
                 self.assertEqual(os.environ["CARGO_NET_OFFLINE"], "true")
+                self.assertEqual(os.environ["CARGO_PROFILE_DEV_DEBUG"], "line-tables-only")
                 self.assertEqual((scratch / "subconscious/docs/push-sealed-payload.md").read_text(), "contract document")
                 return subprocess.CompletedProcess(command, 0)
 
@@ -358,7 +359,7 @@ windows_ci
                     patch.object(remote, "copy_windows_snapshot") as copy, \
                     patch.object(remote, "copy_checkout", side_effect=AssertionError("Windows must not clone Git history")), \
                     patch.object(remote, "forget_binaries_from_another_copy"), \
-                    patch.dict(remote.os.environ), \
+                    patch.dict(remote.os.environ, CARGO_PROFILE_DEV_DEBUG="2"), \
                     patch.object(remote.subprocess, "run", side_effect=worker):
                 self.assertEqual(remote.main(["windows", "--sibling", str(sibling)]), 0)
             copy.assert_called_once()

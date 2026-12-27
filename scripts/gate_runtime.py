@@ -67,7 +67,9 @@ def remote_command(mode, plan=None):
     if mode == "windows":
         # Set these before Git Bash launches native Python; setting them inside
         # Python is too late to prevent rewriting its path arguments.
-        worker = ["env", "MSYS_NO_PATHCONV=1", "MSYS2_ARG_CONV_EXCL=*", *worker]
+        # The reservation does not limit the processors Cargo sees in the VM.
+        worker = ["env", "MSYS_NO_PATHCONV=1", "MSYS2_ARG_CONV_EXCL=*",
+                  f"CARGO_BUILD_JOBS={vcpus}", *worker]
     command += ["--", *worker]
     return command
 

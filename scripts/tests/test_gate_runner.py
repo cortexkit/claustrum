@@ -212,8 +212,10 @@ exit "$SCENARIO"
                 os.environ.pop("CRED_SUBCONSCIOUS_ROOT", None)
                 command = runtime.remote_command("windows")
         self.assertEqual(command[command.index("--platform") + 1], "windows")
+        reserved = command[command.index("--vcpus") + 1]
         self.assertEqual(command[command.index("--") + 1:],
                          ["env", "MSYS_NO_PATHCONV=1", "MSYS2_ARG_CONV_EXCL=*",
+                          f"CARGO_BUILD_JOBS={reserved}",
                           "python3", "scripts/gate-remote.py", "windows", "--sibling", "../subconscious"])
         self.assertNotIn("--net", command[:command.index("--")])
 

@@ -128,12 +128,17 @@ fn older_schema_allows_preflight_but_a_missing_current_ledger_does_not() {
         matches!(preflight(), Err(CliError::Store(StoreOpError::Store(error)))
         if error.contains("no such table: replacement_ledger"))
     );
-    db.execute_batch(
-        "DELETE FROM cortexkit_schema_version WHERE namespace = 'credentials' AND version >= 98;",
-    )
-    .unwrap();
-    preflight().unwrap();
-    assert_eq!(schema(&db), 97, "preflight must not migrate");
+    // Neither schema 98 nor schema 97 has a replacement_ledger table.
+    for version in [98, 97] {
+        db.execute(
+            "DELETE FROM cortexkit_schema_version WHERE namespace = 'credentials' AND version > ?1",
+            [version],
+        )
+        .unwrap();
+        assert_eq!(schema(&db), version);
+        preflight().unwrap();
+        assert_eq!(schema(&db), version, "preflight must not migrate");
+    }
 }
 
 #[test]

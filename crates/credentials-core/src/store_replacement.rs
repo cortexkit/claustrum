@@ -134,12 +134,6 @@ impl ReplacementLedger {
         ReplacementDecision::Ignore
     }
 
-    fn held(&self) -> bool {
-        self.effective
-            .as_ref()
-            .is_some_and(|event| event.state == ReplacementState::Replaced)
-    }
-
     fn remember(&mut self, event: &ReplacementEvent) {
         self.known_times.insert(event.id.clone(), event.at_ms);
         self.effective = Some(event.clone());
@@ -180,10 +174,20 @@ impl EncryptedStore {
 
     fn read_replacement_ledger_tx(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        tx: &rusqlite::Connection,
     ) -> rusqlite::Result<ReplacementLedger> {
         let durable = ReplacementLedger::read(tx)?;
         let mut queue = self.replacement.queue.lock().unwrap();
+        if queue.committed.is_none()
+            && queue
+                .entries
+                .iter()
+                .any(|entry| durable.classify(&entry.event) == ReplacementDecision::Transition)
+        {
+            // Until the first transition, earlier notices cannot change the ledger.
+            // Only the watch drains the queue and captures sign-ins for that transition.
+            self.replacement.pending.store(true, Ordering::Release);
+        }
         if queue.committed.as_ref().is_none_or(|cached| {
             durable
                 .effective
@@ -195,18 +199,29 @@ impl EncryptedStore {
         Ok(durable)
     }
 
+    fn seed_replacement_ledger_tx(&self, tx: &rusqlite::Connection) -> rusqlite::Result<()> {
+        let needs_seed = self.replacement.queue.lock().unwrap().committed.is_none();
+        if needs_seed {
+            self.read_replacement_ledger_tx(tx)?;
+        }
+        Ok(())
+    }
+
     /// Check a movable provider login (or an unreadable prior row) in the transaction
     /// that would admit it. A classified notice can block even if SQLite fails.
+    /// The caller holds the notice ordering gate for the transaction, including
+    /// read-only admissions where the store supplies a connection to a snapshot.
     pub(super) fn replacement_blocks_tx(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        tx: &rusqlite::Connection,
         sign_in_id: Option<&str>,
         fingerprint: Option<&[u8; 32]>,
     ) -> rusqlite::Result<bool> {
+        self.seed_replacement_ledger_tx(tx)?;
         if self.replacement_pending() {
             return Ok(true);
         }
-        self.committed_replacement_blocks_tx(tx, sign_in_id, fingerprint)
+        Self::read_replacement_blocks_tx(tx, sign_in_id, fingerprint)
     }
 
     pub(super) fn committed_replacement_blocks_tx(
@@ -215,17 +230,44 @@ impl EncryptedStore {
         sign_in_id: Option<&str>,
         fingerprint: Option<&[u8; 32]>,
     ) -> rusqlite::Result<bool> {
-        let held = self.read_replacement_ledger_tx(tx)?.held();
-        let fenced: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM replacement_sign_in_fence WHERE sign_in_id = ?1) \
-                 OR EXISTS(SELECT 1 FROM replacement_token_fence WHERE fingerprint = ?2)",
-            rusqlite::params![sign_in_id, fingerprint.map(|fp| fp.as_slice())],
-            |row| row.get(0),
-        )?;
-        Ok(held || fenced)
+        self.seed_replacement_ledger_tx(tx)?;
+        Self::read_replacement_blocks_tx(tx, sign_in_id, fingerprint)
     }
 
-    pub(super) fn require_replacement_capture(&self) -> rusqlite::Result<()> {
+    fn read_replacement_blocks_tx(
+        tx: &rusqlite::Connection,
+        sign_in_id: Option<&str>,
+        fingerprint: Option<&[u8; 32]>,
+    ) -> rusqlite::Result<bool> {
+        // The projection classifies notices; it is not evidence that a write is safe.
+        tx.prepare_cached(&format!(
+            "SELECT {COMMITTED_HOLD}, \
+                    EXISTS(SELECT 1 FROM replacement_sign_in_fence WHERE sign_in_id = ?1), \
+                    EXISTS(SELECT 1 FROM replacement_token_fence WHERE fingerprint = ?2)"
+        ))?
+        .query_row(
+            rusqlite::params![sign_in_id, fingerprint.map(|fp| fp.as_slice())],
+            |row| {
+                let held: bool = row.get(0)?;
+                let identity_fenced: bool = row.get(1)?;
+                let token_fenced: bool = row.get(2)?;
+                Ok(held || identity_fenced || token_fenced)
+            },
+        )
+    }
+
+    pub(super) fn require_replacement_capture(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+    ) -> rusqlite::Result<()> {
+        let unclassified = {
+            let queue = self.replacement.queue.lock().unwrap();
+            queue.committed.is_none() && !queue.entries.is_empty()
+        };
+        if unclassified {
+            // Removing a login could erase the only copy of a sign-in a notice must fence.
+            self.seed_replacement_ledger_tx(tx)?;
+        }
         if self.replacement_pending()
             && self
                 .replacement
@@ -253,20 +295,23 @@ impl EncryptedStore {
         if read_schema_version(tx)? < REPLACEMENT_SCHEMA_VERSION {
             return Ok(());
         }
-        if let Some(id) = disappearing_id.filter(|_| self.replacement_pending()) {
-            let mut queue = self.replacement.queue.lock().unwrap();
-            let captured = queue
-                .entries
-                .front_mut()
-                .and_then(|entry| entry.captured.as_mut())
-                .ok_or_else(|| rusqlite_err("replacement sign-in capture is not ready"))?;
-            // A previously unreadable row may have opened since capture. Save what
-            // we can recover before its envelope can disappear from the store.
-            captured.extend(
-                self.capture_replacement_rows(tx, Some(id))?
-                    .iter()
-                    .map(CapturedLogin::identity),
-            );
+        if let Some(id) = disappearing_id {
+            self.require_replacement_capture(tx)?;
+            if self.replacement_pending() {
+                let mut queue = self.replacement.queue.lock().unwrap();
+                let captured = queue
+                    .entries
+                    .front_mut()
+                    .and_then(|entry| entry.captured.as_mut())
+                    .ok_or_else(|| rusqlite_err("replacement sign-in capture is not ready"))?;
+                // A previously unreadable row may have opened since capture. Save what
+                // we can recover before its envelope can disappear from the store.
+                captured.extend(
+                    self.capture_replacement_rows(tx, Some(id))?
+                        .iter()
+                        .map(CapturedLogin::identity),
+                );
+            }
         }
         let mut stmt = tx.prepare(&format!(
             "SELECT credential_id, record_version, {SIGN_IN_ID}, envelope FROM credentials \
@@ -323,15 +368,16 @@ impl EncryptedStore {
         let Some(fingerprint) = login_fingerprint(&self.audit_key, record) else {
             return Ok(Ok(()));
         };
-        if self.replacement_pending() {
-            return Ok(Err(StoreOpError::NeedsReauth));
-        }
         if read_schema_version(tx)? < REPLACEMENT_SCHEMA_VERSION {
             return Ok(Ok(()));
         }
+        self.seed_replacement_ledger_tx(tx)?;
+        if self.replacement_pending() {
+            return Ok(Err(StoreOpError::NeedsReauth));
+        }
         self.backfill_replacement_fingerprints_tx(tx, None)?;
         Ok(
-            if self.replacement_blocks_tx(tx, sign_in_id, Some(&fingerprint))? {
+            if Self::read_replacement_blocks_tx(tx, sign_in_id, Some(&fingerprint))? {
                 Err(StoreOpError::NeedsReauth)
             } else {
                 Ok(())
@@ -376,7 +422,7 @@ impl EncryptedStore {
         let _order = self.replacement.write_order.lock().unwrap();
         self.check_replacement_lease()?;
         let mut queue = self.replacement.queue.lock().unwrap();
-        if queue.entries.is_empty() {
+        if !self.replacement_pending() {
             if let Some(decision) = queue
                 .committed
                 .as_ref()

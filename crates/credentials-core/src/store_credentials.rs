@@ -1727,7 +1727,7 @@ impl EncryptedStore {
             return Ok(Ok(()));
         }
         if previous.is_none_or(|record| check_movable(record).is_ok()) {
-            self.require_replacement_capture()?;
+            self.require_replacement_capture(tx)?;
         }
         let retained_id = if retains_sign_in_id(previous, next) {
             self.replacement_sign_in_id(tx, credential_id)?

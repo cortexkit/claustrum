@@ -808,8 +808,12 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     if open_intents > 0 {
         println!("open refresh intents: {open_intents}");
     }
-    for line in leaving.iter().flat_map(super::login_move_cli::status_lines) {
-        println!("{line}");
+    if let Some(db) = &db {
+        for row in &leaving {
+            for line in super::login_move_cli::status_lines(db, row)? {
+                println!("{line}");
+            }
+        }
     }
     for line in recovery.lines() {
         println!("{line}");

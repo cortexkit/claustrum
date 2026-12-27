@@ -157,6 +157,7 @@ const REPLACEMENT_SCHEMA_VERSION: u32 = 98;
 
 #[path = "store_replacement.rs"]
 mod replacement;
+pub use replacement::ReplacementLoginBlock;
 
 #[path = "store_copilot_usage.rs"]
 mod copilot_usage;
@@ -165,10 +166,10 @@ pub(crate) use copilot_usage::UsageAttempt;
 #[path = "store_login_moves.rs"]
 mod login_moves;
 pub use login_moves::{
-    check_movable, leaving_logins_read_only, login_has_ended, login_move_message,
-    IncomingLoginMove, LeavingLogin, LoginMoveBody, LoginMoveOut, LoginMovePlan, LoginMoveRefusal,
-    LoginMoveState, LoginMoveTake, MovedFromHere, NewLoginMove, PastHome, PastHomes,
-    LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
+    check_movable, leaving_login_replacement_read_only, leaving_logins_read_only, login_has_ended,
+    login_move_message, IncomingLoginMove, LeavingLogin, LoginMoveBeginError, LoginMoveBody,
+    LoginMoveOut, LoginMovePlan, LoginMoveRefusal, LoginMoveState, LoginMoveTake, MovedFromHere,
+    NewLoginMove, PastHome, PastHomes, LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
 };
 #[path = "store_local_programs.rs"]
 mod local_programs;

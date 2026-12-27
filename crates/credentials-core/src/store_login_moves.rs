@@ -15,6 +15,7 @@
 use super::federation_store::{
     login_sharing_conn, member_grants_conn, remove_remote_watch_tx, InTx, RemoteWatchDiff,
 };
+use super::replacement::{ReplacementLoginBlock, COMMITTED_HOLD};
 use super::*;
 use crate::federation::{
     check_member_id, is_lower_hex_16_bytes, login_move_payload_hash, validate_remote_watch_row,
@@ -118,6 +119,13 @@ pub struct NewLoginMove<'a> {
     pub to: &'a str,
     /// The person agreed that programs lose their handles. A copy can't have any.
     pub drop_handles: bool,
+}
+
+/// A begin refusal with enough context for the operator's recovery text.
+#[derive(Debug)]
+pub enum LoginMoveBeginError {
+    Store(StoreOpError),
+    Replacement(ReplacementLoginBlock),
 }
 
 /// The operator's plan tier of a login, which travels with it.
@@ -602,13 +610,31 @@ impl EncryptedStore {
         actor: &str,
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<LoginMoveOut, StoreOpError> {
-        check_member_id(new.to)?;
+        self.begin_login_move_with_cause(new, actor, approval)
+            .map_err(|error| match error {
+                LoginMoveBeginError::Store(error) => error,
+                LoginMoveBeginError::Replacement(_) => StoreOpError::NeedsReauth,
+            })
+    }
+
+    /// Begin the move and preserve the replacement cause observed in its transaction.
+    #[doc(hidden)]
+    pub fn begin_login_move_with_cause(
+        &self,
+        new: &NewLoginMove<'_>,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<LoginMoveOut, LoginMoveBeginError> {
+        check_member_id(new.to).map_err(LoginMoveBeginError::Store)?;
         if !is_lower_hex_16_bytes(new.move_id) {
-            return Err(StoreOpError::Encode("malformed login move id".into()));
+            return Err(LoginMoveBeginError::Store(StoreOpError::Encode(
+                "malformed login move id".into(),
+            )));
         }
         let id = new.credential_id;
         let now = now_ms();
-        self.fenced_write_or_refuse_approved(approval, |tx| {
+        let mut replacement_block = None;
+        let result = self.fenced_write_or_refuse_approved(approval, |tx| {
             if let Some(open) = leaving_row(tx, id)? {
                 // Asking again for the same way changes nothing.
                 return Ok(if open.peer_member == new.to {
@@ -629,7 +655,9 @@ impl EncryptedStore {
                 return Ok(Err(StoreOpError::LoginMove(refusal)));
             }
             let fingerprint = super::replacement::login_fingerprint(&self.audit_key, &login.record);
-            if self.replacement_blocks_tx(tx, Some(&login.sign_in_id), fingerprint.as_ref())? {
+            replacement_block =
+                self.replacement_login_block_tx(tx, Some(&login.sign_in_id), fingerprint.as_ref())?;
+            if replacement_block.is_some() {
                 return Ok(Err(StoreOpError::NeedsReauth));
             }
             let unresolved: bool = tx.query_row(
@@ -675,7 +703,43 @@ impl EncryptedStore {
                 actor,
             )?;
             Ok(Ok(out_row(tx, new.move_id)?.expect("the row written above")))
-        })
+        });
+        match (result, replacement_block) {
+            (Err(StoreOpError::NeedsReauth), Some(block)) => {
+                Err(LoginMoveBeginError::Replacement(block))
+            }
+            (result, _) => result.map_err(LoginMoveBeginError::Store),
+        }
+    }
+
+    /// Explain a local prepare refusal without changing the login or the replacement ledger.
+    pub fn login_move_replacement_block(
+        &self,
+        id: &str,
+    ) -> Result<Option<ReplacementLoginBlock>, StoreOpError> {
+        self.store
+            .with_read(|conn| {
+                if read_schema_version(conn)? < REPLACEMENT_SCHEMA_VERSION {
+                    return Ok(None);
+                }
+                let Ok(Some(login)) = self.local_login_conn(conn, id)? else {
+                    return Ok(None);
+                };
+                let Some(fingerprint) =
+                    super::replacement::login_fingerprint(&self.audit_key, &login.record)
+                else {
+                    return Ok(None);
+                };
+                if self.replacement_pending() {
+                    return Ok(Some(ReplacementLoginBlock::Held));
+                }
+                Self::read_replacement_login_block(
+                    conn,
+                    Some(&login.sign_in_id),
+                    Some(&fingerprint),
+                )
+            })
+            .map_err(StoreOpError::from)
     }
 
     /// Refuse a move that would end program handles without the person's word. Asked
@@ -1395,6 +1459,31 @@ pub fn leaving_logins_read_only(
     conn: &rusqlite::Connection,
 ) -> Result<Vec<LeavingLogin>, StoreOpError> {
     leaving_logins_conn(conn).map_err(store_sql_error)
+}
+
+/// The committed replacement cause for a login on its way, without opening the vault.
+pub fn leaving_login_replacement_read_only(
+    conn: &rusqlite::Connection,
+    credential_id: &str,
+) -> Result<Option<ReplacementLoginBlock>, StoreOpError> {
+    if read_schema_version(conn).map_err(store_sql_error)? < REPLACEMENT_SCHEMA_VERSION {
+        return Ok(None);
+    }
+    // A move could only begin for a provider sign-in. A transition captures that
+    // sign-in's identity even when its tokens can't be opened.
+    conn.query_row(
+        &format!(
+            "SELECT {COMMITTED_HOLD}, EXISTS(SELECT 1 FROM replacement_sign_in_fence \
+             WHERE replacement_sign_in_fence.sign_in_id = {SIGN_IN_ID}) \
+             FROM login_moves JOIN credentials USING (credential_id, incarnation) \
+             WHERE credential_id = ?1 AND direction = 'out' AND login_moves.state = 'leaving'"
+        ),
+        [credential_id],
+        |row| Ok(ReplacementLoginBlock::from_flags(row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(store_sql_error)
 }
 
 pub(super) fn leaving_logins_conn(

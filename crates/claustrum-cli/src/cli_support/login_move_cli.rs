@@ -1,11 +1,12 @@
 //! `ck auth move`: let another of the person's computers hold a sign-in from now on.
 //!
-//! The vault does the work and keeps trying after this command has ended. The command
-//! only says where each sign-in stands.
+//! The vault does the work after this command has ended. The command only says where
+//! each sign-in stands, including when a vault can't move it.
 
 use credentials_core::admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2};
 use credentials_core::store::{
-    leaving_logins_read_only, login_move_message, other_live_handles_read_only, LeavingLogin,
+    leaving_login_replacement_read_only, leaving_logins_read_only, login_move_message,
+    other_live_handles_read_only, LeavingLogin, ReplacementLoginBlock,
 };
 use serde_json::{json, Value};
 use std::process::ExitCode;
@@ -17,6 +18,7 @@ use crate::{
 };
 
 const USAGE: &str = "move needs --to <computer> and --id <id> or --all, or --cancel and --id <id>";
+const NEEDS_REAUTH: &str = "needs_reauth";
 
 /// What the arguments ask for.
 #[derive(Debug, PartialEq, Eq)]
@@ -80,17 +82,38 @@ fn refusal(message: &str) -> Option<(&str, &str, Option<&str>)> {
     (word(code) && word(class)).then_some((code, class, text))
 }
 
+fn move_block_lines(block: Option<ReplacementLoginBlock>) -> Vec<String> {
+    match block {
+        Some(block) => vec![
+            format!("  {}", block.message()),
+            "  This computer won't send it again.".into(),
+        ],
+        None => vec!["  One of the two computers can't move this sign-in now.".into()],
+    }
+}
+
 /// The lines for a sign-in whose move the vault answered.
-fn answer_lines(answer: &Value, computer: &str) -> Vec<String> {
+fn answer_lines(
+    answer: &Value,
+    computer: &str,
+    replacement: impl FnOnce(&str) -> Result<Option<ReplacementLoginBlock>, CliError>,
+) -> Result<Vec<String>, CliError> {
     let text = |field: &str| answer[field].as_str().unwrap_or_default();
-    let id = text("credential_id").escape_debug().to_string();
+    let credential_id = text("credential_id");
+    let id = credential_id.escape_debug();
     let computer = computer.escape_debug();
-    match text("state") {
+    Ok(match text("state") {
         "moved" => vec![format!("{id}: {computer} holds it from now on.")],
         "cancelled" => vec![format!("{id}: stopped. This computer keeps it.")],
         "replaced" => vec![format!(
             "{id}: you signed in again meanwhile, so it stays on this computer."
         )],
+        _ if text("code") == NEEDS_REAUTH => {
+            let mut lines = vec![format!("{id}: the move to {computer} isn't finished.")];
+            lines.extend(move_block_lines(replacement(credential_id)?));
+            lines.push(format!("  To stop it: ck auth move --cancel --id {id}"));
+            lines
+        }
         _ => {
             let mut lines = vec![format!(
                 "{id}: on its way to {computer}. This computer keeps trying."
@@ -99,20 +122,29 @@ fn answer_lines(answer: &Value, computer: &str) -> Vec<String> {
             lines.push(format!("  To stop it: ck auth move --cancel --id {id}"));
             lines
         }
-    }
+    })
 }
 
 /// What `ck auth status` says about a sign-in on its way.
-pub(super) fn status_lines(leaving: &LeavingLogin) -> Vec<String> {
+pub(super) fn status_lines(
+    db: &rusqlite::Connection,
+    leaving: &LeavingLogin,
+) -> Result<Vec<String>, CliError> {
     let id = leaving.credential_id.escape_debug();
     let mut lines = vec![format!(
         "{id} is on its way to {} since {}. To stop it: ck auth move --cancel --id {id}",
         leaving.to.escape_debug(),
         format_ts_ms(leaving.since_ms),
     )];
-    let why = leaving.last_code.as_deref().and_then(login_move_message);
-    lines.extend(why.map(|why| format!("  {why}")));
-    lines
+    if leaving.last_code.as_deref() == Some(NEEDS_REAUTH) {
+        let block = leaving_login_replacement_read_only(db, &leaving.credential_id)
+            .map_err(CliError::Store)?;
+        lines.extend(move_block_lines(block));
+    } else {
+        let why = leaving.last_code.as_deref().and_then(login_move_message);
+        lines.extend(why.map(|why| format!("  {why}")));
+    }
+    Ok(lines)
 }
 
 /// What `ck auth status --json` says about it.
@@ -158,7 +190,13 @@ pub fn cmd_move(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
             Ok(answer) => {
                 if !as_json {
                     let member = answer["to"].as_str().unwrap_or_default();
-                    for line in answer_lines(&answer, to.as_deref().unwrap_or(member)) {
+                    let lines = answer_lines(&answer, to.as_deref().unwrap_or(member), |id| {
+                        let db =
+                            credentials_core::usable::open_store_read_only(&store_path(global))
+                                .map_err(|error| CliError::Io(error.to_string()))?;
+                        leaving_login_replacement_read_only(&db, id).map_err(CliError::Store)
+                    })?;
+                    for line in lines {
                         println!("{line}");
                     }
                 }
@@ -260,18 +298,21 @@ mod tests {
     #[test]
     fn each_end_of_a_move_reads_as_a_sentence() {
         let answer = |state: &str| json!({"credential_id": "oauth:work", "state": state});
+        fn no_lookup(_: &str) -> Result<Option<ReplacementLoginBlock>, CliError> {
+            panic!("this answer doesn't need to read the replacement ledger");
+        }
         assert_eq!(
-            answer_lines(&answer("moved"), "Mac Studio"),
+            answer_lines(&answer("moved"), "Mac Studio", no_lookup).unwrap(),
             ["oauth:work: Mac Studio holds it from now on."]
         );
         assert_eq!(
-            answer_lines(&answer("cancelled"), "x"),
+            answer_lines(&answer("cancelled"), "x", no_lookup).unwrap(),
             ["oauth:work: stopped. This computer keeps it."]
         );
         let mut open = answer("moving");
         open["code"] = json!("home_unreachable");
         assert_eq!(
-            answer_lines(&open, "Mac Studio"),
+            answer_lines(&open, "Mac Studio", no_lookup).unwrap(),
             [
                 "oauth:work: on its way to Mac Studio. This computer keeps trying.",
                 "  That computer isn't on right now, or doesn't share its sign-ins with this one.",
@@ -288,12 +329,120 @@ mod tests {
             since_ms: 1_800_000_000_000,
             last_code: Some("vault_update_needed".into()),
         };
-        let lines = status_lines(&leaving);
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let lines = status_lines(&db, &leaving).unwrap();
         assert!(lines[0].starts_with(
             "oauth:work is on its way to fed-computer:0123456789abcdef0123456789abcdef since "
         ));
         assert!(lines[0].ends_with("To stop it: ck auth move --cancel --id oauth:work"));
         assert_eq!(lines[1], "  Update CortexKit on that computer first.");
         assert_eq!(status_json(&leaving)["code"], "vault_update_needed");
+    }
+
+    fn open_move_fixture() -> (rusqlite::Connection, LeavingLogin) {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE cortexkit_schema_version (namespace TEXT, version INTEGER);
+             INSERT INTO cortexkit_schema_version VALUES ('credentials', 97);
+             CREATE TABLE credentials (credential_id TEXT, incarnation TEXT, sign_in_id TEXT);
+             INSERT INTO credentials VALUES ('oauth:work', 'incarnation', 'sign-in');
+             CREATE TABLE login_moves (credential_id TEXT, incarnation TEXT, direction TEXT, state TEXT);
+             INSERT INTO login_moves VALUES ('oauth:work', 'incarnation', 'out', 'leaving');",
+        ).unwrap();
+        let leaving = LeavingLogin {
+            credential_id: "oauth:work".into(),
+            to: "Mac Studio".into(),
+            since_ms: 0,
+            last_code: Some(NEEDS_REAUTH.into()),
+        };
+        (db, leaving)
+    }
+
+    fn committed_replacement_schema(db: &rusqlite::Connection) {
+        db.execute_batch(
+            "INSERT INTO cortexkit_schema_version VALUES ('credentials', 98);
+             CREATE TABLE replacement_ledger (state TEXT, at_ms INTEGER);
+             CREATE TABLE replacement_sign_in_fence (sign_in_id TEXT);",
+        )
+        .unwrap();
+    }
+
+    fn open_answer(
+        db: &rusqlite::Connection,
+        leaving: &LeavingLogin,
+    ) -> Result<Vec<String>, CliError> {
+        let answer = json!({
+            "credential_id": leaving.credential_id,
+            "state": "moving",
+            "code": leaving.last_code,
+        });
+        answer_lines(&answer, &leaving.to, |id| {
+            leaving_login_replacement_read_only(db, id).map_err(CliError::Store)
+        })
+    }
+
+    #[test]
+    fn a_move_that_needs_reauth_names_only_a_committed_local_cause() {
+        let (db, leaving) = open_move_fixture();
+        let assert_output = |why: &str, local: bool| {
+            let mut answer = vec!["oauth:work: the move to Mac Studio isn't finished.", why];
+            let mut status = vec![
+                "oauth:work is on its way to Mac Studio since 1970-01-01 00:00:00. To stop it: ck auth move --cancel --id oauth:work",
+                why,
+            ];
+            if local {
+                answer.push("  This computer won't send it again.");
+                status.push("  This computer won't send it again.");
+            }
+            answer.push("  To stop it: ck auth move --cancel --id oauth:work");
+            assert_eq!(open_answer(&db, &leaving).unwrap(), answer);
+            assert_eq!(status_lines(&db, &leaving).unwrap(), status);
+        };
+
+        let unknown = "  One of the two computers can't move this sign-in now.";
+        assert_output(unknown, false);
+        committed_replacement_schema(&db);
+        // The move code alone cannot distinguish a pending local hold from a remote refusal.
+        assert_output(unknown, false);
+
+        db.execute_batch(
+            "INSERT INTO replacement_ledger VALUES ('replaced', 10);
+             INSERT INTO replacement_sign_in_fence VALUES ('sign-in');",
+        )
+        .unwrap();
+        assert_output(
+            "  This computer was replaced. Keep it as a new computer before signing in again.",
+            true,
+        );
+        db.execute_batch("UPDATE replacement_ledger SET state = 'kept';")
+            .unwrap();
+        assert_output("  Sign in again on this computer.", true);
+
+        db.execute_batch("UPDATE credentials SET sign_in_id = NULL;")
+            .unwrap();
+        assert_output(unknown, false);
+        db.execute_batch("INSERT INTO replacement_sign_in_fence VALUES ('incarnation');")
+            .unwrap();
+        assert_output("  Sign in again on this computer.", true);
+    }
+
+    #[test]
+    fn current_schema_move_refusal_does_not_hide_unreadable_replacement_state() {
+        let (db, leaving) = open_move_fixture();
+        committed_replacement_schema(&db);
+        for table in ["replacement_ledger", "replacement_sign_in_fence"] {
+            db.execute_batch(&format!("ALTER TABLE {table} RENAME TO unavailable;"))
+                .unwrap();
+            assert!(matches!(
+                open_answer(&db, &leaving),
+                Err(CliError::Store(_))
+            ));
+            assert!(matches!(
+                status_lines(&db, &leaving),
+                Err(CliError::Store(_))
+            ));
+            db.execute_batch(&format!("ALTER TABLE unavailable RENAME TO {table};"))
+                .unwrap();
+        }
     }
 }

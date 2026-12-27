@@ -12459,7 +12459,7 @@ goes on with the open move. The result is `{move_id, credential_id, to, state, c
 | `state` | Meaning |
 |---|---|
 | `moved` | The other computer holds the login. This is also the answer to a cancel that came too late. |
-| `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself. |
+| `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself, except that a vault that was replaced doesn't send the login again. A cancel, or the answer to an earlier delivery, ends that move. |
 | `cancelled` | It stays here. |
 | `replaced` | A new sign-in took its place meanwhile, which stays here. |
 

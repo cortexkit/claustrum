@@ -322,6 +322,39 @@ fn replacement_refuses_prepared_begin_for_parked_pending_and_repaired_logins() {
 }
 
 #[test]
+fn replacement_begin_keeps_the_cause_observed_before_a_later_keep() {
+    let (old, _) = pair();
+    replace(&old, ReplacementState::Replaced);
+    let new = NewLoginMove {
+        move_id: MOVE,
+        credential_id: ID,
+        to: NEW,
+        drop_handles: false,
+    };
+    let begin = || {
+        old.begin_login_move_with_cause(
+            &new,
+            "operator",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+    };
+    let first = begin().unwrap_err();
+    replace(&old, ReplacementState::Kept);
+    assert!(matches!(
+        first,
+        LoginMoveBeginError::Replacement(ReplacementLoginBlock::Held)
+    ));
+    assert!(matches!(
+        begin(),
+        Err(LoginMoveBeginError::Replacement(
+            ReplacementLoginBlock::Fenced
+        ))
+    ));
+    assert!(old.login_move_out(MOVE).unwrap().is_none());
+    assert!(old.ops().is_empty(), "begin must not audit a move out");
+}
+
+#[test]
 fn a_delivery_requires_a_recorded_attempt_even_if_the_update_returns_success() {
     let (old, _) = pair();
     let open = begin(&old, MOVE).unwrap();
@@ -351,6 +384,7 @@ fn replacement_refuses_an_unsent_attempt_and_cancel_after_keep_leaves_the_login_
     let open = begin(&old, MOVE).unwrap();
     let body = old.login_move_body(MOVE).unwrap().unwrap();
     assert_eq!(body.sign_in_id, old.sign_in_name());
+    let cli = crate::usable::open_store_read_only(&old.file()).unwrap();
     fail_replacement_write(&old);
     for state in [
         None,
@@ -368,6 +402,15 @@ fn replacement_refuses_an_unsent_attempt_and_cancel_after_keep_leaves_the_login_
             }
             Some(state) => replace(&old, state),
         }
+        let expected = match state {
+            None => None,
+            Some(ReplacementState::Replaced) => Some(ReplacementLoginBlock::Held),
+            Some(ReplacementState::Kept) => Some(ReplacementLoginBlock::Fenced),
+        };
+        assert_eq!(
+            leaving_login_replacement_read_only(&cli, ID).unwrap(),
+            expected
+        );
         let writes = old.subscribe_writes();
         assert!(matches!(
             old.note_login_move_attempt(MOVE),

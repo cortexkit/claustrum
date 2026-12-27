@@ -710,7 +710,7 @@ fn open(code: &str) -> LoginMoveProgress {
     LoginMoveProgress::Open { code: code.into() }
 }
 
-fn hold_vault(net: &Net, name: char) {
+pub(crate) fn hold_vault(net: &Net, name: char) {
     // The store tests exercise the transition; routing only needs its committed hold.
     net.sql(
         name,

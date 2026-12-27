@@ -28,6 +28,11 @@ fn command(home: &Path) -> Command {
     command
 }
 
+#[test]
+fn report_commands_are_isolated_from_the_real_vault() {
+    isolated_cli::assert_isolated(&command(&isolated_cli::scratch_home()));
+}
+
 fn with_closed_stdout(command: &mut Command) -> Output {
     let (reader, writer) = std::io::pipe().expect("create pipe for ck-auth stdout");
     drop(reader);

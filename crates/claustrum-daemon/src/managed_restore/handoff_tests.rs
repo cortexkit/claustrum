@@ -274,6 +274,34 @@ fn distinguishes_the_wrong_module_from_the_wrong_document_digest() {
 }
 
 #[test]
+fn either_historical_tree_can_be_present_alone_but_still_needs_its_digest() {
+    for remove in [SIGNED_ENVELOPES_ENTRY, SIGNED_PAYLOADS_ENTRY] {
+        let mut fixture = Fixture::new(true);
+        fixture.rewrite(|doc| doc.entries.retain(|entry| entry.id != remove));
+        let planned: Vec<_> = FULL.iter().copied().filter(|id| *id != remove).collect();
+        fixture.verify(&planned).unwrap();
+        fixture.rewrite(|doc| doc.entries[2].digest = None);
+        fixture.assert_refused(&planned, UNREADABLE);
+    }
+}
+
+#[test]
+fn extra_links_to_the_document_or_a_wrap_are_refused_even_when_no_bytes_changed() {
+    for name in [
+        PathBuf::from(DOCUMENT_NAME),
+        Path::new(RECOVERY_ROOT).join(RECOVERY_FILE),
+    ] {
+        let fixture = Fixture::new(false);
+        fixture.verify(REQUIRED).unwrap();
+        let other = fixture.prepared.join("extra-link");
+        fs::hard_link(fixture.prepared.join(name), &other).unwrap();
+        fixture.assert_refused(REQUIRED, UNREADABLE);
+        fs::remove_file(other).unwrap();
+        fixture.verify(REQUIRED).unwrap();
+    }
+}
+
+#[test]
 fn checks_restore_run_and_source_machine_and_same_computer_claim() {
     for change in [
         (|doc: &mut Handoff| doc.restore_run = None) as fn(&mut Handoff),
@@ -296,6 +324,7 @@ fn refuses_missing_digests_and_corrupt_required_or_historical_bytes() {
 
     for path in [
         "prepared-db/opaque.backup",
+        "elsewhere/prepared-keys/nested/synthetic-wrap",
         "old-payloads/synthetic-payload",
         "old-envelopes/synthetic-envelope",
     ] {

@@ -39,6 +39,10 @@ mod sign_in;
 #[path = "store_fleet_ssh_card_tests.rs"]
 mod ssh_card_tests;
 
+#[cfg(test)]
+#[path = "store_fleet_agent_hour_recordings_tests.rs"]
+mod hour_recordings_tests;
+
 /// The card that a call without a permission waits for. A repeat of the call gets the same
 /// card while it is open, so another `request_id` means that the earlier one is over.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -376,9 +376,11 @@ interactive unlock. On macOS it depends on the session. In a logged-in desktop s
 reading a locked keychain shows the system's unlock prompt, and the vault waits until
 someone answers it. Over SSH or a VM tool, the read is refused at once as locked.
 
-**A Linux vault whose key is in the keyring opens only after somebody signs in at the
-computer's desktop.** A login over SSH doesn't open the keyring, whatever password you use
-there. Sign in at the desktop; a running vault then opens by itself. A new vault on a server needs
+**A Linux vault whose key is in the desktop keyring needs that keyring unlocked.**
+An SSH login doesn't unlock it, and automatic desktop login can leave it locked too.
+Unlock the keyring at the desktop. A running vault then opens by itself. If you are
+moving to a new computer, run `ck machine replaces-old` again on that computer after
+unlocking the keyring. A new vault on a server needs
 no keyring: `bootstrap` finds one of the other ways. Once a vault has a key, a missing bus,
 an absent default collection or refused Credential Manager access is a refusal, not
 permission to choose another store.

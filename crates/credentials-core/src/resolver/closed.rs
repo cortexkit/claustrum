@@ -478,7 +478,7 @@ pub(super) fn open_unchanging(uri: &str) -> rusqlite::Result<Connection> {
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
-    // Closing a reader of the WAL must not write the log back into the store.
+    // Closing a reader of SQLite's write-ahead log must not write it back into the store.
     conn.set_db_config(
         rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
         true,

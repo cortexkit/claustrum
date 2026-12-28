@@ -3243,7 +3243,7 @@ including an optional final LF or CRLF. Don't put the words in arguments or a fi
 The command refuses terminal stdin, never prompts, and checks the vault before
 reading the pipe. Exit 13 (`recovery_input_invalid`) means malformed or wrong words.
 On exit 0 recheck the vault; on any other failure stop, rather than retrying the words.
-If custody needs a new password or an explicit key path, use interactive recovery instead.
+If recovery requires a new password or an explicit key path, use interactive recovery instead.
 
 `recover` puts the key where `bootstrap` would put a new one on this computer, ignoring the
 restored `key-source`. On a Linux server where only a password is left, it asks for a new

@@ -20,7 +20,7 @@ pub enum CopiedVault {
     Opens,
     Closed {
         state: ClosedState,
-        /// A structurally valid wrap for this vault's key exists. It has not been opened.
+        /// The encrypted copy of the vault key has the expected file format. It has not been opened.
         recovery_key: bool,
     },
 }

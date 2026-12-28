@@ -1090,6 +1090,30 @@ async fn policy_token_uses_the_attested_route_and_preserves_refusals() {
 }
 
 #[tokio::test]
+async fn phone_alert_keys_use_the_existing_sdk_route() {
+    let mut rig = Rig::new().await;
+    let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));
+    let calls = async {
+        assert!(resolver.push_sender_keys().await.unwrap().is_empty());
+        assert_eq!(resolver.get_scoped("id").await.unwrap().expose(), b"sdk");
+    };
+    let server = async {
+        let (first, body) = rig.next().await;
+        assert_eq!(body, json!({"method":"push.sender_keys_read","params":{}}));
+        rig.reply(&first, FrameType::Response, json!({"result":{"keys":[]}}))
+            .await;
+        let (second, body) = rig.next().await;
+        assert_eq!(body, credential_get_scoped_request("id", None));
+        assert_eq!(first.header.channel, second.header.channel);
+        rig.reply(&second, FrameType::Response, served(b"sdk"))
+            .await;
+    };
+    tokio::join!(calls, server);
+    assert_eq!(rig.route_opens.len(), 1);
+    rig.consumer.close().await;
+}
+
+#[tokio::test]
 async fn fleet_epoch_consumer_uses_the_normal_attested_route() {
     let mut rig = Rig::new().await;
     let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));

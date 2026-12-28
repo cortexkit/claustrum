@@ -50,7 +50,25 @@ const REUSABLE_SESSION: &str = r#"{"identity_token":"synthetic-reusable","refres
 
 #[test]
 fn managed_run_preserves_the_source_and_live_identity_and_replays_its_receipt() {
-    let fixture = Fixture::with_seed(true, seed_replacement).with_historical_entries();
+    restore_with_identity_check(true);
+}
+
+#[test]
+fn legacy_backup_without_source_id_restores_portable_items_and_replays() {
+    restore_with_identity_check(false);
+}
+
+fn restore_with_identity_check(known_source: bool) {
+    let mut fixture = Fixture::with_seed(true, seed_replacement).with_historical_entries();
+    if !known_source {
+        use sha2::{Digest, Sha256};
+        let path = fixture.prepared.join(DOCUMENT_NAME);
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(doc.as_object_mut().unwrap().remove("computer").is_some());
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        fs::write(path, &bytes).unwrap();
+        fixture.document_digest = format!("{:x}", Sha256::digest(&bytes));
+    }
     let prepared = tree(&fixture.prepared);
     let database_bytes = fs::metadata(&fixture.database).unwrap().len();
     let wrap_bytes = fs::metadata(&fixture.wrap).unwrap().len();
@@ -67,7 +85,11 @@ fn managed_run_preserves_the_source_and_live_identity_and_replays_its_receipt() 
     let writes = live.subscribe_writes();
 
     let check = fixture.call(Phase::Check);
-    let check_reply = replacement_reply(&fixture, Phase::Check, 2);
+    let check_reply = replacement_reply(&fixture, Phase::Check, 2, known_source);
+    let mismatch = replacement_reply(&fixture, Phase::Check, 2, !known_source);
+    let rejected = fixture.run(&check, &mismatch, true);
+    super::test_support::assert_refusal(&rejected, &check, "folder_unreadable");
+    assert_eq!(destination_state(&db), before);
     let (preview, events) = with_copy_verified_observer(
         {
             let scratch = fixture.scratch.clone();
@@ -103,11 +125,13 @@ fn managed_run_preserves_the_source_and_live_identity_and_replays_its_receipt() 
     let before_place = destination_state(&db);
     let writes = live.subscribe_writes();
     let place = fixture.call(Phase::Place);
-    let reply = replacement_reply(&fixture, Phase::Place, 2);
+    let reply = replacement_reply(&fixture, Phase::Place, 2, known_source);
     let placed = {
         let binding = preview.checked.unwrap();
-        let mut fresh =
-            Some(serde_json::to_vec(&replacement_reply(&fixture, Phase::Place, 3)).unwrap());
+        let mut fresh = Some(
+            serde_json::to_vec(&replacement_reply(&fixture, Phase::Place, 3, known_source))
+                .unwrap(),
+        );
         let (placed, events) = with_restore_controls(false, || {
             place_run(&fixture, &place, &reply, &binding, &mut || {
                 record_restore_event(RestoreEvent::Callback);
@@ -215,12 +239,21 @@ fn put_module_item(store: &EncryptedStore, owner: &str, name: &str, value: &[u8]
         .is_ok());
 }
 
-fn replacement_reply(fixture: &Fixture, phase: Phase, confirmed_at_ms: u64) -> RestoreRunReply {
+fn replacement_reply(
+    fixture: &Fixture,
+    phase: Phase,
+    confirmed_at_ms: u64,
+    known_source: bool,
+) -> RestoreRunReply {
     let mut reply = fixture.reply(phase, &fixture.live);
     reply.confirmed_at_ms = Some(confirmed_at_ms);
     let plan = reply.plan.as_mut().unwrap();
     plan.joined = true;
-    plan.lost.as_mut().unwrap().account_device = Some("33".repeat(32));
+    if known_source {
+        plan.lost.as_mut().unwrap().account_device = Some("33".repeat(32));
+    } else {
+        plan.lost = None;
+    }
     let other = plan
         .modules
         .iter_mut()
@@ -301,7 +334,14 @@ fn assert_receipt_replays(
     assert_replacement_placed(&replay, place);
     assert_eq!(replay.answer, placed.answer);
     let check = fixture.call(Phase::Check);
-    let fresh = replacement_reply(&fixture, Phase::Check, 4);
+    let known_source = place_reply.plan.as_ref().unwrap().lost.is_some();
+    let changed = replacement_reply(&fixture, Phase::Check, 4, !known_source);
+    super::test_support::assert_refusal(
+        &fixture.run(&check, &changed, false),
+        &check,
+        "plan_changed",
+    );
+    let fresh = replacement_reply(&fixture, Phase::Check, 4, known_source);
     let (preview, events) = with_restore_controls(false, || fixture.run(&check, &fresh, false));
     assert!(events.is_empty());
     assert_success(&preview, &check, AnswerResult::WouldPlace, 2, Some(0), None);

@@ -37,7 +37,7 @@ fn check_miss_counts_copied_bytes_and_produces_an_exact_binding_without_writes()
     assert!(checked.backup_device == BACKUP_DEVICE);
     assert!(checked.backup_manifest_id == MANIFEST_ID);
     assert!(checked.backup_commit_hash == COMMIT_HASH);
-    assert!(checked.source_machine == OLD_MACHINE);
+    assert_eq!(checked.source_machine.as_deref(), Some(OLD_MACHINE));
     assert!(checked.target_machine == MACHINE);
     assert!(checked.account_id == ACCOUNT);
     assert!(Some(checked.registered_storage) == reply.step.unwrap().storage);

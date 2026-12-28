@@ -44,17 +44,12 @@ impl VerifiedHandoff {
         if handoff.document_sha256()? != step.document_sha256() {
             return Err(Refusal::binding_changed());
         }
-        let source_machine = step
-            .plan()
-            .lost
-            .as_ref()
-            .map(|lost| lost.machine_id.as_str());
         if handoff.restore_run.as_deref() != Some(step.run())
             || handoff
                 .computer
                 .as_ref()
                 .and_then(|computer| computer.machine_id.as_deref())
-                != source_machine
+                != plan.source_machine()
             || handoff.this_computer != step.plan().this_computer
         {
             return Err(Refusal::invalid_handoff());

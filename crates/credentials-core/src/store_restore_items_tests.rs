@@ -113,7 +113,7 @@ fn context(modules: &[(&str, &[&str])]) -> RestoreRunContext {
         RestoreRunId::new("restore-unit-run").unwrap(),
         RestorePlanDigest::from_hex(&"ab".repeat(32)).unwrap(),
         RestoreDocumentDigest::from_hex(&"cd".repeat(32)).unwrap(),
-        RestoreMachineId::new("old").unwrap(),
+        Some(RestoreMachineId::new("old").unwrap()),
         RestoreMachineId::new("new").unwrap(),
         RestoreModulePrefixes::new(
             modules

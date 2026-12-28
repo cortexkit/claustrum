@@ -143,14 +143,19 @@ fn refuses_missing_duplicate_and_unrecognized_entries_in_the_vault_inventory() {
 }
 
 #[test]
-fn refuses_missing_or_mismatched_machines_and_this_computer() {
+fn refuses_invalid_or_mismatched_machines_and_this_computer() {
     let fixture = TestDestination::new("machine-binding");
     assert_plan_changes(&fixture, "this computer", |plan| {
         plan.this_computer = true;
     });
-    assert_plan_changes(&fixture, "missing lost machine", |plan| {
-        plan.lost = None;
-    });
+    assert_plan_changes(
+        &fixture,
+        "missing source cannot prove this computer",
+        |plan| {
+            plan.lost = None;
+            plan.this_computer = true;
+        },
+    );
     assert_plan_changes(&fixture, "same machine", |plan| {
         plan.lost.as_mut().unwrap().machine_id = MACHINE.into();
     });

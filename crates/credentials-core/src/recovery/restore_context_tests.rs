@@ -28,7 +28,7 @@ fn run_with(
         RestoreRunId::new(run)?,
         RestorePlanDigest::from_hex(plan)?,
         RestoreDocumentDigest::from_hex(document)?,
-        RestoreMachineId::new(source)?,
+        Some(RestoreMachineId::new(source)?),
         RestoreMachineId::new(target)?,
         prefixes,
     )
@@ -44,6 +44,37 @@ fn run(entries: &[(&str, &[&str])]) -> RestoreRunContext {
         RestoreModulePrefixes::new(map(entries)).unwrap(),
     )
     .unwrap()
+}
+
+#[test]
+fn missing_source_is_not_a_placeholder_machine_id() {
+    let unknown = RestoreRunContext::new(
+        RestoreRunId::new("rr_known").unwrap(),
+        RestorePlanDigest::from_hex(PLAN).unwrap(),
+        RestoreDocumentDigest::from_hex(DOCUMENT).unwrap(),
+        None,
+        RestoreMachineId::new("new").unwrap(),
+        RestoreModulePrefixes::new(map(&[])).unwrap(),
+    )
+    .unwrap();
+    // Independent restore receipt vector: zero-length source field, target "new", no prefixes.
+    assert_eq!(
+        unknown.receipt_binding(),
+        &decode_lower_hex_32("5e38c027adc39d1919c9edaf7e8d3585d1f741e9444d193156666a68ce3f0467")
+            .unwrap(),
+    );
+    for source in ["old", "unknown", "0"] {
+        let known = run_with(
+            "rr_known",
+            PLAN,
+            DOCUMENT,
+            source,
+            "new",
+            RestoreModulePrefixes::new(map(&[])).unwrap(),
+        )
+        .unwrap();
+        assert_ne!(unknown.receipt_binding(), known.receipt_binding());
+    }
 }
 
 #[test]
@@ -273,7 +304,8 @@ fn context_components_and_refusals_do_not_render_input() {
         RestoreModulePrefixes::new(map(&[("module-sentinel", &["prefix-sentinel."])])).unwrap();
     let refusal = RestoreModulePrefixes::new(map(&[("Invalid-Sentinel", &[])])).unwrap_err();
     let components = format!("{run_id:?} {source:?} {target:?} {plan:?} {document:?} {prefixes:?}");
-    let context = RestoreRunContext::new(run_id, plan, document, source, target, prefixes).unwrap();
+    let context =
+        RestoreRunContext::new(run_id, plan, document, Some(source), target, prefixes).unwrap();
     let diagnostics = format!("{components} {context:#?} {refusal:?} {refusal}");
     for sentinel in ["sentinel", "Sentinel", PLAN, DOCUMENT] {
         assert!(!diagnostics.contains(sentinel));

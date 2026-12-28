@@ -57,7 +57,7 @@ fn context(
         RestoreRunId::new(RUN)?,
         RestorePlanDigest::from_hex(&"12".repeat(32))?,
         RestoreDocumentDigest::from_hex(&format!("{document:02x}").repeat(32))?,
-        RestoreMachineId::new(OLD_MACHINE)?,
+        Some(RestoreMachineId::new(OLD_MACHINE)?),
         RestoreMachineId::new(NEW_MACHINE)?,
         RestoreModulePrefixes::new(prefixes)?,
     )

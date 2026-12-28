@@ -183,11 +183,14 @@ impl RestoreRunContext {
         run_id: RestoreRunId,
         plan_digest: RestorePlanDigest,
         document_digest: RestoreDocumentDigest,
-        source_machine: RestoreMachineId,
+        source_machine: Option<RestoreMachineId>,
         target_machine: RestoreMachineId,
         module_prefixes: RestoreModulePrefixes,
     ) -> Result<Self, RestoreContextError> {
-        if source_machine.0 == target_machine.0 {
+        if source_machine
+            .as_ref()
+            .is_some_and(|id| id.0 == target_machine.0)
+        {
             return Err(RestoreContextError::SameMachine);
         }
         let mut hash = Sha256::new();
@@ -195,7 +198,12 @@ impl RestoreRunContext {
         hash_field(&mut hash, run_id.0.expose().as_bytes());
         hash_field(&mut hash, plan_digest.0.expose());
         hash_field(&mut hash, document_digest.0.expose());
-        hash_field(&mut hash, source_machine.0.expose().as_bytes());
+        // A length of zero cannot represent a valid machine id. Keep the existing
+        // framing for known sources so their receipts still replay byte for byte.
+        let source = source_machine
+            .as_ref()
+            .map_or("", |id| id.0.expose().as_str());
+        hash_field(&mut hash, source.as_bytes());
         hash_field(&mut hash, target_machine.0.expose().as_bytes());
 
         // Lengths separate adjacent fields. Counts separate each module's prefix list

@@ -37,7 +37,7 @@ impl<'a> BackupSelection<'a> {
 pub(super) struct AdmittedPlan<'a> {
     step: &'a VerifiedStep<'a>,
     entries: &'a [String],
-    source_machine: &'a str,
+    source_machine: Option<&'a str>,
     context: RestoreRunContext,
 }
 
@@ -48,7 +48,7 @@ impl<'a> AdmittedPlan<'a> {
     ) -> Result<Self, Refusal> {
         let plan = step.plan();
         let destination = step.destination();
-        let lost = plan.lost.as_ref().ok_or_else(Refusal::binding_changed)?;
+        let source_machine = plan.lost.as_ref().map(|lost| lost.machine_id.as_str());
 
         // Account membership of the lost computer is separate from the backup identity.
         if plan.this_computer
@@ -71,20 +71,20 @@ impl<'a> AdmittedPlan<'a> {
             return Err(Refusal::binding_changed());
         }
 
-        // Core checks that the machines differ and binds the entire approved prefix map
-        // to the receipt; the vault row above only determines which entries to read.
+        // An older backup may not identify its source. That never proves this
+        // computer made it. We import neither machine identity nor pairings here.
         let context = RestoreRunContext::new(
             RestoreRunId::new(step.run())?,
             RestorePlanDigest::from_hex(step.plan_sha256())?,
             RestoreDocumentDigest::from_hex(step.document_sha256())?,
-            RestoreMachineId::new(&lost.machine_id)?,
+            source_machine.map(RestoreMachineId::new).transpose()?,
             RestoreMachineId::new(&plan.here.machine_id)?,
             RestoreModulePrefixes::new(plan.secrets.clone())?,
         )?;
         Ok(Self {
             step,
             entries: &row.entries,
-            source_machine: &lost.machine_id,
+            source_machine,
             context,
         })
     }
@@ -101,7 +101,7 @@ impl<'a> AdmittedPlan<'a> {
         &self.context
     }
 
-    pub(super) fn source_machine(&self) -> &str {
+    pub(super) fn source_machine(&self) -> Option<&str> {
         self.source_machine
     }
 }

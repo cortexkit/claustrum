@@ -27,7 +27,7 @@ fn context(
         RestoreRunId::new(run).unwrap(),
         RestorePlanDigest::from_hex(&format!("{plan:02x}").repeat(32)).unwrap(),
         RestoreDocumentDigest::from_hex(&format!("{document:02x}").repeat(32)).unwrap(),
-        RestoreMachineId::new(source).unwrap(),
+        Some(RestoreMachineId::new(source).unwrap()),
         RestoreMachineId::new(target).unwrap(),
         RestoreModulePrefixes::new(
             prefixes

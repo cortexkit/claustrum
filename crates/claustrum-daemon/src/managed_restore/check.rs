@@ -27,7 +27,7 @@ pub(super) struct CheckedBinding {
     backup_device: String,
     backup_manifest_id: String,
     backup_commit_hash: String,
-    source_machine: String,
+    source_machine: Option<String>,
     target_machine: String,
     account_id: String,
     registered_storage: serde_json::Value,
@@ -47,7 +47,7 @@ impl CheckedBinding {
             backup_device: approved.backup.device.clone(),
             backup_manifest_id: approved.backup.manifest_id.clone(),
             backup_commit_hash: approved.backup.commit_hash.clone(),
-            source_machine: plan.source_machine().into(),
+            source_machine: plan.source_machine().map(str::to_owned),
             target_machine: approved.here.machine_id.clone(),
             account_id: approved.backup.account_id.clone(),
             registered_storage: step.registered_storage().clone(),
@@ -65,7 +65,7 @@ impl CheckedBinding {
             && self.backup_device == approved.backup.device
             && self.backup_manifest_id == approved.backup.manifest_id
             && self.backup_commit_hash == approved.backup.commit_hash
-            && self.source_machine == plan.source_machine()
+            && self.source_machine.as_deref() == plan.source_machine()
             && self.target_machine == approved.here.machine_id
             && self.account_id == approved.backup.account_id
             && &self.registered_storage == step.registered_storage()

@@ -221,7 +221,7 @@ fn restore_apply_accepts_v0_5_0_schema_64_and_preserves_the_prepared_backup() {
         RestoreRunId::new("legacy-restore").unwrap(),
         RestorePlanDigest::from_hex(&"12".repeat(32)).unwrap(),
         RestoreDocumentDigest::from_hex(&"34".repeat(32)).unwrap(),
-        RestoreMachineId::new("source").unwrap(),
+        Some(RestoreMachineId::new("source").unwrap()),
         RestoreMachineId::new("destination").unwrap(),
         RestoreModulePrefixes::new(Default::default()).unwrap(),
     )

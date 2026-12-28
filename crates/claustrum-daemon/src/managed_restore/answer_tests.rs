@@ -279,7 +279,7 @@ impl SummaryFixture {
             RestoreRunId::new(RUN).unwrap(),
             RestorePlanDigest::from_hex(&"11".repeat(32)).unwrap(),
             RestoreDocumentDigest::from_hex(&"22".repeat(32)).unwrap(),
-            RestoreMachineId::new("synthetic-old-machine").unwrap(),
+            Some(RestoreMachineId::new("synthetic-old-machine").unwrap()),
             RestoreMachineId::new("synthetic-new-machine").unwrap(),
             RestoreModulePrefixes::new(Default::default()).unwrap(),
         )

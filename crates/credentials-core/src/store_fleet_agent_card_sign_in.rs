@@ -10,7 +10,11 @@ use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
-use super::{encode, encoded_alternatives, store_error, HeadAsks};
+use super::{
+    encode,
+    hour::{HeadAsks, HourChoice},
+    store_error,
+};
 use crate::agent_secret::{statement_with_sign_in, SecretError};
 use crate::fleet_record_guard::FleetRecordGuard;
 use crate::store::{
@@ -101,12 +105,16 @@ pub(super) fn ask_to_sign_in(
             sign_in: true,
         };
         let guard = FleetRecordGuard::new(card.computer.clone());
-        let Ok(alternatives) = asks.alternatives(&guard, now) else {
+        let Some(hour) = HourChoice::from_saved_body(&body) else {
+            return Ok(None);
+        };
+        let Ok(choices) = asks.choices(&guard, now, hour) else {
             return Ok(None);
         };
         // The statement keeps the end it has. A choice must not end before it, which only a
         // clock that was set back can cause.
-        if alternatives
+        if choices
+            .alternatives
             .iter()
             .any(|built| built.deliver_until_ms < card.expires_at_ms)
         {
@@ -128,7 +136,7 @@ pub(super) fn ask_to_sign_in(
             [request_id],
         )?;
         let pin = SecretPin::Secret(card.incarnation.clone());
-        for alternative in &alternatives {
+        for alternative in &choices.alternatives {
             records.save_secret_preparation(
                 alternative,
                 &pin,
@@ -138,8 +146,7 @@ pub(super) fn ask_to_sign_in(
                 Some((request_id, generation)),
             )?;
         }
-        body["grant"]["alternatives"] = encoded_alternatives(&alternatives);
-        body["grant"]["local_statement_b64url"] = json!(statement_b64url);
+        choices.write_to(&mut body["grant"], &statement_b64url);
     } else {
         body["secret_use"]["items"] =
             json!([{"request_id": request_id, "statement_b64url": statement_b64url}]);

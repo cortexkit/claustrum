@@ -59,24 +59,19 @@ impl Asks {
     /// open card nothing had to happen since the last look, so a pause says nothing.
     fn look(&mut self, now_ms: i64) {
         let now = Instant::now();
+        self.running_since = self.running_since_after_look(now, now_ms);
+        self.looked = (now, now_ms);
+    }
+
+    fn running_since_after_look(&self, now: Instant, now_ms: i64) -> Instant {
         let (last, last_ms) = self.looked;
         let on_wall_clock =
             Duration::from_millis(u64::try_from(now_ms.saturating_sub(last_ms)).unwrap_or(0));
         if !self.cards.is_empty() && now.duration_since(last).max(on_wall_clock) > LOOK_GAP_LIMIT {
-            self.running_since = now;
+            now
+        } else {
+            self.running_since
         }
-        self.looked = (now, now_ms);
-    }
-
-    /// Whether a call may still be waiting for this card. One that no call has asked for in
-    /// this process was last asked for before the start.
-    fn may_be_waited_for(&self, request_id: &str) -> bool {
-        let now = Instant::now();
-        now < self.running_since + RUNNING_MIN_BEFORE_GIVING_WAY
-            || self
-                .cards
-                .get(request_id)
-                .is_some_and(|ask| now < ask.last + CARD_WAIT_LIMIT)
     }
 }
 
@@ -122,17 +117,35 @@ impl CardAsks {
     /// filing. At a limit, the oldest one that no call has asked for during [`CARD_WAIT_LIMIT`]
     /// gives way: the caller ends the one that is returned. If every one may still be waited
     /// for, the new one is refused.
-    pub fn room(&self, open: &[CountedCard], now_ms: i64) -> Result<Option<String>, SecretError> {
+    /// A check before reading the card mode uses the same limits without changing the last look.
+    pub fn room(
+        &self,
+        open: &[CountedCard],
+        now_ms: i64,
+        probe: bool,
+    ) -> Result<Option<String>, SecretError> {
         let mut asks = self.lock();
-        asks.look(now_ms);
+        let now = Instant::now();
+        let running_since = asks.running_since_after_look(now, now_ms);
+        if !probe {
+            asks.running_since = running_since;
+            asks.looked = (now, now_ms);
+        }
         let in_scope = open.iter().filter(|card| card.same_scope).count();
         let scope_full = in_scope >= MAX_SECRET_PENDING_PER_SCOPE;
         if !scope_full && open.len() < MAX_SECRET_PENDING_TOTAL {
             return Ok(None);
         }
+        if now < running_since + RUNNING_MIN_BEFORE_GIVING_WAY {
+            return Err(SecretError::PendingLimit);
+        }
         open.iter()
             .filter(|card| (card.same_scope || !scope_full) && !card.answered)
-            .find(|card| !asks.may_be_waited_for(&card.request_id))
+            .find(|card| {
+                asks.cards
+                    .get(&card.request_id)
+                    .is_none_or(|ask| now >= ask.last + CARD_WAIT_LIMIT)
+            })
             .map(|card| Some(card.request_id.clone()))
             .ok_or(SecretError::PendingLimit)
     }

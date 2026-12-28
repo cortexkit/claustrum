@@ -18,7 +18,7 @@ use super::fleet_agent_cards::OpenCard;
 use fleet_release::FleetSsh;
 #[path = "store_secret_flow.rs"]
 mod flow;
-pub use fleet_release::FleetAgentUse;
+pub use fleet_release::{FleetAgentUse, FleetAgentUseAttempt};
 
 /// The SQL condition on a row of `secret_grants` that a permission for a time serves at `now`,
 /// a parameter of the statement. One that has more time left than its duration was given by

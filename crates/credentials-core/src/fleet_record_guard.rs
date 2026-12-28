@@ -26,6 +26,7 @@ mod delivery;
 mod dispatch;
 mod effect;
 mod fixed_ids;
+pub(crate) use fixed_ids::record_id as new_record_id;
 mod flow_bindings;
 mod inventory;
 mod join_keep;

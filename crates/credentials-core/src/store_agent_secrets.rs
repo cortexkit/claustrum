@@ -35,7 +35,7 @@ pub(super) use approval::revoke_local_permission;
 mod entry_approval;
 #[path = "store_fleet_agent_cards.rs"]
 pub(super) mod fleet_agent_cards;
-pub use fleet_agent_cards::OpenCard;
+pub use fleet_agent_cards::{FleetCardMode, OpenCard};
 #[path = "store_secret_removal.rs"]
 mod removal;
 pub use entry_approval::{
@@ -47,8 +47,8 @@ pub(super) mod credential_permissions;
 #[path = "store_secret_use.rs"]
 mod use_secret;
 pub use use_secret::{
-    FleetAgentUse, ForwardedUse, LocalUseOutcome, OwnCardLifetime, ReleaseRequest, SealedRelease,
-    SecretUseOutcome, SECRET_RELEASE_RECEIPT_LIFETIME_MS,
+    FleetAgentUse, FleetAgentUseAttempt, ForwardedUse, LocalUseOutcome, OwnCardLifetime,
+    ReleaseRequest, SealedRelease, SecretUseOutcome, SECRET_RELEASE_RECEIPT_LIFETIME_MS,
 };
 #[path = "store_secret_operator.rs"]
 mod operator;

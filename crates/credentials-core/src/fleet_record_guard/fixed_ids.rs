@@ -38,7 +38,7 @@ fn fixed() -> Option<u128> {
 }
 
 /// 128 random bits as 32 lowercase hex digits, the id form fleet records use.
-pub(super) fn record_id() -> Result<String, getrandom::Error> {
+pub(crate) fn record_id() -> Result<String, getrandom::Error> {
     let value = match fixed() {
         Some(value) => value,
         None => {

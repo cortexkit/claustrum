@@ -2,7 +2,9 @@
 //! its settlement through the local answer paths, and Approvals' recorded fleet statement
 //! samples replayed byte for byte.
 
-use super::{prepare, sql_i64, ssh_destination, CardSubject, FleetRecordTransaction};
+use super::{
+    prepare, sql_i64, ssh_destination, CardSubject, FleetCardMode, FleetRecordTransaction,
+};
 use crate::agent_secret::{
     self, ApprovalEnvelope, ApprovalItem, AskingScope, LocalUse, SecretSender, SecretSshSign,
     SecretUse, SshUserauth, UseTarget,
@@ -21,6 +23,8 @@ use serde_json::{json, Value};
 
 #[path = "store_fleet_agent_card_held_tests.rs"]
 mod held_card_tests;
+#[path = "store_fleet_agent_hour_creation_tests.rs"]
+mod hour_creation_tests;
 #[path = "store_fleet_agent_card_sign_in_tests.rs"]
 mod sign_in_card_tests;
 
@@ -954,6 +958,7 @@ fn fleet_card_preparation_refuses_an_agentless_call_without_writing() {
                     fingerprint: statement["key"]["fingerprint"].as_str().unwrap(),
                 },
                 NOW,
+                FleetCardMode::Old,
             )
         })
         .unwrap();

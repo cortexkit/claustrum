@@ -1,0 +1,50 @@
+[
+  {
+    "exit": 0,
+    "name": "open",
+    "stderr": "",
+    "stdout": "{\"opens\":true}\n"
+  },
+  {
+    "exit": 0,
+    "name": "key_missing",
+    "stderr": "",
+    "stdout": "{\"opens\":false,\"reason\":\"key_missing\",\"ways\":[]}\n"
+  },
+  {
+    "exit": 0,
+    "name": "key_missing_with_recovery",
+    "stderr": "",
+    "stdout": "{\"opens\":false,\"reason\":\"key_missing\",\"ways\":[\"recovery_key\"]}\n"
+  },
+  {
+    "exit": 0,
+    "name": "key_store_unavailable",
+    "stderr": "",
+    "stdout": "{\"opens\":false,\"reason\":\"key_store_unavailable\",\"ways\":[]}\n"
+  },
+  {
+    "exit": 0,
+    "name": "key_store_unavailable_with_recovery",
+    "stderr": "",
+    "stdout": "{\"opens\":false,\"reason\":\"key_store_unavailable\",\"ways\":[\"recovery_key\"]}\n"
+  },
+  {
+    "exit": 0,
+    "name": "password_needed",
+    "stderr": "",
+    "stdout": "{\"opens\":false,\"reason\":\"password_needed\",\"ways\":[\"password\"]}\n"
+  },
+  {
+    "exit": 0,
+    "name": "password_needed_with_recovery",
+    "stderr": "",
+    "stdout": "{\"opens\":false,\"reason\":\"password_needed\",\"ways\":[\"recovery_key\",\"password\"]}\n"
+  },
+  {
+    "exit": 1,
+    "name": "missing_store",
+    "stderr": "",
+    "stdout": ""
+  }
+]

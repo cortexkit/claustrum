@@ -39,6 +39,14 @@ fn vault_dir() -> Option<PathBuf> {
         .then(|| home.join("cortexkit").join(MODULE_ID))
 }
 
+/// Recovery options on the wire are independent of how the vault stores its key.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RecoveryOption {
+    RecoveryKey,
+    Password,
+}
+
 fn report(result: resolver::CopiedVault) -> Value {
     match result {
         resolver::CopiedVault::Opens => json!({"opens": true}),
@@ -48,10 +56,10 @@ fn report(result: resolver::CopiedVault) -> Value {
         } => {
             let mut ways = Vec::new();
             if recovery_key {
-                ways.push("recovery_key");
+                ways.push(RecoveryOption::RecoveryKey);
             }
             if state == resolver::ClosedState::PasswordNeeded {
-                ways.push("password");
+                ways.push(RecoveryOption::Password);
             }
             json!({"opens": false, "reason": state.code(), "ways": ways})
         }
@@ -65,35 +73,28 @@ mod tests {
 
     #[test]
     fn a_password_is_offered_only_when_the_vault_can_try_one() {
-        for (state, reason, recovery_key, ways) in [
-            (KeyMissing, "key_missing", false, json!([])),
-            (KeyMissing, "key_missing", true, json!(["recovery_key"])),
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../credentials-module/tests/fixtures/copied-check-v1/cases.json"
+        ))
+        .unwrap();
+        for (state, recovery_key, name) in [
+            (KeyMissing, false, "key_missing"),
+            (KeyMissing, true, "key_missing_with_recovery"),
+            (KeyStoreUnavailable, false, "key_store_unavailable"),
             (
                 KeyStoreUnavailable,
-                "key_store_unavailable",
-                false,
-                json!([]),
-            ),
-            (
-                PasswordNeeded,
-                "password_needed",
-                false,
-                json!(["password"]),
-            ),
-            (
-                PasswordNeeded,
-                "password_needed",
                 true,
-                json!(["recovery_key", "password"]),
+                "key_store_unavailable_with_recovery",
             ),
+            (PasswordNeeded, false, "password_needed"),
+            (PasswordNeeded, true, "password_needed_with_recovery"),
         ] {
-            assert_eq!(
-                report(CopiedVault::Closed {
-                    state,
-                    recovery_key,
-                }),
-                json!({"opens": false, "reason": reason, "ways": ways})
-            );
+            let case = cases.iter().find(|case| case["name"] == name).unwrap();
+            let answer = report(CopiedVault::Closed {
+                state,
+                recovery_key,
+            });
+            assert_eq!(case["stdout"], format!("{answer}\n"), "{name}");
         }
     }
 }

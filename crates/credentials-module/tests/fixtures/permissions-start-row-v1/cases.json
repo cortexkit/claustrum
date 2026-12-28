@@ -23,10 +23,12 @@
             "module": "claustrum",
             "scope": "fleet-grant",
             "scope_label": "Read, Change, Send, Cancel and repeat test runs",
+            "service": "github",
             "subject_label": "example-one-alfonso in example-org/alpha"
           },
           {
             "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
             "granted_at_ms": 1794358900123,
             "holder": {
               "agent_id": "agent_example_one",
@@ -36,6 +38,7 @@
             "module": "claustrum",
             "scope": "fleet-grant",
             "scope_label": "Start test runs and releases",
+            "service": "github",
             "subject_label": "example-one-alfonso in example-org/alpha"
           }
         ]
@@ -103,6 +106,7 @@
             "module": "claustrum",
             "scope": "fleet-grant",
             "scope_label": "Read, Change, Send, Cancel and repeat test runs",
+            "service": "github",
             "subject_label": "example-one-alfonso in example-org/alpha"
           }
         ]
@@ -132,6 +136,9 @@
     "case": "remove-main-row",
     "reply": {
       "result": {
+        "ended": [
+          "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.start_runs"
+        ],
         "outcome": "revoked"
       }
     },
@@ -246,6 +253,7 @@
             "module": "claustrum",
             "scope": "fleet-grant",
             "scope_label": "Read, Change, Send, Cancel and repeat test runs",
+            "service": "github",
             "subject_label": "example-one-alfonso in example-org/alpha"
           }
         ]
@@ -499,10 +507,12 @@
             "module": "claustrum",
             "scope": "fleet-grant",
             "scope_label": "Cancel and repeat test runs",
+            "service": "github",
             "subject_label": "example-one-alfonso in example-org/alpha"
           },
           {
             "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
             "granted_at_ms": 1794358900123,
             "holder": {
               "agent_id": "agent_example_one",
@@ -512,6 +522,7 @@
             "module": "claustrum",
             "scope": "fleet-grant",
             "scope_label": "Start test runs and releases",
+            "service": "github",
             "subject_label": "example-one-alfonso in example-org/alpha"
           }
         ]

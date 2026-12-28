@@ -176,10 +176,14 @@ impl SplitPermissionGroup {
         }
     }
 
-    fn for_action(action: &str) -> Option<Self> {
+    pub(crate) fn for_action(action: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|group| group.actions().contains(&action))
+    }
+
+    pub(crate) fn permission_id(self, row_key: &str) -> String {
+        format!("{}#{}", fleet_permission_id(row_key), self.id())
     }
 }
 
@@ -267,8 +271,11 @@ pub(super) fn render_permission_rows(
                 .insert((group.id.as_str(), group.digest.as_str()));
         }
     }
-    rows.into_values()
-        .filter_map(|row| row.render(tx, agent_id).transpose())
+    rows.iter()
+        .filter_map(|(&(key, group), row)| {
+            let linked = group.is_some() && rows.contains_key(&(key, None));
+            row.render(tx, agent_id, linked).transpose()
+        })
         .collect()
 }
 
@@ -322,9 +329,10 @@ impl PermissionRow<'_> {
     }
 
     fn render(
-        self,
+        &self,
         tx: &FleetRecordTransaction<'_, '_>,
         filter: Option<&str>,
+        linked: bool,
     ) -> rusqlite::Result<Option<Value>> {
         let primary = self.primary;
         let agent_id = effect::agent_holder(&primary.row).ok_or(rusqlite::Error::InvalidQuery)?;
@@ -347,13 +355,14 @@ impl PermissionRow<'_> {
         };
         let mut computers = computers.clone();
         computers.sort_unstable();
-        let mut id = fleet_permission_id(&primary.row.row_key);
-        if let Some(group) = self.group {
-            id.push('#');
-            id.push_str(group.id());
-        }
+        let key = &primary.row.row_key;
+        let id = match self.group {
+            Some(group) => group.permission_id(key),
+            None => fleet_permission_id(key),
+        };
         let mut row = json!({
             "module": "claustrum",
+            "service": "github",
             "id": id,
             "holder": {"kind": "agent", "agent_id": agent_id},
             "agent_id": agent_id,
@@ -362,6 +371,10 @@ impl PermissionRow<'_> {
             "scope": "fleet-grant",
             "granted_at_ms": primary.accepted_at_ms,
         });
+        // A separate action can outlive the main row. Only link rows in this list.
+        if linked {
+            row["ends_with_row"] = json!(fleet_permission_id(key));
+        }
         // Without this member Approvals offers "Remove" and not "On all computers".
         if self.group.is_none() {
             row["fleet"] = json!({

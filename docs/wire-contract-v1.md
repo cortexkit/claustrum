@@ -5505,6 +5505,8 @@ changing the row `id`. The fields are:
 | `holder`, `agent_id` | `{kind: "agent", agent_id}` and the same top-level `agent_id`, decoded from the primary's stored holder; the optional filter matches this id |
 | `subject_label` | `<bot name> in <owner>/<repository>`, for example `example-one-alfonso in example-org/demo`. The bot name is the slug of the one active GitHub App with the row's app id. The repository comes from the stored resource key. If there is no valid name (see [Display names on grant cards](#display-names-on-grant-cards)), the label is only the repository |
 | `scope_label` | Group and remaining action labels as described below, joined with `, ` |
+| `service` | `github` on the bot's main row and on each separate action row. A display hint, not an authorization check. |
+| `ends_with_row` | On a separate action row only, the main row's `id` for that same Fonso, bot and repository, if present in this reply. Absent when the action stands alone. |
 | `granted_at_ms`, `expires_at_ms` | The primary's stored acceptance time and expiry in Unix milliseconds; `expires_at_ms` is absent if there is no expiry |
 | `fleet` | `{grant_id, record_digest, row_key, computers}` from the primary; `computers` is a sorted array of machine-id strings |
 
@@ -5521,6 +5523,11 @@ effect either, so its label is missing, too.
 If no contributing row names a group, only action labels appear, even if they
 cover a whole group. If no pair survives, the row is absent. Neither grouping
 nor the choice of labels changes the row id or the primary grant.
+
+Treat row IDs as opaque. An app can group the separate actions under their main
+row when Approvals advertises `permissions-linked-rows/v1`. Never infer the link
+from a matching title, approval time or card. A link applies to this computer's
+list; it says nothing about a grant made later or known only on another computer.
 
 ##### The row for starting test runs
 
@@ -5636,6 +5643,17 @@ from the list and the guard's effective set at once; a sibling row of the same
 grant stays in effect if otherwise eligible. `outcome: "revoked"` means the
 local commit succeeded, not that any signature or carrier acknowledgement has
 arrived. Repeating the request while the row is absent returns `not_found`.
+
+When a direct local `permissions.revoke` ends other bot rows as well, its
+`revoked` reply includes `ended`, the IDs of those separate rows, each once.
+The vault reads the surviving actions in the removal transaction. An extra
+already revoked is not counted. The requested ID is not in `ended`. The field
+is absent when no other row ended, on `not_found`, and on the separate event
+path below. Older providers omit it too. Refresh the list rather than inferring
+the outcome from the earlier links.
+
+[Recorded lists and replies](../crates/credentials-module/tests/fixtures/permissions-github-links-v1/)
+show removing all access for one repository and removing only comment deletion.
 
 Each intent fixes a new record id, the target pair, the current fleet id, the
 machine id if known, and `issued_at_ms` at commit. Its `fleet-revoke/v1` record has

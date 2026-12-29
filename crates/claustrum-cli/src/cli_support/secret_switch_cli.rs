@@ -141,26 +141,61 @@ fn dry_run(global: &GlobalArgs, readers: Vec<String>) -> Result<Value, CliError>
     )
 }
 
-/// What the running vault still waits for, as the dry run reports it: `{code, ...}`. The
-/// vault moves without asking about the installed readers, so all are confirmed here.
-/// `None` when no vault runs, or when nothing is missing at the moment.
-fn running_vault_refusal(global: &GlobalArgs) -> Option<Value> {
+enum LiveReadiness {
+    Clear,
+    Switched,
+    Blocked(Value),
+    Unchecked(String),
+}
+
+/// Ask the running vault about its readiness, confirming the readers for its own move.
+fn running_vault_readiness(global: &GlobalArgs) -> LiveReadiness {
     let op = AdminOpBody::SecretSwitchDryRun(SecretSwitchArgs {
         v: ADMIN_OP_SCHEMA_V2,
         confirmed_readers: READERS.iter().map(|(id, _)| (*id).to_owned()).collect(),
     });
-    let connection = global.subc_conn.as_deref()?;
-    match admin_client::commit(
+    let Some(connection) = global.subc_conn.as_deref() else {
+        return LiveReadiness::Unchecked("no connection to the running vault".into());
+    };
+    live_readiness(admin_client::commit(
         &global.data_dir,
         &resolver_config(global),
         connection,
         &op,
         None,
-    ) {
-        admin_client::RouteCommit::Committed(mut report) => {
-            Some(report["refusal"].take()).filter(waits_for)
-        }
-        _ => None,
+    ))
+}
+
+fn live_readiness(outcome: admin_client::RouteCommit) -> LiveReadiness {
+    use admin_client::RouteCommit;
+    match outcome {
+        RouteCommit::Committed(mut report) => match report["ready"].as_bool() {
+            Some(true) if report.get("refusal").is_some_and(Value::is_null) => LiveReadiness::Clear,
+            Some(false) if report["refusal"]["code"].as_str().is_some() => {
+                let refusal = report["refusal"].take();
+                if refusal["code"] == "already_switched" {
+                    LiveReadiness::Switched
+                } else if matches!(
+                    refusal["code"].as_str(),
+                    Some("store_error" | "apps_unreadable")
+                ) {
+                    LiveReadiness::Unchecked(explain(text(&refusal["code"]), &refusal))
+                } else if waits_for(&refusal) {
+                    LiveReadiness::Blocked(refusal)
+                } else {
+                    LiveReadiness::Unchecked(explain(text(&refusal["code"]), &refusal))
+                }
+            }
+            _ => LiveReadiness::Unchecked(
+                "secret switch dry-run returned no readiness result".into(),
+            ),
+        },
+        RouteCommit::NoLiveModule(reason)
+        | RouteCommit::VaultRestarting(reason)
+        | RouteCommit::VaultClosed(reason)
+        | RouteCommit::Refused(reason)
+        | RouteCommit::LocalFailure(reason)
+        | RouteCommit::Indeterminate(reason) => LiveReadiness::Unchecked(reason),
     }
 }
 
@@ -520,10 +555,41 @@ pub(crate) fn automatic_move_line(
     running: Option<&GlobalArgs>,
 ) -> Option<String> {
     let state = automatic_state(db)?;
-    let refusal = running
+    let readiness = running
         .filter(|_| asks_the_running_vault(state))
-        .and_then(running_vault_refusal);
-    explain_automatic(state, refusal.as_ref())
+        .map(running_vault_readiness);
+    explain_live_automatic(state, readiness)
+}
+
+fn explain_live_automatic(
+    state: AutomaticSwitchState,
+    readiness: Option<LiveReadiness>,
+) -> Option<String> {
+    match readiness {
+        Some(LiveReadiness::Switched) => None,
+        Some(LiveReadiness::Clear) if state == AutomaticSwitchState::Clear => Some(
+            "The vault found no blockers. It checks again automatically every five minutes.".into(),
+        ),
+        Some(LiveReadiness::Blocked(refusal)) => explain_automatic(state, Some(&refusal)),
+        Some(LiveReadiness::Unchecked(reason)) => {
+            if matches!(
+                state,
+                AutomaticSwitchState::Held(AutomaticSwitchHold::RunInProgress)
+            ) {
+                return explain_automatic(state, None);
+            }
+            let failure = format!(
+                "The vault's readiness could not be checked: {}",
+                reason.trim().replace('\n', " ")
+            );
+            if state == AutomaticSwitchState::Clear {
+                Some(failure)
+            } else {
+                explain_automatic(state, None).map(|line| format!("{line}. {failure}"))
+            }
+        }
+        _ => explain_automatic(state, None),
+    }
 }
 
 fn automatic_state(db: &rusqlite::Connection) -> Option<AutomaticSwitchState> {
@@ -685,7 +751,7 @@ pub(crate) fn help_text(path: &str) -> String {
              Show this vault's mode and catch-up state, its re-approval card,\n\
              and each paired vault's mode from its verified sync key entry.\n\
              A vault without old permissions moves to fleet by itself. If this\n\
-             one has not, a line says why and what to run.\n\
+             one has not, a line says why or when it checks again.\n\
              Works online or under the offline lease; needs the master key."
             .into(),
         _ => "ck auth secret switch <dry-run|status|start>\n\
@@ -790,6 +856,90 @@ mod tests {
             explain_automatic(AutomaticSwitchState::Switched, None),
             None
         );
+    }
+
+    #[test]
+    fn live_clear_status_explains_the_automatic_check_interval() {
+        let line = explain_live_automatic(
+            AutomaticSwitchState::Clear,
+            Some(live_readiness(admin_client::RouteCommit::Committed(
+                serde_json::json!({"ready": true, "refusal": null}),
+            ))),
+        )
+        .unwrap();
+        assert_eq!(
+            line,
+            "The vault found no blockers. It checks again automatically every five minutes."
+        );
+        assert!(!line.contains("dry-run"));
+        // The CLI cannot depend on the daemon; pin the daemon's interval alongside the text.
+        let daemon = include_str!("../../../claustrum-daemon/src/automatic_secret_switch.rs");
+        assert!(daemon.contains("const CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);"));
+    }
+
+    #[test]
+    fn live_failed_check_never_claims_no_blockers() {
+        use admin_client::RouteCommit;
+        let failures = [
+            RouteCommit::NoLiveModule("daemon unreachable".into()),
+            RouteCommit::VaultRestarting("vault restarting".into()),
+            RouteCommit::VaultClosed("vault locked".into()),
+            RouteCommit::Refused("route refused".into()),
+            RouteCommit::LocalFailure("local failure".into()),
+            RouteCommit::Indeterminate("timed out".into()),
+            RouteCommit::Committed(serde_json::json!({"unexpected": true})),
+            RouteCommit::Committed(serde_json::json!({"ready": true})),
+            RouteCommit::Committed(serde_json::json!({"ready": false, "refusal": null})),
+            RouteCommit::Committed(
+                serde_json::json!({"ready": false, "refusal": {"code": "store_error"}}),
+            ),
+        ];
+        for failure in failures {
+            let line =
+                explain_live_automatic(AutomaticSwitchState::Clear, Some(live_readiness(failure)))
+                    .unwrap();
+            assert!(line.contains("readiness could not be checked"), "{line}");
+            assert!(!line.contains("no blockers"), "{line}");
+        }
+        let line = explain_live_automatic(
+            AutomaticSwitchState::Clear,
+            Some(live_readiness(RouteCommit::Indeterminate(
+                "timed out".into(),
+            ))),
+        )
+        .unwrap();
+        assert!(line.contains("timed out"), "{line}");
+    }
+
+    #[test]
+    fn live_blocker_keeps_the_named_app() {
+        let readiness = live_readiness(admin_client::RouteCommit::Committed(serde_json::json!({
+            "ready": false, "refusal": {"code": "apps_feature_missing", "kind": "phone", "name": "My phone"}
+        })));
+        let line = explain_live_automatic(AutomaticSwitchState::Clear, Some(readiness)).unwrap();
+        assert!(line.contains("Alfonso on My phone"), "{line}");
+        assert!(!line.contains("no blockers"), "{line}");
+    }
+
+    #[test]
+    fn live_switched_and_switch_in_progress_keep_their_existing_text() {
+        assert_eq!(
+            explain_live_automatic(AutomaticSwitchState::Switched, None),
+            None
+        );
+        assert_eq!(
+            explain_live_automatic(
+                AutomaticSwitchState::Clear,
+                Some(live_readiness(admin_client::RouteCommit::Committed(
+                    serde_json::json!({"ready": false, "refusal": {"code": "already_switched"}}),
+                )))
+            ),
+            None
+        );
+        let state = AutomaticSwitchState::Held(AutomaticSwitchHold::RunInProgress);
+        let line =
+            explain_live_automatic(state, Some(LiveReadiness::Unchecked("timed out".into())));
+        assert_eq!(line, explain_automatic(state, None));
     }
 
     #[test]

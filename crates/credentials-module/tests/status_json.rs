@@ -375,7 +375,7 @@ fn secret_permissions_line(vault: &Vault, refusal: Value) -> String {
         .unwrap()
         .lines()
         .find(|line| {
-            line.starts_with(
+            line.starts_with("The vault") || line.starts_with(
                 "your other computers can't see or remove this computer's secret permissions yet",
             )
         })
@@ -412,11 +412,13 @@ fn status_names_what_the_running_vault_still_waits_for() {
          the vault's new cards yet. Update it, then try again."
     );
     // Only the command needs the live Fonsos, so they are not why the vault waits.
-    let nothing_else = [Value::Null, json!({"code":"agent_heads_unavailable"})];
-    for other in nothing_else.clone() {
-        let line = secret_permissions_line(&vault, other);
-        assert!(line.contains("dry-run shows what is missing"), "{line}");
-    }
+    let line = secret_permissions_line(&vault, Value::Null);
+    assert_eq!(
+        line,
+        "The vault found no blockers. It checks again automatically every five minutes."
+    );
+    let line = secret_permissions_line(&vault, json!({"code":"agent_heads_unavailable"}));
+    assert!(line.contains("readiness could not be checked"), "{line}");
 
     // A temporary permission must end first; what is missing then is named as well.
     rusqlite::Connection::open(vault.dir.join("store.db"))
@@ -440,14 +442,13 @@ fn status_names_what_the_running_vault_still_waits_for() {
          first, and then this is still missing: Approvals does not declare \
          consent-app-features/v1. Update Approvals."
     );
-    for other in nothing_else {
-        assert_eq!(
-            secret_permissions_line(&vault, other),
-            "your other computers can't see or remove this computer's secret permissions yet: the vault changes that by itself when \
+    let line = secret_permissions_line(&vault, Value::Null);
+    assert_eq!(line, "your other computers can't see or remove this computer's secret permissions yet: the vault changes that by itself when \
              the last temporary permission has ended; to change it now, run \
-             ck auth secret switch start"
-        );
-    }
+             ck auth secret switch start");
+    let line = secret_permissions_line(&vault, json!({"code":"agent_heads_unavailable"}));
+    assert!(line.contains("temporary permission has ended"), "{line}");
+    assert!(line.contains("readiness could not be checked"), "{line}");
 }
 
 #[test]

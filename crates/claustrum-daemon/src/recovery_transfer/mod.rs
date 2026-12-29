@@ -54,11 +54,12 @@ struct PhoneProofObservation {
 pub(crate) enum EvidenceError {
     /// A read or watch did not supply current evidence. This does not prove absence.
     Unavailable,
+    /// The receiving vault could not read its own facts; trying another giver will not help.
+    LocalStore,
     Ineligible,
     KeyUnavailable,
     ComputerRemoved,
     Changed,
-    #[allow(dead_code, reason = "local receiving routes are not registered yet")]
     ReplyInvalid,
 }
 
@@ -688,10 +689,15 @@ impl PeerEvidence {
             deadline,
             tokio::task::spawn_blocking(move || transfer_local_facts(&store)),
         )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .and_then(Result::ok);
+        .await;
+        let local = match local {
+            Ok(Ok(Ok(facts))) => Some(facts),
+            Ok(_) if matches!(side, Side::Receiver) => {
+                self.local_observed(None);
+                return Err(EvidenceError::LocalStore);
+            }
+            _ => None,
+        };
         self.local_observed(local);
         let mut state = self.lock();
         if state.own_removed() {

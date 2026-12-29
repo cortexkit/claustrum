@@ -37,7 +37,17 @@ pub(super) fn giving_question(sender: &Endpoint, receiver: &Endpoint) -> Option<
 }
 
 pub(super) fn giving_question_text(own: &str, other: &str, receiver_name: &str) -> Option<String> {
-    let name: String = receiver_name
+    fit_question(receiver_name, |name| {
+        if own.len() > 8 {
+            format!("Give the recovery key to {name} ({other}) from {own}?")
+        } else {
+            format!("Give the recovery key to {name} ({other})?")
+        }
+    })
+}
+
+pub(super) fn fit_question(name: &str, question: impl Fn(&str) -> String) -> Option<String> {
+    let name: String = name
         .chars()
         .filter(|ch| {
             let mut bytes = [0; 4];
@@ -48,13 +58,6 @@ pub(super) fn giving_question_text(own: &str, other: &str, receiver_name: &str) 
     if name.is_empty() {
         return None;
     }
-    let question = |name: &str| {
-        if own.len() > 8 {
-            format!("Give the recovery key to {name} ({other}) from {own}?")
-        } else {
-            format!("Give the recovery key to {name} ({other})?")
-        }
-    };
     let full = question(name);
     if valid_remove_summary(&full) {
         return Some(full);

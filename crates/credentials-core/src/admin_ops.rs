@@ -151,6 +151,12 @@ pub struct RecoveryTransferStatusArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub request_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start_id: Option<String>,
 }
 
 /// Authenticated parameters of `recovery.transfer_cancel`.
@@ -159,6 +165,17 @@ pub struct RecoveryTransferStatusArgs {
 pub struct RecoveryTransferCancelArgs {
     pub v: u32,
     pub request_id: String,
+}
+
+/// Authenticated parameters of `recovery.transfer_start`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryTransferStartArgs {
+    pub v: u32,
+    pub from: String,
+    pub expect_id: String,
+    pub replace: bool,
+    pub start_id: String,
 }
 
 /// One authenticated admin operation. `#[serde(tag = "op")]` so the discriminator
@@ -268,6 +285,8 @@ pub enum AdminOpBody {
     RecoveryTransferStatus(RecoveryTransferStatusArgs),
     #[serde(rename = "recovery.transfer_cancel")]
     RecoveryTransferCancel(RecoveryTransferCancelArgs),
+    #[serde(rename = "recovery.transfer_start")]
+    RecoveryTransferStart(RecoveryTransferStartArgs),
     #[serde(rename = "admin.secret_switch_dry_run")]
     SecretSwitchDryRun(SecretSwitchArgs),
     #[serde(rename = "admin.secret_switch_status")]
@@ -1006,6 +1025,7 @@ impl std::fmt::Debug for AdminOpBody {
             | AdminOpBody::RecoveryPasswordFileCreate { v, .. }
             | AdminOpBody::RecoveryKeyCreateConfirm { v, .. }
             | AdminOpBody::RecoveryTransferStatus(RecoveryTransferStatusArgs { v, .. })
+            | AdminOpBody::RecoveryTransferStart(RecoveryTransferStartArgs { v, .. })
             | AdminOpBody::RecoveryTransferCancel(RecoveryTransferCancelArgs { v, .. }) => f
                 .debug_struct(self.op_name())
                 .field("v", v)
@@ -1632,6 +1652,7 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreateConfirm { v, .. }
             | AdminOpBody::RecoveryTransferStatus(RecoveryTransferStatusArgs { v, .. })
             | AdminOpBody::RecoveryTransferCancel(RecoveryTransferCancelArgs { v, .. })
+            | AdminOpBody::RecoveryTransferStart(RecoveryTransferStartArgs { v, .. })
             | AdminOpBody::GitHubAppCreateApprove { v, .. }
             | AdminOpBody::GitHubAppCreateComplete { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
@@ -1762,6 +1783,7 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
             | AdminOpBody::RecoveryTransferStatus(_)
             | AdminOpBody::RecoveryTransferCancel(_)
+            | AdminOpBody::RecoveryTransferStart(_)
             | AdminOpBody::GatewayCreate { .. }
             | AdminOpBody::ProviderRemove { .. }
             | AdminOpBody::GrantRevokeV2 { .. }
@@ -1959,6 +1981,7 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
             | AdminOpBody::RecoveryTransferStatus(_)
             | AdminOpBody::RecoveryTransferCancel(_)
+            | AdminOpBody::RecoveryTransferStart(_)
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
@@ -2077,6 +2100,7 @@ impl AdminOpBody {
             AdminOpBody::RecoveryKeyCreateConfirm { .. } => "recovery.key_create_confirm",
             AdminOpBody::RecoveryTransferStatus(_) => "recovery.transfer_status",
             AdminOpBody::RecoveryTransferCancel(_) => "recovery.transfer_cancel",
+            AdminOpBody::RecoveryTransferStart(_) => "recovery.transfer_start",
             AdminOpBody::GitHubAppCreateApprove { .. } => "admin.github_app_create_approve",
             AdminOpBody::GitHubAppCreateComplete { .. } => "admin.github_app_create_complete",
             AdminOpBody::GitHubAppRelayRetry { .. } => "admin.github_app_relay_retry",
@@ -2269,6 +2293,7 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
             | AdminOpBody::RecoveryTransferStatus(_)
             | AdminOpBody::RecoveryTransferCancel(_)
+            | AdminOpBody::RecoveryTransferStart(_)
             | AdminOpBody::GitHubAppCreateApprove { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
@@ -3702,6 +3727,7 @@ fn apply_op(
         | AdminOpBody::RecoveryKeyCreateConfirm { .. }
         | AdminOpBody::RecoveryTransferStatus(_)
         | AdminOpBody::RecoveryTransferCancel(_)
+        | AdminOpBody::RecoveryTransferStart(_)
         | AdminOpBody::GitHubAppCreateApprove { .. }
         | AdminOpBody::GitHubAppCreateComplete { .. }
         | AdminOpBody::GitHubAppInstallCheck { .. }
@@ -5269,6 +5295,7 @@ mod admin_schema_v2_tests {
                 AdminOpBody::RecoveryTransferStatus(RecoveryTransferStatusArgs {
                     v: v2,
                     request_id: None,
+                    start_id: None,
                 }),
                 v2,
                 None,
@@ -5278,6 +5305,18 @@ mod admin_schema_v2_tests {
                 AdminOpBody::RecoveryTransferCancel(RecoveryTransferCancelArgs {
                     v: v2,
                     request_id: "00112233445566778899aabbccddeeff".into(),
+                }),
+                v2,
+                None,
+            ),
+            (
+                "RecoveryTransferStart",
+                AdminOpBody::RecoveryTransferStart(RecoveryTransferStartArgs {
+                    v: v2,
+                    from: "fed-computer:00112233445566778899aabbccddeeff".into(),
+                    expect_id: "ffeeddccbbaa99887766554433221100".into(),
+                    replace: false,
+                    start_id: "00112233445566778899aabbccddeeff".into(),
                 }),
                 v2,
                 None,

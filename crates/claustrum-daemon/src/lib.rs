@@ -4300,6 +4300,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             callosum_fleet::DENY_CAPABILITY.to_owned(),
             approver_key::LIFT_CAPABILITY.to_owned(),
             approver_key::TAP_CAPABILITY.to_owned(),
+            transfer_local::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
             // Connected Devices also delivers the vault's grants and revokes that name only
@@ -4598,6 +4599,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.status".into(), description: Some("Show whether this vault and its fleet keep a recovery key.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: transfer_local::STATUS.into(), description: Some("Show recovery key offers and transfers for this vault.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: transfer_local::CANCEL.into(), description: Some("Stop a recovery key transfer before it commits.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: transfer_local::START.into(), description: Some("Ask to receive a recovery key from a paired computer.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "sync.resolve".into(), description: Some("Keep one copy of a synced key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_change_discard".into(), description: Some("Discard an unfinished recovery key change without creating a key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
@@ -5277,6 +5279,7 @@ mod tests {
                 "fleet-deny-sign/v1",
                 "approver-sign-lift/v1",
                 "approver-tap-key/v1",
+                "recovery-key-transfer/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "fleet-guard-others/v1",
@@ -5599,6 +5602,7 @@ mod tests {
             ("recovery.status", "Show recovery key status"),
             ("recovery.transfer_status", "Show recovery key transfers"),
             ("recovery.transfer_cancel", "Cancel a recovery key transfer"),
+            ("recovery.transfer_start", "Request a recovery key transfer"),
             ("sync.resolve", "Keep one copy of a synced key"),
             (
                 "recovery.key_change_discard",

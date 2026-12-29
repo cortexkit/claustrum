@@ -317,7 +317,7 @@ fn every_admin_variant_matches_the_widening_table() {
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
         (WideningClass::Never, "recovery.key_create_prepare recovery.password_file_create recovery.key_create_confirm"),
-        (WideningClass::Never, "recovery.transfer_status recovery.transfer_cancel"),
+        (WideningClass::Never, "recovery.transfer_status recovery.transfer_cancel recovery.transfer_start"),
         (WideningClass::Never, "secret_switch_dry_run secret_switch_status secret_switch_start"),
         (WideningClass::Never, "sync_resolve sync_clear_condition"),
         (WideningClass::Never, "set_this_computer_only"),
@@ -396,6 +396,15 @@ fn every_admin_variant_matches_the_widening_table() {
                     fields = json!({
                         "v": crate::admin_ops::ADMIN_OP_SCHEMA_V2,
                         "request_id": "00112233445566778899aabbccddeeff",
+                    });
+                }
+                "recovery.transfer_start" => {
+                    fields = json!({
+                        "v": crate::admin_ops::ADMIN_OP_SCHEMA_V2,
+                        "from": "fed-computer:00112233445566778899aabbccddeeff",
+                        "expect_id": "ffeeddccbbaa99887766554433221100",
+                        "replace": false,
+                        "start_id": "00112233445566778899aabbccddeeff",
                     });
                 }
                 _ => {}

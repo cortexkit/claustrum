@@ -1,5 +1,4 @@
 //! Outbound carrier and validation for the receiving vault.
-#![allow(dead_code, reason = "local receiving routes are not registered yet")]
 
 use std::{
     sync::{Arc, Weak},

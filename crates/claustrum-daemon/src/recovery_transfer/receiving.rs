@@ -1,5 +1,4 @@
 //! One live incoming transfer per vault, with independently retried cancellations.
-#![allow(dead_code, reason = "local receiving routes are not registered yet")]
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -11,6 +10,7 @@ use std::{
 };
 
 use credentials_core::{
+    federation::{is_lower_hex_16_bytes, valid_member_id},
     recovery::{recovery_key_id, RecoveryChangeActor, RecoveryKey},
     recovery_transfer::{
         AnswerAt, CollectRequest, Endpoint, MutationAction, ReceiptState, RefusalBody, RefusalCode,
@@ -61,6 +61,10 @@ const MAX_UNCONFIRMED_CANCELS: usize = 4;
 const MAX_RECEIVING_FINALS: usize = 4;
 // THRESHOLD: Keep a final report only until an hour after it ended.
 const RECEIVING_FINAL_RETENTION_LIMIT: Duration = Duration::from_secs(3_600);
+// THRESHOLD: Remember every admitted start ID without evicting another.
+const MAX_START_IDS: usize = 256;
+// THRESHOLD: Keep start IDs for one hour, even when a call ends without a handoff.
+const START_ID_RETENTION_LIMIT: Duration = Duration::from_secs(3_600);
 
 #[derive(Clone)]
 pub(crate) enum Failure {
@@ -75,6 +79,7 @@ pub(crate) enum Failure {
     Store,
     Busy,
     Unknown,
+    InvalidStart,
 }
 
 impl Failure {
@@ -82,7 +87,7 @@ impl Failure {
         match error {
             EvidenceError::ComputerRemoved => Self::ComputerRemoved,
             EvidenceError::ReplyInvalid => Self::InvalidReply,
-            EvidenceError::Unavailable => Self::Store,
+            EvidenceError::Unavailable | EvidenceError::LocalStore => Self::Store,
             _ => Self::SenderChanged,
         }
     }
@@ -164,6 +169,109 @@ struct State {
     cancels: BTreeMap<String, Cancelling>,
     finals: VecDeque<(TimeSample, AttemptReport)>,
     unsaved_final: Option<String>,
+    starts: StartTimes,
+    opening: bool,
+}
+
+#[derive(Default)]
+struct StartTimes(BTreeMap<String, StartEntry>);
+
+struct StartEntry {
+    presented: TimeSample,
+    timing: StartTiming,
+}
+
+enum StartTiming {
+    Question,
+    Handoff(TimeSample),
+    Unknown,
+}
+
+impl StartTimes {
+    fn prune(&mut self, now: TimeSample) {
+        self.0.retain(|_, entry| {
+            now.elapsed
+                .saturating_duration_since(entry.presented.elapsed)
+                < START_ID_RETENTION_LIMIT
+        });
+    }
+
+    fn present(&mut self, id: &str, now: TimeSample) -> Result<(), Failure> {
+        self.prune(now);
+        if let Some(entry) = self.0.get_mut(id) {
+            entry.timing = StartTiming::Unknown;
+            return Err(Failure::InvalidStart);
+        }
+        if self.0.len() >= MAX_START_IDS {
+            return Err(Failure::Busy);
+        }
+        self.0.insert(
+            id.to_owned(),
+            StartEntry {
+                presented: now,
+                timing: StartTiming::Question,
+            },
+        );
+        Ok(())
+    }
+
+    fn observation(&mut self, id: &str, now: TimeSample) -> Option<(bool, Option<u64>)> {
+        self.prune(now);
+        match self.0.get(id)?.timing {
+            StartTiming::Question => Some((true, None)),
+            StartTiming::Handoff(when) => Some((
+                false,
+                Some(u64::try_from(when.age(now).as_millis()).unwrap_or(u64::MAX)),
+            )),
+            StartTiming::Unknown => None,
+        }
+    }
+
+    fn finish_question(&mut self, id: &str, presented: TimeSample, timing: StartTiming) {
+        if let Some(entry) = self.0.get_mut(id) {
+            // A repeated ID hides timing even if the original call later hands off.
+            if entry.presented.elapsed == presented.elapsed
+                && matches!(entry.timing, StartTiming::Question)
+            {
+                entry.timing = timing;
+            }
+        }
+    }
+}
+
+pub(super) enum StartChoice {
+    Join(Box<Report>),
+    Open(StartTicket),
+}
+
+pub(super) struct StartTicket {
+    service: Arc<ReceivingService>,
+    id: String,
+    presented: TimeSample,
+    replace: bool,
+}
+
+impl StartTicket {
+    pub(super) fn handoff(&self) -> Result<(), Failure> {
+        let now = TimeSample::now().ok_or(Failure::Store)?;
+        self.service.lock()?.starts.finish_question(
+            &self.id,
+            self.presented,
+            StartTiming::Handoff(now),
+        );
+        Ok(())
+    }
+}
+
+impl Drop for StartTicket {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.service.lock() {
+            state
+                .starts
+                .finish_question(&self.id, self.presented, StartTiming::Unknown);
+            state.opening = false;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -188,6 +296,7 @@ struct Live {
     identity: Arc<TurnToken>,
     peer: ReceivingPeer,
     attempt: AttemptReport,
+    replace: bool,
     frozen: Candidate,
     body: RequestBody,
     envelope: SignedMutation,
@@ -283,13 +392,65 @@ impl ReceivingService {
         self.state.lock().map_err(|_| Failure::Store)
     }
 
+    pub(super) fn begin_start(
+        self: &Arc<Self>,
+        id: String,
+        from: &str,
+        expected: &str,
+        replace: bool,
+    ) -> Result<StartChoice, Failure> {
+        if !is_lower_hex_16_bytes(&id) {
+            return Err(Failure::InvalidStart);
+        }
+        let mut state = self.lock()?;
+        let now = TimeSample::now().ok_or(Failure::Store)?;
+        state.starts.present(&id, now)?;
+        if !valid_member_id(from) || !is_lower_hex_16_bytes(expected) {
+            state.starts.finish_question(&id, now, StartTiming::Unknown);
+            return Err(Failure::InvalidStart);
+        }
+        if let Some(live) = &state.live {
+            let report = &live.attempt.report;
+            if from == report.sender.computer
+                && expected == report.recovery_key_id
+                && replace == live.replace
+            {
+                let report = Box::new(report.clone());
+                state
+                    .starts
+                    .finish_question(&id, now, StartTiming::Handoff(now));
+                return Ok(StartChoice::Join(report));
+            }
+        } else if !state.opening && state.cancels.len() < MAX_UNCONFIRMED_CANCELS {
+            state.opening = true;
+            return Ok(StartChoice::Open(StartTicket {
+                service: Arc::clone(self),
+                id,
+                presented: now,
+                replace,
+            }));
+        }
+        state.starts.finish_question(&id, now, StartTiming::Unknown);
+        Err(Failure::Busy)
+    }
+
+    pub(super) fn start_timing(&self, id: &str) -> Result<(bool, Option<u64>), Failure> {
+        let now = TimeSample::now().ok_or(Failure::Store)?;
+        self.lock()?
+            .starts
+            .observation(id, now)
+            .ok_or(Failure::Unknown)
+    }
+
     /// Call on the blocking pool: progress must be recorded before starting any peer work.
-    pub(crate) fn install_and_drive(
+    pub(super) fn install_and_drive(
         self: &Arc<Self>,
         peer: ReceivingPeer,
         prepared: Prepared,
         carrier: Carrier,
         target: ImportTarget,
+        ticket: Option<StartTicket>,
+        route_live: impl FnOnce() -> bool,
     ) -> Result<Report, Failure> {
         let guard = target
             .routes
@@ -300,14 +461,22 @@ impl ReceivingService {
             .map_err(Failure::from_import)?;
         peer.check(&prepared.frozen)?;
         let identity = Arc::new(TurnToken::default());
-        let live = Live::new(identity.clone(), peer, prepared, carrier);
+        let mut live = Live::new(identity.clone(), peer, prepared, carrier);
+        live.replace = ticket.as_ref().is_some_and(|ticket| ticket.replace);
         let report = live.attempt.report.clone();
-        self.lock()?.install(
-            live,
-            TimeSample::now().ok_or(Failure::Store)?,
-            &self.boot_id,
-        )?;
+        {
+            let mut state = self.lock()?;
+            if !route_live() {
+                return Err(Failure::Store);
+            }
+            state.install(
+                live,
+                TimeSample::now().ok_or(Failure::Store)?,
+                &self.boot_id,
+            )?;
+        }
         drop(guard);
+        drop(ticket);
         let service = self.clone();
         tokio::spawn(async move { service.drive(identity, target).await });
         Ok(report)
@@ -402,6 +571,7 @@ impl Live {
             identity,
             peer,
             attempt: AttemptReport { report, carrier },
+            replace: false,
             frozen: prepared.frozen,
             body: prepared.body,
             envelope: prepared.envelope,

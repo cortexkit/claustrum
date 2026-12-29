@@ -128,6 +128,10 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     (recovery_status_route::STATUS, "Show recovery key status"),
     (crate::transfer_local::STATUS, "Show recovery key transfers"),
     (
+        crate::transfer_local::START,
+        "Request a recovery key transfer",
+    ),
+    (
         crate::transfer_local::CANCEL,
         "Cancel a recovery key transfer",
     ),

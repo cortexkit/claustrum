@@ -71,6 +71,11 @@ struct Rig {
 impl Rig {
     async fn new() -> Self {
         let (surface, admin, store, db, root) = scoped_rig_with_db(140);
+        let admin = Arc::new(
+            Arc::into_inner(admin)
+                .unwrap()
+                .with_login_data_dir(root.path().to_owned()),
+        );
         surface.recovery_transfer_peers.use_test_wall(TEST_WALL);
         let own = member_id_for_static_key(&OWN_STATIC);
         store.ensure_fleet_keys(1).unwrap();
@@ -449,6 +454,241 @@ impl Rig {
         assert_eq!(reply.header.ty, FrameType::Response);
         serde_json::from_slice::<Value>(&reply.body).unwrap()["result"].clone()
     }
+}
+
+#[tokio::test]
+async fn recovery_transfer_local_start_keeps_admin_routes_independent_and_joins_once() {
+    use crate::{
+        desktop_confirm::{ConfirmFailure, OperatorConfirmation},
+        federation::remote_read::fed_provider_module,
+        recovery_transfer::clock::TimeSample,
+        transfer_local::{START, STATUS},
+        Egress, RouteEpochs, OP_ADMIN_CHALLENGE, OP_ADMIN_OP, PROTOCOL_VERSION,
+    };
+    use credentials_core::{
+        admin_auth::{AdminMacKey, TranscriptParts},
+        enrollment::decode_lower_hex_32,
+        key::{MasterKey, MASTER_KEY_LEN},
+    };
+    use subc_protocol::session::{OperatorConfirmReply, OperatorConfirmRequest};
+    use tokio::sync::{mpsc, oneshot};
+
+    struct Here(mpsc::UnboundedSender<(Value, oneshot::Sender<Value>)>);
+    #[async_trait::async_trait]
+    impl OperatorConfirmation for Here {
+        async fn confirm(
+            &self,
+            _: OperatorConfirmRequest,
+        ) -> Result<OperatorConfirmReply, ConfirmFailure> {
+            panic!("a transfer question must not use a remotely answerable confirmation")
+        }
+        async fn confirm_here(&self, request: Value) -> Result<Value, ConfirmFailure> {
+            let (send, receive) = oneshot::channel();
+            self.0.send((request, send)).unwrap();
+            Ok(receive.await.unwrap())
+        }
+    }
+
+    async fn dispatch(
+        rig: &Rig,
+        routes: &Arc<RouteEpochs>,
+        channel: u16,
+        method: &str,
+        params: Value,
+    ) -> mpsc::Receiver<Frame> {
+        let (route, receive) = mpsc::channel(1);
+        let (control, _) = mpsc::channel(1);
+        let frame = Frame::build_with_version(
+            PROTOCOL_VERSION,
+            FrameType::Request,
+            crate::control_flags(),
+            channel,
+            1,
+            1,
+            serde_json::to_vec(&json!({"method":method,"params":params})).unwrap(),
+        )
+        .unwrap();
+        crate::handle_frame(
+            frame,
+            &Egress { route, control },
+            &rig.surface,
+            &rig.admin,
+            routes,
+        )
+        .await
+        .unwrap();
+        receive
+    }
+
+    async fn result(mut frames: mpsc::Receiver<Frame>) -> Value {
+        let frame = wait_for_signal(frames.recv()).await.unwrap();
+        assert_eq!(frame.header.ty, FrameType::Response);
+        serde_json::from_slice::<Value>(&frame.body).unwrap()["result"].clone()
+    }
+
+    async fn admin(
+        rig: &Rig,
+        routes: &Arc<RouteEpochs>,
+        channel: u16,
+        body: Value,
+    ) -> mpsc::Receiver<Frame> {
+        let challenge =
+            result(dispatch(rig, routes, channel, OP_ADMIN_CHALLENGE, json!({})).await).await;
+        let decode = |key: &str| decode_lower_hex_32(challenge[key].as_str().unwrap()).unwrap();
+        let key = MasterKey::from_bytes([140; MASTER_KEY_LEN]);
+        let body = body.to_string();
+        let tag = AdminMacKey::derive(&key).sign(&TranscriptParts {
+            vault_id: &decode("vault_id_hex"),
+            key_id: key.key_id(),
+            nonce: &decode("nonce_hex"),
+            op_body: body.as_bytes(),
+        });
+        dispatch(
+            rig,
+            routes,
+            channel,
+            OP_ADMIN_OP,
+            json!({"op_body":body,"tag_hex":hex(&tag)}),
+        )
+        .await
+    }
+
+    let rig = Rig::new().await;
+    let routes = Arc::new(RouteEpochs::default());
+    for channel in [2, 3] {
+        routes.install(channel, 1);
+        rig.admin
+            .record_connector_bind(channel, 1, Principal::Direct, "", None, None, None, None);
+    }
+    let (prompts, mut questions) = mpsc::unbounded_channel();
+    rig.admin
+        .attach_desktop_confirmation(Arc::new(Here(prompts)));
+    let expected = recovery_key_id(&RecoveryKey::new([8; 32]));
+    let evidence = &rig.surface.recovery_transfer_peers;
+    let selected = wait_for_signal(evidence.refresh(
+        rig.store.clone(),
+        rig.admin.home().outbound().unwrap(),
+        Side::Receiver,
+        CALLER,
+        Instant::now() + HOME_OP_DEADLINE,
+    ))
+    .await
+    .unwrap();
+    let offer = Offer {
+        process_id: "b".repeat(32),
+        sender_binding_sha256: "f".repeat(64),
+        sender: credentials_core::recovery_transfer::Endpoint {
+            name: "Studio".into(),
+            ..selected.peer().clone()
+        },
+        receiver: selected.own().clone(),
+        fleet_id: selected.fleet().to_owned(),
+        recovery_key_id: expected.clone(),
+        issued_at_ms: TimeSample::now().unwrap().wall_ms,
+    };
+    rig.stand.answer(
+        TARGET_MODULE,
+        OP_RECOVERY_KEY_COLLECT,
+        Reply::Ok(json!(ReplyKind::Offer(offer))),
+    );
+    let (peer_seen, peer_start) = oneshot::channel();
+    let peer_seen = Mutex::new(Some(peer_seen));
+    rig.stand.answer(
+        TARGET_MODULE,
+        OP_RECOVERY_KEY_REQUEST,
+        Reply::Handler(Responder(Arc::new(move |params| {
+            peer_seen
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(params)
+                .unwrap();
+            Box::pin(std::future::pending())
+        }))),
+    );
+
+    let start = |id: u128, replace| json!({"op":START,"v":2,"from":CALLER,"expect_id":expected,"replace":replace,"start_id":format!("{id:032x}")});
+    let start_id = start(1, true)["start_id"].clone();
+    let timing = || json!({"op":STATUS,"v":2,"start_id":start_id});
+    let original = admin(&rig, &routes, 2, start(1, true)).await;
+    let (question, yes) = wait_for_signal(questions.recv()).await.unwrap();
+    let (own, sender) =
+        credentials_core::recovery_transfer::offer_display_ids(&selected.own().computer, CALLER)
+            .unwrap();
+    assert_eq!(question["summary"], format!("Import key from Studio there ({sender}) to {own}? Your previous recovery key may stop opening your cloud backups. Keep the new key somewhere safe."));
+    assert_eq!(question["answer_at"], "this_computer");
+    let before = result(admin(&rig, &routes, 3, timing()).await).await;
+    let boot = evidence.receiving().unwrap().boot_id().to_owned();
+    assert_eq!(
+        before,
+        json!({"boot_id":boot,"question":true,"handoff_age_ms":null})
+    );
+    assert!(rig.store.recovery_transfer_progress().unwrap().is_none());
+    let duplicate = result(admin(&rig, &routes, 3, start(1, true)).await).await;
+    assert_eq!(
+        duplicate,
+        json!({"error":{"code":"invalid_params","class":"permanent","origin":"local","prompt_shown":false}})
+    );
+    let hidden = result(admin(&rig, &routes, 3, timing()).await).await;
+    assert_eq!(hidden["error"]["code"], "request_unknown");
+    yes.send(json!({"op":"operator.confirm","outcome":"confirmed","answered_at":"this_computer","interactive":true})).unwrap();
+
+    let started = result(original).await;
+    assert_eq!(started["result"], "started");
+    let transfer = &started["transfer"];
+    assert_eq!(transfer["state"], "requesting");
+    assert_ne!(transfer["request_id"], start_id);
+    let mutation = wait_for_signal(peer_start).await.unwrap();
+    let decoded = SignedMutation::decode(&serde_json::to_vec(&mutation).unwrap()).unwrap();
+    assert_eq!(transfer["request_id"], decoded.body().request_id);
+    assert_eq!(
+        rig.store
+            .recovery_transfer_progress()
+            .unwrap()
+            .unwrap()
+            .request_id,
+        decoded.body().request_id
+    );
+
+    let joined = result(admin(&rig, &routes, 3, start(2, true)).await).await;
+    assert_eq!(joined, started);
+    let join_timing = result(
+        admin(
+            &rig,
+            &routes,
+            3,
+            json!({"op":STATUS,"v":2,"start_id":start(2, true)["start_id"]}),
+        )
+        .await,
+    )
+    .await;
+    assert!(join_timing["handoff_age_ms"].is_u64());
+    assert_eq!(
+        join_timing,
+        json!({"boot_id":boot,"question":false,"handoff_age_ms":join_timing["handoff_age_ms"]})
+    );
+    let changed = result(admin(&rig, &routes, 3, start(3, false)).await).await;
+    assert_eq!(
+        changed,
+        json!({"error":{"code":"recovery_busy","class":"transient","origin":"local","prompt_shown":false}})
+    );
+    assert!(questions.try_recv().is_err());
+    let methods = rig.stand.methods(&fed_provider_module(CALLER));
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| *method == OP_RECOVERY_KEY_COLLECT)
+            .count(),
+        1
+    );
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| *method == OP_RECOVERY_KEY_REQUEST)
+            .count(),
+        1
+    );
 }
 
 fn code(reply: &Value) -> &str {
@@ -2112,7 +2352,7 @@ async fn receiver_commit_case(case: CommitCase) {
         CommitCase::Confirmed(carrier) | CommitCase::CrashAfterPublication(carrier) => carrier,
         _ => Carrier::Admin,
     };
-    let started = service.install_and_drive(peer, prepared, carrier, target);
+    let started = service.install_and_drive(peer, prepared, carrier, target, None, || true);
     if case == CommitCase::FailStartRecord {
         assert!(matches!(started, Err(Failure::Store)));
         assert!(service.report(None).ok().flatten().is_none());

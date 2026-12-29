@@ -1,5 +1,5 @@
 use super::*;
-use crate::{transfer_local::{STATUS, CANCEL}, OP_ADMIN_CHALLENGE, OP_ADMIN_OP};
+use crate::{transfer_local::{STATUS, CANCEL, START}, OP_ADMIN_CHALLENGE, OP_ADMIN_OP};
 use credentials_core::{
     admin_auth::TranscriptParts,
     enrollment::decode_lower_hex_32,
@@ -152,13 +152,83 @@ async fn recovery_transfer_local_carriers_pin_locked_frames() {
     send(DESKTOP, 1, 5, json!({"method": OP_ADMIN_OP, "params": {
         "op_body": "{\"op\":\"recovery.transfer_status\",\"v\":2}", "tag_hex": ""
     }}));
+    send(DESKTOP, 1, 6, json!({"method": START, "params": {}}));
     drop(incoming);
     assert!(!locked.serve_until(std::future::pending()).await.unwrap());
     for (corr, ty, line) in [(2, FrameType::Response, 4), (3, FrameType::Response, 4),
-        (4, FrameType::Error, 5), (5, FrameType::Error, 5)] {
+        (4, FrameType::Error, 5), (5, FrameType::Error, 5), (6, FrameType::Response, 4)] {
         let frame = replies.try_recv().unwrap();
         assert_eq!(frame.header.corr, corr);
         pinned(frame, ty, line);
     }
     assert!(replies.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn recovery_transfer_local_start_checks_the_local_key_without_peer_work() {
+    let rig = Rig::new(ConfirmHooks::default());
+    rig.bind(ADMIN, 1, None);
+    let mut prompts = rig.prompts();
+    let key_id = rig.seed_key();
+    let audit_before = rig.store.read_audit(None).unwrap().len();
+    let args = |id: u128, key: &str| json!({
+        "from":"fed-computer:00112233445566778899aabbccddeeff", "expect_id":key,
+        "replace":false,"start_id":format!("{id:032x}"),
+    });
+    let expected = json!({"result":{"result":"already_kept","recovery_key_id":key_id}});
+    let kept = desktop(&rig, START, args(1, &key_id)).await;
+    assert_eq!(serde_json::from_slice::<Value>(&kept.body).unwrap(), expected);
+    let mut body = args(2, &key_id);
+    body["op"] = json!(START);
+    body["v"] = json!(2);
+    let kept = admin(&rig, &body.to_string(), true).await;
+    assert_eq!(serde_json::from_slice::<Value>(&kept.body).unwrap(), expected);
+
+    let no_handoff = desktop(&rig, STATUS, json!({"start_id":args(1, &key_id)["start_id"]})).await;
+    pinned(no_handoff, FrameType::Response, 2);
+    pinned(desktop(&rig, START, args(1, &key_id)).await, FrameType::Response, 8);
+    body["v"] = json!(1);
+    pinned(admin(&rig, &body.to_string(), true).await, FrameType::Response, 8);
+    pinned(desktop(&rig, START, json!({"start_id":REQUEST})).await, FrameType::Response, 8);
+    pinned(desktop(&rig, STATUS, json!({"request_id":REQUEST,"start_id":REQUEST})).await, FrameType::Response, 1);
+
+    let other = "4".repeat(32);
+    let needs_replace = desktop(&rig, START, args(3, &other)).await;
+    assert_eq!(serde_json::from_slice::<Value>(&needs_replace.body).unwrap()["result"]["error"]["code"], "recovery_key_exists");
+    damage_confirmed_row(rig.dir());
+    let unreadable = desktop(&rig, START, args(4, &other)).await;
+    assert_eq!(serde_json::from_slice::<Value>(&unreadable.body).unwrap()["result"]["error"]["code"], "recovery_key_unreadable");
+    assert!(prompts.try_recv().is_err());
+    assert!(rig.store.recovery_transfer_progress().unwrap().is_none());
+    assert_eq!(rig.store.read_audit(None).unwrap().len(), audit_before);
+}
+
+#[test]
+fn recovery_transfer_local_health_reports_only_a_different_verified_key() {
+    use subc_protocol::session::ModuleControlResponse;
+    const DETAIL: &str = "your other computers keep a different recovery key: see ck auth status";
+    let rig = Rig::new(ConfirmHooks::default());
+    let fleet = rig.admin.fleet_recovery();
+    let other = "f".repeat(32);
+    fleet.set_status_for_test(Some(&other), false, false);
+    assert!(!rig.health().contains(DETAIL));
+    let key_id = rig.seed_key();
+    let health = || {
+        let ModuleControlResponse::HealthCheck { status, detail, .. } = health_report_with_usage(&rig.surface) else { panic!("expected a health report"); };
+        (status, detail.unwrap_or_default().contains(DETAIL))
+    };
+    fleet.set_status_for_test(None, false, false);
+    let (unchanged, false) = health() else { panic!("an unknown fleet must not show a different key"); };
+    for (peer, conflict, known, line) in [
+        (Some(other.as_str()), false, false, true),
+        (Some(other.as_str()), false, true, true),
+        (Some(key_id.as_str()), false, true, false),
+        (None, true, true, false),
+    ] {
+        fleet.set_status_for_test(peer, conflict, known);
+        assert_eq!(health(), (unchanged, line));
+    }
+    fleet.set_status_for_test(Some(&other), false, true);
+    damage_confirmed_row(rig.dir());
+    assert!(!rig.health().contains(DETAIL));
 }

@@ -7,16 +7,23 @@
 //! requested and nothing is stored here. A server that registers clients keeps one new, unused
 //! client named "CortexKit".
 //!
-//! `cargo run -p claustrum-providers --example mcp_first_step < addresses.txt`
+//! With `--dry` nothing is registered: a server that needs it gets `"client":"would_register"`.
+//!
+//! `cargo run -p claustrum-providers --example mcp_first_step -- [--dry] < addresses.txt`
 
-use std::io::BufRead;
+use std::{
+    io::{BufRead, Write},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use claustrum_providers::{
     http::ReqwestTransport,
     oauth_login::{build_authorize_url, generate_pkce, generate_state, LoginError},
     refresh_adapters::{
         mcp::{prepare_generic, GenericLoginError, Resource},
-        HttpTransport,
+        BoundedHttpResponse, HttpProbeResponse, HttpResponse, HttpTransport,
+        OAuthDiscoveryResponse, RefreshError,
     },
 };
 use serde_json::{json, Value};
@@ -24,22 +31,97 @@ use serde_json::{json, Value};
 /// The vault listens on a free port for each sign-in. Any port shows what a server does with it.
 const CALLBACK: &str = "http://127.0.0.1:51234/callback";
 
+/// One server may take this long for all its answers together.
+const SERVER_TIME: Duration = Duration::from_secs(45);
+
+/// The vault's transport, but a dry run sends no registration.
+struct Transport {
+    inner: ReqwestTransport,
+    dry: bool,
+    held_back: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for Transport {
+    async fn post(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        // The registration is the only POST; the probe for metadata has its own method below.
+        if self.dry {
+            self.held_back.store(true, Ordering::Relaxed);
+            return Err(RefreshError::Transport("dry run".into()));
+        }
+        self.inner.post(url, headers, content_type, body).await
+    }
+
+    async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+        self.inner.get(url, headers).await
+    }
+
+    async fn get_bounded(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        self.inner.get_bounded(url, headers, max).await
+    }
+
+    async fn oauth_discovery(
+        &self,
+        url: &str,
+        probe: bool,
+    ) -> Result<OAuthDiscoveryResponse, RefreshError> {
+        self.inner.oauth_discovery(url, probe).await
+    }
+
+    async fn probe_get(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        response_header: Option<&str>,
+    ) -> Result<HttpProbeResponse, RefreshError> {
+        self.inner.probe_get(url, headers, response_header).await
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let http = ReqwestTransport::new()?;
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let dry = match args.as_slice() {
+        [] => false,
+        [flag] if flag == "--dry" => true,
+        _ => return Err("the only option is --dry".into()),
+    };
+    let http = Transport {
+        inner: ReqwestTransport::new()?,
+        dry,
+        held_back: AtomicBool::new(false),
+    };
     for line in std::io::stdin().lock().lines() {
         let address = line?.trim().to_owned();
         if address.is_empty() {
             continue;
         }
-        let mut row = first_step(&address, &http).await;
+        http.held_back.store(false, Ordering::Relaxed);
+        let mut row = tokio::time::timeout(SERVER_TIME, first_step(&address, &http))
+            .await
+            .unwrap_or_else(|_| json!({"refused": "too_slow"}));
+        if http.held_back.load(Ordering::Relaxed) {
+            row = json!({"step": "registration", "client": "would_register"});
+        }
         row["address"] = address.into();
         println!("{row}");
+        std::io::stdout().flush()?;
     }
     Ok(())
 }
 
-async fn first_step(address: &str, http: &ReqwestTransport) -> Value {
+async fn first_step(address: &str, http: &Transport) -> Value {
     let resource = match Resource::parse(address.to_owned()) {
         Ok(resource) => resource,
         Err(error) => return json!({"step": "address", "refused": error.code()}),

@@ -1164,19 +1164,36 @@ active or `corrupt`, because silently replacing a record a Fonso already holds a
 is not a repair. Delete first, which is a separate audited act that also removes the
 record's grants and its pending approval requests.
 
-`put`, `delete` and `revoke` are ordinary operator writes: through the master-key admin MAC
+`put`, `delete` and a plain-ID `revoke` are ordinary operator writes: through the master-key admin MAC
 when the daemon is running (`admin.secret_put`, `admin.secret_delete`,
 `admin.secret_revoke_grant`) and under the single-writer lease when it is stopped.
 
 `list` shows permissions under each saved key. `grants` shows one row per permission,
 including automations and SSH signing. Both ask the running vault for the same permissions
-as Alfonso's Secrets page. The first field of a `grants` row is the id for `revoke`.
-On a shared list, `live` means access works, `held` means it is paused, `removed` means it
+as the Secrets page in the Alfonso app. The first field of an ordinary `grants` row is the id
+for `revoke`.
+On a checked shared row, `live` means access works, `held` means it is paused, `removed` means it
 has ended and `unconfirmed` means the other computer hasn't given a recent answer.
 `computer=` marks another computer's permission, not access to a local key of the same
 name. `removing=true` means removal is on its way and access may still work there.
 
-Neither command takes the writer lease. Before the switch to shared permissions, both can
+Both `ck auth secret list` and `ck auth secret grants` can show separate remote reports with
+a computer, a holder and an unknown signer. For these reports, `live` means the target reports
+the grant as applied; this vault has not verified it's serving now. That is still true while
+removal is in progress. A row can disappear even while the target is offline and still has the
+grant. Disappearance does not prove that the target stopped serving. An empty set of remote
+reports does not mean no other computer has access.
+
+To start removal, review the computer, name and holder, then paste the full
+`shown:<fingerprint>:<grant-id>:<digest>` reference as the value of `secret revoke --grant-id`.
+Submitting that exact reference is your choice; there is no extra confirmation prompt. This form
+needs the running vault, and there is no plain-ID or offline fallback. A row whose removal has started
+does not show a reference. A successful command means that removal has started (or was already
+in progress), not that the other computer stopped serving. If the vault replies that the report
+was not found or couldn't be checked, this attempt started nothing. If the reply is lost after
+the write is handed off, removal may have started; check the list or audit before retrying.
+
+`list` and `grants` do not take the writer lease. Before the switch to shared permissions, both can
 read local grants with the vault stopped. If shared permissions are unavailable, `grants`
 reports that and exits unsuccessfully. `list` warns and shows the saved items without
 permissions. On a store that predates saved keys for Fonsos, both print `no Fonso secret tables yet`

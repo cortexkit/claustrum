@@ -1,11 +1,9 @@
 //! Operator controls for the independently opt-in phone channel and for agent secrets.
 //!
-//! The write verbs (`put`, `delete`, `revoke`, `phone-gate on|off`) all build one admin
-//! op and hand it to `commit_admin`, so they run on the same path as every other operator
-//! write: through a message authentication code (MAC) keyed by the master key when the
-//! daemon is up, and under the
-//! single-writer lease when it is not. The inventory reads take no lease. Shared
-//! permissions come from the running vault, just as on Alfonso's Secrets page.
+//! The write verbs build one admin op. Plain writes use the admin MAC keyed by the
+//! master key when the daemon is up, and the single-writer lease when it is not.
+//! Revoking a grant shown in a remote report needs the running vault. The inventory
+//! reads take no lease; shared permissions come from the running vault's Secrets page.
 //!
 //! MATERIAL HANDLING IS THE RULE THAT SHAPES THIS FILE. `put` reads the secret from a
 //! mode-0600 file or from a prompt, never from a flag: an argv value is visible to every
@@ -75,7 +73,7 @@ fn put_flags() -> &'static [&'static str] {
     ]
 }
 
-/// The flags `secret revoke` takes: the grant id.
+/// The flags `secret revoke` takes: the grant ID or the full shown reference.
 const REVOKE_FLAGS: &[&str] = &["--grant-id"];
 
 /// The flags `secret delete` takes: the name, as an alternative to the positional operand,
@@ -194,7 +192,7 @@ pub fn help_text() -> &'static str {
       \x20 --use <use>                  optional; must match --program\n\
       \x20 --target <user>              repeat for each approved local user\n\
       \x20 --computer <id or name>      delete: a sudo password of this other computer\n\
-      \x20 --grant-id <id>              remove one grant by id (revoke)\n\
+      \x20 --grant-id <id-or-reference> remove a grant (revoke)\n\
       \x20 --this-computer-only         put: keep the new secret on this computer\n\
       \x20 --off                        this-computer-only: let the secret sync\n\
       \x20                             again\n\
@@ -253,6 +251,8 @@ pub fn help_text() -> &'static str {
       refused, and reusing a name means deleting it first. Writes use the admin MAC\n\
       online or the offline lease. For shared permissions, list and grants need\n\
       the running vault. With it stopped, list still shows the saved keys.\n\
+      Remote reports have an unknown signer. To start removal, pass the full\n\
+      shown: reference to revoke --grant-id. This needs the running vault.\n\
       phone-gate status, multi-host status and home show read without a lease.\n\
       home set <member-id> needs the running vault to check the pairing. It fails\n\
       while this vault still holds secrets, grants or pending requests."
@@ -1453,6 +1453,9 @@ fn this_computer_only(global: &GlobalArgs, args: &[String]) -> Result<(), CliErr
 
 fn revoke(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let grant_id = required(args, "--grant-id")?;
+    if let Some(shown) = super::shown_grants::parse_reference(&grant_id)? {
+        return super::shown_grants::revoke(global, shown);
+    }
     let reply = commit_admin(
         global,
         AdminOpBody::SecretRevokeGrant {

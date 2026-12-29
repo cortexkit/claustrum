@@ -6,5 +6,6 @@ pub mod import_detect;
 pub mod make_room;
 pub mod secret_cli;
 pub mod secret_switch_cli;
+mod shown_grants;
 pub mod ssh_key;
 pub mod sync_cli;

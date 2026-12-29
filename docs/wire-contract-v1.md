@@ -7185,8 +7185,8 @@ both mean no removal started. For example, the row can become ineligible, the ta
 become unpaired, or Connected Devices can fail to return usable evidence. The ordinary
 phone admission rules and their refusals still apply and take precedence.
 
-The trusted desktop uses `admin.secret_revoke_grant` through `operator.op` instead of
-this phone method.
+The trusted desktop uses [`admin.secret_revoke_grant`](#adminsecret_revoke_grant-shown-form)
+through `operator.op` instead of this phone method.
 
 <!-- golden:revoke_grant.request -->
 ```json
@@ -12776,7 +12776,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.enroll_deny` | 2 | `request_id` |
 | `admin.enroll_revoke` | 2 | `name` |
 | `admin.secret_put` | 2, 3 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put`; v3 adds `this_computer_only?` |
-| `admin.secret_revoke_grant` | 2 | `grant_id` |
+| `admin.secret_revoke_grant` | 2 | `grant_id` or `shown: {grant_id, computer, record_digest}` (not both) |
 | `admin.set_this_computer_only` | 2 | `credential_id`, `this_computer_only`, `incarnation?`, `items?`; v1 is refused with `operator_op_not_allowed` |
 | `admin.secret_set_this_computer_only` | 1 | `name`, `this_computer_only`, `incarnation?`, `items?` |
 | `admin.login_move` | 2 | `credential_id`, `to` (a member id, or a computer's name), `drop_handles?` |
@@ -12805,8 +12805,45 @@ settings, but before `name_exists`. `operator.op` returns the same
 still returns `invalid_credential_id`. The authenticated `admin.op` carrier keeps
 its `admin_refused` Error frame, with `secret_key_unusable/permanent: reason=<reason>`
 in `message` and a ` min_length=16` suffix only for `too_short`.
-`admin.secret_revoke_grant` uses the same apply as
-`ck auth secret revoke --grant-id <id>` and leaves the secret in place.
+
+<a id="adminsecret_revoke_grant-shown-form"></a>**`admin.secret_revoke_grant`: shown form.**
+
+The plain v2 body `{"op":"admin.secret_revoke_grant","v":2,"grant_id":"…"}` is unchanged.
+It uses the same apply as `ck auth secret revoke --grant-id <id>` and leaves the secret
+in place. For a row from `shown_grants`, send `op` and `v: 2` with just
+`shown: {grant_id, computer, record_digest}` instead. There is no outer `grant_id` in
+this form. `grant_id` is exactly 32 lowercase hex digits (not a ULID), `computer` is
+`fed-computer:` followed by exactly 32 lowercase hex digits, and `record_digest` is
+exactly 64 lowercase hex digits. Use the values from the reviewed row; missing, null,
+extra, or duplicate fields and any other format are invalid. Do not retry as a plain ID
+if the vault does not accept the shown form.
+
+Authenticated `admin.op` and trusted Desktop `operator.op` both keep the plain route's
+admission rules. Submitting the exact reviewed reference is the operator's choice;
+there is no new confirmation prompt. The running vault uses fresh status for the whole
+group of retained versions and then reads the current pairing, as for the phone form.
+It checks that the same route is still live before handing off the write. The writer
+rechecks the candidate and the group before queueing a fleet-wide cancellation of the
+ID, not of just the specified digest. There is no offline apply for this form.
+
+Both carriers wrap `{"outcome":"revoked"}` or `{"outcome":"not_found"}` in `result`.
+`revoked` means removal has started or was already open, not that the target has stopped
+serving. `not_found` means this attempt started nothing. For unavailable evidence or a
+transient conflict, `operator.op` returns
+`{"result":{"error":{"code":"callosum_unavailable","class":"transient","message":"The vault refused the operation."}}}`.
+`admin.op` returns an Error frame with
+`{"code":"admin_refused","message":"callosum_unavailable/transient"}`.
+These explicit refusals also mean this attempt started nothing. A reply lost after hand-off
+is not a refusal: removal may have started. Other route admission and store errors are unchanged.
+
+Both `ck auth secret list` and `ck auth secret grants` print the shown row as a remote
+report, with a `shown:<fingerprint>:<grant-id>:<digest>` reference only when `can_revoke`
+is true. Pass the entire reference to `ck auth secret revoke --grant-id`. The CLI adds
+the `fed-computer:` prefix to the fingerprint and sends the nested v2 form. It reports
+`revoked` as removal started and exits unsuccessfully for `not_found` or a transient
+refusal. It does not go offline, fall back to a plain ID or treat a lost reply as proof
+that nothing started. A row disappearing, even with no other rows shown, does not prove
+that its target stopped serving.
 
 `admin.set_category` changes the groups of a saved key. `mode` is `set`, `add` or `remove`,
 as on `admin.set_providers`, and a synced name needs the same reviewed `items`. At Careful

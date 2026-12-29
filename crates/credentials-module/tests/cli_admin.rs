@@ -11027,6 +11027,10 @@ fn every_secret_verb_refuses_a_flag_that_belongs_to_another_verb_and_has_a_help_
         );
     }
     assert!(page.lines().all(|line| line.chars().count() <= 80));
+    assert!(
+        page.contains("shown: reference to revoke --grant-id"),
+        "{page}"
+    );
     // An unknown secret verb names itself and prints the page rather than silently doing
     // nothing.
     let unknown = cli().args(["secret", "frobnicate"]).output().unwrap();
@@ -11034,6 +11038,31 @@ fn every_secret_verb_refuses_a_flag_that_belongs_to_another_verb_and_has_a_help_
     let stderr = String::from_utf8_lossy(&unknown.stderr);
     assert!(stderr.contains("frobnicate"), "{stderr}");
     assert!(stderr.contains("put"), "{stderr}");
+}
+
+#[test]
+fn secret_shown_grants_help_names_both_lists_and_the_revoke_reference() {
+    for (verb, detail) in [
+        ("list", "separate remote reports with unknown signers"),
+        ("grants", "remote reports with unknown signers"),
+        ("revoke", "success means removal has started"),
+    ] {
+        let out = cli().args(["help", "secret", verb]).output().unwrap();
+        assert!(out.status.success(), "{verb}: {:?}", out.stderr);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(detail), "{text}");
+        assert!(
+            text.lines().all(|line| line.chars().count() <= 80),
+            "{text}"
+        );
+        if verb == "revoke" {
+            assert!(text.contains("--grant-id <id-or-reference>"), "{text}");
+            assert!(
+                text.contains("reference from secret list or secret grants"),
+                "{text}"
+            );
+        }
+    }
 }
 
 #[test]

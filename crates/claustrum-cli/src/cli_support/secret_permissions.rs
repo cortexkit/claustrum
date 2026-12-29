@@ -8,6 +8,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+use super::super::shown_grants;
+
 const INCOMPLETE: &str = "Saved-key permissions cannot be shown. Check that the vault is running and up to date, then try again.";
 const CATCHING_UP: &str = "The vault is catching up on shared permissions. Try again in a moment.";
 const CHANGED: &str = "Saved keys or permissions changed during the check. Run the command again.";
@@ -17,6 +19,7 @@ pub(super) struct Permissions {
     by_name: BTreeMap<String, Vec<Grant>>,
     ssh: Vec<SshKey>,
     elsewhere: Vec<Computer>,
+    shown: Vec<ShownRow>,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +29,8 @@ struct Page {
     ssh_keys: Vec<SshKey>,
     #[serde(default)]
     other_computers: Vec<Computer>,
+    #[serde(default)]
+    shown_grants: Vec<ShownRow>,
 }
 
 #[derive(Deserialize)]
@@ -92,9 +97,9 @@ enum Holder {
     },
 }
 
-impl Grant {
-    fn summary(&self) -> String {
-        let holder = match &self.holder {
+impl Holder {
+    fn label(&self) -> String {
+        match self {
             Holder::Agent { agent_id, workers } => format!(
                 "agent:{} {}",
                 agent_id.as_deref().unwrap_or("unknown"),
@@ -109,8 +114,18 @@ impl Grant {
                 version,
                 install_id,
             } => format!("flow:{flow_id}@{version}/{install_id}"),
-        };
-        let mut line = format!("{holder} {} state={}", self.duration, self.state);
+        }
+    }
+}
+
+impl Grant {
+    fn summary(&self) -> String {
+        let mut line = format!(
+            "{} {} state={}",
+            self.holder.label(),
+            self.duration,
+            self.state
+        );
         if self.removing {
             line.push_str(" removing=true");
         }
@@ -134,6 +149,46 @@ impl Grant {
         )
         .unwrap();
         line
+    }
+}
+
+#[derive(Deserialize)]
+struct ShownRow {
+    computer: String,
+    name: String,
+    grant: ShownGrant,
+    can_revoke: bool,
+}
+
+#[derive(Deserialize)]
+struct ShownGrant {
+    grant_id: String,
+    record_digest: String,
+    holder: Holder,
+    #[serde(default)]
+    removing: bool,
+}
+
+impl ShownRow {
+    fn print(&self) {
+        let mut line = format!(
+            "Remote report: secret|{} computer={} holder={} signer=unknown state=live",
+            self.name.escape_debug(),
+            self.computer.escape_debug(),
+            self.grant.holder.label().escape_debug(),
+        );
+        if self.grant.removing {
+            line.push_str("; removal has started");
+        } else if self.can_revoke {
+            if let Some(reference) = shown_grants::reference(
+                &self.computer,
+                &self.grant.grant_id,
+                &self.grant.record_digest,
+            ) {
+                write!(line, " {reference}").unwrap();
+            }
+        }
+        println!("{line}");
     }
 }
 
@@ -226,11 +281,13 @@ impl Permissions {
             by_name,
             ssh: page.ssh_keys,
             elsewhere: page.other_computers,
+            shown: page.shown_grants,
         })
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.by_name.values().all(Vec::is_empty)
+        self.shown.is_empty()
+            && self.by_name.values().all(Vec::is_empty)
             && self
                 .ssh
                 .iter()
@@ -282,6 +339,14 @@ impl Permissions {
                     );
                 }
             }
+        }
+        if !self.shown.is_empty() {
+            for row in &self.shown {
+                row.print();
+            }
+            println!("For remote reports, live means the target reports the grant as applied,");
+            println!("not that this vault verified it is serving now.");
+            println!("A row's disappearance does not prove the target stopped serving.");
         }
     }
 }

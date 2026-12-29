@@ -550,7 +550,7 @@ type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
-    fn confirmed_tokens(&self) -> &read_surface::confirmed_account_token::Requests {
+    fn pending_confirmations(&self) -> &read_surface::confirmed_account_token::Requests {
         let Self(.., requests, _, _) = self;
         requests
     }
@@ -603,7 +603,7 @@ impl RouteEpochs {
             .filter(|previous| *previous != epoch)
         {
             self.3.close((channel, previous));
-            self.confirmed_tokens().close(channel, previous);
+            self.pending_confirmations().close(channel, previous);
         }
         self.1
             .lock()
@@ -666,7 +666,7 @@ impl RouteEpochs {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(epoch) = map.remove(&channel) {
             self.3.close((channel, epoch));
-            self.confirmed_tokens().close(channel, epoch);
+            self.pending_confirmations().close(channel, epoch);
         }
         self.1
             .lock()
@@ -679,7 +679,7 @@ impl RouteEpochs {
         self.3.begin_shutdown();
         for (&channel, &epoch) in map.iter() {
             self.3.close((channel, epoch));
-            self.confirmed_tokens().close(channel, epoch);
+            self.pending_confirmations().close(channel, epoch);
         }
     }
 
@@ -1901,14 +1901,8 @@ async fn handle_frame(
                 return Ok(true);
             }
             let mut request = RouteRequest::decode(frame);
-            if request.body.as_ref().is_ok_and(|body| {
-                read_surface::confirmed_account_token::is_request(&body.method, &body.params)
-                    || body.method == approver_key::SIGN
-            }) {
-                request.confirmed_token = routes.confirmed_tokens().register(request.header);
-                if request.confirmed_token.is_none() {
-                    return Ok(true);
-                }
+            if !routes.pending_confirmations().track_route(&mut request) {
+                return Ok(true);
             }
             if let Some(method) = request
                 .body
@@ -2013,7 +2007,7 @@ async fn handle_frame(
         FrameType::Cancel => {
             let header = frame.header;
             routes.3.cancel_watch(header);
-            routes.confirmed_tokens().cancel(header);
+            routes.pending_confirmations().cancel(header);
             surface.watches.cancel(header.channel, header.corr);
             Ok(true)
         }
@@ -2189,7 +2183,7 @@ struct RouteRequest {
     body: Result<ReadRequest, serde_json::Error>,
     bus_hub_tls_body: Option<Box<[u8]>>,
     fleet_ticket: Option<callosum_fleet::Ticket>,
-    confirmed_token: Option<read_surface::confirmed_account_token::Pending>,
+    pending_confirmation: Option<read_surface::confirmed_account_token::Pending>,
 }
 
 #[cfg(test)]
@@ -2219,7 +2213,7 @@ impl RouteRequest {
             body,
             bus_hub_tls_body,
             fleet_ticket: None,
-            confirmed_token: None,
+            pending_confirmation: None,
         }
     }
 }
@@ -2979,7 +2973,7 @@ async fn serve_read_request_inner(
         header,
         body,
         grant_deadline,
-        confirmed_token,
+        pending_confirmation,
         ..
     } = decoded;
     let barrier = surface.store().grant_revoke_barrier();
@@ -3296,7 +3290,7 @@ async fn serve_read_request_inner(
         OP_ACCOUNT_TOKEN => {
             match (
                 serde_json::from_value::<read_surface::AccountTokenParams>(request.params),
-                confirmed_token,
+                pending_confirmation,
             ) {
                 (Ok(params), Some(pending)) => {
                     return read_surface::confirmed_account_token::serve(
@@ -3809,6 +3803,7 @@ async fn serve_read_request_inner(
                     principal.as_ref(),
                     p.op_body.as_bytes(),
                     &p.tag_hex,
+                    pending_confirmation,
                     |op| recovery_create_route::serve_admin(op, surface, routes, admin, header),
                 )
                 .await
@@ -4243,6 +4238,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "connect-ref-bound/v1".to_owned(),
             "login-move/v1".to_owned(),
             "approval-key-rsa/v1".to_owned(),
+            "account-approve-check/v1".to_owned(),
             "policy-token-action/v1".to_owned(),
             "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
@@ -4868,7 +4864,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             .operation_title(name, title)
             .expect("operation titles are valid literals for declared operations");
     }
-    builder
+    let mut manifest = builder
         .operation_requires("connectors.watch", vec!["connectors.list".to_owned()])
         .expect("connectors.watch requires a declared inventory read")
         .operation_requires("secret.deposit", vec!["secret.deposit_keys".to_owned()])
@@ -4880,7 +4876,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             vec!["operator.request".to_owned()],
         )
         .expect("operator.request_status requires a declared request")
-        .build()
+        .build();
+    // Only the enrollment signing question names this operation. Ordinary admin
+    // questions remain undeclared and still follow the terminal safety level.
+    manifest.confirm_operations = Some(vec![OP_ADMIN_OP.to_owned()]);
+    manifest
 }
 
 #[derive(Debug)]
@@ -5186,6 +5186,7 @@ mod tests {
                 "connect-ref-bound/v1",
                 "login-move/v1",
                 "approval-key-rsa/v1",
+                "account-approve-check/v1",
                 "policy-token-action/v1",
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
@@ -5213,6 +5214,13 @@ mod tests {
                 "secret-delete-elsewhere/v1",
             ]
         );
+    }
+
+    #[test]
+    fn the_manifest_confirms_admin_op_without_a_routine_shortcut() {
+        let value = serde_json::to_value(manifest("claustrum", None)).unwrap();
+        assert_eq!(value["confirm_operations"], json!(["admin.op"]));
+        assert!(value["routine_operations"].is_null());
     }
 
     #[test]

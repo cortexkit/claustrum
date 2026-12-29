@@ -392,6 +392,43 @@ async fn fleet_guard_shown_and_delivery_follow_ticket_order_before_verification(
         .is_empty());
 }
 
+#[test]
+fn cancelling_the_shown_waiter_keeps_the_next_delivery_behind_the_store_task() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (surface, _, store, _, _root) = scoped_rig_with_db(246);
+        let surface = ready_surface(surface);
+        secret_page::switched(&store, FLEET, true);
+        let (key, bytes) = secret_offer(FLEET, PEER, GRANT_ID);
+        let offer = params(&bytes);
+
+        // Occupy the only blocking thread so the store task cannot finish before cancellation.
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = started.send(());
+            let _ = blocked.recv();
+        });
+        ready.await.unwrap();
+        {
+            let request = GuardOp::Shown.run(&surface, None, &offer);
+            tokio::pin!(request);
+            poll_pending(request.as_mut()).await;
+        }
+        let serial = &surface.fleet_carrier.serial;
+        assert!(serial.try_lock().is_err());
+        release.send(()).unwrap();
+        blocker.await.unwrap();
+        let _next_delivery = serial.lock().await;
+        let groups = store.fleet_shown_groups(Some(MACHINE), now_ms()).unwrap();
+        assert_eq!(groups[0].members()[0].grant.key, key);
+    });
+}
+
 #[tokio::test]
 async fn fleet_guard_shown_replays_the_foreign_carrier_samples_without_keeping_a_grant() {
     let fixture: Value = serde_json::from_str(include_str!(

@@ -228,7 +228,9 @@ pub(crate) fn discard_for_recovery(
             |row| row.get(0),
         )
         .optional()?;
-    if let Some(current) = current.filter(|current| !current.is_empty()) {
+    if super::super::read_schema_version(tx)? >= super::super::FLEET_GUARD_STATE_SCHEMA_VERSION {
+        super::super::fleet_guard_state::invalidate_for_recovery(tx)?;
+    } else if let Some(current) = current.filter(|current| !current.is_empty()) {
         super::pause_fleet(tx, &current)?;
     }
     // A removal covers a counting period for the same fingerprint if its last-seen

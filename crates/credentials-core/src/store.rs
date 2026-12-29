@@ -152,6 +152,8 @@ const LOST_CARDS_SCHEMA_VERSION: u32 = 95;
 const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
 /// The last attempt to read a local GitHub Copilot login's quota.
 const COPILOT_USAGE_SCHEMA_VERSION: u32 = 97;
+/// Durable holds, catch-up eligibility and signed returns for this vault's removals.
+const FLEET_GUARD_STATE_SCHEMA_VERSION: u32 = 98;
 #[path = "store_copilot_usage.rs"]
 mod copilot_usage;
 pub use copilot_usage::CopilotUsageTarget;
@@ -1729,6 +1731,7 @@ pub struct EncryptedStore {
     fixture_root: std::sync::OnceLock<crate::test_support::TestTempDir>,
     writes: tokio::sync::watch::Sender<()>,
     grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier,
+    fleet_guard_gate: fleet_guard_state::FleetGuardGate,
     local_fleet_revoke_ready: tokio::sync::Notify,
     /// Set while a transaction queues a fleet revoke; its commit turns it into the wake above.
     fleet_revoke_queued: AtomicBool,
@@ -2254,6 +2257,8 @@ pub mod push_keys;
 
 #[path = "store_bot_grants_view.rs"]
 mod bot_grants_view;
+#[path = "store_fleet_guard_state.rs"]
+pub mod fleet_guard_state;
 #[path = "store_fleet_records.rs"]
 pub mod fleet_records;
 #[path = "store_grant_revoke.rs"]
@@ -2469,6 +2474,7 @@ impl EncryptedStore {
             opened_at_ms,
             writes: tokio::sync::watch::channel(()).0,
             grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
+            fleet_guard_gate: fleet_guard_state::FleetGuardGate::default(),
             local_fleet_revoke_ready: tokio::sync::Notify::new(),
             fleet_revoke_queued: AtomicBool::new(false),
             closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64::new(

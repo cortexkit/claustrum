@@ -508,7 +508,7 @@ async fn cancelling_one_read_also_withdraws_the_fallback_read() {
     );
     let pause = |on: bool| {
         let sql = if on {
-            "INSERT INTO fleet_paused_fleets VALUES (?1, 1, NULL)"
+            "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)"
         } else {
             "DELETE FROM fleet_paused_fleets WHERE fleet_id = ?1"
         };

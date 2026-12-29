@@ -505,7 +505,10 @@ impl EncryptedStore {
                 }
                 Ok(changed)
             },
-            |_| {
+            |changed| {
+                if *changed {
+                    self.fleet_guard_gate.fleet_changed(fleet);
+                }
                 if let Some(mut locked) = projection.borrow_mut().take() {
                     locked.retain_fleet(fleet);
                 }
@@ -539,6 +542,9 @@ impl EncryptedStore {
                 [fleet],
             )?;
             federation_store::write_setting_tx(tx, CURRENT_FLEET_SETTING, fleet)?;
+            if super::read_schema_version(tx)? >= super::FLEET_GUARD_STATE_SCHEMA_VERSION {
+                super::fleet_guard_state::retire_question(tx)?;
+            }
             tx.execute(
                 "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, ?3)",
                 rusqlite::params![UNNAMED_NAMED_SETTING, fleet, now_ms()],

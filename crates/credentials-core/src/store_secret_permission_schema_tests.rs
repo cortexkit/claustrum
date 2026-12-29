@@ -125,6 +125,9 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
         Value::Null,
         Value::Null,
         Value::Null,
+        Value::Integer(0), // refused
+        Value::Null,       // latest offer result
+        Value::Null,       // signed container hash
     ]);
     assert_eq!(snapshot(), expected);
     db.with_conn(|conn| {
@@ -197,18 +200,26 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
         .map(String::as_str)
         .collect();
     assert_eq!(added, TABLES.map(|(table, _)| table));
-    let check_shapes = |conn: &Connection, with_provenance: bool| {
+    let check_shapes = |conn: &Connection, at_current_schema: bool| {
         let mut columns = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
         for (table, expected) in TABLES {
             let mut expected = expected.split_whitespace().collect::<Vec<_>>();
-            if with_provenance && table.starts_with("retired_") {
+            if at_current_schema && table.starts_with("retired_") {
                 expected.push("provenance");
             }
-            if with_provenance && table == "retired_flow_entry_grants" {
+            if at_current_schema && table == "retired_flow_entry_grants" {
                 expected.push("bound_at_request");
             }
-            if with_provenance && table == "retired_secret_grants" {
+            if at_current_schema && table == "retired_secret_grants" {
                 expected.push("sign_in");
+            }
+            if at_current_schema && table == "fleet_secret_off_target_removal_intents" {
+                expected.extend([
+                    "refused",
+                    "latest_offer_result",
+                    "signed_container_hash",
+                    "open_request",
+                ]);
             }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?
@@ -236,7 +247,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             };
             let live = describe(table.to_owned())?;
             assert_eq!(live, describe(format!("retired_{table}"))?, "{table}");
-            if with_provenance {
+            if at_current_schema {
                 let provenance = vec![
                     Value::Text("provenance".into()),
                     Value::Text("TEXT".into()),
@@ -266,12 +277,15 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "bot_grant_proposal_groups",
                 "bot_grant_proposal_repos",
                 "first_verified_fleet",
+                "fleet_guard_question",
+                "fleet_guard_state",
                 "fleet_join",
                 "fleet_join_card_records",
                 "fleet_join_cards",
                 "fleet_join_keep",
                 "fleet_record_arrivals",
                 "fleet_local_action_removals",
+                "fleet_retained_signed_returns",
                 "grant_revoke_applications",
                 "grant_revoke_confirmations",
                 "grant_revoke_narrowed_pairs",

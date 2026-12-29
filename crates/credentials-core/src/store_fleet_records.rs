@@ -190,7 +190,14 @@ pub(super) fn pause_adopted_fleet(
                  AND p.record_digest = i.record_digest AND p.record = i.record)))"
     };
     tx.execute(update, [previous_fleet])?;
-    pause_fleet(tx, new_fleet)
+    if super::read_schema_version(tx)? < super::FLEET_GUARD_STATE_SCHEMA_VERSION {
+        return pause_fleet(tx, new_fleet);
+    }
+    super::fleet_guard_state::invalidate_for_guard_pause(
+        tx,
+        new_fleet,
+        super::fleet_guard_state::PauseCause::MissingCatchUp,
+    )
 }
 
 impl FleetRecordTransaction<'_, '_> {

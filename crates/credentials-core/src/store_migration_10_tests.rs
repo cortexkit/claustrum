@@ -1788,6 +1788,8 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "fleet_counted_device_keys",
         "fleet_desktop_key",
         "fleet_grant_rows",
+        "fleet_guard_question",
+        "fleet_guard_state",
         "fleet_held_records",
         "fleet_join",
         "fleet_join_card_records",
@@ -1801,6 +1803,7 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "fleet_local_action_removals",
         "fleet_local_removals",
         "fleet_paused_fleets",
+        "fleet_retained_signed_returns",
         "fleet_own_key_history",
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "new table {table}");

@@ -747,11 +747,10 @@ jobs:
 
       # macOS shows a plain program's file name in its permission windows. Only an app can
       # bring the name "Credential Vault" and a sentence that says why it asks.
-      # Update all macos-module-app pins together when the action supports Intel ZIPs.
       - name: Make the macOS app of the vault
         id: app
         if: runner.os == 'macOS'
-        uses: cortexkit/commons/.github/actions/macos-module-app@5a820206fed9f3e3822a08bcc8823418b3e9558b
+        uses: cortexkit/commons/.github/actions/macos-module-app@7496e7d39c2d47b0b9532eefeb94333fb994ec15
         with:
           module-id: claustrum
           program: ${{ env.RELEASE_DIR }}/ck-claustrum
@@ -762,8 +761,8 @@ jobs:
           api-issuer-id: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
 
       - name: Check the macOS app in its finished ZIP
-        if: matrix.platform == 'darwin-arm64'
-        uses: cortexkit/commons/.github/actions/macos-module-app@5a820206fed9f3e3822a08bcc8823418b3e9558b
+        if: runner.os == 'macOS'
+        uses: cortexkit/commons/.github/actions/macos-module-app@7496e7d39c2d47b0b9532eefeb94333fb994ec15
         with:
           mode: check
           module-id: claustrum
@@ -945,7 +944,7 @@ jobs:
           test -s "$RUNNER_TEMP/intel-notices.md"
 
       - name: Check the downloaded Intel app signature and notarization
-        uses: cortexkit/commons/.github/actions/macos-module-app@5a820206fed9f3e3822a08bcc8823418b3e9558b
+        uses: cortexkit/commons/.github/actions/macos-module-app@7496e7d39c2d47b0b9532eefeb94333fb994ec15
         with:
           mode: check
           module-id: claustrum

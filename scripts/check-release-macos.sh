@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Refuse a nonmatching Mach-O slice or a program built above the supported macOS floor.
+# Refuse a nonmatching Mach-O slice, a program built above the supported macOS floor, or
+# one that needs a library from outside macOS.
 set -euo pipefail
 
 platform="${1:?usage: $0 <platform> <program>...}"
@@ -23,6 +24,13 @@ for program in "$@"; do
   minimum=$(awk '$1 == "minos" { print $2 }' <<< "$build")
   if [[ "$macos" != MACOS || ! "$minimum" =~ ^15\.0(\.0)?$ ]]; then
     echo "REFUSING: $program must target macOS 15.0 (found platform '$macos', minimum '$minimum')." >&2
+    exit 1
+  fi
+  # A library from Homebrew exists on the build Mac but not on the Macs of most people.
+  libraries=$(otool -L "$program" | awk 'NR > 1 { print $1 }')
+  if foreign=$(grep -Ev '^(/usr/lib|/System/Library)/' <<< "$libraries"); then
+    echo "REFUSING: $program needs libraries that macOS doesn't have:" >&2
+    echo "$foreign" >&2
     exit 1
   fi
   echo "$program: $actual, macOS $minimum"

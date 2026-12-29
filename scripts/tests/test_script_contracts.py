@@ -1134,6 +1134,11 @@ case "$2" in
   *) exit 99 ;;
 esac
 ''')
+        self.executable('otool', '''
+echo "$2:"
+printf '\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n'
+printf '\t%s (compatibility version 1.0.0, current version 1.0.0)\n' "${STUB_LIBRARY:-/System/Library/Frameworks/Security.framework/Versions/A/Security}"
+''')
         self.executable('vtool', '''
 [[ "$1" == -show-build && -f "$2" ]] || exit 99
 printf 'Load command 9\n      cmd LC_BUILD_VERSION\n platform %s\n    minos %s\n' "${STUB_PLATFORM:-MACOS}" "${STUB_MINIMUM:-15.0}"
@@ -1292,6 +1297,15 @@ fi
                     self.assertIn('must target macOS 15.0', result.stdout)
         self.assertFalse((self.root / 'trace').exists())
 
+    def test_macos_release_refuses_a_library_from_outside_macos(self):
+        env = self.prepare_macos_release()
+        for library in ('/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib', '/usr/local/lib/libz.dylib', '@rpath/libx.dylib'):
+            with self.subTest(library=library):
+                result = self.run_macos_release(dict(env, STUB_LIBRARY=library))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(library, result.stdout)
+        self.assertFalse((self.root / 'trace').exists(), 'no release signing or notarization may start')
+
     def test_downloaded_macos_command_is_verified_without_signing_credentials(self):
         env = self.prepare_macos_release()
         archive = self.root / 'downloaded.zip'
@@ -1408,7 +1422,7 @@ fi
 
         mac_lane = (imported, key, signed, app, checked, placed)
         for step in mac_lane:
-            self.assertEqual(step['if'], "matrix.platform == 'darwin-arm64'" if step == checked else "runner.os == 'macOS'")
+            self.assertEqual(step['if'], "runner.os == 'macOS'")
             self.assertNotIn('continue-on-error', step)
         self.assertEqual(arch_check['if'], "runner.os == 'macOS'")
         self.assertEqual(arch_check['env'], {'PLATFORM': '${{ matrix.platform }}'})

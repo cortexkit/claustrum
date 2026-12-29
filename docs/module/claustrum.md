@@ -99,7 +99,7 @@ What you turn off stays off, also after an update. Run the same command with `on
 - **Protection while it runs.** On all three systems, other programs can't easily read the vault's memory. This doesn't stop everything: an administrator can get past it, and see [Known limits](#security) for what a program that runs as you can do.
 - **Vault actions in the Alfonso app** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
 - **Linux without a screen:** "Verify it's you" asks for your account's password in the terminal where you run `ck auth`. The `polkit` package must be installed and the account needs a password.
-- **Supported systems:** Apple Silicon Macs, and Linux and Windows on x64 and ARM64. Intel Macs aren't supported.
+- **Supported systems:** macOS 15 or later on Apple Silicon and Intel Macs, and Linux and Windows on x64 and ARM64.
 
 **Warnings about your account.** When this computer is signed in to a CortexKit account, the vault checks about once an hour for requests to add or remove a device, link another account or delete the account. `ck health`, `ck doctor` and the computer's page in Alfonso show the request and what to do if it wasn't you. The vault itself neither approves nor stops a request.
 

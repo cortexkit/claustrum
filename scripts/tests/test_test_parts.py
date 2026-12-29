@@ -1,7 +1,7 @@
 """Every package and test target runs in exactly one job of each platform.
 
-GitHub spreads the tests over several jobs, and nothing in a green run shows a test that no
-job ran. These tests compare the jobs in the workflows with `cargo metadata`.
+GitHub spreads the tests over several jobs or steps, and nothing in a green run shows a test
+that no job ran. These tests compare the workflows with `cargo metadata`.
 """
 import copy
 import importlib.util
@@ -132,10 +132,26 @@ class TestParts(unittest.TestCase):
 
     def test_every_target_runs_in_exactly_one_job_of_each_platform(self):
         jobs = {**platforms(CI, 'test'), **platforms(RELEASE, 'assets')}
-        self.assertEqual(set(jobs), {'ubuntu', 'windows', 'macos', 'linux-arm64', 'windows-arm64'})
+        intel = job(RELEASE, 'intel_proof')
+        jobs['darwin-x64'] = [part for step in intel['steps']
+                              for part in re.findall(r'python3 scripts/test-parts\.py run (\S+)', step.get('run', ''))]
+        self.assertEqual(jobs['darwin-x64'], jobs['macos'])
+        self.assertEqual(set(jobs), {'ubuntu', 'windows', 'macos', 'linux-arm64', 'windows-arm64', 'darwin-x64'})
         for platform, chosen in jobs.items():
             with self.subTest(platform=platform, parts=chosen):
                 self.assertEqual(problems(chosen, self.packages), [])
+
+    def test_intel_job_runs_the_required_ignored_real_daemon_tests(self):
+        steps = job(RELEASE, 'intel_proof')['steps']
+        e2e, = [step for step in steps if '--test real_daemon_e2e' in step.get('run', '')]
+        self.assertIn('-- --ignored --test-threads=1', e2e['run'])
+        self.assertEqual(e2e['env']['CRED_REQUIRE_DAEMON'], '1')
+        self.assertNotIn('if', e2e)
+        self.assertNotIn('continue-on-error', e2e)
+        checkout, = [step for step in steps if step.get('with', {}).get('repository') == 'cortexkit/subconscious']
+        self.assertEqual(checkout['with']['path'], 'subconscious')
+        self.assertEqual(checkout['with']['persist-credentials'], 'false')
+        self.assertLess(steps.index(checkout), steps.index(e2e))
 
     def test_new_packages_and_test_files_are_never_left_out(self):
         new_file = {'kind': ['test'], 'name': 'a_new_test_file', 'test': True}

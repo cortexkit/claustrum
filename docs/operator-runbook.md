@@ -220,13 +220,14 @@ For manual downloads, choose the suffix matching your system:
 | System | Asset suffix |
 | --- | --- |
 | macOS on Apple Silicon | `darwin-arm64` |
+| macOS on Intel | `darwin-x64` |
 | Linux on x64 | `linux-x64` |
 | Linux on ARM64 | `linux-arm64` |
 | Windows on x64 | `windows-x64` |
 | Windows on ARM64 | `windows-arm64` |
 
 Each target has `ck-claustrum-<suffix>.zip` and `ck-auth-<suffix>.zip` archives, each with
-a matching `.zip.sha256` sidecar. `ck setup` does not support Intel Macs.
+a matching `.zip.sha256` sidecar. The macOS packages require macOS 15 or later.
 On macOS, the vault's ZIP holds an app, `Credential Vault.app`, so that macOS shows that
 name in its permission windows. The program is inside, at `Contents/MacOS/ck-claustrum`.
 Copy or move the whole app: macOS ends a copy of the program that lacks the rest of it.
@@ -234,8 +235,9 @@ Copy or move the whole app: macOS ends a copy of the program that lacks the rest
 checksums and upload. The app carries Apple's notarization ticket. A plain program can't,
 so Gatekeeper may ask Apple the first time `ck-auth` starts.
 Each release also attaches the vault's documentation as `module-claustrum.md` with a
-matching `module-claustrum.md.sha256` sidecar. Assets are built on the platform they
-run on, and each `.zip.sha256` holds the SHA-256 digest of the zip bytes. Downloading
+matching `module-claustrum.md.sha256` sidecar. The Intel macOS assets are cross-compiled
+on Apple Silicon; the other assets build on their target architecture. Each `.zip.sha256`
+holds the SHA-256 digest of the zip bytes. Downloading
 with `curl` does not apply macOS's quarantine attribute. A manual install does not
 self-initialize: run `ck auth bootstrap` before enabling the module, or the daemon
 exits with `no master key has been provisioned` (see
@@ -248,11 +250,14 @@ itself when the push changes `Cargo.lock`, a `Cargo.toml` or `ci.yml`, and once 
 A rehearsal and a release both ask for a run in which every job succeeded, and refuse
 without one. `python3 scripts/green-run.py require <commit>` answers the same question; it
 needs `GITHUB_REPOSITORY=cortexkit/claustrum`.
-A release rehearsal runs the native suites for Linux ARM64 and Windows ARM64.
+A release rehearsal runs the native suites for Intel macOS, Linux ARM64, and Windows ARM64.
+The Intel proof downloads both finished Intel ZIPs, verifies their checksums, signatures,
+and notarization, starts the two programs, and runs the native Rust suites, including the
+real-daemon tests. Publishing requires this job to succeed in the selected rehearsal.
 
 A release publishes the packages of a rehearsal byte for byte and builds nothing itself:
 
-1. Rehearse the commit on master. This builds the packages for all five platforms and
+1. Rehearse the commit on master. This builds the packages for all six platforms and
    touches no GitHub release:
 
    ```sh

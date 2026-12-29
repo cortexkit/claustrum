@@ -89,7 +89,7 @@ A bug fix ships with a test that fails without the fix.
 supervisor core), version 0.25.48 or newer.** Before installing v0.8.2, run `ck upgrade`
 to get that core. This applies whether you install with `ck setup claustrum` or from the release page.
 
-Public releases support Apple Silicon Macs, plus Linux and Windows on x64 and ARM64.
+Public releases support macOS 15 or later on Apple Silicon and Intel Macs, plus Linux and Windows on x64 and ARM64.
 The macOS programs are Developer ID signed and notarized, so Gatekeeper can approve a
 program extracted from a browser-downloaded ZIP; macOS may contact Apple for its ticket.
 For manual downloads, see the [release asset names](docs/operator-runbook.md#release-assets).

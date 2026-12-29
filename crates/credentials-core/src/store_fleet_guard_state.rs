@@ -183,6 +183,8 @@ struct Live {
     current_change: Option<String>,
     accepted: Observation,
     startup_open: bool,
+    watch_update_needed: bool,
+    resync_update_needed: bool,
     startup_mark: StartupMark,
     watch_epoch: u64,
     hold_epoch: u64,
@@ -321,6 +323,7 @@ impl Live {
             self.hold_epoch += 1;
         }
         if transition.watch_epoch == self.watch_epoch {
+            self.watch_update_needed = false;
             self.startup_open |= transition.opens_startup;
             if transition.opens_startup {
                 self.named_on_watch = transition.next.fleet.named().is_some();
@@ -458,7 +461,17 @@ impl EncryptedStore {
     /// Ordinary watch loss preserves admission under the last valid book, but no previous
     /// question can be answered. A refusal also shuts the startup gate until a good book.
     pub fn fleet_guard_watch_ended(&self, refused: bool) {
+        self.end_fleet_guard_watch(refused, false);
+    }
+
+    /// An unknown watch operation is both a refusal and evidence of an older carrier.
+    pub fn fleet_guard_watch_unsupported(&self) {
+        self.end_fleet_guard_watch(true, true);
+    }
+
+    fn end_fleet_guard_watch(&self, refused: bool, unsupported: bool) {
         let mut live = self.fleet_guard_gate.live();
+        live.watch_update_needed |= unsupported;
         live.watch_epoch += 1;
         live.retire_live_question();
         live.readable = false;
@@ -469,6 +482,12 @@ impl EncryptedStore {
             drop(live);
             self.signal_commit(true);
         }
+    }
+
+    /// Reports whether Connected Devices needs an update. Shared use is gated separately.
+    pub fn connected_devices_update_needed(&self) -> bool {
+        let live = self.fleet_guard_gate.live();
+        live.watch_update_needed || live.resync_update_needed
     }
 
     /// An unreadable book replaces the keys, not the last accepted fleet, membership or hold.

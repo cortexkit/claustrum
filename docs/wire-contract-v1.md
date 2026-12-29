@@ -13052,6 +13052,12 @@ positive. The count and bounded ID sample have the supervisor [health](#6-health
 semantics above. At zero, both keys are omitted from `admin.status` (unlike the
 supervisor metrics).
 
+Live `admin.status` includes `connected_devices: "update_needed"` when Connected
+Devices does not recognize the fleet keybook watch or rejects the `request` or
+`hold` member of a fleet resync call. The field is omitted otherwise. Connection
+loss, a not-ready reply or a book without a `membership` token does not indicate
+that Connected Devices needs an update.
+
 ### `operator.op` failure mapping
 
 For decoded, allowed bodies, the following store-error rules apply in order.

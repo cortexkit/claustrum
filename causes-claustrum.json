@@ -53,6 +53,11 @@
       "about": "A Claude sign-in ends soon. Sign in again to keep using it."
     },
     {
+      "code": "connected_devices_update_needed",
+      "group": "connection",
+      "about": "Permissions shared between your computers are paused, because Connected Devices on this computer is too old. Update it with ck upgrade."
+    },
+    {
       "code": "earlier_recovery_key",
       "group": "vault_locked",
       "about": "An earlier recovery key is in use again. Check which recovery key opens this vault. A newer one may no longer work."

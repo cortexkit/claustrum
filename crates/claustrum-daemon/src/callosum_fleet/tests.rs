@@ -3417,6 +3417,7 @@ type ResyncReply = tokio::sync::oneshot::Sender<Result<Value, crate::federation:
 
 struct ResyncRig {
     surface: Arc<ReadSurface>,
+    admin: Arc<crate::admin_surface::AdminSurface>,
     db: std::path::PathBuf,
     watch: mpsc::Sender<crate::federation::outbound::SubscriptionEvent>,
     calls: mpsc::UnboundedReceiver<(Value, ResyncReply)>,
@@ -3428,8 +3429,9 @@ impl ResyncRig {
     const RETRY: Duration = Duration::from_secs(60);
 
     async fn new(fleet: Option<&str>) -> Self {
-        let (surface, _, store, db, root) = scoped_rig_with_db(246);
+        let (surface, admin, store, db, root) = scoped_rig_with_db(246);
         let surface = ready_surface(surface);
+        surface.refresh_health();
         if let Some(fleet) = fleet {
             store.fleet_name_current(fleet).unwrap();
         }
@@ -3455,6 +3457,7 @@ impl ResyncRig {
         assert!(surface.fleet_carrier.first_attempt_ended().await);
         Self {
             surface,
+            admin,
             db,
             watch,
             calls,
@@ -3478,6 +3481,64 @@ impl ResyncRig {
 
     async fn event(&self, event: crate::federation::outbound::SubscriptionEvent) {
         self.watch.send(event).await.unwrap();
+    }
+
+    async fn end_watch(&self, event: crate::federation::outbound::SubscriptionEvent) {
+        self.event(event).await;
+        self.surface.fleet_carrier.watch_ended.notified().await;
+    }
+
+    async fn resync_reply(
+        &self,
+        reply: ResyncReply,
+        value: Result<Value, crate::federation::OutboundError>,
+    ) {
+        reply.send(value).unwrap();
+        self.surface
+            .fleet_carrier
+            .resync_reply_processed
+            .notified()
+            .await;
+    }
+
+    async fn check_update_notice(&self, expected: bool) {
+        use crate::admin_surface::{AdminAdmission, AdminDispatch};
+        use credentials_core::admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V1};
+
+        let advice = "Permissions shared between your computers are paused, because Connected \
+            Devices on this computer is too old. Update it with `ck upgrade`.";
+        let health =
+            serde_json::to_value(crate::health_check::probe_report(&self.surface)).unwrap();
+        let detail = health["detail"].as_str().unwrap_or_default();
+        assert_eq!(detail.matches(advice).count(), usize::from(expected));
+        let causes = health["causes"].as_array().into_iter().flatten();
+        assert_eq!(
+            causes
+                .filter(|cause| cause["code"] == "connected_devices_update_needed")
+                .count(),
+            usize::from(expected)
+        );
+        if expected {
+            assert_eq!(health["status"], "degraded");
+        }
+
+        let result = self
+            .admin
+            .dispatch(
+                AdminOpBody::Status {
+                    v: ADMIN_OP_SCHEMA_V1,
+                },
+                "test",
+                AdminAdmission::Exempt(None),
+            )
+            .await;
+        let AdminDispatch::Local(Ok(result)) = result else {
+            panic!("admin.status did not succeed");
+        };
+        assert_eq!(
+            result.get("connected_devices").and_then(Value::as_str),
+            expected.then_some("update_needed")
+        );
     }
 
     async fn send_book(&self, book: Value) {
@@ -3597,16 +3658,23 @@ async fn fleet_guard_resync_waits_for_a_named_hold_and_tracks_fleet_changes() {
     let (ack, reply) = rig.call(Some("hold")).await;
     rig.cut(None, 1).await;
     assert!(!rig.allowed());
-    reply.send(Err(callosum_unavailable())).unwrap();
+    rig.resync_reply(reply, Err(callosum_unavailable())).await;
     let mut key_update = held.clone();
     key_update["computers"] = json!([{"box_id": PEER}]);
     rig.book(key_update).await;
     let (retried, reply) = rig.call(Some("hold")).await;
     assert_eq!(retried, ack);
-    reply.send(Err(revoke_refusal("fed_not_ready"))).unwrap();
+    rig.resync_reply(reply, Err(revoke_refusal("fed_not_ready")))
+        .await;
     let (retried, reply) = rig.call(Some("hold")).await;
     assert_eq!(retried, ack);
-    reply.send(Ok(json!({}))).unwrap();
+    rig.resync_reply(reply, Err(revoke_refusal("fed_bad_request")))
+        .await;
+    rig.check_update_notice(true).await;
+    let (retried, reply) = rig.call(Some("hold")).await;
+    assert_eq!(retried, ack);
+    rig.resync_reply(reply, Ok(json!({}))).await;
+    rig.check_update_notice(false).await;
     tokio::time::advance(ResyncRig::RETRY).await;
     rig.quiet().await;
     rig.event(crate::federation::outbound::SubscriptionEvent::End)
@@ -3679,18 +3747,158 @@ async fn fleet_guard_resync_retires_questions_without_chasing_late_answers() {
 #[tokio::test(start_paused = true)]
 async fn fleet_guard_resync_does_not_fall_back_when_the_named_request_is_refused() {
     let mut rig = ResyncRig::new(Some(FLEET)).await;
-    rig.book(resync_book(Some(json!(FLEET)), "M", None)).await;
+    let book = resync_book(Some(json!(FLEET)), "M", None);
+    rig.book(book.clone()).await;
     let (first, reply) = rig.call(None).await;
-    reply.send(Err(revoke_refusal("fed_bad_request"))).unwrap();
-    rig.cut(None, 1).await;
-    let (second, reply) = rig.call(None).await;
-    assert_ne!(second, first);
-    reply.send(Err(revoke_refusal("fed_bad_request"))).unwrap();
+    rig.resync_reply(reply, Err(revoke_refusal("fed_not_ready")))
+        .await;
+    rig.check_update_notice(false).await;
+    let (retry, reply) = rig.call(None).await;
+    assert_eq!(retry, first);
+    rig.resync_reply(reply, Err(revoke_refusal("fed_bad_request")))
+        .await;
+    rig.check_update_notice(true).await;
+    rig.cut(Some(&first), 1).await;
+    rig.cut(None, 2).await;
+    rig.quiet().await;
     assert!(!rig.allowed());
     assert_eq!(
         rig.surface.store().fleet_last_caught_up(FLEET).unwrap(),
         None
     );
+
+    let (replacement, reply) = rig.call(None).await;
+    assert_ne!(replacement, first);
+    rig.resync_reply(reply, Err(revoke_refusal("fed_bad_request")))
+        .await;
+    // Neither a new book by itself nor ordinary loss proves support for request.
+    rig.end_watch(crate::federation::outbound::SubscriptionEvent::End)
+        .await;
+    rig.book(book).await;
+    let (second, reply) = rig.call(None).await;
+    assert_ne!(second, replacement);
+    rig.check_update_notice(true).await;
+    rig.resync_reply(reply, Ok(json!({}))).await;
+    rig.check_update_notice(false).await;
+    assert!(!rig.allowed());
+    rig.cut(Some(&second), 3).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_watch_refusal_pauses_shared_use_but_loss_and_tokenless_books_are_not_update_notices(
+) {
+    use crate::federation::outbound::SubscriptionEvent;
+    let refused = |code: &str| SubscriptionEvent::Error {
+        code: code.into(),
+        message: String::new(),
+        detail: None,
+    };
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    rig.end_watch(refused("unknown_method")).await;
+    assert!(!rig.allowed());
+    rig.check_update_notice(true).await;
+    rig.quiet().await;
+
+    let book = json!({"box_id": MACHINE, "fleet_id": FLEET, "devices": [], "computers": []});
+    rig.book(book.clone()).await;
+    let (request, reply) = rig.call(None).await;
+    rig.resync_reply(reply, Ok(json!({}))).await;
+    rig.check_update_notice(false).await;
+    assert!(!rig.allowed(), "first tokenless book requires a catch-up");
+    rig.cut(Some(&request), 1).await;
+    assert!(rig.allowed());
+
+    rig.end_watch(SubscriptionEvent::End).await;
+    assert!(rig.allowed(), "ordinary loss preserves the startup gate");
+    rig.end_watch(refused("fed_not_ready")).await;
+    assert!(
+        !rig.allowed(),
+        "an explicit refusal closes the gate even after catch-up"
+    );
+    rig.check_update_notice(false).await;
+    rig.book(book.clone()).await;
+    assert!(rig.allowed());
+
+    rig.end_watch(refused("unknown_method")).await;
+    assert!(!rig.allowed());
+    rig.check_update_notice(true).await;
+    rig.cut(None, 2).await;
+    assert_eq!(rig.surface.store().fleet_current_id().unwrap(), FLEET);
+    assert!(
+        rig.surface
+            .fleet_carrier
+            .recheck(
+                &rig.surface,
+                None,
+                credentials_core::fleet_record_guard::Recheck::Retry
+            )
+            .await
+    );
+    rig.book(json!({"box_id": MACHINE, "devices": [], "computers": []}))
+        .await;
+    assert!(
+        !rig.allowed(),
+        "a book without fleet_id cannot reopen the startup gate"
+    );
+    rig.quiet().await;
+
+    use credentials_core::store::{GrantOperation, SelectorKind};
+    let store = rig.surface.store();
+    let id = "apikey:computer-only";
+    let record = VaultRecord::new_static(CredentialKind::ApiKey, "test", b"local".to_vec(), None);
+    store.create(id, &record).unwrap();
+    store
+        .create_read_grant_audited(
+            "reserved",
+            "prefrontal-core",
+            SelectorKind::Exact,
+            id,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    rig.admin.record_bind(
+        41,
+        Principal::Reserved {
+            module_id: "prefrontal-core".into(),
+        },
+    );
+    let get = || {
+        routed_reply(
+            &rig.surface,
+            &rig.admin,
+            41,
+            "credential.get_scoped",
+            json!({"credential_id": id}),
+        )
+    };
+    let (frame, body) = get().await;
+    assert_eq!(frame, FrameType::Response);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["result"]["payload"],
+        json!(b"local")
+    );
+    store
+        .revoke_read_grant_audited(
+            "reserved",
+            "prefrontal-core",
+            SelectorKind::Exact,
+            id,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantRevoke),
+        )
+        .unwrap();
+    let (_, body) = get().await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["result"]["error"]["code"],
+        "not_found"
+    );
+
+    rig.book(book).await;
+    assert!(rig.allowed());
+    rig.check_update_notice(false).await;
+    rig.quiet().await;
 }
 
 #[tokio::test(start_paused = true)]

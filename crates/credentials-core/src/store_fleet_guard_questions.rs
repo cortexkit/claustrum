@@ -160,6 +160,26 @@ impl EncryptedStore {
             .map_err(Into::into)
     }
 
+    /// A protocol refusal ends this question, not the wait. Retire it in memory even if
+    /// the store is unavailable. Minting a new question will replace the old row on disk.
+    pub fn fleet_guard_refuse_request(&self, request: &str) -> Option<QuestionEpoch> {
+        let mut live = self.fleet_guard_gate.live();
+        if live.question.as_ref().is_none_or(|(_, id)| id != request) {
+            return None;
+        }
+        live.resync_update_needed = true;
+        live.retire_live_question();
+        Some(QuestionEpoch(live.question_epoch))
+    }
+
+    /// Called only for a reply to the current hold acknowledgment or catch-up call.
+    pub fn note_fleet_guard_resync_support(&self, supported: bool) {
+        let mut live = self.fleet_guard_gate.live();
+        if live.readable {
+            live.resync_update_needed = !supported;
+        }
+    }
+
     /// Record the notice as history. Only the live question may change eligibility. An absent
     /// or unknown name retires an unanswered question; the sender then asks a new one.
     pub fn record_fleet_caught_up(
@@ -262,10 +282,14 @@ impl Answer {
 }
 
 fn finish_answer(live: &mut Live, answer: Answer) {
-    if let (Answer::Counted { .. }, Some(initial)) = (answer, &mut live.initial) {
-        initial
-            .caught_membership
-            .clone_from(&live.accepted.membership);
+    if matches!(answer, Answer::Counted { .. }) {
+        // The notice may arrive before the RPC reply. Its current request proves support too.
+        live.resync_update_needed = false;
+        if let Some(initial) = &mut live.initial {
+            initial
+                .caught_membership
+                .clone_from(&live.accepted.membership);
+        }
     }
     if matches!(answer, Answer::Retired | Answer::Counted { .. }) {
         live.retire_live_question();

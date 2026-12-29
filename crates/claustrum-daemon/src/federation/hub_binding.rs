@@ -7,7 +7,7 @@ use std::{
 
 use credentials_core::{
     federation::is_lower_hex_16_bytes,
-    recovery::recovery_key_id,
+    recovery::ConfirmedRecoveryKeyState,
     signing::public_key_ed25519,
     store::{EncryptedStore, StoreOpError},
 };
@@ -174,6 +174,7 @@ pub(crate) async fn run_binding_feed(
 pub(crate) fn transfer_local_facts(
     store: &EncryptedStore,
 ) -> Result<crate::recovery_transfer::LocalFacts, StoreOpError> {
+    let generation = store.recovery_transfer_generation()?;
     let removed = store.removed_from_account()?;
     let fleet = store
         .fleet_current_id()
@@ -188,13 +189,18 @@ pub(crate) fn transfer_local_facts(
     };
     // The receiver may explicitly replace an unreadable local recovery row. No
     // recovery-key ID can be used by the giver unless the read actually succeeded.
-    let recovery_key_id = store
-        .read_confirmed_recovery_key()
-        .ok()
-        .flatten()
-        .as_ref()
-        .map(recovery_key_id);
+    let recovery_key_id = match store.confirmed_recovery_key_state() {
+        Ok(ConfirmedRecoveryKeyState::Readable(id)) => Some(id),
+        Ok(ConfirmedRecoveryKeyState::NoKey | ConfirmedRecoveryKeyState::Unreadable(_)) => None,
+        Err(_) => return Err(StoreOpError::Store("cannot read recovery state".into())),
+    };
+    if store.is_fenced_out() || store.recovery_transfer_generation()? != generation {
+        return Err(StoreOpError::Store(
+            "local transfer evidence changed".into(),
+        ));
+    }
     Ok(crate::recovery_transfer::LocalFacts {
+        generation,
         member,
         fleet,
         public_key_id: key_id,

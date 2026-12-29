@@ -63,6 +63,7 @@ fn roster() -> Value {
 
 fn local(fleet: &str, removed: bool) -> LocalFacts {
     LocalFacts {
+        generation: 0,
         fleet: fleet.into(),
         removed,
         member: member(OWN_FP),
@@ -304,6 +305,51 @@ fn a_change_and_return_does_not_restore_either_frozen_candidate() {
     );
     evidence.peers_observed(Some(peers(PEER_FP, PEER_BOX, PAIRING, "1")));
     check_retired();
+}
+
+#[test]
+fn a_local_change_reversed_between_reads_still_retires_the_offer() {
+    use credentials_core::recovery::{
+        recovery_key_id, RecoveryChange, RecoveryChangeActor, RecoveryKey,
+    };
+
+    let (_, _, store, _, _root) = crate::tests::scoped_rig_with_db(31);
+    store
+        .learn_federation_self_member_if_unset(&member(OWN_FP))
+        .unwrap();
+    store.fleet_name_current(FLEET).unwrap();
+    store.ensure_fleet_keys(42).unwrap();
+    let key = RecoveryKey::new([45; 32]);
+    store
+        .stage_recovery_key(RecoveryChange::Created, &key)
+        .unwrap();
+    store
+        .confirm_recovery_key(RecoveryChangeActor::Vault)
+        .unwrap();
+    let id = recovery_key_id(&key);
+    let evidence = ready();
+    let sample = || {
+        evidence.local_observed(Some(transfer_local_facts(&store).unwrap()));
+        selected(&evidence, Side::Giver).unwrap()
+    };
+    let first = sample();
+    let digest = first.binding_digest(PROCESS, &id).unwrap();
+    assert_eq!(first.check_local(&store), Ok(()));
+    assert!(first == sample());
+
+    store.record_removal_from_account(true).unwrap();
+    store.record_removal_from_account(false).unwrap();
+    assert_eq!(first.check_local(&store), Err(EvidenceError::Changed));
+    let second = sample();
+    assert_ne!(second.binding_digest(PROCESS, &id).unwrap(), digest);
+    assert_eq!(second.check_local(&store), Ok(()));
+
+    store
+        .stage_recovery_key(RecoveryChange::Replaced, &RecoveryKey::new([46; 32]))
+        .unwrap();
+    store.discard_pending_recovery_key().unwrap();
+    assert_eq!(second.check_local(&store), Err(EvidenceError::Changed));
+    assert!(sample().generation > second.generation);
 }
 
 #[test]

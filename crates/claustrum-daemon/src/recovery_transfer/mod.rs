@@ -57,6 +57,7 @@ impl Side {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct LocalFacts {
+    pub(crate) generation: u64,
     pub(crate) member: String,
     pub(crate) fleet: String,
     pub(crate) public_key_id: String,
@@ -94,6 +95,16 @@ impl Candidate {
     }
     pub(crate) fn peer_public(&self) -> &[u8; 32] {
         &self.material.peer_public
+    }
+
+    fn check_local(&self, store: &EncryptedStore) -> Result<(), EvidenceError> {
+        let current = store
+            .recovery_transfer_generation()
+            .map_err(|_| EvidenceError::Unavailable)?;
+        if store.is_fenced_out() || current != self.material.local.generation {
+            return Err(EvidenceError::Changed);
+        }
+        Ok(())
     }
 
     pub(crate) fn check_offer(
@@ -535,14 +546,16 @@ impl PeerEvidence {
         Self::candidate(&state, side, member)
     }
 
-    /// Unlike `refresh`, this only looks at observed state. In particular it
-    /// makes no external call while the receiver holds its recovery-change lock.
+    /// Run on the blocking thread under the recovery-change lock, before staging
+    /// the change. Never hold the watch mutex while waiting for the local store.
     pub(crate) fn check_current(
         &self,
+        store: &EncryptedStore,
         client: &OutboundClient,
         side: Side,
         frozen: &Candidate,
     ) -> Result<(), EvidenceError> {
+        frozen.check_local(store)?;
         let state = self.lock();
         match Self::candidate(&state, side, &frozen.peer().computer) {
             Ok(current) if &current == frozen && Self::live(&state, client) => Ok(()),

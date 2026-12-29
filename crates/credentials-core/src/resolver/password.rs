@@ -8,11 +8,11 @@
 //! key memory, so a stop at any point leaves a file and a key that belong together.
 
 use super::choice::{unrecorded, Backends, Unrecorded};
-use super::{source_record, RecoveryCustody, RecoveryCustodyError, ResolverConfig};
+use super::{source_record, Custody, RecoveryCustody, RecoveryCustodyError, ResolverConfig};
 use super::{KeySlot, KeySource, KeychainCli, MadeFor, MasterKeyError, MasterKeyStore, SlotNames};
 use crate::key::{KeyId, MasterKey};
 use crate::secret::Secret;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -141,17 +141,24 @@ fn wrong_named_password(data_dir: &Path, name: &str) -> MasterKeyError {
 /// The returned lock keeps a password change from replacing the file before
 /// [`remove_sealed_file`] removes it. `None` when there is no file.
 pub(super) fn copy_sealed_file(
-    from: &Path,
-    to: &Path,
+    here: &Custody,
+    there: &Custody,
 ) -> Result<Option<FolderLock>, MasterKeyError> {
+    let from = here.vault_dir();
+    let to = there.vault_dir();
+    here.recheck(from)?;
     if read_bytes(from)?.is_none() {
         return Ok(None);
     }
     let lock = FolderLock::take(from)?;
+    here.recheck(from)?;
     let Some(bytes) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? else {
         return Ok(None);
     };
+    here.recheck(from)?;
+    there.recheck(to)?;
     KeyFolder::for_vault(to)?.copy_from(&lock.folder, FILE_NAME, FILE_NAME, &bytes)?;
+    there.recheck(to)?;
     if read_bytes(to)?.as_ref() != Some(&bytes) {
         return Err(MasterKeyError::KeyStoreUnwritable(
             "the copied sealed key could not be read back".into(),
@@ -174,22 +181,30 @@ pub(super) fn remove_sealed_copy(to: &Path) -> Result<(), MasterKeyError> {
 /// Remove the sealed file stored for `data_dir` if one of `earlier` has the very same one:
 /// then a move stopped before it could remove it. Any other file stays.
 pub(super) fn remove_file_that_moved(
-    data_dir: &Path,
-    earlier: &[PathBuf],
+    custody: &Custody,
+    earlier: &[Custody],
 ) -> Result<(), MasterKeyError> {
+    let data_dir = custody.vault_dir();
     let moved = |here: &Vec<u8>| {
-        earlier
-            .iter()
-            .any(|aside| matches!(read_bytes(aside), Ok(Some(kept)) if kept == *here))
+        earlier.iter().find(|aside| {
+            let dir = aside.vault_dir();
+            aside.recheck(dir).is_ok() && matches!(read_bytes(dir), Ok(Some(kept)) if kept == *here)
+        })
     };
-    if !matches!(read_bytes(data_dir), Ok(Some(here)) if moved(&here)) {
+    custody.recheck(data_dir)?;
+    if !matches!(read_bytes(data_dir), Ok(Some(here)) if moved(&here).is_some()) {
         return Ok(());
     }
     let lock = FolderLock::take(data_dir)?;
-    match lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
-        Some(here) if moved(&here) => remove_sealed_file(&lock),
-        _ => Ok(()),
+    custody.recheck(data_dir)?;
+    if let Some(here) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
+        if let Some(aside) = moved(&here) {
+            aside.recheck(aside.vault_dir())?;
+            custody.recheck(data_dir)?;
+            remove_sealed_file(&lock)?;
+        }
     }
+    Ok(())
 }
 
 /// Only Linux uses this store. Other builds compile it, and find no file.

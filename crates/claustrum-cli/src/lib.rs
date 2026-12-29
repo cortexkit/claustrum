@@ -3639,15 +3639,31 @@ fn created_id_is_already_reachable(global: &GlobalArgs, id: &str) -> bool {
 // ---- arg parsing helpers -------------------------------------------------
 
 fn resolve_data_dir(options: &ParsedOptions) -> Result<(PathBuf, bool), CliError> {
+    let (data_dir, explicit) = requested_data_dir(options);
+    check_roaming_data_dir(options, &data_dir, explicit)?;
+    Ok((data_dir, explicit))
+}
+
+fn requested_data_dir(options: &ParsedOptions) -> (PathBuf, bool) {
     // ZERO-FLAG default: on a standard install every flag below is derivable, so a
     // top-level command (`ck auth login --provider xai --replace`, `ck auth status`)
     // works with no path arguments at all. Flags are OVERRIDES for non-standard
     // installs, never requirements.
     if let Some(dir) = options.optional("--data-dir") {
-        return Ok((PathBuf::from(dir), true));
+        return (PathBuf::from(dir), true);
     }
     // The supervisor serves this same default, unless the operator overrides it.
-    let data_dir = default_data_home().join("cortexkit").join(MODULE_ID);
+    (default_data_home().join("cortexkit").join(MODULE_ID), false)
+}
+
+fn check_roaming_data_dir(
+    options: &ParsedOptions,
+    data_dir: &std::path::Path,
+    explicit: bool,
+) -> Result<(), CliError> {
+    if explicit {
+        return Ok(());
+    }
     let explicit_override = options.optional("--subc").is_some()
         || options.optional("--key-path").is_some()
         || non_empty_env("CK_MASTER_KEY_PATH").is_some();
@@ -3660,7 +3676,7 @@ fn resolve_data_dir(options: &ParsedOptions) -> Result<(PathBuf, bool), CliError
     ) {
         return Err(CliError::VaultInRoaming(roaming));
     }
-    Ok((data_dir, false))
+    Ok(())
 }
 
 fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
@@ -3680,6 +3696,13 @@ fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
 
 fn custody_for(data_dir: &std::path::Path) -> Custody {
     Custody::read(data_dir, &default_data_home())
+}
+
+fn guard_scoped_move(custody: &Custody, requested: bool) -> Result<(), CliError> {
+    if requested && custody.scope().is_some() {
+        return Err(CliError::ScopedVaultMove);
+    }
+    Ok(())
 }
 
 fn guard_custody(

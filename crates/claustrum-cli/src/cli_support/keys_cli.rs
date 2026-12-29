@@ -5,10 +5,10 @@ use crate::cli_support::report::{reportln, requiredln};
 use super::{
     cli_support::make_room::EmptyVault, commit_admin, descriptor_for, has_flag, key_cli,
     non_empty_env, open_admin_store, open_sqlite, parse_credential_id, recovery_cli, required,
-    resolve_data_dir, resolve_store_key, resolver, resolver_config, store_op, store_path,
-    AdminAuditOp, AdminOpBody, AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs,
-    KeySource, MasterKey, MasterKeyError, ParsedOptions, ResolverConfig, StoreMode, StoreOpError,
-    SystemRandom, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    resolve_store_key, resolver, resolver_config, store_op, store_path, AdminAuditOp, AdminOpBody,
+    AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs, KeySource, MasterKey,
+    MasterKeyError, ParsedOptions, ResolverConfig, StoreMode, StoreOpError, SystemRandom,
+    VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use base64::Engine;
 use credentials_core::signing::PublicKey;
@@ -25,21 +25,25 @@ recovery key brings the vault back. Make one now: ck auth recovery-key create";
 
 /// The vault that `--replace-empty` replaces, if the flag is given and a vault is there.
 pub(super) fn vault_to_replace(
-    globals: &ParsedOptions,
+    data_dir: &Path,
     options: &ParsedOptions,
     key_paths: &[PathBuf],
 ) -> Result<Option<EmptyVault>, CliError> {
     if !options.has_flag(REPLACE_EMPTY_FLAG) {
         return Ok(None);
     }
-    let data_dir = resolve_data_dir(globals)?.0;
-    crate::guard_custody(
-        &data_dir,
-        key_paths.first().map(PathBuf::as_path),
-        resolver::CustodyOperation::Normal,
-    )
-    .map_err(CliError::MasterKey)?;
-    EmptyVault::find(&data_dir, key_paths)
+    EmptyVault::find(data_dir, key_paths)
+}
+
+pub(super) fn bootstrap_custody(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+) -> Result<(PathBuf, resolver::Custody), CliError> {
+    let (data_dir, explicit) = crate::requested_data_dir(globals);
+    let custody = crate::custody_for(&data_dir);
+    crate::guard_scoped_move(&custody, options.has_flag(REPLACE_EMPTY_FLAG))?;
+    crate::check_roaming_data_dir(globals, &data_dir, explicit)?;
+    Ok((data_dir, custody))
 }
 
 /// The key files that `--key-path` and `CK_MASTER_KEY_PATH` name.
@@ -53,10 +57,9 @@ pub(super) fn cmd_bootstrap(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
-    let (data_dir, _) = resolve_data_dir(globals)?;
+    let (data_dir, custody) = bootstrap_custody(globals, options)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
-    let custody = crate::custody_for(&data_dir);
-    if custody.scope().is_some() && !options.has_flag(REPLACE_EMPTY_FLAG) {
+    if custody.scope().is_some() {
         return cmd_scoped_bootstrap(&custody, key_path.as_deref(), options, None);
     }
     custody
@@ -65,7 +68,7 @@ pub(super) fn cmd_bootstrap(
             resolver::CustodyOperation::Normal,
         )
         .map_err(CliError::MasterKey)?;
-    let empty = vault_to_replace(globals, options, &named_key_files(globals))?;
+    let empty = vault_to_replace(&data_dir, options, &named_key_files(globals))?;
     // Before the store is opened, which makes the vault's folder: if only a password is
     // left, nothing may be written.
     let trial_custody = empty

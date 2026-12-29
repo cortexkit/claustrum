@@ -212,11 +212,10 @@ pub(super) fn cmd_bootstrap(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
-    let (data_dir, _) = crate::resolve_data_dir(globals)?;
-    let custody = crate::custody_for(&data_dir);
+    let (data_dir, custody) = keys_cli::bootstrap_custody(globals, options)?;
     let key_paths = keys_cli::named_key_files(globals);
     let key_path = globals.optional("--key-path").map(PathBuf::from);
-    if custody.scope().is_some() && !options.has_flag(keys_cli::REPLACE_EMPTY_FLAG) {
+    if custody.scope().is_some() {
         custody
             .validate_scoped_setup(key_path.as_deref())
             .map_err(CliError::MasterKey)?;
@@ -229,7 +228,7 @@ pub(super) fn cmd_bootstrap(
         );
     }
     require_linux(std::env::consts::OS)?;
-    if let Some(empty) = keys_cli::vault_to_replace(globals, options, &key_paths)? {
+    if let Some(empty) = keys_cli::vault_to_replace(&data_dir, options, &key_paths)? {
         if !key_paths.is_empty() {
             return Err(key_file_or_password());
         }

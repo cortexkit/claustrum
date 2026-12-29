@@ -579,7 +579,13 @@ pub(super) fn cmd_recover(
                     return Ok(custody);
                 }
             }
-            custody_with_room(data_dir, key_path, key_id, options.has_flag("--set-aside"))
+            custody_with_room(
+                data_dir,
+                key_path,
+                key_id,
+                options.has_flag("--set-aside"),
+                records,
+            )
         },
     )?;
     complete_recover(
@@ -602,7 +608,9 @@ pub(super) fn recover_with_held_key(
         records,
         Entered::Words,
         move || Ok(held_key),
-        |data_dir, key_path, key_id, _| custody_with_room(data_dir, key_path, key_id, false),
+        |data_dir, key_path, key_id, records| {
+            custody_with_room(data_dir, key_path, key_id, false, records)
+        },
         // The key store was looked at before the download, so this key is a new one.
         || RecoveryRefusal::KeyStoreOccupied.into(),
     )?;
@@ -621,6 +629,7 @@ fn custody_with_room(
     key_path: Option<&Path>,
     key_id: credentials_core::KeyId,
     set_aside: bool,
+    records: &Custody,
 ) -> Result<RecoveryCustody, RecoveryCustodyError> {
     crate::guard_custody(data_dir, key_path, resolver::CustodyOperation::Recovery)
         .map_err(|_| RecoveryCustodyError::Unavailable)?;
@@ -629,7 +638,10 @@ fn custody_with_room(
     if key_path.is_some() || !matches!(first, Err(RecoveryCustodyError::Occupied)) {
         return first;
     }
-    let _ = resolver::finish_setting_aside(data_dir);
+    let _ = records.finish_setting_aside();
+    records
+        .recheck(data_dir)
+        .map_err(|_| RecoveryCustodyError::CustodyChanged)?;
     match look() {
         Err(RecoveryCustodyError::Occupied) if set_aside => {
             Room::Key
@@ -784,11 +796,9 @@ fn preflight_recover(
     ) -> Result<RecoveryCustody, RecoveryCustodyError>,
 ) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
     let named_dir = globals.optional("--data-dir").map(PathBuf::from);
-    let data_dir = std::path::absolute(resolve_data_dir(globals)?.0)
-        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
-    let records = recovery_records(
-        &data_dir,
+    let (data_dir, records) = recovery_destination(
+        globals,
         key_path.as_deref(),
         options.has_flag("--set-aside"),
         false,
@@ -834,17 +844,30 @@ fn preflight_recover(
     })
 }
 
+pub(super) fn recovery_destination(
+    globals: &ParsedOptions,
+    key_path: Option<&Path>,
+    move_aside: bool,
+    from_backup: bool,
+) -> Result<(PathBuf, Custody), CliError> {
+    let (requested, explicit) = crate::requested_data_dir(globals);
+    let data_dir =
+        std::path::absolute(&requested).map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    // On Windows, check for a vault left in Roaming only after custody refusals.
+    let records = recovery_records(&data_dir, key_path, move_aside, from_backup)?;
+    crate::check_roaming_data_dir(globals, &requested, explicit)?;
+    Ok((data_dir, records))
+}
+
 /// Check custody, move flags and store state before taking a lease or asking for input.
-pub(super) fn recovery_records(
+fn recovery_records(
     data_dir: &Path,
     key_path: Option<&Path>,
     move_aside: bool,
     from_backup: bool,
 ) -> Result<Custody, CliError> {
     let records = crate::custody_for(data_dir);
-    if records.scope().is_some() && move_aside {
-        return Err(CliError::ScopedVaultMove);
-    }
+    crate::guard_scoped_move(&records, move_aside)?;
     records
         .validate_recovery(
             key_path.is_some() || crate::non_empty_env("CK_MASTER_KEY_PATH").is_some(),

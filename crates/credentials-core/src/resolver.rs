@@ -70,7 +70,7 @@ mod password;
 mod recovery_custody;
 mod setup;
 mod source_record;
-pub use aside::{aside_folder, finish_setting_aside, set_key_aside, set_vault_aside};
+pub use aside::aside_folder;
 pub use choice::{
     choose_key_source, key_status, look_at_recovery_custody, preflight_recovery_custody,
     try_key_file, KeyChoice, RefusedSource,

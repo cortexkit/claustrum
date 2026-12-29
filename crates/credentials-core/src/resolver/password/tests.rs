@@ -650,7 +650,8 @@ fn a_missing_or_empty_password_file_is_a_fault_and_not_a_locked_vault() {
 fn set_aside(vault: &Vault) -> Result<PathBuf, MasterKeyError> {
     let stores = Stores::new(&[]);
     let lease = acquire_store_lease(&descriptor(&vault.dir)).unwrap();
-    set_vault_aside_with(&vault.dir, "2026-12-24", lease, true, "linux", &|source| {
+    let custody = Custody::read(&vault.dir, &vault.root);
+    set_vault_aside_with(&custody, "2026-12-24", lease, true, "linux", &|source| {
         stores.backend(source)
     })
 }
@@ -701,7 +702,8 @@ fn a_sealed_file_that_a_stopped_move_left_behind_is_removed_later_and_no_other_f
     std::fs::remove_dir(&vault.dir).unwrap();
     let finish = || {
         let stores = Stores::new(&[]);
-        finish_setting_aside_with(&vault.dir, "linux", &|source| stores.backend(source)).unwrap();
+        let custody = Custody::read(&vault.dir, &vault.root);
+        finish_setting_aside_with(&custody, "linux", &|source| stores.backend(source)).unwrap();
     };
     finish();
     assert!(!vault.file().parent().unwrap().exists());

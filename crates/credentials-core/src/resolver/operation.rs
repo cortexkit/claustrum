@@ -133,7 +133,7 @@ impl Custody {
         result
     }
 
-    fn guard_backend(&self, inner: Box<dyn MasterKeyStore>) -> Box<dyn MasterKeyStore> {
+    pub(super) fn guard_backend(&self, inner: Box<dyn MasterKeyStore>) -> Box<dyn MasterKeyStore> {
         Box::new(CheckedStore {
             custody: self.clone(),
             inner,

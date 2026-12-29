@@ -531,6 +531,35 @@ fn other_faults_are_left_to_the_start() {
 }
 
 #[test]
+fn a_closed_scoped_vault_does_not_suggest_replacing_it() {
+    let source = KeySource::SystemCredential;
+    let vault = Vault::sealed("scoped-closed-advice", &source);
+    let scope = super::super::KeyScope::from_bytes([1; 16]);
+    fs::write(
+        vault.dir.join("key-source"),
+        super::super::encode_key_source_v2(scope, Some(&source)).unwrap(),
+    )
+    .unwrap();
+    let custody = Custody::read(&vault.dir, &vault.root);
+    let stores = Stores::new(&[]);
+    let decision = closed(look_with_custody(
+        &vault.dir,
+        None,
+        None,
+        "linux",
+        &|source| stores.backend(source),
+        Some(&custody),
+    ));
+    assert_eq!(decision.state, ClosedState::KeyMissing);
+    assert!(decision.never_used);
+    for (cause, sentence) in [decision.advice(true), decision.advice(false)] {
+        assert_eq!(cause, "key_missing_without_recovery");
+        assert!(!sentence.contains("--replace-empty"));
+        assert!(!sentence.contains("--set-aside"));
+    }
+}
+
+#[test]
 fn a_closed_vault_says_what_brings_its_key_back() {
     let sentence = |source: &KeySource, what: Holds| {
         let vault = Vault::sealed("words", source);

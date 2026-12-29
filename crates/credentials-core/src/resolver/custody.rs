@@ -282,6 +282,10 @@ impl Custody {
         &self.vault_dir
     }
 
+    pub(super) fn for_folder(&self, vault_dir: &Path) -> Self {
+        Self::read(vault_dir, &self.data_home)
+    }
+
     /// Compare only what decides the names and which `key-source` the operation saw.
     /// In particular, a same-scope key-name record can become current during a read.
     pub fn recheck(&self, vault_dir: &Path) -> Result<(), MasterKeyError> {

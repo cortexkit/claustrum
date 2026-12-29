@@ -567,6 +567,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cingulate-statements"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1832f19f42fe0ce2bc925dc7ee030b360eced30be959a762f83020c1c95ea5b"
+dependencies = [
+ "base64 0.22.1",
+ "cingulate-grant",
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1202,6 +1216,7 @@ dependencies = [
  "chacha20poly1305 0.10.1",
  "chrono",
  "cingulate-grant",
+ "cingulate-statements",
  "claustrum-model",
  "claustrum-providers",
  "cortexkit-fleet-records",

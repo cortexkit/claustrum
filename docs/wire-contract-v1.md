@@ -4461,6 +4461,88 @@ Error, as described in § 2.
 | `transfer_conflict` | permanent | Existing sender/id with a different body hash. |
 | `transfer_expired` | permanent | Identical resend of an expired transfer. |
 
+### Recovery-key transfer peer messages
+
+These are the v1 message bodies for `federation.recovery_key_request` (mutation)
+and `federation.recovery_key_collect` (query) on `claustrum/vault`. The shared
+codec does not expose either operation or grant transfer authority. The carrier
+must authenticate a currently paired `fed-computer` caller. A request mutation
+never returns a seal, and a collection query neither files a card nor grants
+approval.
+
+An endpoint is exactly `{computer,machine_id,name}`. `computer` is
+`fed-computer:` and the first 16 bytes of SHA-256 of the raw 32-byte Noise
+static public key, in lowercase hex. The two endpoints must differ both by
+`computer` and by `machine_id`; a difference in one is not enough. Display the
+last eight hex characters, or both full 32-character fingerprints if those
+suffixes collide. The giver supplies both cleaned names in the offer. Keep those
+names unchanged in the request, card and seal. Names are for display, not routing.
+
+The mutation carries exactly `{body_b64url,signature_b64url}`. The decoded body
+is JCS with `v:"ck-vault-recovery-request/v1"`, `action`, `request_id`,
+`process_id`, `sender_binding_sha256`, `sender`, `receiver`, `fleet_id`,
+`sender_key_id`, `receiver_key_id`, `recovery_key_id`, `issued_at_ms` and
+`expires_at_ms`. `start` adds `receive_key_b64url` (1,184 ML-KEM public-key bytes
+followed by 32 X25519 public-key bytes); `cancel` and `ack` instead add
+`request_sha256`, the hash of the exact canonical start body alone. Sign using
+the receiver's current vault fleet-record Ed25519 key. The signing input is the
+following ASCII domain, then one NUL byte, then the exact canonical body, with
+no delimiter after it:
+
+| Action | Domain before the NUL |
+|---|---|
+| `start` | `ck-vault-recovery-start/v1` |
+| `cancel` | `ck-vault-recovery-cancel/v1` |
+| `ack` | `ck-vault-recovery-ack/v1` |
+
+The query is either `{action:"offer",recovery_key_id}` or
+`{action:"poll",process_id,request_id,request_sha256,nonce}`. A poll can also
+carry the `card_id` returned in a receipt. In all peer messages, `process_id`
+names the giver's boot, not the receiver's. Requests, nonces, machine IDs, fleets
+and recovery-key IDs are 32 lowercase hex characters; SHA-256 values are 64 and
+the fleet-record key IDs are 16. All base64url is canonical and unpadded. Peer
+signatures are raw 64-byte Ed25519 signatures, not DER.
+
+| Reply | Exact members besides `kind` |
+|---|---|
+| `offer` | `process_id,sender,receiver,fleet_id,recovery_key_id,sender_binding_sha256,issued_at_ms` |
+| `receipt` | `process_id,request_id,request_sha256,state`, plus `nonce` only on a poll reply. `waiting` and `approved` add `card_id,statement_b64url,answer_at`, where `answer_at` is `{phone,local_desktop}` (booleans). `failed` adds `reason` (a peer refusal code). `requesting`, `declined`, `expired`, `cancelled` and `delivered` add nothing. |
+| `sealed` | `context,encapsulation_b64url,ciphertext_b64url,signature_b64url` |
+
+A refusal is instead `{error:{code,class}}`. Permanent codes are
+`invalid_params`, `not_found`, `transfer_version`, `transfer_process_changed`,
+`transfer_binding_changed`, `transfer_request_conflict`, `transfer_expired`,
+`transfer_clock`, `transfer_key_unavailable`, `transfer_no_reader` and
+`transfer_approval_invalid`. Transient codes are `store_error`,
+`transfer_approvals_unavailable`, `transfer_capacity`, `transfer_request_unknown`
+and `transfer_receiver_busy`. Only `transfer_receiver_busy` adds `retry_at_ms`
+inside `error`; it is a hint in the giver's clock, not a local countdown.
+
+The seal's JCS context is its associated data. It contains exactly
+`v:"ck-vault-recovery-delivery/v1"`, `process_id`, `request_id`, `request_sha256`,
+`statement_sha256`, `card_id`, `sender`, `receiver`, `fleet_id`, `recovery_key_id`,
+`nonce`, `issued_at_ms` and `expires_at_ms`. The giver signs JCS
+`{v:"ck-vault-recovery-reply/v1",context,sealed_sha256}` with its current vault
+fleet-record key. `sealed_sha256` covers the 1,120 decoded encapsulation bytes
+and then the 72 decoded ciphertext bytes. Its window is at most 10,000 ms and
+must not extend beyond the signed request end.
+
+The signed request span is positive and at most 3,600,000 ms. A fresh offer,
+unknown start or seal permits 120,000 ms of timestamp skew in either direction,
+inclusive. A repeat with the same known ID and digest does not refresh its times.
+An early cancel may be older while its signed end is still live, but has the
+same bound on a future issue time. The receiver checks the card's positive span
+and end against the signed request's span and end, not the receiver's wall
+clock. The card's issue time is in the giver's clock. Device approval signatures
+are separate from all signatures above: strictly decode the Cingulate statement
+and envelope, and verify P-256 DER over the original envelope bytes against the
+eligible signer's current key. Neither a valid signature nor a receipt alone
+proves that a request is live or approval is authorized.
+
+See `crates/credentials-module/tests/fixtures/recovery-transfer-v1/` for written
+peer message and time samples. They do not establish that recovery transfer is
+enabled or that any phone is eligible to approve it.
+
 ### Federation audit targets
 
 The HMAC chain format is unchanged. `payload_hash` is SHA-256 of compact JSON with fields

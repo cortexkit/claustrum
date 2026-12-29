@@ -43,6 +43,7 @@ impl Fixture {
     fn with_storage() -> (Self, StorageDescriptor) {
         let (_dir, storage, store) = rig();
         fleet(&store, FLEET);
+        store.fleet_records_caught_up(FLEET, 0).unwrap();
         app(&store, "demo", "20418", Some(AGENT));
         (
             Self {
@@ -83,6 +84,20 @@ impl Fixture {
             .as_array()
             .unwrap()
             .clone()
+    }
+
+    fn hold(&self) {
+        submit_test_book(
+            &self.store,
+            json!({"fleet_id": FLEET, "membership": "test", "hold": "hold"}),
+        );
+    }
+
+    fn release(&self) {
+        submit_test_book(
+            &self.store,
+            json!({"fleet_id": FLEET, "membership": "test"}),
+        );
     }
 
     async fn effective(&self, now: u64) -> EffectiveSet {
@@ -507,12 +522,15 @@ async fn cancelling_one_read_also_withdraws_the_fallback_read() {
         }],
     );
     let pause = |on: bool| {
-        let sql = if on {
-            "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)"
-        } else {
-            "DELETE FROM fleet_paused_fleets WHERE fleet_id = ?1"
-        };
-        assert_eq!(f.intent_db().execute(sql, [FLEET]).unwrap(), 1);
+        assert_eq!(
+            f.intent_db()
+                .execute(
+                    "UPDATE fleet_paused_fleets SET paused = ?2 WHERE fleet_id = ?1",
+                    (FLEET, on),
+                )
+                .unwrap(),
+            1
+        );
     };
     pause(true);
     assert_token_refused(&f, &fallback_request(), 20, GrantPaused);
@@ -540,7 +558,7 @@ async fn cancelling_one_read_also_withdraws_the_fallback_read() {
 
 #[tokio::test]
 async fn grants_on_one_row_can_cover_the_fallback_read_together() {
-    use PolicyTokenError::{GrantNotInEffect, GrantRevocationsPending};
+    use PolicyTokenError::{GrantNotInEffect, GrantPaused, GrantRevocationsPending};
 
     let f = token_fixture();
     let mut fallback_only = grant_input(1);
@@ -579,6 +597,10 @@ async fn grants_on_one_row_can_cover_the_fallback_read_together() {
         )
         .unwrap();
     assert_token_allowed(&f, &fallback_request(), 49);
+    f.hold();
+    assert_token_refused(&f, &fallback_request(), 49, GrantPaused);
+    f.release();
+    f.store.fleet_records_caught_up(FLEET, 1).unwrap();
     provenance("card");
     // This refusal never reports a mode, so compare only the code.
     assert_eq!(
@@ -807,12 +829,7 @@ async fn policy_token_grants_pause_only_refuses_an_otherwise_allowed_request() {
         assert_token_allowed(&f, request, 21);
     }
 
-    f.intent_db()
-        .execute(
-            "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
-            [FLEET],
-        )
-        .unwrap();
+    f.hold();
     assert_token_refused(&f, &matching, 22, GrantPaused);
     let missing = token_request(JOB_LOG, &job_log, "example-org/missing");
     assert_token_refused(&f, &missing, 22, GrantNotInEffect);
@@ -836,6 +853,7 @@ async fn policy_token_grants_pause_only_refuses_an_otherwise_allowed_request() {
     assert_eq!(f.deliver(&signed_revoke, None, 24).await, applied());
     assert_token_refused(&f, &signed, 24, GrantNotInEffect);
     assert_token_refused(&f, &matching, 24, GrantPaused);
+    f.release();
     f.store.fleet_records_caught_up(FLEET, 42).unwrap();
     assert_token_allowed(&f, &matching, 25);
     for request in [&local, &signed] {
@@ -1111,38 +1129,84 @@ fn catching_up(mut row: Value) -> Value {
 }
 
 #[tokio::test]
-async fn paused_permissions_row_says_so_and_has_no_effective_actions() {
+async fn fleet_guard_pause_leaves_the_inventory_row_with_a_catching_up_status() {
     let f = Fixture::new();
     let key = f.accept(grant_input(1), 20).await;
-    let listed = f.list(None, 20);
-    assert_eq!(listed, [applied_row(&key, 20, None)]);
+    assert_eq!(f.list(None, 20), [applied_row(&key, 20, None)]);
+    f.hold();
+    assert_eq!(f.list(None, 20), [catching_up(applied_row(&key, 20, None))]);
+}
+
+#[tokio::test]
+async fn fleet_guard_pause_suppresses_effective_actions_but_not_signed_record_answers() {
+    let f = Fixture::new();
+    let key = f.accept(grant_input(1), 20).await;
     assert!(f.effective(20).await.0.contains_key(ROW_KEY));
     let held = f.store.fleet_held_record(&key).unwrap();
     let reports = f.reports.sent().clone();
-    f.store
-        .with_fleet_record_transaction(|tx| {
-            tx.test_execute(
-                "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
-                [FLEET],
-            )
-        })
-        .unwrap();
-    assert_eq!(f.list(None, 20), [catching_up(applied_row(&key, 20, None))]);
-    assert!(
-        f.effective(20).await.0.is_empty(),
-        "the pause must suppress effective actions"
-    );
-    f.store
-        .with_fleet_record_transaction(|tx| {
-            tx.test_execute(
-                "UPDATE fleet_paused_fleets SET paused = 0 WHERE fleet_id = ?1",
-                [FLEET],
-            )
-        })
-        .unwrap();
-    assert_eq!(f.list(None, 20), listed);
+    f.hold();
+    assert!(f.effective(20).await.0.is_empty());
+    f.release();
+    assert!(f.effective(20).await.0.is_empty());
+    f.store.fleet_records_caught_up(FLEET, 1).unwrap();
+    assert!(f.effective(20).await.0.contains_key(ROW_KEY));
     assert_eq!(f.store.fleet_held_record(&key).unwrap(), held);
     assert_eq!(*f.reports.sent(), reports);
+}
+
+#[tokio::test]
+async fn fleet_guard_pause_keeps_bot_snapshots_whole_and_real_removals_visible() {
+    let f = token_fixture();
+    f.accept(grant_input(1), 20).await;
+    let mut input = grant_input(2);
+    sibling_of(&mut input);
+    input.rows.remove(0);
+    let locally_authored = f.accept(input, 20).await;
+    f.intent_db()
+        .execute(
+            "UPDATE fleet_accepted_grants SET provenance = 'operator' WHERE grant_id = ?1",
+            [&locally_authored.id],
+        )
+        .unwrap();
+    let snapshot = |now| f.store.bot_grants_snapshot(|| now).unwrap();
+    let before = snapshot(20);
+    assert_eq!(
+        before.bindings[0].resources,
+        ["example-org/demo", "example-org/sibling"]
+    );
+
+    f.hold();
+    let held = snapshot(21);
+    assert_eq!(held.bindings, before.bindings);
+    assert_eq!(held.generation, before.generation);
+    assert_eq!(
+        f.revoke_here(SIBLING_ID, Some(MACHINE), 22),
+        json!({"outcome":"revoked"})
+    );
+    let narrowed = snapshot(22);
+    assert_eq!(narrowed.bindings[0].resources, ["example-org/demo"]);
+    assert!(narrowed.generation > held.generation);
+
+    f.release();
+    f.store.fleet_records_caught_up(FLEET, 1).unwrap();
+    assert_eq!(snapshot(23).bindings, narrowed.bindings);
+}
+
+#[tokio::test]
+async fn fleet_guard_pause_blocks_bot_group_proposals_even_with_a_caught_up_row() {
+    use crate::store::BotGrantProposalError;
+
+    let f = token_fixture();
+    f.accept(grant_input(1), 20).await;
+    assert_eq!(f.store.bots_lacking_groups(20).unwrap().len(), 1);
+    // A refused watch pauses shared permissions without changing the caught-up row.
+    f.store.fleet_guard_watch_unsupported();
+    assert!(matches!(
+        f.store.bots_lacking_groups(20),
+        Err(BotGrantProposalError::GrantRevocationsPending)
+    ));
+    f.release();
+    assert_eq!(f.store.bots_lacking_groups(20).unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -1154,6 +1218,7 @@ async fn recovery_keeps_redelivered_grants_paused_until_matching_caught_up() {
 
     let (_dir, descriptor, store) = rig();
     fleet(&store, FLEET);
+    store.fleet_records_caught_up(FLEET, 0).unwrap();
     app(&store, "demo", "20418", Some(AGENT));
     let f = Fixture {
         _dir,
@@ -1691,6 +1756,7 @@ async fn machine_change_cleanup_keeps_durable_narrowing_but_releases_direct_only
     assert_retained(&f);
     drop(f.store);
     f.store = reopen(&storage);
+    f.store.fleet_records_caught_up(FLEET, 0).unwrap();
     assert_retained(&f);
 }
 
@@ -1843,6 +1909,7 @@ async fn permissions_start_row_is_removed_alone_before_and_after_its_signed_remo
 
     drop(f.store);
     f.store = reopen(&storage);
+    f.store.fleet_records_caught_up(FLEET, 0).unwrap();
     assert_eq!(f.list(None, 33), rows[..1]);
     let record = Record::decode(&intent.record).unwrap();
     let bytes = f.sign_local_revoke(&record, 33);

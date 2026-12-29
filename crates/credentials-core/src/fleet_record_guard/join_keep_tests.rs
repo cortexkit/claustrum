@@ -431,6 +431,110 @@ fn card_event(state: &str, counts: JoinCounts) -> JoinEvent {
 }
 
 #[tokio::test]
+async fn fleet_guard_pause_former_secret_rows_do_not_depend_on_the_order_of_book_and_adoption() {
+    let mut expected = None;
+    for book_before_adoption in [None, Some(None), Some(Some(FLEET_B))] {
+        let mut rig = full_rig().await;
+        if let Some(fleet) = book_before_adoption {
+            submit_test_book(&rig.store, json!({"fleet_id": fleet, "membership": "test"}));
+        } else {
+            // The fleet join can happen before the first book after restart, too.
+            rig.store = restart(rig.store, &rig.descriptor);
+        }
+        assert!(rig
+            .store
+            .with_fleet_record_read(|tx| tx.fleet_is_paused(FLEET))
+            .unwrap());
+        assert_eq!(rig.join(FLEET_B, JOIN), counts(3, 2));
+        submit_test_book(
+            &rig.store,
+            json!({"fleet_id": FLEET_B, "membership": "test"}),
+        );
+        assert_eq!(
+            rig.store.fleet_join_step(JOIN).unwrap(),
+            JoinStep::AwaitingRecords
+        );
+        assert!(!rig.make(JOIN));
+        let kept = rig
+            .store
+            .with_fleet_record_read(|tx| tx.waiting_join_rows())
+            .unwrap();
+        if let Some(expected) = &expected {
+            assert_eq!(&kept, expected);
+        } else {
+            expected = Some(kept);
+        }
+
+        rig.join(FLEET, JOIN + 1);
+        submit_test_book(&rig.store, json!({"fleet_id": FLEET, "membership": "test"}));
+        assert!(rig
+            .store
+            .with_fleet_record_read(|tx| tx.fleet_is_paused(FLEET))
+            .unwrap());
+        rig.records_arrive(FLEET);
+        assert!(!rig
+            .store
+            .with_fleet_record_read(|tx| tx.fleet_is_paused(FLEET))
+            .unwrap());
+    }
+}
+
+#[tokio::test]
+async fn fleet_guard_pause_former_secret_rows_require_valid_stored_catch_up() {
+    for cause in ["hold", "membership", "mark", "recovery", "missing"] {
+        let mut rig = full_rig().await;
+        match cause {
+            "hold" => submit_test_book(
+                &rig.store,
+                json!({"fleet_id": FLEET, "membership": "test", "hold": "hold"}),
+            ),
+            "membership" => submit_test_book(
+                &rig.store,
+                json!({"fleet_id": FLEET, "membership": "changed"}),
+            ),
+            "mark" => {
+                rig.store = restart(rig.store, &rig.descriptor);
+                rig.store
+                    .prepare_fleet_guard_startup(false, || rig.store.retry_fleet_guard_mark())
+                    .unwrap();
+            }
+            "recovery" => {
+                rig.store
+                    .with_fleet_record_transaction(|tx| {
+                        tx.test_execute(
+                            "UPDATE fleet_paused_fleets
+                         SET paused = 1, invalidation_cause = 'recovery' WHERE fleet_id = ?1",
+                            [FLEET],
+                        )
+                    })
+                    .unwrap();
+            }
+            "missing" => {
+                rig.store
+                    .with_fleet_record_transaction(|tx| {
+                        tx.test_execute(
+                            "DELETE FROM fleet_paused_fleets WHERE fleet_id = ?1",
+                            [FLEET],
+                        )
+                    })
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        // A different fleet name alone preserves the old list, but must not restore rows
+        // lost to membership, a bad mark, recovery or a missing catch-up. Leave the hold
+        // standing to test that it prevents the list even without a fleet-name change.
+        if cause != "hold" {
+            submit_test_book(
+                &rig.store,
+                json!({"fleet_id": FLEET_B, "membership": "test"}),
+            );
+        }
+        assert_eq!(rig.join(FLEET_B, JOIN), counts(3, 0), "{cause}");
+    }
+}
+
+#[tokio::test]
 async fn one_yes_after_a_join_brings_back_exactly_what_counted_before() {
     let rig = full_rig().await;
     let (bindings, holders) = (rig.bindings(JOIN), rig.key_holders(JOIN));
@@ -878,6 +982,14 @@ async fn a_restart_between_the_join_and_the_card_loses_nothing() {
     rig.store = restart(rig.store, &rig.descriptor);
     rig.records_arrive(FLEET_B);
     rig.store = restart(rig.store, &rig.descriptor);
+    assert_eq!(
+        rig.store.fleet_join_step(JOIN + 1).unwrap(),
+        JoinStep::AwaitingRecords
+    );
+    submit_test_book(
+        &rig.store,
+        json!({"fleet_id": FLEET_B, "membership": "test"}),
+    );
     assert_eq!(rig.store.fleet_join_step(JOIN + 1).unwrap(), JoinStep::Due);
     assert!(rig.make(JOIN + 2));
     rig.store = restart(rig.store, &rig.descriptor);

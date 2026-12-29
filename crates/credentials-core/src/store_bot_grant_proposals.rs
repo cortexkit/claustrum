@@ -319,7 +319,7 @@ impl EncryptedStore {
             expire_bot_grant_proposals(tx, now)?;
             // The card of the join will ask for this bot in a moment. If it can't be made,
             // the next call after the wait files this one.
-            if join::bot_awaits_join_card(tx, grant_id)? {
+            if join::bot_awaits_join_card(tx, self, grant_id)? {
                 return Ok(None);
             }
             tx.query_row(

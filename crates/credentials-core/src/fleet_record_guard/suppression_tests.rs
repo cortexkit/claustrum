@@ -391,6 +391,7 @@ async fn suppression_first_verified_hold_and_late_refusal_win_over_competing_fle
     ] {
         let (dir, descriptor, store) = rig();
         fleet(&store, FLEET);
+        store.fleet_records_caught_up(FLEET, 0).unwrap();
         store.set_authorization_mode_for_test("grants").unwrap();
         if late {
             app(&store, "demo", "20418", Some(AGENT));
@@ -424,6 +425,7 @@ async fn suppression_first_verified_hold_and_late_refusal_win_over_competing_fle
             drop(store);
             let store = reopen(&descriptor);
             fleet(&store, FLEET_B);
+            store.fleet_records_caught_up(FLEET_B, 0).unwrap();
             app(&store, "demo", "20418", Some(AGENT));
             let (_, competing) = fixtures::device_grant(grant_input(1), FLEET_B, 10, 100, &signer);
             assert_eq!(
@@ -485,6 +487,7 @@ async fn suppression_seeded_legacy_acceptance_binds_a_marker_after_recovery() {
     unseen(&store, "box_a", &key.id, row, None);
     assert_eq!(bound(&store, "box_a").as_deref(), Some(FLEET));
     fleet(&store, FLEET_B);
+    store.fleet_records_caught_up(FLEET_B, 0).unwrap();
     let (_, competing) = fixtures::device_grant(grant_input(1), FLEET_B, 10, 100, &signer);
     assert_eq!(
         deliver(&guard, &store, &competing, 20, &book, &reports).await,

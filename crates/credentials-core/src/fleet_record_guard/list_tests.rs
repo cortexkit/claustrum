@@ -100,6 +100,8 @@ async fn list_containers_are_stored_and_sent_on_byte_for_byte() {
         deliver(&guard, &store, &removal, 24, &book, &reports).await,
         applied()
     );
+    store.fleet_records_caught_up(FLEET, 0).unwrap();
+    other.fleet_records_caught_up(FLEET, 0).unwrap();
     assert_eq!(effective_ids(&guard, &store).await, [id(2)].into());
     assert_eq!(
         effective_ids(&other_guard, &other).await,

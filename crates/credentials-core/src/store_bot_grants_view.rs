@@ -176,8 +176,10 @@ impl EncryptedStore {
 
     /// Return the projection and generation from the same SQLite snapshot. If
     /// expiry changed the view, recompute it in the transaction that records the
-    /// new generation so concurrent commits cannot separate the two. Refuses while
-    /// unread permission removals would leave grants out, and then records nothing.
+    /// new generation so concurrent commits cannot separate the two. A fleet pause
+    /// leaves bindings listed: the inventory alone is not permission to act, and
+    /// the vault can refuse token release. Refuses while the local revocation queue
+    /// would leave bindings out, and then records nothing.
     pub fn bot_grants_snapshot(
         &self,
         clock: impl Fn() -> u64,

@@ -489,6 +489,41 @@ fn cancel_before_release_prevents_a_seal_and_cancel_after_release_preserves_givi
 }
 
 #[test]
+fn a_late_ack_after_cancel_does_not_consume_the_same_receivers_new_request() {
+    let f = Fixture::new();
+    let mut g = Giving::new(f.process.clone());
+    let now = f.at(0, 0);
+    let start = f.start(1, 1, 0, 60_000);
+    let (old, _) = reserved(f.mutate(&mut g, &start, 0, 0));
+    approve(&mut g, &old, now);
+    accept(g.mark_released(&old, "card-id", now, || Ok(now)));
+    let cancel = f.control(&start, MutationAction::Cancel);
+    existing(f.mutate(&mut g, &cancel, 1, 1), ReceiptState::Cancelled);
+
+    let next = f.start(2, 1, 2, 60_000);
+    let (current, _) = reserved(f.mutate(&mut g, &next, 2, 2));
+    let ack = f.control(&start, MutationAction::Ack);
+    existing(f.mutate(&mut g, &ack, 3, 3), ReceiptState::Delivered);
+    let reports = g.reports(f.at(3, 3));
+    assert_eq!(reports.len(), 2);
+    assert!(reports
+        .iter()
+        .any(|r| r.request_id == old.id && r.state == ReceiptState::Delivered));
+    assert!(reports
+        .iter()
+        .any(|r| r.request_id == current.id && r.state == ReceiptState::Requesting));
+    assert_eq!(
+        error(g.check_offer_capacity(&endpoint(1).computer, f.at(3, 3))).retry_at_ms,
+        Some(WALL + 60_002)
+    );
+    assert_eq!(
+        error(g.mark_released(&old, "card-id", f.at(3, 3), || panic!("already delivered"))).code,
+        RefusalCode::TransferRequestConflict
+    );
+    existing(f.mutate(&mut g, &next, 4, 4), ReceiptState::Requesting);
+}
+
+#[test]
 fn later_release_rechecks_and_a_matching_ack_can_arrive_after_the_live_end() {
     let f = Fixture::new();
     let mut g = Giving::new(f.process.clone());

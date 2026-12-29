@@ -1153,13 +1153,14 @@ impl EncryptedStore {
               WHERE secret_name = ?1 AND incarnation = ?2 AND {}
                 AND asking_member_id = '' AND coverage = 'scope'
                 AND scope_owner = ?4 AND scope_kind = ?5 AND scope_ref = ?6
-                AND settlement_destination = ?7 AND local_use IS ?8
+                 AND settlement_destination = ?7 AND local_use IS ?8 AND sudo_start_id IS ?10
                 AND (duration = 'once' OR (duration = 'session' AND local_use IS NULL AND session_epoch = ?9))
                 {only}
                ORDER BY {gated}, (duration = 'once'), {sign_in} DESC, CASE WHEN duration = 'session' THEN expires_at_ms ELSE 0 END DESC,
                  granted_at_ms, grant_id LIMIT 1", timed_grant_serves("?3")),
             rusqlite::params![call.name, record.incarnation, now, asking.owner, asking.kind,
-                asking.scope_ref, record.scope.use_fields().to_string(), local_use, super::sql_i64(asking.epoch)?],
+                asking.scope_ref, record.scope.use_fields().to_string(), local_use, super::sql_i64(asking.epoch)?,
+                call.target.sudo_start_id()],
             |r| Ok((Grant { id: r.get(0)?, duration: r.get(1)?, first: r.get(2)? }, r.get::<_, bool>(3)?, r.get::<_, bool>(4)?)),
         ).optional()?;
         let Some((grant, gated, sign_in)) = grant else {
@@ -1586,9 +1587,15 @@ fn choose_grant(
     }
     let closed = store.grant_revoke_barrier().is_closed();
     let provenance = if closed { "provenance" } else { "'operator'" };
-    let mut stmt=conn.prepare(&format!("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use,{provenance} FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR {}) AND asking_member_id=?4 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id", timed_grant_serves("?3")))?;
+    let mut stmt=conn.prepare(&format!("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use,{provenance} FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR {}) AND asking_member_id=?4 AND sudo_start_id IS ?5 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id", timed_grant_serves("?3")))?;
     let rows = stmt.query_map(
-        rusqlite::params![incarnation, call.name, now, asking_member],
+        rusqlite::params![
+            incarnation,
+            call.name,
+            now,
+            asking_member,
+            call.target.sudo_start_id()
+        ],
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -1902,7 +1909,8 @@ fn pending(
         tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2",rusqlite::params![now,member])?;
         // A request is reused only for the same asker, so two computers whose agents carry
         // the same scope stamp each get their own approval, never a shared one.
-        let prior=tx.query_row("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL AND incarnation=?1 AND mapped_owner=?2 AND mapped_kind=?3 AND mapped_ref=?4 AND coverage=?5 AND asking_member_id=?6 AND local_use IS ?7",rusqlite::params![incarnation,call.scope.owner,call.scope.kind,call.scope.scope_ref,call.coverage,asking_member,local_use],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,i64>(2)?))).optional()?;
+        let start_id = call.target.sudo_start_id();
+        let prior=tx.query_row("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL AND incarnation=?1 AND mapped_owner=?2 AND mapped_kind=?3 AND mapped_ref=?4 AND coverage=?5 AND asking_member_id=?6 AND local_use IS ?7 AND sudo_start_id IS ?8",rusqlite::params![incarnation,call.scope.owner,call.scope.kind,call.scope.scope_ref,call.coverage,asking_member,local_use,start_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,i64>(2)?))).optional()?;
         if let Some((id, bytes, expiry)) = prior {
             return Ok(Ok(LocalUseOutcome::Done(approval_reply(
                 &id, &bytes, expiry,
@@ -1961,7 +1969,7 @@ fn pending(
         let bytes = serde_json::to_vec(&statement)
             .map_err(|_| rusqlite_err("statement encoding failed"))?;
         let digest = phone::hex(&payload_hash(&bytes));
-        tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",rusqlite::params![id,call.name,incarnation,member,call.scope.owner,call.scope.kind,call.scope.scope_ref,super::sql_i64(call.scope.epoch)?,call.coverage,call.agent_id,bytes,digest,expiry,asking_member,local_use])?;
+        tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use,sudo_start_id) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",rusqlite::params![id,call.name,incarnation,member,call.scope.owner,call.scope.kind,call.scope.scope_ref,super::sql_i64(call.scope.epoch)?,call.coverage,call.agent_id,bytes,digest,expiry,asking_member,local_use,start_id])?;
         Ok(Ok(LocalUseOutcome::Done(approval_reply(
             &id, &bytes, expiry,
         ))))

@@ -1636,6 +1636,14 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
+    // The column binds sudo approvals to a single start; pre-existing rows must stay unbound.
+    for table in ["secret_grants", "secret_pending_requests"] {
+        assert_eq!(after[table].len(), 1);
+        assert_eq!(
+            after.get_mut(table).unwrap()[0].pop(),
+            Some(rusqlite::types::Value::Null)
+        );
+    }
     remove_grant_revocation_additions(&mut after);
     remove_move_additions(&mut after);
     remove_secret_permission_additions(&mut after);
@@ -2920,6 +2928,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("settlement_destination", "TEXT", false, None, false),
                 column("provenance", "TEXT", true, Some("'legacy_unproved'"), false),
                 column("sign_in", "INTEGER", true, Some("0"), false),
+                column("sudo_start_id", "TEXT", false, None, false),
             ],
         ),
         (
@@ -2947,6 +2956,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("methods", "TEXT", false, None, false),
                 column("asking_member_id", "TEXT", true, Some("''"), false),
                 column("local_use", "TEXT", false, None, false),
+                column("sudo_start_id", "TEXT", false, None, false),
             ],
         ),
         (

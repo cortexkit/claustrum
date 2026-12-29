@@ -819,6 +819,53 @@ fn login_params() -> Value {
 }
 
 #[test]
+fn sudo_start_grammar_is_closed_before_persisting_requests_in_both_modes() {
+    in_every_local_mode("sudo-start-grammar", |store, db, ask| {
+        programs_on(store);
+        let invalid = json!({"transport":"invalid_params"});
+        for id in [
+            json!(null),
+            json!(32),
+            json!([]),
+            json!("a".repeat(31)),
+            json!("a".repeat(33)),
+            json!("A".repeat(32)),
+            json!("g".repeat(32)),
+            json!("é".repeat(16)),
+        ] {
+            let mut call = local_params();
+            call["target"]["start_id"] = id;
+            assert_eq!(ask("aft", &call), invalid);
+        }
+        let id = "0123456789abcdef0123456789abcdef";
+        for (sender, mut call) in [("aft", params()), ("cerebellum", login_params())] {
+            call["target"]["start_id"] = json!(id);
+            assert_eq!(ask(sender, &call), invalid);
+        }
+        let mut ssh = local_params();
+        ssh["target"]["program"] = json!("ssh");
+        ssh["target"]["use"] = json!("ssh_sign");
+        ssh["target"]["start_id"] = json!(id);
+        assert_eq!(ask("aft", &ssh), invalid);
+        assert_eq!(
+            db.query_row(
+                "SELECT (SELECT COUNT(*) FROM secret_pending_requests) +
+                                 (SELECT COUNT(*) FROM secret_agent_cards) +
+                                 (SELECT COUNT(*) FROM secret_grants)",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        let mut good = local_params();
+        good["target"]["start_id"] = json!(id);
+        assert!(well_formed_sudo_start(&good));
+        assert_eq!(ask("aft", &good), not_found_because("unknown_name"));
+    });
+}
+
+#[test]
 fn secret_use_reports_an_uncovered_target_as_another_destination() {
     in_every_local_mode("destination", |store, _, ask| {
         // The saved secrets are usable where they are approved, so only the destination

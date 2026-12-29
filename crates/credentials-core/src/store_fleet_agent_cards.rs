@@ -438,10 +438,11 @@ pub(super) fn prepare(
     )?;
     tx.execute(
         "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,secret_name,incarnation,
-             asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program)
-           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+             asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,sudo_start_id)
+           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         params![id, fleet, machine, head, call.name, incarnation, asking.owner, asking.kind,
-            asking.scope_ref, epoch, call.coverage, encode(&body)?, expiry, local_program],
+            asking.scope_ref, epoch, call.coverage, encode(&body)?, expiry, local_program,
+            call.target.sudo_start_id()],
     )?;
     Ok(Ok(Some(OpenCard {
         request_id: id,

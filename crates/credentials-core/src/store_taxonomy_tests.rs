@@ -7,15 +7,19 @@ use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor}
 
 fn new_vault(label: &str, seed: u8) -> (TestTempDir, StorageDescriptor) {
     let root = TestTempDir::new(format!("taxonomy-{label}-{}-{seed}", std::process::id()));
-    let descriptor = StorageDescriptor {
+    let descriptor = descriptor(&root);
+    (root, descriptor)
+}
+
+fn descriptor(root: &TestTempDir) -> StorageDescriptor {
+    StorageDescriptor {
         module_id: crate::contract::MODULE_ID.into(),
         storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
         backend: StorageBackend::Sqlite {
             path: root.join("store.db").to_string_lossy().into_owned(),
         },
-    };
-    (root, descriptor)
+    }
 }
 
 /// A new store with no schema at all, for tests that run some of the schema steps.
@@ -36,6 +40,11 @@ pub(super) fn rig(label: &str, seed: u8) -> (TestTempDir, EncryptedStore) {
     let (root, sqlite) = ready_sqlite(label, seed);
     let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([seed; 32])).expect("store");
     (root, store)
+}
+
+pub(super) fn reopen(root: &TestTempDir, seed: u8) -> EncryptedStore {
+    let sqlite = open_sqlite(&descriptor(root)).expect("reopen sqlite");
+    EncryptedStore::open(sqlite, MasterKey::from_bytes([seed; 32])).expect("reopen vault")
 }
 
 pub(super) fn api_record() -> VaultRecord {

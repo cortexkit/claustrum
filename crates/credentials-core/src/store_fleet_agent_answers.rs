@@ -57,6 +57,7 @@ struct Card {
     statement: Vec<u8>,
     statement_sha256: String,
     filing_destination: Option<String>,
+    sudo_start_id: Option<String>,
     /// Whether Approvals reported an answer to this card, verified or not.
     settled: bool,
 }
@@ -76,7 +77,7 @@ fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
         "SELECT c.request_id, c.active, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
                 c.asking_owner, c.asking_kind, c.asking_ref, c.asking_epoch, c.expires_at_ms,
                 c.local_program, f.statement_bytes, f.statement_sha256, f.filing_destination,
-                c.settled_card_id IS NOT NULL
+                c.settled_card_id IS NOT NULL, c.sudo_start_id
            FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
           WHERE c.request_id = ?1",
         [request_id],
@@ -98,6 +99,7 @@ fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
                 statement_sha256: r.get(13)?,
                 filing_destination: r.get(14)?,
                 settled: r.get(15)?,
+                sudo_start_id: r.get(16)?,
             })
         },
     )
@@ -200,7 +202,7 @@ pub(super) fn open_local_card(
         "SELECT request_id, COALESCE(answer_until_ms, expires_at_ms) FROM secret_agent_cards
           WHERE active = 1 AND local_program = 1 AND computer_id = ?1 AND secret_name = ?2
             AND incarnation = ?3 AND asking_owner = ?4 AND asking_ref = ?5 AND asking_kind = ?6
-            AND asking_epoch = ?7 AND coverage = ?8",
+            AND asking_epoch = ?7 AND coverage = ?8 AND sudo_start_id IS ?9",
     )?;
     let cards = open
         .query_map(
@@ -212,7 +214,8 @@ pub(super) fn open_local_card(
                 asking.scope_ref,
                 asking.kind,
                 sql_i64(asking.epoch)?,
-                call.coverage
+                call.coverage,
+                call.target.sudo_start_id(),
             ],
             |r| {
                 Ok(OpenCard {
@@ -580,8 +583,8 @@ impl EncryptedStore {
         tx.execute(
             "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind, scope_ref,
                  coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id, card_ref,
-                 asking_member_id, local_use, session_epoch, settlement_destination, provenance)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scope', ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?14, ?15, 'card')",
+                 asking_member_id, local_use, session_epoch, settlement_destination, provenance, sudo_start_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scope', ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?14, ?15, 'card', ?16)",
             params![
                 id,
                 card.secret_name,
@@ -598,6 +601,7 @@ impl EncryptedStore {
                 local_use,
                 session_epoch,
                 card.filing_destination,
+                card.sudo_start_id,
             ],
         )?;
         // From the filed statement alone: it is what the person signed.

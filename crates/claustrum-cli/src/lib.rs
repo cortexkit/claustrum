@@ -193,7 +193,7 @@ use credentials_core::key::MasterKey;
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
 use credentials_core::recovery::RecoveryRotationError;
 use credentials_core::resolver::{
-    self, CustodyOperation, KeySource, MasterKeyError, ResolverConfig,
+    self, Custody, CustodyOperation, KeySource, MasterKeyError, ResolverConfig,
 };
 use credentials_core::store::{
     EncryptedStore, GrantOperation, SelectorKind, SetCategoryMode, SetProvidersMode, StoreOpError,
@@ -786,6 +786,7 @@ fn rotation_recovery_refusal_names_the_repair_and_exits_19() {
 struct GlobalArgs {
     data_dir: PathBuf,
     key_source: KeySource,
+    custody: Custody,
     /// The subc connection file, from `--subc`. When present, an admin WRITE is
     /// committed through the RUNNING module over the route plane (zero-downtime,
     /// master-key challenge-response); when absent, writes take the offline lease
@@ -2987,6 +2988,7 @@ fn commit_login_deposit(
                 admin_client::commit_sign_in(
                     &global.data_dir,
                     &resolver_config(global),
+                    &global.custody,
                     conn,
                     op,
                     Some(&key),
@@ -3184,6 +3186,7 @@ fn commit_admin_over(
     route: fn(
         &std::path::Path,
         &credentials_core::resolver::ResolverConfig,
+        &Custody,
         &std::path::Path,
         &AdminOpBody,
         Option<&MasterKey>,
@@ -3229,6 +3232,7 @@ fn commit_admin_over(
         match route(
             &global.data_dir,
             &resolver_config(global),
+            &global.custody,
             conn_path,
             &op,
             preflighted_key.as_ref(),
@@ -3343,7 +3347,10 @@ fn open_admin_store(
     route_path_exists: bool,
     preflighted_key: Option<MasterKey>,
 ) -> Result<EncryptedStore, CliError> {
-    guard_custody(&global.data_dir, None, CustodyOperation::Normal).map_err(CliError::MasterKey)?;
+    global
+        .custody
+        .recheck(&global.data_dir)
+        .map_err(CliError::MasterKey)?;
     // The writer open can create a vault. For a missing store, prove possession
     // before taking that path; for an existing store, keep the lease-first order.
     let store_was_missing = !store_path(global).exists();
@@ -3359,17 +3366,26 @@ fn open_admin_store(
     let db_key_id = EncryptedStore::read_db_key_id(&store).map_err(CliError::StoreOpen)?;
     let key = match (db_key_id, preflighted_key) {
         (Some(db_key_id), Some(key)) if key.key_id() == db_key_id => key,
-        (Some(db_key_id), _) => resolver::resolve_for_db(&resolver_config(global), db_key_id)
+        (Some(db_key_id), _) => global
+            .custody
+            .resolve(&resolver_config(global), Some(db_key_id))
             .map_err(CliError::MasterKey)?,
         (None, Some(key)) => key,
-        (None, None) => {
-            resolver::resolve(&resolver_config(global), None).map_err(CliError::MasterKey)?
-        }
+        (None, None) => global
+            .custody
+            .resolve(&resolver_config(global), None)
+            .map_err(CliError::MasterKey)?,
     };
     if store_was_missing {
-        resolver::record_resolved_key_source(&resolver_config(global))
+        global
+            .custody
+            .record_resolved_key_source(&resolver_config(global))
             .map_err(CliError::MasterKey)?;
     }
+    global
+        .custody
+        .recheck(&global.data_dir)
+        .map_err(CliError::MasterKey)?;
     EncryptedStore::migrate_with_key(&store, &key).map_err(CliError::StoreOpen)?;
     EncryptedStore::open(store, key).map_err(CliError::Store)
 }
@@ -3378,7 +3394,10 @@ fn open_admin_store(
 /// A missing store uses the configured current key, while an existing store selects the
 /// key whose fingerprint the database records.
 fn resolve_store_key(global: &GlobalArgs) -> Result<MasterKey, CliError> {
-    guard_custody(&global.data_dir, None, CustodyOperation::Normal).map_err(CliError::MasterKey)?;
+    global
+        .custody
+        .recheck(&global.data_dir)
+        .map_err(CliError::MasterKey)?;
     let path = store_path(global);
     let db_key_id = if path.exists() {
         let conn = credentials_core::usable::open_store_read_only(&path)
@@ -3387,11 +3406,10 @@ fn resolve_store_key(global: &GlobalArgs) -> Result<MasterKey, CliError> {
     } else {
         None
     };
-    match db_key_id {
-        Some(key_id) => resolver::resolve_for_db(&resolver_config(global), key_id),
-        None => resolver::resolve(&resolver_config(global), None),
-    }
-    .map_err(CliError::MasterKey)
+    global
+        .custody
+        .resolve(&resolver_config(global), db_key_id)
+        .map_err(CliError::MasterKey)
 }
 
 /// Refuse login failures that are knowable before an authorization code or device
@@ -3643,15 +3661,20 @@ fn resolve_data_dir(options: &ParsedOptions) -> Result<(PathBuf, bool), CliError
 fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
     let (data_dir, data_dir_explicit) = resolve_data_dir(options)?;
     let key_path = options.optional("--key-path").map(PathBuf::from);
-    guard_custody(&data_dir, key_path.as_deref(), CustodyOperation::Normal)
+    let custody = custody_for(&data_dir);
+    let key_source = custody
+        .select_source(key_path.as_deref())
         .map_err(CliError::MasterKey)?;
-    let key_source =
-        resolver::key_source(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;
     Ok(GlobalArgs {
         data_dir,
         key_source,
+        custody,
         subc_conn: resolve_subc_connection(options, data_dir_explicit),
     })
+}
+
+fn custody_for(data_dir: &std::path::Path) -> Custody {
+    Custody::read(data_dir, &default_data_home())
 }
 
 fn guard_custody(
@@ -4405,7 +4428,11 @@ mod tests {
         let key_id = credentials_core::key::KeyId::from_hex("0123456789abcdef")
             .expect("a well-formed key id");
 
-        let rendered = match admin_client::resolve_signing_key(&config, key_id) {
+        let rendered = match admin_client::resolve_signing_key(
+            &config,
+            &custody_for(&config.data_dir),
+            key_id,
+        ) {
             Err(admin_client::RouteCommit::LocalFailure(m)) => {
                 CliError::LocalFailure(m).to_string()
             }
@@ -4767,6 +4794,7 @@ mod deposit_cli_tests {
 
     fn global(root: &std::path::Path) -> GlobalArgs {
         GlobalArgs {
+            custody: custody_for(&root.join("vault")),
             data_dir: root.join("vault"),
             key_source: KeySource::OperatorPath {
                 path: root.join("master.key"),
@@ -5396,6 +5424,7 @@ mod explicit_route_regressions {
         let previous = std::env::var_os("SUBC_CONNECTION_FILE");
         std::env::set_var("SUBC_CONNECTION_FILE", &named);
         let global = GlobalArgs {
+            custody: custody_for(&root),
             data_dir: root.clone(),
             key_source: KeySource::OperatorPath {
                 path: root.join("missing.key"),

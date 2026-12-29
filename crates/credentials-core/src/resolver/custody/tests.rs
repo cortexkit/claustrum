@@ -366,6 +366,42 @@ fn rights_and_record_objects_precede_machine_comparison() {
 
 #[cfg(unix)]
 #[test]
+fn linked_authorities_do_not_count_even_with_private_valid_targets() {
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new("linked-authority");
+    f.put_name(NAME);
+    f.put_machine(ID.as_bytes());
+    for (record, cause) in [
+        (KEY_NAME, KeyNameUnsafe::NotRegular),
+        (MACHINE_ID, KeyNameUnsafe::MachineIdDamaged),
+    ] {
+        let path = f.fleet.join(record);
+        let target = f.root.join(record);
+        cortexkit_lease::protect_file(&path).unwrap();
+        let good = f.custody();
+        assert_eq!(good.scope(), Some(SCOPE));
+        assert_eq!(good.state(), &CustodyState::Pending);
+
+        fs::rename(&path, &target).unwrap();
+        symlink(&target, &path).unwrap();
+        let linked = f.custody();
+        assert_eq!(linked.scope(), None);
+        assert_eq!(linked.key_name(), KeyNameState::Unsafe(cause));
+        assert!(matches!(
+            linked.state(),
+            CustodyState::Invalid {
+                recoverable: false,
+                ..
+            }
+        ));
+        fs::remove_file(&path).unwrap();
+        fs::rename(&target, &path).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn ordinary_folder_compares_canonical_locations_but_reads_at_data_home() {
     use std::os::unix::fs::symlink;
 

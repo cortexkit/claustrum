@@ -149,7 +149,6 @@ use credentials_core::enrollment::{EnrollmentDisposition, EnrollmentError, Enrol
 use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
 use credentials_core::recovery::RecoveryChangeActor;
 use credentials_core::refresh_adapters::registered_refresh_adapters;
-use credentials_core::resolver;
 use credentials_core::store::EncryptedStore;
 #[cfg(test)]
 use credentials_core::store::SelectorKind;
@@ -1401,8 +1400,11 @@ async fn build_surface(
     let vault_id = credentials_core::vault_id_for(&data_dir)
         .ok_or_else(|| ModuleError::Message("cannot derive vault id from data dir".into()))?;
     let kimi_device_id_file = credentials_core::refresh_adapters::kimi::device_id_path(&data_dir);
-    let resolver_config =
-        startup_frames::resolver_config_from_args(data_dir, std::env::args_os().skip(1))?;
+    let (resolver_config, custody) = startup_frames::resolver_config_from_args(
+        data_dir,
+        &copied::effective_data_home(),
+        std::env::args_os().skip(1),
+    )?;
 
     // Open the store, resolve the master key from its plaintext fingerprint, then
     // migrate. Migration 10 needs the key before it can append its category-backfill
@@ -1424,13 +1426,8 @@ async fn build_surface(
     };
     let db_key_id = EncryptedStore::read_db_key_id(&store)
         .map_err(|e| ModuleError::Message(format!("read db key id: {e}")))?;
-    startup_frames::guard_custody(
-        &resolver_config.data_dir,
-        &copied::effective_data_home(),
-        None,
-    )
-    .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
-    let key = resolver::resolve_for_startup(&resolver_config, db_key_id)
+    let key = custody
+        .resolve_for_startup(&resolver_config, db_key_id)
         .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
     // After key resolution, because the resolver creates the data dir and sets it
     // owner-only. Failing to write the descriptor only means engram keeps backing up
@@ -5157,6 +5154,64 @@ mod tests {
         assert!(!local.exists(), "even the Local directory must stay absent");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn startup_never_uses_an_operator_or_legacy_slot_for_scoped_or_invalid_custody() {
+        use credentials_core::resolver::{
+            encode_key_source_v2, KeyScope, KeySource, MasterKeyError,
+        };
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = credentials_core::test_support::TestTempDir::new("daemon-scoped-startup");
+        let data_dir = root.canonicalize().unwrap().join("claustrum");
+        std::fs::create_dir(&data_dir).unwrap();
+        let key_folder = data_dir.with_file_name("claustrum-key");
+        std::fs::create_dir(&key_folder).unwrap();
+        std::fs::set_permissions(&key_folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let legacy = key_folder.join("sealed-key.json");
+        std::fs::write(&legacy, b"this file must not be opened").unwrap();
+        cortexkit_lease::protect_file(&legacy).unwrap();
+        let source = data_dir.join("key-source");
+        let scope = KeyScope::from_bytes([0x8a; 16]);
+        let override_path = root.join("never-created.key");
+        let args = || ["--key-path".into(), override_path.clone().into_os_string()];
+        let startup_error =
+            |args: [std::ffi::OsString; 2]| match super::startup_frames::resolver_config_from_args(
+                data_dir.clone(),
+                &root,
+                args,
+            ) {
+                Ok(_) => panic!("startup must refuse before opening a key"),
+                Err(error) => error.to_string(),
+            };
+
+        std::fs::write(&source, b"version:3\n").unwrap();
+        let invalid = startup_error(args());
+        assert!(invalid.contains("version"), "{invalid}");
+        assert!(!invalid.contains("override"), "{invalid}");
+
+        std::fs::write(
+            &source,
+            encode_key_source_v2(scope, Some(&KeySource::Password)).unwrap(),
+        )
+        .unwrap();
+        let conflict = startup_error(args());
+        assert!(conflict.contains("remove the conflicting"), "{conflict}");
+        let (config, custody) =
+            super::startup_frames::resolver_config_from_args(data_dir.clone(), &root, []).unwrap();
+        assert_eq!(config.source, KeySource::Password);
+        assert!(matches!(
+            custody.resolve_for_startup(&config, None),
+            Err(MasterKeyError::SetupIncomplete { .. })
+        ));
+        assert_eq!(
+            std::fs::read(&legacy).unwrap(),
+            b"this file must not be opened"
+        );
+        assert_eq!(std::fs::read_dir(&key_folder).unwrap().count(), 1);
+        assert!(!override_path.exists());
+    }
+
     #[test]
     fn daemon_uses_shared_record_and_key_path_override_rules() {
         use credentials_core::resolver::KeySource;
@@ -5173,13 +5228,15 @@ mod tests {
         )
         .unwrap();
         let args = vec!["--key-path".into(), key_path.clone().into_os_string()];
-        let daemon =
-            super::startup_frames::resolver_config_from_args(data_dir.clone(), args).unwrap();
+        let (daemon, _) =
+            super::startup_frames::resolver_config_from_args(data_dir.clone(), &root, args)
+                .unwrap();
         let shared = credentials_core::resolver::key_source(&data_dir, Some(&key_path)).unwrap();
         assert_eq!(daemon.source, shared);
         assert_eq!(daemon.source, KeySource::OperatorPath { path: key_path });
         assert!(super::startup_frames::resolver_config_from_args(
             data_dir,
+            &root,
             vec!["--key-path".into(), root.join("other.key").into_os_string()]
         )
         .is_err());

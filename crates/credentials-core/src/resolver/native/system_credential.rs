@@ -31,6 +31,7 @@ const BACKEND: &str = "system-credential";
 pub struct SystemCredential {
     program: PathBuf,
     limit: Duration,
+    names: SlotNames,
 }
 
 impl Default for SystemCredential {
@@ -44,6 +45,7 @@ impl Default for SystemCredential {
         Self {
             program: SYSTEMD_CREDS.into(),
             limit: CALL_LIMIT,
+            names: SlotNames::default(),
         }
     }
 }
@@ -54,30 +56,38 @@ fn refused(reason: impl ToString) -> MasterKeyError {
 
 /// `<service>.<account>` as in the other stores, except that systemd refuses a colon in
 /// the name of a credential, and the service has one.
-fn credential_name(dir: &Path, slot: KeySlot) -> Result<String, MasterKeyError> {
-    let service = KeychainCli::service_for(dir)?.replace(':', "-");
+fn credential_name(names: &SlotNames, dir: &Path, slot: KeySlot) -> Result<String, MasterKeyError> {
+    let service = names.service(dir)?.replace(':', "-");
     Ok(format!("{service}.{}", KeychainCli::account_for(slot)))
 }
 
-fn file_name(slot: KeySlot) -> String {
-    format!("{}.cred", KeychainCli::account_for(slot))
+fn file_name(names: &SlotNames, slot: KeySlot) -> String {
+    names.file(&KeychainCli::account_for(slot), ".cred")
 }
 
 /// Whether the key file was made for the folder that the vault is in now.
-pub(in crate::resolver) fn made_for(dir: &Path) -> MadeFor {
+pub(in crate::resolver) fn made_for(dir: &Path, names: &SlotNames) -> MadeFor {
     let folder = KeyFolder::for_vault(dir);
     folder.map_or(MadeFor::Unknown, |folder| {
-        folder.made_for(&file_name(KeySlot::Current))
+        folder.made_for(&file_name(names, KeySlot::Current))
     })
 }
 
 impl SystemCredential {
+    pub(in crate::resolver) fn named(names: SlotNames) -> Self {
+        Self {
+            names,
+            ..Self::default()
+        }
+    }
+
     /// Run another program in place of systemd's.
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_program(program: impl Into<PathBuf>, limit: Duration) -> Self {
         Self {
             program: program.into(),
             limit,
+            names: SlotNames::default(),
         }
     }
 
@@ -245,9 +255,9 @@ fn told(errors: &[u8]) -> Option<String> {
 
 impl MasterKeyStore for SystemCredential {
     fn load_slot(&self, dir: &Path, slot: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
-        let name = credential_name(dir, slot)?;
+        let name = credential_name(&self.names, dir, slot)?;
         let Some(sealed) =
-            KeyFolder::for_vault(dir)?.read(&file_name(slot), MAX_CREDENTIAL_BYTES)?
+            KeyFolder::for_vault(dir)?.read(&file_name(&self.names, slot), MAX_CREDENTIAL_BYTES)?
         else {
             return Ok(None);
         };
@@ -255,7 +265,8 @@ impl MasterKeyStore for SystemCredential {
     }
 
     fn store_slot(&self, dir: &Path, slot: KeySlot, key: &MasterKey) -> Result<(), MasterKeyError> {
-        let name = credential_name(dir, slot)?;
+        let name = credential_name(&self.names, dir, slot)?;
+        let file = file_name(&self.names, slot);
         let folder = KeyFolder::for_vault(dir)?;
         let sealed = self.encrypt(&name, key)?;
         // Open it again before it replaces the slot's file: a rotation overwrites the
@@ -266,17 +277,21 @@ impl MasterKeyStore for SystemCredential {
         }
         // A file that doesn't open here although the system does its work comes from
         // another computer or account. Keep it under another name.
-        if matches!(
-            self.load_slot(dir, slot),
-            Err(MasterKeyError::NativeStoreUnavailable { .. })
-        ) {
-            folder.keep_as(&file_name(slot), &format!("{}.unopened", file_name(slot)))?;
+        match self.load_slot(dir, slot) {
+            Err(error) if self.names.scope().is_some() => return Err(error),
+            Err(MasterKeyError::NativeStoreUnavailable { .. }) => {
+                self.names.check(dir)?;
+                folder.keep_as(&file, &format!("{file}.unopened"))?;
+            }
+            _ => {}
         }
-        folder.replace(&file_name(slot), &sealed)
+        self.names.check(dir)?;
+        folder.replace_checked(&file, &sealed, || self.names.check(dir))
     }
 
     fn clear_slot(&self, dir: &Path, slot: KeySlot) -> Result<(), MasterKeyError> {
-        KeyFolder::for_vault(dir)?.remove(&file_name(slot))
+        self.names.check(dir)?;
+        KeyFolder::for_vault(dir)?.remove(&file_name(&self.names, slot))
     }
 }
 

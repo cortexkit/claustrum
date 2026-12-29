@@ -125,7 +125,7 @@ fn attributes<'a>(service: &'a str, account: &'a str) -> HashMap<&'a str, &'a st
 
 impl MasterKeyStore for SecretService {
     fn load_slot(&self, dir: &Path, slot: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
-        let service = KeychainCli::service_for(dir)?;
+        let service = self.0.service(dir)?;
         let session = Session::connect()?;
         let items = session.items(&service, &KeychainCli::account_for(slot))?;
         if items.len() > 1 {
@@ -140,6 +140,7 @@ impl MasterKeyStore for SecretService {
         if item.get_property::<bool>("Locked").map_err(bus_error)? {
             return Err(bus_error("master-key item is locked"));
         }
+        self.0.check(dir)?;
         let (secret_session, parameters, bytes, content_type): Secret = item
             .call("GetSecret", &(&session.path,))
             .map_err(bus_error)?;
@@ -152,7 +153,7 @@ impl MasterKeyStore for SecretService {
     }
 
     fn store_slot(&self, dir: &Path, slot: KeySlot, key: &MasterKey) -> Result<(), MasterKeyError> {
-        write_slot(dir, slot, key, |service, account, encoded| {
+        write_slot(&self.0, dir, slot, key, |service, account, encoded| {
             let session = Session::connect()?;
             let collection = session.proxy(session.collection.as_str(), COLLECTION)?;
             let properties = HashMap::from([
@@ -171,6 +172,7 @@ impl MasterKeyStore for SecretService {
                 encoded.as_bytes(),
                 "text/plain",
             );
+            self.0.check(dir)?;
             let (item, prompt): (OwnedObjectPath, OwnedObjectPath) = collection
                 .call("CreateItem", &(properties, secret, true))
                 .map_err(bus_error)?;
@@ -183,9 +185,10 @@ impl MasterKeyStore for SecretService {
     }
 
     fn clear_slot(&self, dir: &Path, slot: KeySlot) -> Result<(), MasterKeyError> {
-        let service = KeychainCli::service_for(dir)?;
+        let service = self.0.service(dir)?;
         let session = Session::connect()?;
         for path in session.items(&service, &KeychainCli::account_for(slot))? {
+            self.0.check(dir)?;
             let item = session.proxy(path.as_str(), ITEM)?;
             let prompt: OwnedObjectPath = item.call("Delete", &()).map_err(bus_error)?;
             no_prompt(&prompt)?;

@@ -12,8 +12,9 @@ use super::{
     choice::{unrecorded, Backends, Unrecorded},
     key_source_is_supported, moved_sentence,
     native::system_credential_made_for,
-    native_source_for, resolve_for_db_with, resolve_read_only_with, source_record, KeyId, KeySlot,
-    KeySource, MadeFor, MasterKeyError, PasswordStore, ResolverConfig, LOCKED_SENTENCE,
+    native_source_for, resolve_for_db_with, resolve_read_only_with, source_record, Custody,
+    CustodyState, KeyId, KeySlot, KeySource, MadeFor, MasterKeyError, PasswordStore,
+    ResolverConfig, LOCKED_SENTENCE,
 };
 use crate::recovery::{has_recovery_key, wrap_file_key_id, RecoveryRowError};
 use rusqlite::{Connection, OpenFlags};
@@ -50,6 +51,7 @@ pub struct ClosedVault {
     never_used: bool,
     /// Which folder the key file was made for, if the system encrypted it and it doesn't open.
     made_for: MadeFor,
+    scoped: bool,
 }
 
 /// The answer to whether the normal start can go on.
@@ -126,7 +128,7 @@ impl ClosedVault {
         }
         // An open log file keeps Windows from renaming the vault's folder, so there
         // `--replace-empty` doesn't work while the module runs.
-        let can_replace = self.source != KeySource::CredentialManager;
+        let can_replace = !self.scoped && self.source != KeySource::CredentialManager;
         if self.never_used && can_replace && !suggest_recovery {
             return (
                 "empty_vault_key_missing",
@@ -205,6 +207,23 @@ pub fn look_before_start(
     )
 }
 
+impl Custody {
+    /// Look again with the same custody that selects the backend.
+    pub fn look_before_start(&self, flag_path: Option<&Path>) -> Result<StartLook, MasterKeyError> {
+        let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+        let result = look_with_custody(
+            self.vault_dir(),
+            flag_path,
+            env_path.as_deref(),
+            std::env::consts::OS,
+            &|source| self.named_backend(source),
+            Some(self),
+        );
+        self.recheck(self.vault_dir())?;
+        result
+    }
+}
+
 /// Whether somebody holds the vault's writer lease: a running vault, or a command such as
 /// `ck auth recover` that may be about to change the key. This asks the operating system
 /// and takes no lock, so a command that starts at this moment still gets the lease. A system
@@ -222,15 +241,40 @@ fn look(
     platform: &str,
     backends: Backends,
 ) -> Result<StartLook, MasterKeyError> {
-    let recorded = source_record::read_key_source(data_dir)?;
+    look_with_custody(data_dir, flag_path, env_path, platform, backends, None)
+}
+
+fn look_with_custody(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+    env_path: Option<&Path>,
+    platform: &str,
+    backends: Backends,
+    custody: Option<&Custody>,
+) -> Result<StartLook, MasterKeyError> {
+    let (recorded, requested) = if let Some(custody) = custody {
+        let requested = custody.recorded_or_requested(flag_path, env_path)?;
+        let recorded = match custody.state() {
+            CustodyState::Selected(source) => Some(source.clone()),
+            _ => None,
+        };
+        (recorded, requested)
+    } else {
+        (source_record::read_key_source(data_dir)?, None)
+    };
+    let names = custody.map(Custody::names).unwrap_or_default();
+    let scoped = names.scope().is_some();
     // A vault that only waits for its password is known without its store.
-    if recorded == Some(KeySource::Password) && PasswordStore::system().is_locked(data_dir)? {
+    if recorded == Some(KeySource::Password)
+        && PasswordStore::named(names.clone()).is_locked(data_dir)?
+    {
         let vault = ClosedVault {
             state: ClosedState::PasswordNeeded,
             source: KeySource::Password,
             has_recovery_key: None,
             never_used: false,
             made_for: MadeFor::Unknown,
+            scoped,
         };
         return Ok(StartLook::Closed(vault, MasterKeyError::PasswordNeeded));
     }
@@ -241,7 +285,7 @@ fn look(
     }
     let closed = |state, source: KeySource, error| {
         let made_for = match source {
-            KeySource::SystemCredential => system_credential_made_for(data_dir),
+            KeySource::SystemCredential => system_credential_made_for(data_dir, &names),
             _ => MadeFor::Unknown,
         };
         let vault = ClosedVault {
@@ -250,10 +294,15 @@ fn look(
             has_recovery_key: store.recovery_key,
             never_used: store.never_used,
             made_for,
+            scoped,
         };
         StartLook::Closed(vault, error)
     };
-    let requested = source_record::recorded_or_requested_source(data_dir, flag_path, env_path)?;
+    let requested = if custody.is_some() {
+        requested
+    } else {
+        source_record::recorded_or_requested_source(data_dir, flag_path, env_path)?
+    };
     let source = match (requested, store.sealed_under) {
         (Some(source), _) => source,
         (None, None) => return Ok(StartLook::NotSetUp),
@@ -296,10 +345,16 @@ fn look(
         let there = |slot| {
             // The folder of a Mac's vault can come here with its record. Its key can't.
             // An error is for the start to report.
-            platform == "macos" && backend.has_entry(data_dir, slot).unwrap_or(true)
+            if platform != "macos" {
+                return Ok(false);
+            }
+            match backend.has_entry(data_dir, slot) {
+                Err(error @ MasterKeyError::KeySourceInvalid(_)) => Err(error),
+                result => Ok(result.unwrap_or(true)),
+            }
         };
         match store.sealed_under {
-            _ if there(KeySlot::Current) || there(KeySlot::Next) => Ok(()),
+            _ if there(KeySlot::Current)? || there(KeySlot::Next)? => Ok(()),
             Some(expected) => Err(MasterKeyError::NoKeyVisible {
                 expected,
                 keychain: true,
@@ -307,9 +362,13 @@ fn look(
             None => Err(MasterKeyError::NotBootstrapped),
         }
     } else {
-        match store.sealed_under {
-            Some(key_id) => resolve_for_db_with(&config, key_id, backend.as_ref()),
-            None => resolve_read_only_with(&config, backend.as_ref()),
+        match (store.sealed_under, custody) {
+            (Some(id), Some(custody)) => {
+                super::resolve_db_slots(&config, id, backend.as_ref(), || custody.recheck(data_dir))
+            }
+            (None, Some(_)) => super::resolve_current(&config, None, backend.as_ref()),
+            (Some(key_id), None) => resolve_for_db_with(&config, key_id, backend.as_ref()),
+            (None, None) => resolve_read_only_with(&config, backend.as_ref()),
         }
         .map(drop)
     };

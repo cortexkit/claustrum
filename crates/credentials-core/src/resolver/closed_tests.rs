@@ -636,6 +636,7 @@ fn a_sentence_without_a_path_has_at_most_200_characters() {
                 (true, false, true),
             ] {
                 let vault = ClosedVault {
+                    scoped: false,
                     state,
                     source: source.clone(),
                     has_recovery_key: Some(has_recovery_key),
@@ -657,6 +658,7 @@ fn a_sentence_without_a_path_has_at_most_200_characters() {
 #[test]
 fn a_missing_key_does_not_imply_that_recovery_was_set_up() {
     let mut vault = ClosedVault {
+        scoped: false,
         state: ClosedState::KeyMissing,
         source: KeySource::CredentialManager,
         has_recovery_key: None,

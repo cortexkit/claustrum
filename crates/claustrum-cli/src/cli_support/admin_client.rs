@@ -54,11 +54,12 @@ const APPROVAL_RPC_MAX_WAIT: Duration =
 /// whole bin target green while the operator-facing attribution was wrong.
 pub fn resolve_signing_key(
     config: &ResolverConfig,
+    custody: &resolver::Custody,
     key_id: KeyId,
 ) -> Result<MasterKey, RouteCommit> {
-    crate::guard_custody(&config.data_dir, None, resolver::CustodyOperation::Normal)
-        .map_err(signing_key_failure)?;
-    resolver::resolve_for_db(config, key_id).map_err(signing_key_failure)
+    custody
+        .resolve(config, Some(key_id))
+        .map_err(signing_key_failure)
 }
 
 pub(super) fn signing_key_failure(error: MasterKeyError) -> RouteCommit {
@@ -146,10 +147,14 @@ pub enum RouteCommit {
 pub fn commit(
     data_dir: &std::path::Path,
     config: &ResolverConfig,
+    custody: &resolver::Custody,
     conn_path: &std::path::Path,
     op: &AdminOpBody,
     preflighted_key: Option<&MasterKey>,
 ) -> RouteCommit {
+    if let Err(error) = custody.recheck(data_dir) {
+        return signing_key_failure(error);
+    }
     let mut resolved_key = None;
     run_async(commit_async(
         data_dir,
@@ -157,7 +162,7 @@ pub fn commit(
         op,
         preflighted_key,
         &mut resolved_key,
-        |key_id| resolve_signing_key(config, key_id),
+        |key_id| resolve_signing_key(config, custody, key_id),
     ))
 }
 
@@ -179,7 +184,7 @@ pub(super) fn secret_list(
         Ok(request),
         key,
         &mut None,
-        |id| resolve_signing_key(&crate::resolver_config(global), id),
+        |id| resolve_signing_key(&crate::resolver_config(global), &global.custody, id),
     ))
 }
 
@@ -193,11 +198,12 @@ const RESTART_PAUSE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 1
 pub fn commit_sign_in(
     data_dir: &std::path::Path,
     config: &ResolverConfig,
+    custody: &resolver::Custody,
     conn_path: &std::path::Path,
     op: &AdminOpBody,
     preflighted_key: Option<&MasterKey>,
 ) -> RouteCommit {
-    after_restart(|| commit(data_dir, config, conn_path, op, preflighted_key))
+    after_restart(|| commit(data_dir, config, custody, conn_path, op, preflighted_key))
 }
 
 fn after_restart(mut attempt: impl FnMut() -> RouteCommit) -> RouteCommit {
@@ -238,6 +244,7 @@ pub(super) async fn commit_async(
 pub(super) fn commit_recovery_password_file(
     data_dir: &std::path::Path,
     config: &ResolverConfig,
+    custody: &resolver::Custody,
     conn_path: &std::path::Path,
     password: &Secret<String>,
     create_request_id: Option<String>,
@@ -259,7 +266,7 @@ pub(super) fn commit_recovery_password_file(
         prepared,
         None,
         &mut None,
-        |key_id| resolve_signing_key(config, key_id),
+        |key_id| resolve_signing_key(config, custody, key_id),
     ))
 }
 
@@ -517,9 +524,7 @@ async fn commit_route(
 /// Why the running vault is closed. Its refusals don't say it, so that all of them look
 /// alike to every caller. This command looks for the key in the same way as the vault.
 fn closed_vault(data_dir: &std::path::Path) -> RouteCommit {
-    match crate::guard_custody(data_dir, None, resolver::CustodyOperation::Normal)
-        .and_then(|()| resolver::look_before_start(data_dir, None))
-    {
+    match crate::custody_for(data_dir).look_before_start(None) {
         Ok(StartLook::Closed(vault, _)) => RouteCommit::VaultClosed(vault.sentence()),
         // The key has just come back, and the vault notices it with its next look.
         Ok(StartLook::KeyFound | StartLook::NotSetUp) => {

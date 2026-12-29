@@ -52,6 +52,7 @@ fn request_inventory_report(
         match admin_client::commit(
             &global.data_dir,
             &resolver_config(global),
+            &global.custody,
             conn_path,
             &op,
             None,
@@ -1922,8 +1923,6 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
 pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
     use credentials_core::usable::{self, ScanError};
 
-    crate::guard_custody(&global.data_dir, None, resolver::CustodyOperation::Normal)
-        .map_err(CliError::MasterKey)?;
     let db = store_path(global);
     if !db.exists() {
         return Err(CliError::Usage(format!(
@@ -1938,11 +1937,10 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
     // `next`; loading `current` would report every record unreadable on a vault that is
     // serving perfectly well.
     let cfg = resolver_config(global);
-    let key = match usable::read_db_key_id_read_only(&conn) {
-        Some(db_key_id) => resolver::resolve_for_db(&cfg, db_key_id),
-        None => resolver::resolve(&cfg, None),
-    }
-    .map_err(CliError::MasterKey)?;
+    let key = global
+        .custody
+        .resolve(&cfg, usable::read_db_key_id_read_only(&conn))
+        .map_err(CliError::MasterKey)?;
 
     let rows = match usable::scan(&conn, &key) {
         Ok(rows) => rows,
@@ -1987,8 +1985,6 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
 /// fingerprint names, so a vault left mid-rotation still verifies) and reads through a
 /// lease-free connection, exactly like `events` and `usable`.
 pub(super) fn cmd_verify_audit(global: &GlobalArgs) -> Result<(), CliError> {
-    crate::guard_custody(&global.data_dir, None, resolver::CustodyOperation::Normal)
-        .map_err(CliError::MasterKey)?;
     let db = store_path(global);
     if !db.exists() {
         return Err(CliError::Usage(format!(
@@ -2000,11 +1996,13 @@ pub(super) fn cmd_verify_audit(global: &GlobalArgs) -> Result<(), CliError> {
     let conn = credentials_core::usable::open_store_read_only(&db)
         .map_err(|e| CliError::Io(e.to_string()))?;
     let cfg = resolver_config(global);
-    let key = match credentials_core::usable::read_db_key_id_read_only(&conn) {
-        Some(db_key_id) => resolver::resolve_for_db(&cfg, db_key_id),
-        None => resolver::resolve(&cfg, None),
-    }
-    .map_err(CliError::MasterKey)?;
+    let key = global
+        .custody
+        .resolve(
+            &cfg,
+            credentials_core::usable::read_db_key_id_read_only(&conn),
+        )
+        .map_err(CliError::MasterKey)?;
     drop(conn);
 
     audit_chain_result(credentials_core::store::verify_audit_chain_read_only(
@@ -2042,19 +2040,13 @@ pub(super) fn cmd_verify_audit_store(globals: &ParsedOptions) -> Result<(), CliE
         let key_path = globals.optional("--key-path").map(std::path::PathBuf::from);
         // A bad custody record or unavailable key is an audit failure, not a reason to
         // skip SQLite. Source discovery can reuse the connection for legacy vaults.
-        let key = crate::guard_custody(
-            &data_dir,
-            key_path.as_deref(),
-            resolver::CustodyOperation::Normal,
-        )
-        .and_then(|()| resolver::key_source_for_open_store(&data_dir, key_path.as_deref(), &conn))
-        .and_then(|source| {
-            let config = resolver::ResolverConfig { data_dir, source };
-            match observed_id {
-                Some(id) => resolver::resolve_for_db_read_only(&config, id),
-                None => resolver::resolve_read_only(&config),
-            }
-        });
+        let custody = crate::custody_for(&data_dir);
+        let key = custody
+            .select_source_for_open_store(key_path.as_deref(), &conn)
+            .and_then(|source| {
+                let config = resolver::ResolverConfig { data_dir, source };
+                custody.resolve_read_only(&config, observed_id)
+            });
         credentials_core::store::verify_store_snapshot(&mut conn, observed_id, key)
             .map_err(|e| CliError::Io(format!("could not start a read snapshot: {e}")))
     })();
@@ -2153,6 +2145,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: credentials_core::resolver::KeySource::OperatorPath { path: key_path },
             subc_conn: None,
@@ -2182,6 +2175,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: KeySource::OperatorPath { path: key_path },
             subc_conn: None,
@@ -2759,6 +2753,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: KeySource::OperatorPath { path: key_path },
             subc_conn: None,
@@ -2848,6 +2843,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: KeySource::OperatorPath { path: key_path },
             subc_conn: None,
@@ -3005,6 +3001,7 @@ mod tests {
 
         // The same without the key, where the conflict can only come from the report.
         let without_key = GlobalArgs {
+            custody: global.custody.clone(),
             data_dir: global.data_dir.clone(),
             key_source: credentials_core::resolver::KeySource::OperatorPath {
                 path: global.data_dir.with_file_name("no-such.key"),
@@ -3170,6 +3167,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: credentials_core::resolver::KeySource::OperatorPath { path: key_path },
             subc_conn: None,

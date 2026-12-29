@@ -47,6 +47,7 @@ impl Action {
 pub(super) struct Vault {
     conn: PathBuf,
     config: ResolverConfig,
+    custody: resolver::Custody,
 }
 
 impl Vault {
@@ -59,22 +60,26 @@ impl Vault {
             route_path_exists: true,
         })?;
         let key_path = globals.optional("--key-path").map(PathBuf::from);
-        crate::guard_custody(
-            &data_dir,
-            key_path.as_deref(),
-            resolver::CustodyOperation::Normal,
-        )
-        .map_err(CliError::MasterKey)?;
-        let source = resolver::key_source_without_store(&data_dir, key_path.as_deref())
+        let custody = crate::custody_for(&data_dir);
+        let source = custody
+            .select_source_without_store(key_path.as_deref())
             .map_err(CliError::MasterKey)?;
         Ok(Self {
             conn,
             config: ResolverConfig { data_dir, source },
+            custody,
         })
     }
 
     fn send(&self, op: &AdminOpBody) -> RouteCommit {
-        admin_client::commit(&self.config.data_dir, &self.config, &self.conn, op, None)
+        admin_client::commit(
+            &self.config.data_dir,
+            &self.config,
+            &self.custody,
+            &self.conn,
+            op,
+            None,
+        )
     }
 
     pub(super) fn create(
@@ -216,6 +221,7 @@ impl Vault {
             admin_client::commit_recovery_password_file(
                 &self.config.data_dir,
                 &self.config,
+                &self.custody,
                 &self.conn,
                 password,
                 create.map(|(request_id, _)| request_id.to_owned()),

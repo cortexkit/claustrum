@@ -7,6 +7,10 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     str::FromStr,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 const KEY_SOURCE: &str = "key-source";
@@ -46,7 +50,7 @@ fn display_id(id: &[u8; 16], f: &mut fmt::Formatter<'_>) -> fmt::Result {
 pub struct KeyScope([u8; 16]);
 
 impl KeyScope {
-    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
 }
@@ -255,7 +259,11 @@ pub enum CustodyState {
 }
 
 /// Custody whose key-name authority was checked against an explicit data home.
+#[derive(Clone)]
 pub struct Custody {
+    vault_dir: PathBuf,
+    data_home: PathBuf,
+    changed: Arc<AtomicBool>,
     scope: Option<KeyScope>,
     key_name: KeyNameState,
     ordinary: bool,
@@ -265,6 +273,103 @@ pub struct Custody {
 }
 
 impl Custody {
+    /// Begin an operation by reading both authorities, without touching a key slot.
+    pub fn read(vault_dir: &Path, data_home: &Path) -> Self {
+        read_checked_custody(vault_dir, data_home, None)
+    }
+
+    pub(super) fn vault_dir(&self) -> &Path {
+        &self.vault_dir
+    }
+
+    /// Compare only what decides the names and which `key-source` the operation saw.
+    /// In particular, a same-scope key-name record can become current during a read.
+    pub fn recheck(&self, vault_dir: &Path) -> Result<(), MasterKeyError> {
+        if self.vault_dir != vault_dir {
+            return Err(MasterKeyError::KeySourceInvalid(
+                "the key custody was checked for another vault folder".into(),
+            ));
+        }
+        let changed = || {
+            MasterKeyError::KeySourceInvalid(
+                "the vault's key custody changed during the operation; try again".into(),
+            )
+        };
+        if self.changed.load(Ordering::Relaxed) {
+            return Err(changed());
+        }
+        let now = Self::read(vault_dir, &self.data_home);
+        if self.scope != now.scope || (self.scope.is_some() && self.source != now.source) {
+            // Legacy discovery can discard errors from individual stores. Once a scope
+            // change is seen, no later probe in that operation may use the old names.
+            self.changed.store(true, Ordering::Relaxed);
+            return Err(changed());
+        }
+        if let CustodyState::Invalid { reason, .. } = now.state() {
+            // Legacy recovery can repair the same kinds of records as at entry.
+            if !matches!(
+                self.state(),
+                CustodyState::Invalid {
+                    recoverable: true,
+                    ..
+                }
+            ) || !matches!(
+                now.state(),
+                CustodyState::Invalid {
+                    recoverable: true,
+                    ..
+                }
+            ) {
+                return Err(MasterKeyError::KeySourceInvalid(reason.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_operation(
+        &self,
+        has_override: bool,
+        operation: CustodyOperation,
+        allow_selected_scope: bool,
+    ) -> Result<(), MasterKeyError> {
+        if let CustodyState::Invalid {
+            reason,
+            recoverable,
+            ..
+        } = self.state()
+        {
+            if !(*recoverable && self.scope().is_none() && operation == CustodyOperation::Recovery)
+            {
+                return Err(MasterKeyError::KeySourceInvalid(reason.clone()));
+            }
+        }
+        if self.scope().is_some() {
+            if has_override {
+                return Err(MasterKeyError::KeySourceConflict {
+                    recorded: "a scoped vault".into(),
+                    requested: "an operator key file".into(),
+                });
+            }
+            if !allow_selected_scope {
+                return Err(not_supported());
+            }
+            if matches!(self.state(), CustodyState::Pending) {
+                return Err(MasterKeyError::KeySourceInvalid(
+                    "finish setup with `ck auth bootstrap`, or run `ck auth recover` if a backup was restored here".into(),
+                ));
+            }
+        }
+        self.recheck(&self.vault_dir)
+    }
+
+    /// Validate an operation that still only implements unscoped custody.
+    pub fn require_legacy(
+        &self,
+        has_override: bool,
+        operation: CustodyOperation,
+    ) -> Result<(), MasterKeyError> {
+        self.check_operation(has_override, operation, false)
+    }
     pub fn scope(&self) -> Option<KeyScope> {
         self.scope
     }
@@ -315,6 +420,16 @@ impl SourceOnlyCustody {
                 ..
             } if operation == CustodyOperation::Recovery => Ok(None),
             SourceRecord::Invalid { reason, .. } => Err(MasterKeyError::KeySourceInvalid(reason)),
+        }
+    }
+
+    pub(super) fn refuse_scoped(&self) -> Result<(), MasterKeyError> {
+        match &self.record {
+            SourceRecord::V2(..) => Err(not_supported()),
+            SourceRecord::Invalid { reason, version } if *version != InvalidVersion::EmptyOrV1 => {
+                Err(MasterKeyError::KeySourceInvalid(reason.clone()))
+            }
+            _ => Ok(()),
         }
     }
 }
@@ -371,27 +486,7 @@ pub fn require_unscoped_custody(
     has_override: bool,
     operation: CustodyOperation,
 ) -> Result<(), MasterKeyError> {
-    let custody = read_checked_custody(vault_dir, data_home, None);
-    if let CustodyState::Invalid {
-        reason,
-        recoverable,
-        ..
-    } = custody.state()
-    {
-        if !(*recoverable && custody.scope().is_none() && operation == CustodyOperation::Recovery) {
-            return Err(MasterKeyError::KeySourceInvalid(reason.clone()));
-        }
-    }
-    if custody.scope().is_some() {
-        if has_override {
-            return Err(MasterKeyError::KeySourceConflict {
-                recorded: "a scoped vault".into(),
-                requested: "an operator key file".into(),
-            });
-        }
-        return Err(not_supported());
-    }
-    Ok(())
+    Custody::read(vault_dir, data_home).require_legacy(has_override, operation)
 }
 
 fn not_supported() -> MasterKeyError {
@@ -454,6 +549,9 @@ fn read_checked_custody(
         }
     };
     Custody {
+        vault_dir: vault_dir.to_owned(),
+        data_home: data_home.to_owned(),
+        changed: Arc::default(),
         scope,
         key_name,
         ordinary,

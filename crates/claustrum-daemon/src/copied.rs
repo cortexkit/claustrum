@@ -18,10 +18,7 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let dir = home.join("cortexkit").join(MODULE_ID);
-    if crate::startup_frames::guard_custody(&dir, &home, None).is_err() {
-        return ExitCode::FAILURE;
-    }
-    let Ok(result) = resolver::check_copied_vault(&dir) else {
+    let Ok(result) = resolver::Custody::read(&dir, &home).check_copied_vault() else {
         // A missing or unreadable store is not evidence that the vault just needs a key.
         return ExitCode::FAILURE;
     };

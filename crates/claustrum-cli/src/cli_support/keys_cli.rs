@@ -55,20 +55,24 @@ pub(super) fn cmd_bootstrap(
 ) -> Result<(), CliError> {
     let (data_dir, _) = resolve_data_dir(globals)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
-    crate::guard_custody(
-        &data_dir,
-        key_path.as_deref(),
-        resolver::CustodyOperation::Normal,
-    )
-    .map_err(CliError::MasterKey)?;
+    let custody = crate::custody_for(&data_dir);
+    custody
+        .require_legacy(
+            key_path.is_some() || non_empty_env("CK_MASTER_KEY_PATH").is_some(),
+            resolver::CustodyOperation::Normal,
+        )
+        .map_err(CliError::MasterKey)?;
     let empty = vault_to_replace(globals, options, &named_key_files(globals))?;
     // Before the store is opened, which makes the vault's folder: if only a password is
     // left, nothing may be written.
-    let place = empty
+    let trial_custody = empty
         .as_ref()
-        .map_or_else(|| data_dir.clone(), EmptyVault::unused_folder);
-    let choice =
-        resolver::choose_key_source(&place, key_path.as_deref()).map_err(CliError::MasterKey)?;
+        .map(|vault| crate::custody_for(&vault.unused_folder()));
+    let choice = trial_custody
+        .as_ref()
+        .unwrap_or(&custody)
+        .choose_legacy(key_path.as_deref())
+        .map_err(CliError::MasterKey)?;
     if options.has_flag("--check") {
         return key_cli::print_choice(&choice, options.has_flag("--json"));
     }
@@ -76,7 +80,9 @@ pub(super) fn cmd_bootstrap(
     if let Some(empty) = empty {
         if let KeySource::OperatorPath { path } = &source {
             recovery_cli::check_key_path(&empty.data_dir, path)?;
-            resolver::try_key_file(&empty.data_dir, path).map_err(CliError::MasterKey)?;
+            custody
+                .try_legacy_key_file(path)
+                .map_err(CliError::MasterKey)?;
         }
         empty.set_aside()?;
     }
@@ -101,7 +107,7 @@ pub(super) fn cmd_bootstrap(
     // non-zero exit means one does not. The key_id is printed either way, which is what
     // lets an operator tell a fresh provision from a pre-existing vault -- the honest
     // difference between the two cases, rather than an exit code carrying it.
-    match resolver::bootstrap(&config) {
+    match custody.bootstrap_legacy(&config) {
         Ok(key) => {
             println!(
                 "provisioned a new master key (key_id {})",
@@ -117,15 +123,20 @@ pub(super) fn cmd_bootstrap(
             // read fails we still exit 0: `KeyAlreadyProvisioned` already proved a key
             // exists, which is the whole postcondition, and downgrading to a failure here
             // would reintroduce the conflation this arm exists to remove.
-            match resolver::resolve(&config, None) {
+            match custody.resolve(&config, None) {
                 Ok(key) => println!(
                     "already provisioned (key_id {}); nothing to do",
                     key.key_id().to_hex()
                 ),
-                Err(e) => println!(
-                    "already provisioned; nothing to do (the key is present but could not \
-                     be read back to name it: {e})"
-                ),
+                Err(e) => {
+                    custody
+                        .recheck(&config.data_dir)
+                        .map_err(CliError::MasterKey)?;
+                    println!(
+                        "already provisioned; nothing to do (the key is present but could not \
+                         be read back to name it: {e})"
+                    );
+                }
             }
             Ok(())
         }
@@ -363,8 +374,9 @@ pub(super) fn cmd_rotate_master_key(global: &GlobalArgs) -> Result<(), CliError>
     let mut store = open_admin_store(global, false, None)?;
     let new_key = MasterKey::generate().map_err(|_| CliError::Io("csprng".to_string()))?;
     let new_key_id = new_key.key_id();
-    let outcome = store.rotate_master_key_offline(
+    let outcome = store.rotate_master_key_with_custody(
         &resolver_config(global),
+        Some(&global.custody),
         new_key,
         |error| eprintln!("{error}"),
         || {

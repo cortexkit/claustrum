@@ -91,6 +91,47 @@ pub(super) fn choose(
     platform: &str,
     backends: Backends,
 ) -> Result<KeyChoice, MasterKeyError> {
+    choose_with_custody(data_dir, flag_path, env_path, platform, backends, None)
+}
+
+impl super::Custody {
+    /// Check setup eligibility without accepting scoped custody or using legacy names
+    /// if a matching key-name record appears during discovery.
+    pub fn choose_legacy(&self, flag_path: Option<&Path>) -> Result<KeyChoice, MasterKeyError> {
+        let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+        self.require_legacy(
+            flag_path.is_some()
+                || env_path
+                    .as_ref()
+                    .is_some_and(|path| !path.as_os_str().is_empty()),
+            super::CustodyOperation::Normal,
+        )?;
+        let dir = self.vault_dir();
+        let result = choose_with_custody(
+            dir,
+            flag_path,
+            env_path.as_deref(),
+            std::env::consts::OS,
+            &KeySource::backend,
+            Some(self),
+        );
+        self.recheck(dir)?;
+        result
+    }
+}
+
+fn choose_with_custody(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+    env_path: Option<&Path>,
+    platform: &str,
+    backends: Backends,
+    custody: Option<&super::Custody>,
+) -> Result<KeyChoice, MasterKeyError> {
+    let slot_backend = |source: &KeySource| match custody {
+        Some(custody) => custody.named_backend(source),
+        None => backends(source),
+    };
     let state = source_record::store_key_state(data_dir)?;
     let found = |source, existing| KeyChoice {
         source: Some(source),
@@ -102,7 +143,7 @@ pub(super) fn choose(
     {
         let recorded = source_record::read_key_source(data_dir)?.is_some();
         let existing = state != StoreKeyState::NeverKeyed
-            || match backends(&source).load_slot(data_dir, KeySlot::Current) {
+            || match slot_backend(&source).load_slot(data_dir, KeySlot::Current) {
                 Ok(key) => key.is_some(),
                 // A record says that there is a key. That it can't be read now, or that a
                 // named key file can't be used, is for the command that needs it to report.
@@ -113,7 +154,7 @@ pub(super) fn choose(
     if state != StoreKeyState::NeverKeyed {
         let source = if native_source_for(platform) == KeySource::Keychain {
             let source = KeySource::Keychain;
-            (platform == "macos" && has_key(backends(&source).as_ref(), data_dir)?)
+            (platform == "macos" && has_key(slot_backend(&source).as_ref(), data_dir)?)
                 .then_some(source)
         } else if state == StoreKeyState::Unverified {
             None
@@ -122,7 +163,7 @@ pub(super) fn choose(
                 data_dir,
                 source_record::store_key_id(data_dir)?,
                 platform,
-                backends,
+                &slot_backend,
             ) {
                 Unrecorded::Found(source) => Some(source),
                 Unrecorded::Locked => Some(KeySource::Password),
@@ -138,7 +179,8 @@ pub(super) fn choose(
         let backend = backends(&source);
         match try_store(backend.as_ref(), data_dir) {
             Ok(()) => {
-                let existing = data_dir.exists() && has_key(backend.as_ref(), data_dir)?;
+                let existing =
+                    data_dir.exists() && has_key(slot_backend(&source).as_ref(), data_dir)?;
                 return Ok(KeyChoice {
                     source: Some(source),
                     existing,
@@ -253,6 +295,35 @@ pub fn key_status(
         None => super::resolve_read_only(&config),
     };
     Ok(Some((config.source, open.map(drop))))
+}
+
+impl super::Custody {
+    /// Look at the recorded backend with this operation's names, without migrating custody.
+    #[allow(clippy::type_complexity)]
+    pub fn key_status(
+        &self,
+        flag_path: Option<&Path>,
+    ) -> Result<Option<(KeySource, Result<(), MasterKeyError>)>, MasterKeyError> {
+        let source = self.recorded_or_requested_env(flag_path)?;
+        let data_dir = self.vault_dir();
+        let key_id = source_record::store_key_id(data_dir)?;
+        let source = match (source, key_id) {
+            (Some(source), _) => source,
+            (None, None) => return Ok(None),
+            (None, key_id) => {
+                unrecorded_source(data_dir, key_id, std::env::consts::OS, &|source| {
+                    self.named_backend(source)
+                })
+            }
+        };
+        let config = ResolverConfig {
+            data_dir: data_dir.to_owned(),
+            source,
+        };
+        let open = self.resolve_read_only(&config, key_id).map(drop);
+        self.recheck(data_dir)?;
+        Ok(Some((config.source, open)))
+    }
 }
 
 pub(super) fn sealed_elsewhere(data_dir: &Path, state: StoreKeyState) -> MasterKeyError {

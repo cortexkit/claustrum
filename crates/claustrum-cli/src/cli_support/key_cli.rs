@@ -128,14 +128,9 @@ fn never_used(data_dir: &Path) -> bool {
 fn cmd_status(globals: &ParsedOptions, json: bool) -> Result<(), CliError> {
     let (data_dir, _) = resolve_data_dir(globals)?;
     let key_path = globals.optional("--key-path").map(std::path::PathBuf::from);
-    crate::guard_custody(
-        &data_dir,
-        key_path.as_deref(),
-        resolver::CustodyOperation::Normal,
-    )
-    .map_err(CliError::MasterKey)?;
-    let status =
-        resolver::key_status(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;
+    let status = crate::custody_for(&data_dir)
+        .key_status(key_path.as_deref())
+        .map_err(CliError::MasterKey)?;
     if json {
         let mut answer = json!({
             "key_source": status.as_ref().map(|(source, _)| source.name()),

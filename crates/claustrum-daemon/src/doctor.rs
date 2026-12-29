@@ -104,13 +104,13 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
     if custody.scope().is_none()
         && !matches!(custody.state(), resolver::CustodyState::Invalid { .. })
     {
-        findings.extend(closed_vault(&vault, home, deadline));
+        findings.extend(closed_vault(&vault, custody, deadline));
     }
     Ok(findings)
 }
 
 /// What the health of a closed vault says as well. It is found for a stopped vault, too.
-fn closed_vault(vault: &Path, home: &Path, deadline: Instant) -> Option<Finding> {
+fn closed_vault(vault: &Path, custody: resolver::Custody, deadline: Instant) -> Option<Finding> {
     // A vault that holds its lease has its key, even if this session can't reach the store
     // where the key is, as over SSH.
     if resolver::store_in_use(vault) {
@@ -118,11 +118,8 @@ fn closed_vault(vault: &Path, home: &Path, deadline: Instant) -> Option<Finding>
     }
     // A key store that doesn't answer must not keep the other findings back.
     let (tell, told) = std::sync::mpsc::channel();
-    let data_dir = vault.to_owned();
-    let home = home.to_owned();
     std::thread::spawn(move || {
-        let looked = crate::startup_frames::guard_custody(&data_dir, &home, None)
-            .and_then(|()| resolver::look_before_start(&data_dir, None));
+        let looked = custody.look_before_start(None);
         let _ = tell.send(looked);
     });
     let left = deadline.saturating_duration_since(Instant::now());

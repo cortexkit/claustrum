@@ -409,22 +409,22 @@ enum PhoneOutcome {
 fn cmd_phone_passkey_file(globals: &ParsedOptions) -> Result<(), CliError> {
     let (data_dir, explicit) = resolve_data_dir(globals)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
-    crate::guard_custody(
-        &data_dir,
-        key_path.as_deref(),
-        resolver::CustodyOperation::Normal,
-    )
-    .map_err(CliError::MasterKey)?;
+    let custody = crate::custody_for(&data_dir);
+    custody
+        .validate_for_load(key_path.as_deref())
+        .map_err(CliError::MasterKey)?;
     let conn = resolve_subc_connection(globals, explicit)
         .ok_or_else(|| CliError::PhoneRequest(VAULT_NOT_RUNNING.into()))?;
     tokio_block_on(async {
         let resolve = |key_id| {
             let config = ResolverConfig {
-                source: resolver::key_source_without_store(&data_dir, key_path.as_deref())
+                source: custody
+                    .select_source_without_store(key_path.as_deref())
                     .map_err(admin_client::signing_key_failure)?,
                 data_dir: data_dir.clone(),
             };
-            resolver::resolve_for_db_read_only(&config, key_id)
+            custody
+                .resolve_read_only(&config, Some(key_id))
                 .map_err(admin_client::signing_key_failure)
         };
         let mut key = None;
@@ -952,11 +952,13 @@ pub(super) fn check_key_path(data_dir: &Path, path: &Path) -> Result<(), CliErro
 
 /// Take the lease and open the keyed store for create, import and export. Recover
 /// instead needs a lease without a write-open, since it has no master key yet.
-pub(super) fn open_offline(
+fn open_offline(
+    custody: &resolver::Custody,
     data_dir: &Path,
     key_path: Option<&Path>,
 ) -> Result<EncryptedStore, CliError> {
-    crate::guard_custody(data_dir, key_path, resolver::CustodyOperation::Normal)
+    custody
+        .validate_for_load(key_path)
         .map_err(CliError::MasterKey)?;
     require_existing_store(data_dir)?;
     let descriptor = descriptor_for(data_dir);
@@ -984,13 +986,21 @@ pub(super) fn open_offline(
             "if the store needs migration, start the vault once, then stop it and retry",
         )
     })?;
-    let source = resolver::key_source(data_dir, key_path)
-        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    let source = custody
+        .select_source(key_path)
+        .map_err(|error| match error {
+            MasterKeyError::KeySourceInvalid(_) if custody.recheck(data_dir).is_err() => {
+                CliError::MasterKey(error)
+            }
+            _ => RecoveryRefusal::RecoveryStoreUnreadable.into(),
+        })?;
     let config = ResolverConfig {
         data_dir: data_dir.into(),
         source,
     };
-    let key = resolver::resolve_for_db_read_only(&config, db_key).map_err(CliError::MasterKey)?;
+    let key = custody
+        .resolve_read_only(&config, Some(db_key))
+        .map_err(CliError::MasterKey)?;
     let store = EncryptedStore::open_for_recovery(sqlite, key)
         .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
     heal(data_dir, &store);
@@ -1021,17 +1031,15 @@ fn open_with_key_path(
     globals: &ParsedOptions,
 ) -> Result<EncryptedStore, CliError> {
     let key_path = globals.optional("--key-path").map(PathBuf::from);
-    crate::guard_custody(
-        data_dir,
-        key_path.as_deref(),
-        resolver::CustodyOperation::Normal,
-    )
-    .map_err(CliError::MasterKey)?;
+    let custody = crate::custody_for(data_dir);
+    custody
+        .validate_for_load(key_path.as_deref())
+        .map_err(CliError::MasterKey)?;
     let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
     for path in key_path.iter().chain(env_path.iter()) {
         check_key_path(data_dir, path)?;
     }
-    open_offline(data_dir, key_path.as_deref())
+    open_offline(&custody, data_dir, key_path.as_deref())
 }
 
 /// Said to a person whose vault already has a recovery key.

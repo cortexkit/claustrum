@@ -186,6 +186,14 @@ pub(super) fn recorded_or_requested_source(
     flag_path: Option<&Path>,
     env_path: Option<&Path>,
 ) -> Result<Option<KeySource>, MasterKeyError> {
+    requested_source(flag_path, env_path, || read_key_source(data_dir))
+}
+
+fn requested_source(
+    flag_path: Option<&Path>,
+    env_path: Option<&Path>,
+    recorded: impl FnOnce() -> Result<Option<KeySource>, MasterKeyError>,
+) -> Result<Option<KeySource>, MasterKeyError> {
     let flag = flag_path.map(file_source).transpose()?;
     let env = env_path.map(file_source).transpose()?;
     if let (Some(flag), Some(env)) = (&flag, &env) {
@@ -198,13 +206,101 @@ pub(super) fn recorded_or_requested_source(
         }
     }
     let requested = flag.or(env);
-    if let Some(recorded) = read_key_source(data_dir)? {
+    if let Some(recorded) = recorded()? {
         if let Some(requested) = requested {
             agree(&recorded, &requested)?;
         }
         return Ok(Some(recorded));
     }
     Ok(requested)
+}
+
+impl super::Custody {
+    /// Validate custody and any operator override before a load can take a lease or prompt.
+    pub fn validate_for_load(&self, flag_path: Option<&Path>) -> Result<(), MasterKeyError> {
+        self.check_operation(
+            flag_path.is_some()
+                || std::env::var_os("CK_MASTER_KEY_PATH").is_some_and(|path| !path.is_empty()),
+            CustodyOperation::Normal,
+            true,
+        )
+    }
+
+    pub(super) fn recorded_or_requested(
+        &self,
+        flag_path: Option<&Path>,
+        env_path: Option<&Path>,
+    ) -> Result<Option<KeySource>, MasterKeyError> {
+        self.check_operation(
+            flag_path.is_some() || env_path.is_some_and(|path| !path.as_os_str().is_empty()),
+            CustodyOperation::Normal,
+            true,
+        )?;
+        if self.scope().is_some() {
+            if let super::CustodyState::Selected(source) = self.state() {
+                return Ok(Some(source.clone()));
+            }
+        }
+        // A legacy publication is allowed during the operation, so consult the
+        // current v1 record and preserve the ordinary override agreement rules.
+        let source = recorded_or_requested_source(self.vault_dir(), flag_path, env_path)?;
+        self.recheck(self.vault_dir())?;
+        Ok(source)
+    }
+
+    /// Select a source, checking the same custody again if legacy discovery probes slots.
+    pub fn select_source(&self, flag_path: Option<&Path>) -> Result<KeySource, MasterKeyError> {
+        self.select_with_store(flag_path, || {
+            Ok(inspect_store(self.vault_dir(), sealed)?.flatten())
+        })
+    }
+
+    pub fn select_source_for_open_store(
+        &self,
+        flag_path: Option<&Path>,
+        conn: &Connection,
+    ) -> Result<KeySource, MasterKeyError> {
+        self.select_with_store(flag_path, || {
+            sealed(conn).map_err(|e| inspection_error(&self.vault_dir().join("store.db"), &e))
+        })
+    }
+
+    fn select_with_store(
+        &self,
+        flag_path: Option<&Path>,
+        sealed: impl FnOnce() -> Result<Option<Sealed>, MasterKeyError>,
+    ) -> Result<KeySource, MasterKeyError> {
+        if let Some(source) = self.recorded_or_requested_env(flag_path)? {
+            return Ok(source);
+        }
+        let platform = std::env::consts::OS;
+        let dir = self.vault_dir();
+        let source = match sealed()? {
+            Some(sealed) => unrecorded_source(dir, sealed.under, platform, &|source| {
+                self.named_backend(source)
+            }),
+            None => super::native_source_for(platform),
+        };
+        self.recheck(dir)?;
+        Ok(source)
+    }
+
+    pub(super) fn recorded_or_requested_env(
+        &self,
+        flag_path: Option<&Path>,
+    ) -> Result<Option<KeySource>, MasterKeyError> {
+        let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+        self.recorded_or_requested(flag_path, env_path.as_deref())
+    }
+
+    /// Select a recorded backend or override without inspecting SQLite or any slot.
+    pub fn select_source_without_store(
+        &self,
+        flag_path: Option<&Path>,
+    ) -> Result<KeySource, MasterKeyError> {
+        self.recorded_or_requested_env(flag_path)?
+            .ok_or_else(no_source_recorded)
+    }
 }
 
 fn schema_has_object(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -343,11 +439,13 @@ fn key_source_without_store_with_overrides(
     flag_path: Option<&Path>,
     env_path: Option<&Path>,
 ) -> Result<KeySource, MasterKeyError> {
-    recorded_or_requested_source(data_dir, flag_path, env_path)?.ok_or_else(|| {
-        MasterKeyError::KeySourceInvalid(
-            "no key source is recorded; start the vault or specify --key-path".into(),
-        )
-    })
+    recorded_or_requested_source(data_dir, flag_path, env_path)?.ok_or_else(no_source_recorded)
+}
+
+fn no_source_recorded() -> MasterKeyError {
+    MasterKeyError::KeySourceInvalid(
+        "no key source is recorded; start the vault or specify --key-path".into(),
+    )
 }
 
 pub(super) fn check_record(config: &ResolverConfig) -> Result<bool, MasterKeyError> {
@@ -369,6 +467,15 @@ pub(super) fn record_migration(config: &ResolverConfig) -> Result<(), MasterKeyE
 /// daemon/offline CLI writes hold the store lease, but routed CLI preflight loads
 /// do not. A create-only hard link makes those concurrent migrations safe too.
 pub(super) fn record_source(data_dir: &Path, source: &KeySource) -> Result<(), MasterKeyError> {
+    record_source_checked(data_dir, source, || read_key_source(data_dir).map(drop))
+}
+
+pub(super) fn record_source_checked(
+    data_dir: &Path,
+    source: &KeySource,
+    check: impl Fn() -> Result<(), MasterKeyError>,
+) -> Result<(), MasterKeyError> {
+    check()?;
     let config = ResolverConfig {
         data_dir: data_dir.into(),
         source: source.clone(),
@@ -386,14 +493,15 @@ pub(super) fn record_source(data_dir: &Path, source: &KeySource) -> Result<(), M
     let path = data_dir.join("key-source");
     #[cfg(windows)]
     subc_os::windows_acl::verify_private_dir(data_dir).map_err(MasterKeyError::Io)?;
-    let published = std::fs::hard_link(&tmp, &path);
+    let published =
+        check().and_then(|()| std::fs::hard_link(&tmp, &path).map_err(MasterKeyError::Io));
     let cleanup = std::fs::remove_file(&tmp);
     match published {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(MasterKeyError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             check_record(&config)?;
         }
-        Err(e) => return Err(MasterKeyError::Io(e)),
+        Err(e) => return Err(e),
     }
     cleanup.map_err(MasterKeyError::Io)?;
     fsync_parent_dir(&path).map_err(MasterKeyError::Io)?;
@@ -412,6 +520,15 @@ impl RecoveryCustody {
 /// Replace the record as a whole. The caller holds the writer lease and has read the key
 /// back from the store that the new record names.
 pub(super) fn replace_source(data_dir: &Path, source: &KeySource) -> Result<(), MasterKeyError> {
+    replace_source_checked(data_dir, source, || Ok(()))
+}
+
+pub(super) fn replace_source_checked(
+    data_dir: &Path,
+    source: &KeySource,
+    check: impl Fn() -> Result<(), MasterKeyError>,
+) -> Result<(), MasterKeyError> {
+    check()?;
     let requested = name(source)?;
     if read_source_only(data_dir)
         .legacy_source(CustodyOperation::Recovery)?
@@ -452,6 +569,7 @@ pub(super) fn replace_source(data_dir: &Path, source: &KeySource) -> Result<(), 
     let written = writeln!(file, "{VERSION}\n{requested}").and_then(|()| file.sync_all());
     drop(file);
     let published = written.map_err(MasterKeyError::Io).and_then(|()| {
+        check()?;
         read_source_only(data_dir).legacy_source(CustodyOperation::Recovery)?;
         cortexkit_lease::durable_replace(&temp, &dest).map_err(MasterKeyError::Io)
     });

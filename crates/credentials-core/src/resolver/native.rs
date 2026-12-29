@@ -9,14 +9,28 @@
 use super::KeychainCli;
 #[cfg(not(target_os = "linux"))]
 use super::MadeFor;
-use super::{KeySlot, MasterKeyError, MasterKeyStore};
+use super::{KeySlot, MasterKeyError, MasterKeyStore, SlotNames};
 use crate::key::MasterKey;
 use std::path::Path;
 
 /// Windows per-user generic credentials, protected at rest by DPAPI.
-pub struct CredentialManager;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct CredentialManager(SlotNames);
 /// Linux's default Secret Service collection on the user's session bus.
-pub struct SecretService;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct SecretService(SlotNames);
+
+impl CredentialManager {
+    pub(super) fn named(names: SlotNames) -> Self {
+        Self(names)
+    }
+}
+
+impl SecretService {
+    pub(super) fn named(names: SlotNames) -> Self {
+        Self(names)
+    }
+}
 
 fn unavailable(backend: &'static str, reason: impl ToString) -> MasterKeyError {
     MasterKeyError::NativeStoreUnavailable {
@@ -31,12 +45,13 @@ fn unavailable(backend: &'static str, reason: impl ToString) -> MasterKeyError {
 // their keys, so it must never change.
 #[cfg(any(windows, target_os = "linux", test))]
 fn write_slot(
+    names: &SlotNames,
     data_dir: &Path,
     slot: KeySlot,
     key: &MasterKey,
     write: impl FnOnce(&str, &str, &str) -> Result<(), MasterKeyError>,
 ) -> Result<(), MasterKeyError> {
-    let service = KeychainCli::service_for(data_dir)?;
+    let service = names.service(data_dir)?;
     let account = KeychainCli::account_for(slot);
     let encoded = super::encode_hex_key(key);
     write(&service, &account, &encoded)
@@ -62,6 +77,11 @@ fn decode_secret(raw: &[u8]) -> Result<MasterKey, MasterKeyError> {
     Ok(MasterKey::from_bytes(*bytes))
 }
 
+#[cfg(any(windows, test))]
+fn windows_target(service: &str, account: &str) -> String {
+    format!("{service}/{account}")
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -69,7 +89,7 @@ mod windows {
 
     fn entry(service: &str, account: &str) -> Result<keyring::Entry, MasterKeyError> {
         // Explicit target keeps the two slot accounts distinct in the flat Windows store.
-        keyring::Entry::new_with_target(&format!("{service}/{account}"), service, account)
+        keyring::Entry::new_with_target(&windows_target(service, account), service, account)
             .map_err(|e| unavailable("credential-manager", e))
     }
 
@@ -79,7 +99,7 @@ mod windows {
             dir: &Path,
             slot: KeySlot,
         ) -> Result<Option<MasterKey>, MasterKeyError> {
-            let service = KeychainCli::service_for(dir)?;
+            let service = self.0.service(dir)?;
             match entry(&service, &KeychainCli::account_for(slot))?.get_password() {
                 Ok(value) => decode_secret(Zeroizing::new(value).as_bytes()).map(Some),
                 Err(keyring::Error::NoEntry) => Ok(None),
@@ -93,7 +113,7 @@ mod windows {
             slot: KeySlot,
             key: &MasterKey,
         ) -> Result<(), MasterKeyError> {
-            write_slot(dir, slot, key, |service, account, encoded| {
+            write_slot(&self.0, dir, slot, key, |service, account, encoded| {
                 entry(service, account)?
                     .set_password(encoded)
                     .map_err(|e| unavailable("credential-manager", e))
@@ -101,7 +121,7 @@ mod windows {
         }
 
         fn clear_slot(&self, dir: &Path, slot: KeySlot) -> Result<(), MasterKeyError> {
-            let service = KeychainCli::service_for(dir)?;
+            let service = self.0.service(dir)?;
             match entry(&service, &KeychainCli::account_for(slot))?.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(e) => Err(unavailable("credential-manager", e)),
@@ -121,7 +141,7 @@ pub use system_credential::SystemCredential;
 pub(super) use system_credential::made_for as system_credential_made_for;
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn system_credential_made_for(_: &Path) -> MadeFor {
+pub(super) fn system_credential_made_for(_: &Path, _: &SlotNames) -> MadeFor {
     MadeFor::Unknown
 }
 
@@ -129,6 +149,13 @@ pub(super) fn system_credential_made_for(_: &Path) -> MadeFor {
 #[cfg(not(target_os = "linux"))]
 #[derive(Default)]
 pub struct SystemCredential(());
+
+#[cfg(not(target_os = "linux"))]
+impl SystemCredential {
+    pub(super) fn named(_: SlotNames) -> Self {
+        Self::default()
+    }
+}
 
 macro_rules! unsupported_store {
     ($store:ty, $backend:literal) => {
@@ -164,23 +191,62 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn scoped_service_and_windows_target_stay_in_the_native_name_bounds() {
+        use crate::resolver::{encode_key_source_v2, Custody, KeyScope, KeySource};
+        let dir = TestTempDir::new(format!("native-scoped-{}", std::process::id()));
+        let legacy = crate::contract::keychain_service_for(&dir).unwrap();
+        let scope = KeyScope::from_bytes([0xab; 16]);
+        let expected = format!("{legacy}-{}", "ab".repeat(16));
+        assert!(expected.starts_with("cortexkit-credentials:"));
+        assert_eq!(expected.len(), 71);
+        for source in [KeySource::Keychain, KeySource::CredentialManager] {
+            std::fs::write(
+                dir.join("key-source"),
+                encode_key_source_v2(scope, Some(&source)).unwrap(),
+            )
+            .unwrap();
+            let names = Custody::read(&dir, &dir).names();
+            let service = names.service(&dir).unwrap();
+            assert_eq!(service, expected);
+            let current = KeychainCli::account_for(KeySlot::Current);
+            let next = KeychainCli::account_for(KeySlot::Next);
+            assert_eq!(
+                windows_target(&service, &current),
+                format!("{expected}/master-key")
+            );
+            let target = windows_target(&service, &next);
+            assert_eq!(target, format!("{expected}/master-key-next"));
+            assert_eq!(target.len(), 87);
+            let alias = dir.join(".");
+            let alias_names = Custody::read(&alias, &dir).names();
+            assert_eq!(alias_names.service(&alias).unwrap(), service);
+        }
+    }
+
+    #[test]
     fn native_write_preserves_both_slot_identities() {
         let dir = TestTempDir::new(format!("native-slot-{}", std::process::id()));
         let current = MasterKey::from_bytes([11; 32]);
         let next = MasterKey::from_bytes([22; 32]);
         let mut items = HashMap::new();
         for (slot, key) in [(KeySlot::Current, &current), (KeySlot::Next, &next)] {
-            write_slot(&dir, slot, key, |service, account, value| {
-                assert_eq!(
-                    Some(service.to_owned()),
-                    crate::contract::keychain_service_for(&dir)
-                );
-                items.insert(
-                    account.to_owned(),
-                    decode_secret(value.as_bytes())?.key_id(),
-                );
-                Ok(())
-            })
+            write_slot(
+                &SlotNames::default(),
+                &dir,
+                slot,
+                key,
+                |service, account, value| {
+                    assert_eq!(
+                        Some(service.to_owned()),
+                        crate::contract::keychain_service_for(&dir)
+                    );
+                    items.insert(
+                        account.to_owned(),
+                        decode_secret(value.as_bytes())?.key_id(),
+                    );
+                    Ok(())
+                },
+            )
             .unwrap();
         }
         let account = crate::contract::KEYCHAIN_ACCOUNT_CURRENT;

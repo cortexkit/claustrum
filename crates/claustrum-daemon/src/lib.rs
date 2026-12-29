@@ -970,6 +970,8 @@ where
     let (surface, admin, login_sharing, (org_learner, plan_reader)) =
         build_surface(&ack, config_path.clone()).await?;
     let surface = Arc::new(surface);
+    // Close shared use before config startup can serve probes.
+    let _ = surface.store().start_fleet_guard();
     let admin = Arc::new(admin);
     // Read before any request is served, so a move that begins from now on isn't in the list.
     let open_moves = agent_move_settle::open_moves(surface.store()).await;
@@ -2680,13 +2682,12 @@ async fn dispatch_request(
                 )
                 .await
             } else {
-                // A fleet approval is checked against the stored approval keys. The first
-                // KeyBook read after a start may be about to retire one of them.
-                if request.method == "secret.approve" {
-                    surface.fleet_carrier.first_attempt_ended().await;
-                }
-                admin
-                    .serve_phone(&phone, &request.method, &request.params)
+                surface
+                    .fleet_carrier
+                    .after_startup_phone_read(
+                        &request.method,
+                        admin.serve_phone(&phone, &request.method, &request.params),
+                    )
                     .await
             };
             send_phone_answer(writer, header, answer).await

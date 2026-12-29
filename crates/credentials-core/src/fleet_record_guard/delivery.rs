@@ -47,6 +47,7 @@ pub(super) struct Delivery<'a> {
     pub(super) record: Record,
     pub(super) signer: Option<Signer>,
     pub(super) payload: Option<Vec<u8>>,
+    pub(super) bad_list_digest: bool,
 }
 
 impl<'a> Delivery<'a> {
@@ -92,6 +93,7 @@ impl<'a> Delivery<'a> {
             Record::Deny(_) | Record::DenyLift(_) => return Err("kind_invalid"),
             _ => return Err(BAD),
         };
+        let mut bad_list_digest = false;
         if !matches!(record, Record::Result(_)) {
             // Encoding only checks the pinned crate's signer form, signature length, payload
             // bounds and list rules, without reading a KeyBook or authenticating the
@@ -109,7 +111,8 @@ impl<'a> Delivery<'a> {
                 ) {
                     // A list without this record's own digest has a valid shape. It is
                     // refused with the signature, once the signer's key is known.
-                    Ok(_) | Err(Refusal::SignatureInvalid) => {}
+                    Ok(_) => {}
+                    Err(Refusal::SignatureInvalid) => bad_list_digest = true,
                     Err(_) => return Err(BAD),
                 }
             }
@@ -128,6 +131,7 @@ impl<'a> Delivery<'a> {
             record,
             signer,
             payload,
+            bad_list_digest,
         })
     }
 
@@ -242,6 +246,8 @@ pub(super) struct Delivered<'a> {
     pub arrived_at: u64,
     /// Whether the record wasn't held before.
     pub first: bool,
+    /// Only a new container needs room. A redelivery of old evidence is not an admission.
+    pub new_container: bool,
 }
 
 /// A container whose signature counts.
@@ -276,6 +282,7 @@ pub(super) fn settle_held(
     let mut secret = secret_delivery::Candidates::default();
     let accepted_before = env.accepted_before(key);
     let first = delivered.is_some_and(|delivered| delivered.first);
+    let new_container = delivered.is_some_and(|delivered| delivered.new_container);
     let arrived_at = delivered.map(|delivered| (delivered.hash, delivered.arrived_at));
     let delivered = delivered.map(|delivered| delivered.hash);
     let containers = tx.containers(key)?;
@@ -351,8 +358,16 @@ pub(super) fn settle_held(
                     first_apply: record.header.kind == Kind::Grant && !past_deadline,
                 },
             );
+            let result = if env.waiting_bounds && record.bad_list_digest {
+                Err(Refusal::SignatureInvalid)
+            } else {
+                env.signature_result(record.signer.as_ref(), result)
+            };
             match result {
                 Ok(verified) => {
+                    if env.waiting_bounds {
+                        tx.note_container_key_checked(key, &container.hash)?;
+                    }
                     // The detached payload decoded at stage one is authenticated only here.
                     if let (Record::Grant(grant), Some(payload)) = (&verified.record, &payload) {
                         tx.remember_verified_grant(&grant.id, &grant.fleet_id, payload)?;
@@ -387,15 +402,26 @@ pub(super) fn settle_held(
                     continue;
                 }
                 Err(Refusal::SignerRemoved) if is_secret => {
+                    if env.waiting_bounds {
+                        tx.note_container_key_checked(key, &container.hash)?;
+                    }
                     secret.rejected.insert(container.hash.as_str());
                     secret.removed = true;
                     secret.removed_delivery |= delivered == Some(container.hash.as_str());
                     continue;
                 }
-                Err(Refusal::SignerRemoved) => "signer_removed",
+                Err(Refusal::SignerRemoved) => {
+                    if env.waiting_bounds {
+                        tx.note_container_key_checked(key, &container.hash)?;
+                    }
+                    "signer_removed"
+                }
                 Err(Refusal::SignerUnknown) => "signer_unknown",
                 Err(error @ (Refusal::IssuedInFuture | Refusal::WindowTooLong)) => {
                     // These checks occur only after a successful signature check.
+                    if env.waiting_bounds {
+                        tx.note_container_key_checked(key, &container.hash)?;
+                    }
                     if is_secret {
                         secret.rejected.insert(container.hash.as_str());
                     }
@@ -410,6 +436,19 @@ pub(super) fn settle_held(
         } else {
             "keybook_unavailable"
         };
+        if waiting != "signer_removed" {
+            let arrival = arrived_at
+                .filter(|(hash, _)| new_container && *hash == container.hash)
+                .map(|(_, at)| at);
+            if delivered != Some(container.hash.as_str())
+                && waiting == "signer_unknown"
+                && env.should_expire(tx, &record, &container.hash)?
+            {
+                tx.drop_invalid_signature(key, &container.hash)?;
+                continue;
+            }
+            env.wait_for_key(tx, &record, &container.hash, container.bytes.len(), arrival)?;
+        }
         if !selected {
             continue;
         }

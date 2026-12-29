@@ -286,6 +286,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "fleet_record_arrivals",
                 "fleet_local_action_removals",
                 "fleet_retained_signed_returns",
+                "fleet_waiting_containers",
                 "grant_revoke_applications",
                 "grant_revoke_confirmations",
                 "grant_revoke_narrowed_pairs",

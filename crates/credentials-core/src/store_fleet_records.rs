@@ -61,6 +61,8 @@ pub(crate) mod secrets;
 pub(super) mod shown;
 #[path = "store_fleet_record_suppression.rs"]
 mod suppression;
+#[path = "store_fleet_waiting.rs"]
+mod waiting;
 pub(crate) use grants::TIMED_START_GRACE_MS;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub use join::{

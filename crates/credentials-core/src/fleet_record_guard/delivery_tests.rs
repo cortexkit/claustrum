@@ -1,6 +1,7 @@
 use super::*;
 use crate::{fleet::RECORD_KEY_ID, signing::ed25519_public_bytes};
 use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::json;
 
 #[tokio::test]
 async fn fleet_guard_mark_failure_defers_delivery_reply_and_report_until_retry() {
@@ -242,12 +243,345 @@ fn key_pair(seed: u8) -> Ed25519KeyPair {
 }
 
 fn computer_revoke(id: u8, pair: &Ed25519KeyPair) -> Vec<u8> {
+    signed_computer_revoke(id, MACHINE, pair)
+}
+
+fn signed_computer_revoke(id: u8, machine: &str, pair: &Ed25519KeyPair) -> Vec<u8> {
     let record = revoke(id, 10, vec![cancel(1)]);
     let signer = Signer::Computer {
-        box_id: MACHINE.into(),
+        box_id: machine.into(),
     };
     let signature = pair.sign(&records::signing_input(&record, &signer));
     records::encode_container(&record, &signer, signature.as_ref(), None).unwrap()
+}
+
+fn watched_book(
+    store: &EncryptedStore,
+    computer: Option<(&str, &Ed25519KeyPair)>,
+    hold: Option<&str>,
+) -> WatchedKeyRows {
+    use crate::store::fleet_guard_state::GuardBook;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let rows = computer
+        .into_iter()
+        .map(|(id, pair)| {
+            json!({"box_id": id,
+        "paired": true, "public_keys_b64url": [URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())]})
+        })
+        .collect::<Vec<_>>();
+    let value = json!({"box_id": MACHINE, "fleet_id": FLEET, "devices": [],
+        "computers": rows, "membership": "M", "hold": hold});
+    store.start_fleet_guard().unwrap();
+    store
+        .submit_fleet_guard_book(&GuardBook::decode(&value, MACHINE).unwrap(), || {
+            store.retry_fleet_guard_mark()
+        })
+        .unwrap();
+    let rows = WatchedKeyRows::decode(&value, MACHINE).unwrap();
+    rows.record_left_out(store).unwrap();
+    rows
+}
+
+fn waiting_usage(store: &EncryptedStore) -> (i64, i64) {
+    store
+        .with_fleet_record_read(|tx| tx.waiting_usage())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn watched_delivery_new_peer_key_applies_without_redelivery_and_an_unknown_signer_expires_only_with_a_readable_book(
+) {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let old = key_pair(5);
+    let new = key_pair(6);
+    let bogus = key_pair(7);
+    let bytes = signed_computer_revoke(2, OTHER, &new);
+    let forged = signed_computer_revoke(3, OTHER, &bogus);
+    let first = watched_book(&store, Some((OTHER, &old)), None);
+    let epoch = store.fleet_guard_book_epoch().unwrap();
+    guard
+        .recheck_watched(
+            &store,
+            || 19,
+            Recheck::Retry,
+            Some((epoch, &first)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    store.fleet_guard_rechecked(epoch).unwrap();
+    let request = store.fleet_guard_catch_up_request().unwrap().unwrap();
+    for container in [&bytes, &forged] {
+        assert_eq!(
+            guard
+                .deliver_watched(&store, container, || 20, Some((epoch, &first)), &reports)
+                .await
+                .unwrap(),
+            answer("signer_unknown")
+        );
+    }
+    store
+        .record_fleet_caught_up(Some(FLEET), 22, Some(&request))
+        .unwrap();
+    assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), Some(22));
+    let revoked = || record_key(&revoke(2, 10, vec![cancel(1)]));
+    let unsigned = || record_key(&revoke(3, 10, vec![cancel(1)]));
+    let next = watched_book(&store, Some((OTHER, &new)), None);
+    guard
+        .recheck_watched(
+            &store,
+            || 21,
+            Recheck::Retry,
+            store.fleet_guard_book_epoch().map(|epoch| (epoch, &next)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.fleet_held_record(&revoked()).unwrap().unwrap().answer,
+        applied()
+    );
+    assert_eq!(
+        store
+            .fleet_held_record(&unsigned())
+            .unwrap()
+            .unwrap()
+            .answer,
+        answer("signer_unknown")
+    );
+    assert_eq!(waiting_usage(&store).0, 1);
+
+    let days = |n: u64| n * 24 * 60 * 60 * 1000;
+    let empty = watched_book(&store, None, None);
+    let epoch = store.fleet_guard_book_epoch().unwrap();
+    guard
+        .recheck_watched(
+            &store,
+            || 19 + days(90),
+            Recheck::Retry,
+            Some((epoch, &empty)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting_usage(&store).0, 1);
+    store.fleet_guard_book_unreadable();
+    guard
+        .recheck_watched(
+            &store,
+            || 20 + days(91),
+            Recheck::Retry,
+            Some((epoch, &empty)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting_usage(&store).0, 1);
+    let held = watched_book(&store, None, Some("hold"));
+    guard
+        .recheck_watched(
+            &store,
+            || 20 + days(91),
+            Recheck::Retry,
+            store.fleet_guard_book_epoch().map(|epoch| (epoch, &held)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting_usage(&store).0, 1);
+    let empty = watched_book(&store, None, None);
+    guard
+        .recheck_watched(
+            &store,
+            || 20 + days(90),
+            Recheck::Retry,
+            store.fleet_guard_book_epoch().map(|epoch| (epoch, &empty)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting_usage(&store).0, 0);
+    assert!(store.fleet_held_record(&unsigned()).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn watched_delivery_earlier_own_key_survives_restart_but_waits_for_a_book() {
+    let (dir, descriptor, store) = rig();
+    fleet(&store, FLEET);
+    let old = key_pair(6);
+    let new = key_pair(7);
+    let bytes = computer_revoke(2, &old);
+    let incoming = delivery::Delivery::decode(&bytes).unwrap();
+    let key = incoming.header.key.clone();
+    store.with_fleet_record_transaction(|tx| tx.test_execute(
+        "INSERT INTO fleet_local_revoke_intents (record_id, grant_id, fleet_id, issued_at_ms, state, record, record_digest, machine_id)
+         VALUES (?1, 'grant', ?2, 10, 'accepted', ?3, ?4, ?5)",
+        rusqlite::params![key.id, FLEET, incoming.raw, key.digest, MACHINE],
+    )).unwrap();
+    store
+        .append_own_fleet_record_key(MACHINE, old.public_key().as_ref())
+        .unwrap();
+    drop(store);
+    let store = reopen(&descriptor);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let conn = rusqlite::Connection::open(dir.join("store.db")).unwrap();
+    let intent = || {
+        conn.query_row(
+            "SELECT state FROM fleet_local_revoke_intents WHERE record_id = ?1",
+            [&key.id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        guard
+            .deliver_watched(&store, &bytes, || 20, None, &reports)
+            .await
+            .unwrap(),
+        answer("keybook_unavailable")
+    );
+    assert_eq!(intent(), "accepted");
+    let book = watched_book(&store, Some((MACHINE, &new)), None);
+    guard
+        .recheck_watched(
+            &store,
+            || 21,
+            Recheck::Retry,
+            store.fleet_guard_book_epoch().map(|epoch| (epoch, &book)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&revoke(2, 10, vec![cancel(1)])))
+            .unwrap()
+            .unwrap()
+            .answer,
+        applied()
+    );
+    assert_eq!(intent(), "signed");
+}
+
+#[test]
+fn waiting_capacity_admits_through_each_inclusive_bound_and_rejects_the_next() {
+    let setup = [
+        (16, 1, 1, true, true),
+        (256, 1, 1, false, true),
+        (1024, 1, 1, false, false),
+        (128, 65_536, 1, false, false),
+    ];
+    for (count, size, excess, one_record, one_signer) in setup {
+        let (_dir, _, store) = rig();
+        store
+            .with_fleet_record_transaction(|tx| {
+                let key = |n: i64| RecordKey {
+                    id: if one_record {
+                        "reused".into()
+                    } else {
+                        n.to_string()
+                    },
+                    digest: "digest".into(),
+                };
+                let signer = |n: i64| Signer::Computer {
+                    box_id: if one_signer {
+                        OTHER.into()
+                    } else {
+                        format!("{n:032x}")
+                    },
+                };
+                for n in 0..count {
+                    assert!(tx.track_waiting_container(
+                        &key(n),
+                        &n.to_string(),
+                        &signer(n),
+                        size,
+                        1,
+                        true
+                    )?);
+                }
+                assert_eq!(tx.waiting_usage()?, (count, count * size as i64));
+                assert!(tx.track_waiting_container(&key(0), "0", &signer(0), size, 2, true)?);
+                assert!(!tx.track_waiting_container(
+                    &key(count),
+                    "overflow",
+                    &signer(count),
+                    excess,
+                    2,
+                    true
+                )?);
+                tx.note_container_key_checked(&key(0), "0")?;
+                assert!(tx.track_waiting_container(
+                    &key(count),
+                    "overflow",
+                    &signer(count),
+                    excess,
+                    3,
+                    true
+                )?);
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn watched_delivery_full_record_returns_transient_without_evicting_any_container() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let key = record_key(&revoke(2, 10, vec![cancel(1)]));
+    for n in 1..=16 {
+        let bytes = signed_computer_revoke(2, OTHER, &key_pair(n));
+        assert_eq!(
+            guard
+                .deliver_watched(&store, &bytes, || 20, None, &reports)
+                .await
+                .unwrap(),
+            answer("keybook_unavailable")
+        );
+    }
+    let bytes = signed_computer_revoke(2, OTHER, &key_pair(17));
+    assert!(matches!(
+        guard
+            .deliver_watched(&store, &bytes, || 20, None, &reports)
+            .await,
+        Err(StoreOpError::Store(_))
+    ));
+    assert_eq!(waiting_usage(&store).0, 16);
+    assert_eq!(
+        store
+            .with_fleet_record_read(|tx| tx.containers(&key))
+            .unwrap()
+            .len(),
+        16
+    );
+    let first = key_pair(1);
+    let book = watched_book(&store, Some((OTHER, &first)), None);
+    let epoch = store.fleet_guard_book_epoch().unwrap();
+    guard
+        .recheck_watched(
+            &store,
+            || 21,
+            Recheck::Retry,
+            Some((epoch, &book)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(waiting_usage(&store).0, 0);
+    assert_eq!(
+        guard
+            .deliver_watched(&store, &bytes, || 22, Some((epoch, &book)), &reports)
+            .await
+            .unwrap(),
+        applied()
+    );
 }
 
 async fn deliver_computer_revoke(store: &EncryptedStore, bytes: &[u8], now: u64) -> RecordAnswer {

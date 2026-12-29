@@ -373,6 +373,7 @@ fn an_unreadable_book_keeps_the_answer_until_a_current_recheck_commits() {
     vault.fleet_guard_book_unreadable();
     answer(&vault, Some(&question));
     assert_eq!(question_counts(&vault), (1, 1));
+    assert_eq!(vault.fleet_guard_catch_up_request().unwrap(), None);
     assert!(!allowed(&vault, A));
     submit(&vault, fields);
     vault.fleet_guard_rechecked(stale).unwrap();
@@ -381,6 +382,110 @@ fn an_unreadable_book_keeps_the_answer_until_a_current_recheck_commits() {
     assert_eq!(question_counts(&vault), (0, 0));
     assert!(!vault.fleet_guard_request_is_current(&question).unwrap());
     assert!(allowed(&vault, A));
+}
+
+#[test]
+fn a_foreign_book_cannot_mint_a_question_for_the_current_fleet() {
+    let (_dir, _, vault) = rig("guard-foreign-question");
+    submit(&vault, json!({"fleet_id": B, "membership": "M"}));
+    assert_eq!(vault.fleet_guard_catch_up_request().unwrap(), None);
+    assert_eq!(question_counts(&vault), (0, 0));
+}
+
+#[test]
+fn a_question_with_an_old_epoch_or_other_membership_cannot_count() {
+    for wrong_epoch in [true, false] {
+        let (_dir, _, vault) = rig("guard-invalid-question-binding");
+        submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+        checked(&vault);
+        let request = ask(&vault);
+        if wrong_epoch {
+            // Leave the cached request in place to isolate the epoch check.
+            vault.fleet_guard_gate.live().question_epoch += 1;
+        } else {
+            vault
+                .fenced_write(|tx| {
+                    tx.execute("UPDATE fleet_guard_question SET membership = NULL", [])
+                })
+                .unwrap();
+        }
+        assert!(!vault.fleet_guard_request_is_current(&request).unwrap());
+        answer(&vault, Some(&request));
+        assert!(!allowed(&vault, A));
+        assert_eq!(question_counts(&vault), (1, 0));
+    }
+}
+
+#[test]
+fn an_unchecked_removal_blocks_a_direct_and_a_deferred_answer() {
+    use crate::store::fleet_records::{RecordHeader, RecordKey};
+    use cortexkit_fleet_records::{result::State, Kind};
+    for reason in ["keybook_unavailable", "fleet_mismatch", "no_current_fleet"] {
+        let (_dir, _, vault) = rig("guard-answer-blocked-by-unchecked-removal");
+        submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+        checked(&vault);
+        let question = ask(&vault);
+        let header = RecordHeader {
+            key: RecordKey {
+                id: "unchecked".into(),
+                digest: "digest".into(),
+            },
+            kind: Kind::Revoke,
+            fleet_id: A.into(),
+            deliver_until_ms: None,
+        };
+        vault
+            .with_fleet_record_transaction(|tx| {
+                tx.hold(
+                    &header,
+                    b"synthetic",
+                    &store::fleet_records::RecordAnswer {
+                        state: State::Waiting,
+                        reason: Some(reason.into()),
+                        superseded_by: None,
+                    },
+                )
+            })
+            .unwrap();
+        answer(&vault, Some(&question));
+        assert_eq!(question_counts(&vault), (1, 1), "{reason}");
+        checked(&vault);
+        assert!(!allowed(&vault, A), "{reason}");
+        assert_eq!(question_counts(&vault), (1, 1), "{reason}");
+        vault
+            .with_fleet_record_transaction(|tx| {
+                tx.update_answer(
+                    &header.key,
+                    &store::fleet_records::RecordAnswer {
+                        state: State::Waiting,
+                        reason: Some("signer_unknown".into()),
+                        superseded_by: None,
+                    },
+                )
+            })
+            .unwrap();
+        checked(&vault);
+        assert!(allowed(&vault, A), "{reason}");
+    }
+}
+
+#[test]
+fn the_startup_mark_must_be_ready_before_accepting_a_book_or_allowing_shared_use() {
+    let (_dir, descriptor, vault) = rig("guard-mark-not-ready");
+    drop(vault);
+    let vault = reopen_unchecked(&descriptor);
+    let fields = json!({"fleet_id": A, "membership": "M"});
+    caught(&vault, A, Some("M"));
+    assert!(matches!(
+        vault.submit_fleet_guard_book(&book(fields.clone()), || Ok(())),
+        Err(GuardTransitionError::StillPending)
+    ));
+    vault.prepare_fleet_guard_startup(true, || Ok(())).unwrap();
+    submit(&vault, fields);
+    assert!(allowed(&vault, A));
+    // Keep an otherwise eligible book and row to isolate the mark publication check.
+    vault.fleet_guard_gate.live().startup_mark = StartupMark::Unpublished;
+    assert!(!allowed(&vault, A));
 }
 
 fn refused_own_removal(vault: &EncryptedStore, fleet: &str, off_target: bool) {
@@ -538,6 +643,7 @@ fn a_pre_switch_question_cannot_advance_the_switch_directly_or_after_recheck() {
             })
             .unwrap();
         assert_eq!(question_counts(&vault), (0, 0));
+        assert_eq!(cause(&vault, A).as_deref(), Some("secret_switch"));
         checked(&vault);
         answer(&vault, Some(&old));
         assert_eq!(
@@ -1096,6 +1202,8 @@ fn guard_migration_pins_columns_and_old_reader_refuses_on_each_open() {
         for (table, columns) in [
             ("fleet_guard_state", "singleton hold hold_fleet mark_number"),
             ("fleet_guard_question", "singleton request fleet_id membership"),
+            ("fleet_waiting_containers", "container_hash record_id record_digest signer bytes received_at_ms"),
+            ("fleet_record_containers", "delivery_order record_id record_digest container_hash container key_checked"),
             ("fleet_paused_fleets", "fleet_id paused last_through membership mark_number invalidation_cause"),
             ("fleet_retained_signed_returns", "retention_order fleet_id record_id record_digest container_hash container"),
             ("fleet_secret_off_target_removal_intents", "fleet_id target_computer_id record_id record_digest record grant_id row_key completed_at_ms refused latest_offer_result signed_container_hash open_request"),

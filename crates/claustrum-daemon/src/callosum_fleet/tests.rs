@@ -85,6 +85,10 @@ impl RevokeRig {
         install_bot(&store, &db);
         let phone = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
         let devices = json!({"devices":[phone_row(&db, 1, &phone)]});
+        surface.fleet_carrier.set_test_book(
+            &surface,
+            &fixture_watch_book(&surface, &devices, &json!({"peers":[]})),
+        );
         let (out, calls) = mpsc::unbounded_channel();
         let attempts = AtomicUsize::new(0);
         assert!(surface
@@ -648,7 +652,9 @@ fn phone_row(path: &Path, fingerprint_id: u8, key: &SigningKey) -> Value {
          VALUES (?1, 'fixture-pairing', zeroblob(32), ?2, 1)",
         rusqlite::params![device, bytes],
     ).unwrap();
-    phone_observation(&device, bytes)
+    let mut row = phone_observation(&device, bytes);
+    row["approval_public_key_b64url"] = json!(URL_SAFE_NO_PAD.encode(bytes));
+    row
 }
 
 fn peer_snapshot(pair: &Ed25519KeyPair) -> Value {
@@ -662,6 +668,39 @@ fn peer_snapshot(pair: &Ed25519KeyPair) -> Value {
         "key_record":{"keys":{"fleet_record_ed25519":{"version":"1","pub":hex}}}}]})
 }
 
+fn fixture_watch_book(surface: &ReadSurface, devices: &Value, peers: &Value) -> Value {
+    let devices = devices["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some(json!({"fingerprint": row.get("approval_key_fingerprint")?,
+            "public_key_b64url": row.get("approval_public_key_b64url")?,
+            "registered_at_ms": row.get("fleet_since_ms")?}))
+        })
+        .collect::<Vec<_>>();
+    let computers = peers["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let encoded = row
+                .pointer("/key_record/keys/fleet_record_ed25519/pub")?
+                .as_str()?;
+            let public = (0..encoded.len())
+                .step_by(2)
+                .map(|pos| u8::from_str_radix(&encoded[pos..pos + 2], 16))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            Some(json!({"box_id": row.get("machine_id")?, "paired": true,
+            "public_keys_b64url": [URL_SAFE_NO_PAD.encode(public)]}))
+        })
+        .collect::<Vec<_>>();
+    json!({"box_id": surface.fleet_record_guard().unwrap().machine_id(),
+        "fleet_id": surface.store().fleet_current_id().unwrap(), "membership": "test",
+        "devices": devices, "computers": computers})
+}
+
 struct CarrierStub {
     devices: Arc<Mutex<Value>>,
     peers: Arc<Mutex<Value>>,
@@ -671,6 +710,11 @@ struct CarrierStub {
 
 impl CarrierStub {
     fn attach(surface: &Arc<ReadSurface>, devices: Value, peers: Value, fail_first: bool) -> Self {
+        if !surface.store().fleet_current_id().unwrap().is_empty() {
+            surface
+                .fleet_carrier
+                .set_test_book(surface, &fixture_watch_book(surface, &devices, &peers));
+        }
         let (send, reports) = mpsc::unbounded_channel();
         let (device_read, device_reads) = mpsc::unbounded_channel();
         let devices = Arc::new(Mutex::new(devices));
@@ -709,6 +753,17 @@ impl CarrierStub {
             reports,
             device_reads,
         }
+    }
+
+    fn install_book(&self, surface: &ReadSurface) {
+        surface.fleet_carrier.set_test_book(
+            surface,
+            &fixture_watch_book(
+                surface,
+                &self.devices.lock().unwrap(),
+                &self.peers.lock().unwrap(),
+            ),
+        );
     }
 
     async fn report(&mut self, key: &RecordKey, seq: u64, state: &str, reason: Option<&str>) {
@@ -1056,6 +1111,11 @@ async fn fleet_desktop_key_changes_reevaluate_held_records_and_commit_with_audit
     let register = |public: &[u8]| json!({"public_key_b64url":URL_SAFE_NO_PAD.encode(public)});
     let registered = wrap_result(json!({"state":"registered"}));
     let none = wrap_result(json!({"state":"none"}));
+    let watch = |devices: Value| {
+        surface.fleet_carrier.set_test_book(&surface,
+        &json!({"box_id": MACHINE, "fleet_id": FLEET, "membership": "fixture", "devices": devices, "computers": []}))
+    };
+    watch(json!([]));
 
     let (one, params) = hold(1, &first, &first_fp);
     GuardOp::Deliver.run(&surface, None, &params).await.unwrap();
@@ -1063,6 +1123,19 @@ async fn fleet_desktop_key_changes_reevaluate_held_records_and_commit_with_audit
     assert_eq!(
         ask(DESKTOP_REGISTER, register(&first_public)).await,
         registered
+    );
+    assert_eq!(answer(&one).reason.as_deref(), Some("signer_unknown"));
+    watch(json!([{"fingerprint": first_fp, "registered_at_ms": 10,
+        "public_key_b64url": URL_SAFE_NO_PAD.encode(&first_public)}]));
+    assert!(
+        surface
+            .fleet_carrier
+            .recheck(
+                &surface,
+                None,
+                credentials_core::fleet_record_guard::Recheck::Retry
+            )
+            .await
     );
     assert_eq!(answer(&one).state, ResultState::Applied);
 
@@ -1092,15 +1165,14 @@ async fn fleet_desktop_key_changes_reevaluate_held_records_and_commit_with_audit
         ask(DESKTOP_REGISTER, register(&second_public)).await,
         registered
     );
-    assert_eq!(answer(&two).state, ResultState::Applied);
+    assert_eq!(answer(&two).reason.as_deref(), Some("signer_unknown"));
+    watch(json!([{"fingerprint": second_fp, "registered_at_ms": 20,
+        "public_key_b64url": URL_SAFE_NO_PAD.encode(&second_public)}]));
 
     peers_available.store(false, Ordering::Relaxed);
     let (three, params) = hold(3, &second, &second_fp);
     GuardOp::Deliver.run(&surface, None, &params).await.unwrap();
-    assert_eq!(
-        answer(&three).reason.as_deref(),
-        Some("keybook_unavailable")
-    );
+    assert_eq!(answer(&three).state, ResultState::Applied);
     peers_available.store(true, Ordering::Relaxed);
     assert_eq!(ask(DESKTOP_REMOVE, json!({})).await, none);
     assert_eq!(answer(&three).state, ResultState::Applied);
@@ -2363,7 +2435,6 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
         future::{poll_fn, Future},
         task::Poll,
     };
-    use tokio::sync::oneshot;
 
     let (surface, _, store, db, _root) = scoped_rig_with_db(236);
     let surface = ready_surface(surface);
@@ -2395,29 +2466,15 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
     assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), None);
     assert!(!writes.has_changed().unwrap());
     let question = store.test_fleet_catch_up_question(FLEET).unwrap();
-
-    let (started, reading) = oneshot::channel();
-    let (release, stalled) = oneshot::channel();
-    let wait = std::sync::Mutex::new(Some((started, stalled)));
-    assert!(surface
-        .fleet_carrier
-        .stub
-        .set(Arc::new(move |call| {
-            match call.request["method"].as_str().unwrap() {
-                keybook::DEVICES => {
-                    let (started, stalled) = wait.lock().unwrap().take().unwrap();
-                    Box::pin(async move {
-                        started.send(()).unwrap();
-                        stalled.await.unwrap();
-                        Ok(json!({"devices":[]}))
-                    })
-                }
-                keybook::PEERS => Box::pin(std::future::ready(Ok(json!({"peers":[]})))),
-                REPORT => Box::pin(std::future::ready(Ok(json!({"queued":true})))),
-                _ => panic!("unexpected method"),
-            }
-        }))
-        .is_ok());
+    surface.fleet_carrier.set_test_book(
+        &surface,
+        &json!({"box_id": MACHINE,
+        "fleet_id":FLEET,"membership":"test","devices":[],"computers":[]}),
+    );
+    store
+        .fleet_guard_rechecked(store.fleet_guard_book_epoch().unwrap())
+        .unwrap();
+    let serial = surface.fleet_carrier.serial.lock().await;
 
     let (key, params) = revoke(1, "claustrum");
     let delivery_ticket = surface.fleet_carrier.ticket();
@@ -2451,7 +2508,6 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
                 .unwrap();
         })
     };
-    reading.await.unwrap();
     let through = json!({"through":u64::MAX,"fleet_id":FLEET,"request":question});
     let caught_up = Admission::Guard(GuardOp::CaughtUp).serve(
         &writer,
@@ -2467,7 +2523,7 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
     assert!(store.fleet_held_record(&key).unwrap().is_none());
     assert!(paused());
     assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), None);
-    release.send(()).unwrap();
+    drop(serial);
     deliver.await.unwrap();
     let held = store.fleet_held_record(&key).unwrap().unwrap();
     caught_up.await.unwrap();
@@ -2508,21 +2564,16 @@ async fn fleet_guard_retries_failed_callosum_reports_with_fresh_reads_and_new_se
             Box::pin(std::future::ready(reply.ok_or_else(callosum_unavailable)))
         }))
         .is_ok());
+    surface.fleet_carrier.set_test_book(
+        &surface,
+        &fixture_watch_book(&surface, &json!({"devices":[]}), &json!({"peers":[]})),
+    );
     let (key, params) = revoke(1, "claustrum");
     assert_eq!(
         GuardOp::Deliver.run(&surface, None, &params).await.unwrap(),
         Some(json!({}))
     );
-    let first_report = async {
-        let (one, two) = (
-            received.recv().await.unwrap(),
-            received.recv().await.unwrap(),
-        );
-        assert_eq!(one.request, json!({"method":keybook::DEVICES,"params":{}}));
-        assert_eq!(two.request, json!({"method":keybook::PEERS,"params":{}}));
-        received.recv().await.unwrap().request
-    }
-    .await;
+    let first_report = received.recv().await.unwrap().request;
     let expected = |seq| {
         json!({"method":REPORT,"params":{
         "record_id":key.id,"record_digest":key.digest,"state":"waiting","reason":"signer_unknown","seq":seq}})
@@ -2898,6 +2949,7 @@ async fn fleet_guard_carrier_timer_applies_the_pinned_hour_at_start_or_key_retry
                         .as_array_mut()
                         .unwrap()
                         .push(second_phone);
+                    stub.install_book(&surface);
                     tokio::time::advance(Duration::from_secs(2)).await;
                 }
                 stub.report(&recorded.key, seq + 1, "applied", None).await;
@@ -2970,6 +3022,7 @@ async fn fleet_guard_carrier_timer_reports_expiry_and_judges_the_window_by_the_a
                 .as_array_mut()
                 .unwrap()
                 .push(second_phone);
+            stub.install_book(&surface);
             clock.store(121, Ordering::SeqCst);
             tokio::time::advance(Duration::from_millis(11)).await;
             stub.report(&held[0], 5, "applied", None).await;
@@ -3058,7 +3111,7 @@ async fn fleet_guard_carrier_retry_reports_the_new_answer_not_the_failed_one() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn fleet_guard_waiting_revoke_uses_new_peer_read_on_retry_and_on_restart() {
+async fn fleet_guard_waiting_revoke_uses_new_watch_book_on_retry_and_on_restart() {
     use credentials_core::fleet_record_guard::Recheck;
 
     for restart in [false, true] {
@@ -3106,6 +3159,7 @@ async fn fleet_guard_waiting_revoke_uses_new_peer_read_on_retry_and_on_restart()
             );
         } else {
             *stub.peers.lock().unwrap() = peer_snapshot(&pair);
+            stub.install_book(&surface);
             let (_writes, _timer) = carrier_timer(&surface, Duration::from_secs(5));
             stub.report(&key, 2, "applied", None).await;
             assert_eq!(
@@ -3358,9 +3412,35 @@ async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>)
 }
 
 #[tokio::test(start_paused = true)]
-async fn fleet_guard_start_reads_the_keybook_on_a_healthy_vault_until_one_read_succeeds() {
-    let (surface, _, _, _, _root) = scoped_rig_with_db(241);
+async fn fleet_guard_startup_wait_accepts_before_five_seconds_and_refuses_at_the_bound() {
+    for finish_early in [true, false] {
+        let (surface, _, _, _, _root) = scoped_rig_with_db(243);
+        let surface = ready_surface(surface);
+        let run = Carrier::start(&surface, None, Duration::from_secs(60))
+            .await
+            .unwrap();
+        let mut wait = std::pin::pin!(surface.fleet_carrier.first_attempt_ended());
+        poll_pending(wait.as_mut()).await;
+        tokio::time::advance(Duration::from_millis(4_999)).await;
+        poll_pending(wait.as_mut()).await;
+        if finish_early {
+            drop(run);
+            assert!(wait.await);
+        } else {
+            tokio::time::advance(Duration::from_millis(1)).await;
+            assert!(!wait.await);
+            drop(run);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_open_watch_without_a_book_does_not_hold_serial() {
+    use crate::federation::outbound::SubscriptionEvent;
+    let (surface, _, store, _, _root) = scoped_rig_with_db(241);
     let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    let watch = surface.fleet_carrier.test_watch();
     let mut keybook = HeldKeybook::attach(&surface);
     let retry = Duration::from_secs(60);
     let run = Carrier::start(&surface, None, retry).await.unwrap();
@@ -3369,18 +3449,44 @@ async fn fleet_guard_start_reads_the_keybook_on_a_healthy_vault_until_one_read_s
         "the main loop is not running yet, so nothing may ask for the KeyBook"
     );
     let _task = crate::AbortOnDrop(tokio::spawn(run));
-
     keybook.read().await.send(None).unwrap();
-    let failed_at = tokio::time::Instant::now();
-    let second = keybook.read().await;
-    let waited = failed_at.elapsed();
-    assert!(waited >= retry && waited < retry * 2, "{waited:?}");
-    second.send(Some(json!({"devices":[]}))).unwrap();
-    assert!(
-        tokio::time::timeout(retry * 5, keybook.reads.recv())
-            .await
-            .is_err(),
-        "a healthy vault needs only one successful read"
+    assert!(surface.fleet_carrier.first_attempt_ended().await);
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let (key, bytes) = fixtures::signed_peer_revoke(
+        format!("{:032x}", 1),
+        FLEET,
+        PEER,
+        format!("{:032x}", 2),
+        now_ms(),
+        &pair,
+    );
+    tokio::time::timeout(Duration::from_secs(1), deliver(&surface, &params(&bytes)))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .fleet_held_record(&key)
+            .unwrap()
+            .unwrap()
+            .answer
+            .reason
+            .as_deref(),
+        Some("keybook_unavailable")
+    );
+    let book = fixture_watch_book(&surface, &json!({"devices":[]}), &peer_snapshot(&pair));
+    watch.send(SubscriptionEvent::Data(book)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(report) = keybook.reports.recv().await {
+            if report["state"] == "applied" {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        store.fleet_held_record(&key).unwrap().unwrap().answer.state,
+        ResultState::Applied
     );
 }
 
@@ -3421,6 +3527,7 @@ async fn fleet_guard_start_resolves_restored_keys_only_from_a_successful_read() 
     let restored = ["unreconciled", "unreconciled"].map(str::to_owned);
 
     let mut keybook = HeldKeybook::attach(&surface);
+    let watch = surface.fleet_carrier.test_watch();
     let run = Carrier::start(&surface, None, Duration::from_secs(60))
         .await
         .unwrap();
@@ -3443,15 +3550,14 @@ async fn fleet_guard_start_resolves_restored_keys_only_from_a_successful_read() 
         "a delivery waits for the first attempt instead of overtaking it"
     );
     first.send(None).unwrap();
-    let ((), ()) = tokio::join!(delivery, async {
-        keybook.read().await.send(None).unwrap();
-    });
+    delivery.await;
     let answer = || store.fleet_held_record(&grant).unwrap().unwrap().answer;
     assert_eq!(answer().reason.as_deref(), Some("keybook_unavailable"));
     assert_eq!(states(), restored);
 
     // Storing the delivery wakes the carrier, which still owes a successful read.
-    let reply = Some(json!({"devices":[kept_row]}));
+    let devices = json!({"devices":[kept_row]});
+    let reply = Some(devices.clone());
     keybook.read().await.send(reply.clone()).unwrap();
     // The changed keys wake it once more, so the result above is committed by now.
     keybook.read().await.send(reply).unwrap();
@@ -3461,6 +3567,22 @@ async fn fleet_guard_start_resolves_restored_keys_only_from_a_successful_read() 
         .unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[&fingerprints[1]].removed_at_ms, 70);
+    assert_eq!(answer().reason.as_deref(), Some("keybook_unavailable"));
+    watch
+        .send(crate::federation::outbound::SubscriptionEvent::Data(
+            fixture_watch_book(&surface, &devices, &json!({"peers":[]})),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(report) = keybook.reports.recv().await {
+            if report["state"] == "applied" {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(answer().state, ResultState::Applied);
 }
 
@@ -3489,6 +3611,7 @@ async fn fleet_guard_start_hands_reports_over_before_the_read_and_refreshes_them
 
     let surface = open_carrier(seed, &db);
     let mut keybook = HeldKeybook::attach(&surface);
+    let watch = surface.fleet_carrier.test_watch();
     let applied = |seq: u64| json!({"record_id":key.id,"record_digest":key.digest,"state":"applied","seq":seq});
     let run = Carrier::start(&surface, None, Duration::from_secs(60))
         .await
@@ -3498,12 +3621,16 @@ async fn fleet_guard_start_hands_reports_over_before_the_read_and_refreshes_them
     assert!(keybook.reads.try_recv().is_err());
     let _task = crate::AbortOnDrop(tokio::spawn(run));
     keybook.read().await.send(None).unwrap();
-    let second = keybook.read().await;
     assert!(
         keybook.reports.try_recv().is_err(),
         "a failed read must not send the unchanged results again"
     );
-    second.send(Some(devices)).unwrap();
+    watch
+        .send(crate::federation::outbound::SubscriptionEvent::Data(
+            fixture_watch_book(&surface, &devices, &json!({"peers":[]})),
+        ))
+        .await
+        .unwrap();
     assert_eq!(keybook.reports.recv().await.unwrap(), applied(2));
 }
 
@@ -3597,9 +3724,15 @@ async fn a_notice_of_the_removal_counts_at_once_and_a_failed_read_keeps_it() {
     let surface = ready_surface(surface);
     let mut keybook = HeldKeybook::attach(&surface);
     let retry = Duration::from_secs(60);
-    let run = Carrier::start(&surface, None, retry).await.unwrap();
-    let _task = crate::AbortOnDrop(tokio::spawn(run));
-    keybook.read().await.send(Some(own_devices(false))).unwrap();
+    store.start_fleet_guard().unwrap();
+    let writes = surface.subscribe_writes();
+    let _task = crate::AbortOnDrop(tokio::spawn(Carrier::run(
+        Arc::clone(&surface),
+        None,
+        retry,
+        writes,
+        now_ms(),
+    )));
     let quiet = retry * 5;
     assert!(tokio::time::timeout(quiet, keybook.reads.recv())
         .await

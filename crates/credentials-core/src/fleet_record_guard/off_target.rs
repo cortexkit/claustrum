@@ -72,6 +72,12 @@ pub(super) fn deliver(
         }
         let hash = sha256_hex_of_bytes(bytes);
         if !settle(tx, env, incoming, bytes, &hash, first_computer)? {
+            let arrival = if env.waiting_bounds && !tx.has_off_target_container(fleet, &hash)? {
+                Some(env.now)
+            } else {
+                None
+            };
+            env.wait_for_key(tx, incoming, &hash, bytes.len(), arrival)?;
             tx.hold_off_target_container(fleet, &hash, bytes)?;
         }
     }
@@ -89,7 +95,7 @@ pub(super) fn recheck(
         let incoming =
             Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
         if let Some(OffTarget::Verify { first_computer }) = classify(&incoming, env.machine) {
-            settle(
+            let checked = settle(
                 tx,
                 env,
                 &incoming,
@@ -97,6 +103,13 @@ pub(super) fn recheck(
                 &container.hash,
                 first_computer,
             )?;
+            if !checked {
+                if env.should_expire(tx, &incoming, &container.hash)? {
+                    tx.drop_off_target_container(env.fleet, &container.hash)?;
+                } else {
+                    env.wait_for_key(tx, &incoming, &container.hash, container.bytes.len(), None)?;
+                }
+            }
         } else {
             tx.drop_off_target_container(env.fleet, &container.hash)?;
         }
@@ -120,7 +133,7 @@ fn settle(
     else {
         return Ok(false);
     };
-    match records::verify(
+    let result = records::verify(
         bytes,
         &records::Context {
             expected_kinds: &[Kind::Grant, Kind::Revoke],
@@ -131,7 +144,13 @@ fn settle(
             // Late copies still verify; the delivery window limits authority on the target.
             first_apply: header.deliver_until_ms.is_some_and(|end| env.now <= end),
         },
-    ) {
+    );
+    let result = if env.waiting_bounds && incoming.bad_list_digest {
+        Err(Refusal::SignatureInvalid)
+    } else {
+        env.signature_result(incoming.signer.as_ref(), result)
+    };
+    match result {
         Ok(verified) => match (verified.record, verified.payload) {
             (Record::Grant(grant), Some(payload)) => {
                 let Computers::Listed(computers) = &grant.computers else {

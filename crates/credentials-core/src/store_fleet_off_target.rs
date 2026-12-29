@@ -72,6 +72,18 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(())
     }
 
+    pub(crate) fn has_off_target_container(
+        &self,
+        fleet: &str,
+        hash: &str,
+    ) -> rusqlite::Result<bool> {
+        self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM fleet_secret_off_target_containers WHERE fleet_id = ?1 AND container_hash = ?2)",
+            params![fleet, hash],
+            |row| row.get(0),
+        )
+    }
+
     pub(crate) fn has_off_target_containers(&self, fleet: &str) -> rusqlite::Result<bool> {
         self.tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM fleet_secret_off_target_containers WHERE fleet_id = ?1)",

@@ -28,3 +28,5 @@
 {"case":"receiver_busy","exit":1,"stdout":{"error":{"code":"transfer_receiver_busy","cause":null,"class":"transient"},"request_id":"22222222222222222222222222222222","retry_at_ms":44000}}
 {"case":"vault_locked_frame","exit":1,"stdout":{"error":{"code":"vault_locked","cause":null,"class":"transient"}}}
 {"case":"admin_refused_frame","exit":1,"stdout":{"error":{"code":"admin_refused","cause":null,"class":"permanent"}}}
+{"case":"duplicate_request","exit":0,"stdout":{"request_id":"22222222222222222222222222222222","state":"waiting","expires_at_ms":45000,"from":{"name":"Studio","suffix":"aaaaaaaa"},"to":{"name":"Home","suffix":"cccccccc"}}}
+{"case":"lost_start_reply","exit":1,"stdout":{"error":{"code":"recovery_transfer_unconfirmed","cause":null,"class":"transient"}}}

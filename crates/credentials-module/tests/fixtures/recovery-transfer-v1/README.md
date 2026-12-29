@@ -29,3 +29,9 @@ Regenerate these two files by running
 `cli-results.jsonl` has written samples of the command's JSON stdout and exit
 codes for Setup. The CLI tests check them against scripted local admin replies;
 these samples do not record a real transfer or a real user's computers.
+
+`cli-status.jsonl` samples the optional `recovery_transfer` member of
+`ck auth status --json` after those outcomes. In `setup_skip`, Setup did not
+call import and there is no attempt to report. A lost start reply has no
+request ID in the command output, but a later status can show the filed
+request. These are written samples, not observations of Setup or two vaults.

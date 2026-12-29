@@ -2,6 +2,7 @@
 
 mod clock;
 mod reply;
+pub(crate) mod status_view;
 
 use super::{
     admin_client::{self, RouteCommit, APPROVAL_RPC_MAX_WAIT},
@@ -221,7 +222,7 @@ async fn transfer(rpc: &impl Rpc, expect: Option<&str>, replace: bool) -> Outcom
         let name_hint = if joining { "" } else { ", name used here" };
         eprintln!(
             "Checking {} ({suffix}{name_hint}) for the recovery key.",
-            offer.sender.name
+            status_view::escaped_name(&offer.sender.name)
         );
         match start(rpc, &boot, offer, replace).await? {
             (Start::AlreadyKept(id), _) => return Ok(Success::AlreadyKept(id)),
@@ -477,8 +478,12 @@ fn render(outcome: Outcome, json_output: bool) -> Result<(), CliError> {
         }
         Ok(Success::Receipt(attempt)) => {
             let (state, from, to) = success_receipt(&attempt);
+            let answer = desktop_answer_line(&attempt, state, from);
             if json_output {
                 println!("{}", receipt_json(&attempt));
+                if let Some(line) = answer {
+                    eprintln!("{line}");
+                }
             } else {
                 let words = match state {
                     "waiting" => "Waiting for approval",
@@ -488,15 +493,12 @@ fn render(outcome: Outcome, json_output: bool) -> Result<(), CliError> {
                 };
                 println!(
                     "{words}: {} ({from}) to {} ({to}).",
-                    attempt.sender.name, attempt.receiver.name
+                    status_view::escaped_name(&attempt.sender.name),
+                    status_view::escaped_name(&attempt.receiver.name)
                 );
-            }
-            if state == "waiting"
-                && attempt
-                    .answer_at
-                    .is_some_and(|at| at.local_desktop && !at.phone)
-            {
-                eprintln!("Answer on {} ({from}).", attempt.sender.name);
+                if let Some(line) = answer {
+                    println!("{line}");
+                }
             }
         }
         Err((failure, request_id)) => {
@@ -530,6 +532,19 @@ fn render(outcome: Outcome, json_output: bool) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+fn desktop_answer_line(attempt: &Attempt, state: &str, from: &str) -> Option<String> {
+    (state == "waiting"
+        && attempt
+            .answer_at
+            .is_some_and(|at| at.local_desktop && !at.phone))
+    .then(|| {
+        format!(
+            "Answer on {} ({from}).",
+            status_view::escaped_name(&attempt.sender.name)
+        )
+    })
 }
 
 #[cfg(test)]

@@ -705,6 +705,7 @@ impl EncryptedStore {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn agent_card_filing_candidates(&self, now: i64) -> Result<Vec<String>, SecretError> {
         Ok(self
             .agent_card_filing_plan(now)?

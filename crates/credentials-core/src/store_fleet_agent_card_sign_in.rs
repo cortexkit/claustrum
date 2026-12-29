@@ -13,9 +13,8 @@ use serde_json::{json, Value};
 use super::{
     encode,
     hour::{HeadAsks, HourChoice},
-    store_error,
 };
-use crate::agent_secret::{statement_with_sign_in, SecretError};
+use crate::agent_secret::statement_with_sign_in;
 use crate::fleet_record_guard::FleetRecordGuard;
 use crate::store::{
     fleet_records::{secrets::SecretPin, FleetRecordTransaction},
@@ -162,23 +161,4 @@ pub(super) fn ask_to_sign_in(
         params![request_id, body],
     )?;
     Ok(Some(body))
-}
-
-impl EncryptedStore {
-    /// Whether a card for a saved login waits to be sent for the first time. Only then is it
-    /// worth asking whether the person's apps can show a card that also covers signing in.
-    pub fn unsent_login_card(&self, now: i64) -> Result<bool, SecretError> {
-        self.store
-            .with_conn(|conn| {
-                conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM secret_agent_cards c
-                        JOIN agent_secrets s ON s.name = c.secret_name AND s.incarnation = c.incarnation
-                       WHERE c.active = 1 AND c.attempts = 0 AND c.expires_at_ms > ?1
-                         AND c.local_program = 0 AND s.kind = 'site_login')",
-                    [now],
-                    |r| r.get(0),
-                )
-            })
-            .map_err(store_error)
-    }
 }

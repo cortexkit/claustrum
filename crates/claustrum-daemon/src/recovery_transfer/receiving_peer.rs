@@ -44,6 +44,8 @@ pub(crate) struct ReceivingPeer {
     evidence: Weak<PeerEvidence>,
     store: Arc<EncryptedStore>,
     client: OutboundClient,
+    #[cfg(test)]
+    pub(super) offer_wall: Option<u64>,
 }
 
 pub(crate) struct VerifiedOffer {
@@ -72,6 +74,8 @@ impl ReceivingPeer {
             evidence: Arc::downgrade(evidence),
             store,
             client,
+            #[cfg(test)]
+            offer_wall: None,
         }
     }
 
@@ -88,6 +92,11 @@ impl ReceivingPeer {
             recovery_key_id: expected.to_owned(),
         });
         let sent = TimeSample::now().ok_or(Failure::Store)?;
+        #[cfg(test)]
+        let sent = TimeSample {
+            wall_ms: self.offer_wall.unwrap_or(sent.wall_ms),
+            ..sent
+        };
         let answer = self
             .call(from, call, sent.elapsed + CONSUMER_FACING_DEADLINE)
             .await;
@@ -96,6 +105,11 @@ impl ReceivingPeer {
         tokio::task::spawn_blocking(move || {
             peer.check(&candidate)?;
             let now = TimeSample::now().ok_or(Failure::Store)?;
+            #[cfg(test)]
+            let now = TimeSample {
+                wall_ms: peer.offer_wall.unwrap_or(now.wall_ms),
+                ..now
+            };
             if !sent.within_short_limit(now, CONSUMER_FACING_DEADLINE) {
                 return Err(Failure::SenderUnavailable);
             }
@@ -148,6 +162,8 @@ impl ReceivingPeer {
         self.check(frozen)?;
         let signed =
             sign_recovery_transfer_request(&self.store, body).map_err(Failure::from_evidence)?;
+        #[cfg(test)]
+        self.pause(super::peer::FencePoint::AfterReceiveSign);
         self.check(frozen)?;
         Ok(signed)
     }
@@ -162,12 +178,23 @@ impl ReceivingPeer {
         {
             return Err(Failure::SenderChanged);
         }
+        #[cfg(test)]
+        self.pause(super::peer::FencePoint::BeforeAckSign);
         let signed =
             sign_recovery_transfer_request(&self.store, body).map_err(Failure::from_evidence)?;
+        #[cfg(test)]
+        self.pause(super::peer::FencePoint::AfterAckSign);
         if transfer_local_facts(&self.store).map_err(|_| Failure::Store)? != current {
             return Err(Failure::SenderChanged);
         }
         Ok(signed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pause(&self, point: super::peer::FencePoint) {
+        if let Some(evidence) = self.evidence.upgrade() {
+            point.pause(&evidence);
+        }
     }
 
     pub(super) async fn call(

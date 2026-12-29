@@ -145,7 +145,7 @@ impl Fixture {
         )
     }
 
-    fn receipt(&self, live: &Live, state: ReceiptState) -> Receipt {
+    fn receipt(live: &Live, state: ReceiptState) -> Receipt {
         let card = CardBinding {
             request_id: &live.body.request_id,
             sender: &live.body.sender,
@@ -155,7 +155,10 @@ impl Fixture {
             receive_key_sha256: &live.receive_digest,
             request_sha256: &live.request_digest,
         }
-        .build(WALL - 119_000, WALL - 59_000)
+        .build(
+            live.body.issued_at_ms - 119_000,
+            live.body.issued_at_ms - 59_000,
+        )
         .unwrap();
         Receipt {
             process_id: live.body.process_id.clone(),
@@ -174,37 +177,49 @@ impl Fixture {
     }
 
     fn seal(&self, live: &Live, poll: &Poll, key: &RecoveryKey, window: u64) -> SealedReply {
-        let card = live.card.as_ref().unwrap();
-        let context = DeliveryContext {
-            v: DeliveryContext::VERSION.to_owned(),
-            process_id: live.body.process_id.clone(),
-            request_id: live.body.request_id.clone(),
-            request_sha256: live.request_digest.clone(),
-            statement_sha256: card.statement.sha256().to_string(),
-            card_id: card.id.clone(),
-            sender: live.body.sender.clone(),
-            receiver: live.body.receiver.clone(),
-            fleet_id: live.body.fleet_id.clone(),
-            recovery_key_id: live.body.recovery_key_id.clone(),
-            nonce: poll.nonce.clone(),
-            issued_at_ms: poll.sent.wall_ms + 900,
-            expires_at_ms: poll.sent.wall_ms + 900 + window,
-        };
-        let sealed = sync_seal::seal(
-            &live.body.receive_key().unwrap(),
-            key.expose(),
-            &context.aad().unwrap(),
+        seal_for(
+            live,
+            key,
+            context_for(live, poll, window),
+            &self.signing_pem,
         )
-        .unwrap();
-        let mut reply = SealedReply {
-            context,
-            encapsulation_b64url: URL_SAFE_NO_PAD.encode(sealed.encapsulation),
-            ciphertext_b64url: URL_SAFE_NO_PAD.encode(sealed.ciphertext),
-            signature_b64url: String::new(),
-        };
-        reply.sign(&self.signing_pem).unwrap();
-        reply
     }
+}
+
+fn context_for(live: &Live, poll: &Poll, window: u64) -> DeliveryContext {
+    let card = live.card.as_ref().unwrap();
+    DeliveryContext {
+        v: DeliveryContext::VERSION.to_owned(),
+        process_id: live.body.process_id.clone(),
+        request_id: live.body.request_id.clone(),
+        request_sha256: live.request_digest.clone(),
+        statement_sha256: card.statement.sha256().to_string(),
+        card_id: card.id.clone(),
+        sender: live.body.sender.clone(),
+        receiver: live.body.receiver.clone(),
+        fleet_id: live.body.fleet_id.clone(),
+        recovery_key_id: live.body.recovery_key_id.clone(),
+        nonce: poll.nonce.clone(),
+        issued_at_ms: poll.sent.wall_ms + 900,
+        expires_at_ms: poll.sent.wall_ms + 900 + window,
+    }
+}
+
+fn seal_for(live: &Live, key: &RecoveryKey, context: DeliveryContext, signer: &str) -> SealedReply {
+    let sealed = sync_seal::seal(
+        &live.body.receive_key().unwrap(),
+        key.expose(),
+        &context.aad().unwrap(),
+    )
+    .unwrap();
+    let mut reply = SealedReply {
+        context,
+        encapsulation_b64url: URL_SAFE_NO_PAD.encode(sealed.encapsulation),
+        ciphertext_b64url: URL_SAFE_NO_PAD.encode(sealed.ciphertext),
+        signature_b64url: String::new(),
+    };
+    reply.sign(signer).unwrap();
+    reply
 }
 
 #[test]
@@ -318,7 +333,7 @@ fn receiver_poll_delay_doubles_to_thirty_and_resets_on_a_reply() {
 fn receiver_checks_statement_names_and_never_switches_a_bound_card() {
     let f = Fixture::new();
     let mut live = f.live(1);
-    let mut wrong = f.receipt(&live, ReceiptState::Waiting);
+    let mut wrong = Fixture::receipt(&live, ReceiptState::Waiting);
     let mut sender = live.body.sender.clone();
     sender.name = "Wrong name".to_owned();
     let statement = CardBinding {
@@ -337,7 +352,7 @@ fn receiver_checks_statement_names_and_never_switches_a_bound_card() {
         live.apply(Next::Start, None, Ok(ReplyKind::Receipt(wrong)), f.now),
         Err(End::Failed(Failure::InvalidReply))
     ));
-    let receipt = f.receipt(&live, ReceiptState::Waiting);
+    let receipt = Fixture::receipt(&live, ReceiptState::Waiting);
     assert!(matches!(
         live.apply(
             Next::Start,
@@ -361,7 +376,7 @@ fn receiver_checks_statement_names_and_never_switches_a_bound_card() {
 fn receiver_drops_a_seal_after_sleep_and_requires_the_fresh_poll_and_key() {
     let f = Fixture::new();
     let mut live = f.live(1);
-    let approved = f.receipt(&live, ReceiptState::Approved);
+    let approved = Fixture::receipt(&live, ReceiptState::Approved);
     assert!(matches!(
         live.apply(Next::Start, None, Ok(ReplyKind::Receipt(approved)), f.now),
         Ok((Next::Poll, Pace::Now))
@@ -587,7 +602,7 @@ fn receiver_restart_uses_only_the_saved_phase_and_deadline_even_with_the_same_bo
     let signed_end = live.body.expires_at_ms;
     let service = ReceivingService::new(BOOT.to_owned());
     let store = f.peer.store();
-    let statement = f.receipt(&live, ReceiptState::Approved);
+    let statement = Fixture::receipt(&live, ReceiptState::Approved);
     let mut state = service.lock().ok().unwrap();
     assert!(state.install(live, f.now, BOOT).is_ok());
     let live = state.live.as_mut().unwrap();
@@ -671,4 +686,420 @@ fn receiver_keeps_an_unsaved_final_past_the_hour_only_until_a_new_record() {
         assert!(state.install(f.live(2), past_retention, BOOT).is_ok());
         assert!(state.find(&id).is_none());
     }
+}
+
+fn poll(live: &Live, sent: TimeSample) -> Poll {
+    live.work(Next::Poll, sent, CONSUMER_FACING_DEADLINE)
+        .ok()
+        .flatten()
+        .unwrap()
+        .poll
+        .unwrap()
+}
+
+fn receive_card(live: &mut Live, state: ReceiptState, now: TimeSample) {
+    let receipt = Fixture::receipt(live, state);
+    assert!(matches!(
+        live.apply(Next::Start, None, Ok(ReplyKind::Receipt(receipt)), now),
+        Ok((Next::Poll, _))
+    ));
+}
+
+#[test]
+fn receiver_refuses_a_second_install_and_keeps_driving_the_first() {
+    let f = Fixture::new();
+    let mut state = State::default();
+    let first = f.live(1);
+    let first_id = first.body.request_id.clone();
+    let first_token = first.identity.clone();
+    let second = f.live(2);
+    let second_id = second.body.request_id.clone();
+    assert!(state.install(first, f.now, BOOT).is_ok());
+    assert!(matches!(
+        state.install(second, f.now, BOOT),
+        Err(Failure::Busy)
+    ));
+    assert!(state.find(&second_id).is_none());
+    assert_eq!(state.latest.as_deref(), Some(first_id.as_str()));
+    assert_eq!(
+        f.peer
+            .store()
+            .recovery_transfer_progress()
+            .unwrap()
+            .unwrap()
+            .request_id,
+        first_id
+    );
+    let first = state.active(&first_token).unwrap();
+    receive_card(first, ReceiptState::Waiting, f.now);
+    assert!(first.attempt.report.phase == Phase::Waiting);
+}
+
+#[test]
+fn receiver_rejects_a_waiting_receipt_for_the_same_already_approved_card() {
+    let f = Fixture::new();
+    let mut live = f.live(1);
+    receive_card(&mut live, ReceiptState::Approved, f.now);
+    let poll = poll(&live, f.now);
+    let mut receipt = Fixture::receipt(&live, ReceiptState::Waiting);
+    receipt.nonce = Some(poll.nonce.clone());
+    assert!(matches!(
+        live.apply(
+            Next::Poll,
+            Some(&poll),
+            Ok(ReplyKind::Receipt(receipt)),
+            f.now
+        ),
+        Err(End::Failed(Failure::InvalidReply))
+    ));
+}
+
+#[test]
+fn receiver_rejects_requesting_and_delivered_after_entering_the_waiting_loop() {
+    let f = Fixture::new();
+    for reply_state in [ReceiptState::Requesting, ReceiptState::Delivered] {
+        let mut live = f.live(1);
+        receive_card(&mut live, ReceiptState::Waiting, f.now);
+        let poll = poll(&live, f.now);
+        let receipt = Receipt {
+            process_id: live.body.process_id.clone(),
+            request_id: live.body.request_id.clone(),
+            request_sha256: live.request_digest.clone(),
+            nonce: Some(poll.nonce.clone()),
+            state: reply_state,
+            card_id: None,
+            statement_b64url: None,
+            answer_at: None,
+            reason: None,
+        };
+        assert!(matches!(
+            live.apply(
+                Next::Poll,
+                Some(&poll),
+                Ok(ReplyKind::Receipt(receipt)),
+                f.now
+            ),
+            Err(End::Failed(Failure::InvalidReply))
+        ));
+    }
+}
+
+#[test]
+fn receiver_cancels_the_poll_identity_and_discards_a_late_seal() {
+    let f = Fixture::new();
+    let service = ReceivingService::new(BOOT.to_owned());
+    let mut live = f.live(1);
+    receive_card(&mut live, ReceiptState::Approved, f.now);
+    let poll = poll(&live, f.now);
+    let late = f.seal(&live, &poll, &f.kept, 1_000);
+    let token = live.identity.clone();
+    let id = live.body.request_id.clone();
+    let mut state = service.lock().ok().unwrap();
+    assert!(state.install(live, f.now, BOOT).is_ok());
+    assert!(matches!(
+        state.cancel(&id, Carrier::Admin, f.now),
+        Ok((CancelOutcome::Cancelling(_), Some(_)))
+    ));
+    assert!(token.stopped.load(Ordering::Acquire));
+    assert!(state.live.is_none());
+    let next = f.live(2);
+    let next_token = next.identity.clone();
+    assert!(state.install(next, f.now, BOOT).is_ok());
+    drop(state);
+
+    assert!(service
+        .after_step(
+            &token,
+            Next::Poll,
+            Some(&poll),
+            f.now,
+            CONSUMER_FACING_DEADLINE,
+            Ok(Some(ReplyKind::Sealed(late))),
+        )
+        .is_none());
+    let mut state = service.lock().ok().unwrap();
+    let next = state.active(&next_token).unwrap();
+    assert!(next.attempt.report.phase == Phase::Requesting && next.delivery.is_none());
+    assert!(state.find(&id).unwrap().report.cancel_unconfirmed);
+}
+
+#[test]
+fn receiver_rejects_a_seal_bound_to_another_statement_on_the_same_card() {
+    let f = Fixture::new();
+    let mut live = f.live(1);
+    receive_card(&mut live, ReceiptState::Approved, f.now);
+    let poll = poll(&live, f.now);
+    let mut context = context_for(&live, &poll, 1_000);
+    let other_statement = CardBinding {
+        request_id: &live.body.request_id,
+        sender: &live.body.sender,
+        receiver: &live.body.receiver,
+        fleet_id: &live.body.fleet_id,
+        recovery_key_id: &live.body.recovery_key_id,
+        receive_key_sha256: &live.receive_digest,
+        request_sha256: &live.request_digest,
+    }
+    .build(WALL - 119_000, WALL - 58_999)
+    .unwrap();
+    context.statement_sha256 = other_statement.sha256().to_string();
+    let wrong = seal_for(&live, &f.kept, context, &f.signing_pem);
+    let correct = f.seal(&live, &poll, &f.kept, 1_000);
+    assert!(matches!(
+        live.apply(Next::Poll, Some(&poll), Ok(ReplyKind::Sealed(wrong)), f.now),
+        Err(End::Failed(Failure::InvalidReply))
+    ));
+    assert!(matches!(
+        live.apply(
+            Next::Poll,
+            Some(&poll),
+            Ok(ReplyKind::Sealed(correct)),
+            f.now
+        ),
+        Ok((Next::Hold, _))
+    ));
+}
+
+#[test]
+fn receiver_only_accepts_a_seal_window_ending_within_the_signed_request() {
+    let f = Fixture::new();
+    let mut live = f.live(1);
+    receive_card(&mut live, ReceiptState::Approved, f.now);
+    let sent = f.at(3_598_100, 1);
+    let poll = poll(&live, sent);
+    let outlasts = f.seal(&live, &poll, &f.kept, 1_001);
+    let within = f.seal(&live, &poll, &f.kept, 1_000);
+    assert_eq!(within.context.expires_at_ms, live.body.expires_at_ms);
+    assert!(matches!(
+        live.apply(
+            Next::Poll,
+            Some(&poll),
+            Ok(ReplyKind::Sealed(outlasts)),
+            sent
+        ),
+        Err(End::Failed(Failure::InvalidReply))
+    ));
+    assert!(matches!(
+        live.apply(Next::Poll, Some(&poll), Ok(ReplyKind::Sealed(within)), sent),
+        Ok((Next::Hold, _))
+    ));
+}
+
+#[test]
+fn receiver_rejects_a_receipt_with_only_the_request_digest_changed() {
+    let f = Fixture::new();
+    let mut live = f.live(1);
+    let other = f.live(2);
+    let poll = poll(&live, f.now);
+    let mut receipt = Fixture::receipt(&live, ReceiptState::Waiting);
+    receipt.nonce = Some(poll.nonce.clone());
+    let mut wrong = receipt.clone();
+    wrong.request_sha256 = other.request_digest;
+    assert!(matches!(
+        live.apply(
+            Next::Poll,
+            Some(&poll),
+            Ok(ReplyKind::Receipt(wrong)),
+            f.now
+        ),
+        Err(End::Failed(Failure::InvalidReply))
+    ));
+    assert!(matches!(
+        live.apply(
+            Next::Poll,
+            Some(&poll),
+            Ok(ReplyKind::Receipt(receipt)),
+            f.now
+        ),
+        Ok((Next::Poll, _))
+    ));
+}
+
+async fn signed_live(rig: &super::super::peer::tests::Rig, key: &RecoveryKey) -> Live {
+    use crate::tests::federation_fixture_support::wait_for_signal;
+
+    let (peer, offer) = rig.receiving_offer(&recovery_key_id(key)).await;
+    let prepared = wait_for_signal(Prepared::after_confirmation(&peer, offer))
+        .await
+        .ok()
+        .unwrap();
+    Live::new(
+        Arc::new(TurnToken::default()),
+        peer,
+        prepared,
+        Carrier::Admin,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn receiver_ignores_a_still_valid_seal_at_the_poll_call_deadline() {
+    let rig = super::super::peer::tests::Rig::new().await;
+    let key = RecoveryKey::new([8; 32]);
+    let mut live = signed_live(&rig, &key).await;
+    let signed = live.signed;
+    receive_card(&mut live, ReceiptState::Approved, signed);
+    let sent = TimeSample {
+        wall_ms: live.body.expires_at_ms - 1_000,
+        elapsed: signed.elapsed + Duration::from_millis(1),
+    };
+    let left = live.clock.remaining(sent);
+    let work = live.work(Next::Poll, sent, left).ok().flatten().unwrap();
+    assert_eq!(work.budget, Duration::from_millis(1_000));
+    let poll = work.poll.unwrap();
+    let mut context = context_for(&live, &poll, 2_000);
+    // The sender's clock can lag ours. The seal window is longer than the
+    // call budget, which was shortened by the receiver's request deadline.
+    context.issued_at_ms = sent.wall_ms - 1_000;
+    context.expires_at_ms = sent.wall_ms + 1_000;
+    let seal = seal_for(&live, &key, context, &rig.signer);
+    let now = TimeSample {
+        elapsed: sent.elapsed + work.budget,
+        ..sent
+    };
+    let token = live.identity.clone();
+    let service = ReceivingService::new(BOOT.to_owned());
+    let mut state = service.lock().ok().unwrap();
+    assert!(state.install(live, signed, BOOT).is_ok());
+    state.step_time = Some(now);
+    drop(state);
+
+    assert!(matches!(
+        service.after_step(
+            &token,
+            Next::Poll,
+            Some(&poll),
+            sent,
+            work.budget,
+            Ok(Some(ReplyKind::Sealed(seal.clone())))
+        ),
+        Some((Next::Poll, Pace::Backoff))
+    ));
+    let mut state = service.lock().ok().unwrap();
+    let live = state.active(&token).unwrap();
+    assert!(live.delivery.is_none() && live.private.is_some());
+    assert!(matches!(
+        live.apply(Next::Poll, Some(&poll), Ok(ReplyKind::Sealed(seal)), now),
+        Ok((Next::Hold, _))
+    ));
+    assert_eq!(live.delivery.as_ref(), Some(&key));
+}
+
+#[tokio::test(start_paused = true)]
+async fn receiver_retries_the_identical_start_when_no_frame_was_written() {
+    let rig = super::super::peer::tests::Rig::new().await;
+    let live = signed_live(&rig, &RecoveryKey::new([8; 32])).await;
+    let now = live.signed;
+    let token = live.identity.clone();
+    let service = ReceivingService::new(BOOT.to_owned());
+    let mut state = service.lock().ok().unwrap();
+    assert!(state.install(live, now, BOOT).is_ok());
+    state.step_time = Some(now);
+    drop(state);
+
+    let Some(Turn::Call(start)) = service.before_step(&token, Ok(()), Next::Start, Duration::ZERO)
+    else {
+        panic!("expected a start call");
+    };
+    let Some((next, Pace::Backoff)) =
+        service.after_step(&token, start.next, None, start.sent, start.budget, Ok(None))
+    else {
+        panic!("expected the unsent call to be retried");
+    };
+    let Some(Turn::Call(retry)) = service.before_step(&token, Ok(()), next, Duration::ZERO) else {
+        panic!("expected a retry call");
+    };
+    assert!(matches!(retry.next, Next::Start));
+    assert_eq!(retry.call.method, start.call.method);
+    assert_eq!(retry.call.params, start.call.params);
+    assert!(retry.poll.is_none());
+}
+
+async fn opened_delivery(rig: &super::super::peer::tests::Rig) -> Live {
+    let key = RecoveryKey::new([8; 32]);
+    let mut live = signed_live(rig, &key).await;
+    let signed = live.signed;
+    receive_card(&mut live, ReceiptState::Approved, signed);
+    let poll = poll(&live, signed);
+    let seal = seal_for(&live, &key, context_for(&live, &poll, 1_000), &rig.signer);
+    assert!(matches!(
+        live.apply(Next::Poll, Some(&poll), Ok(ReplyKind::Sealed(seal)), signed),
+        Ok((Next::Hold, _))
+    ));
+    assert_eq!(live.delivery.as_ref(), Some(&key));
+    live
+}
+
+#[tokio::test(start_paused = true)]
+async fn receiver_commit_fence_rejects_a_delivery_with_a_different_key_id() {
+    let rig = super::super::peer::tests::Rig::new().await;
+    let mut live = opened_delivery(&rig).await;
+    let signed = live.signed;
+    let target = rig.import_target(RouteEpochs::default(), &live.body.recovery_key_id);
+    let store = target.surface.store().clone();
+    let original = recovery_key_id(&store.read_confirmed_recovery_key().unwrap().unwrap());
+    assert!(live.ready_to_commit(&target, signed).is_ok());
+    // The seal check already screened the key. Exercise the independent check
+    // at the commit fence by replacing only the accepted delivery in memory.
+    live.delivery = Some(RecoveryKey::new([7; 32]));
+    let token = live.identity.clone();
+    let service = ReceivingService::new(BOOT.to_owned());
+    let mut state = service.lock().ok().unwrap();
+    assert!(state.install(live, signed, BOOT).is_ok());
+    state.step_time = Some(signed);
+    drop(state);
+
+    assert!(service.commit_under_lock(&token, &target).is_none());
+    let report = service.report(None).ok().flatten().unwrap();
+    assert!(report.phase == Phase::Failed);
+    assert!(matches!(report.failure, Some(Failure::InvalidReply)));
+    assert!(!store.has_pending_recovery_key().unwrap());
+    assert_eq!(
+        recovery_key_id(&store.read_confirmed_recovery_key().unwrap().unwrap()),
+        original
+    );
+    assert_eq!(
+        service.progress(&store).ok().flatten().unwrap()["state"],
+        "failed"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn receiver_checks_expiry_again_after_checking_the_peer_at_commit() {
+    let rig = super::super::peer::tests::Rig::new().await;
+    let mut live = opened_delivery(&rig).await;
+    let signed = live.signed;
+    let target = rig.import_target(RouteEpochs::default(), &live.body.recovery_key_id);
+    let store = target.surface.store().clone();
+    let original = recovery_key_id(&store.read_confirmed_recovery_key().unwrap().unwrap());
+    let deadline = live.body.expires_at_ms;
+    let before_deadline = TimeSample {
+        wall_ms: deadline - 1,
+        ..signed
+    };
+    live.commit_recheck_time = Some(before_deadline);
+    assert!(live.ready_to_commit(&target, before_deadline).is_ok());
+    // Let the first check at the fence pass. The deadline is reached while
+    // checking the local recovery baseline and the frozen peer.
+    live.commit_recheck_time = Some(TimeSample {
+        wall_ms: deadline,
+        ..signed
+    });
+    let token = live.identity.clone();
+    let service = ReceivingService::new(BOOT.to_owned());
+    let mut state = service.lock().ok().unwrap();
+    assert!(state.install(live, signed, BOOT).is_ok());
+    state.step_time = Some(before_deadline);
+    drop(state);
+
+    assert!(service.commit_under_lock(&token, &target).is_none());
+    let report = service.report(None).ok().flatten().unwrap();
+    assert!(report.phase == Phase::Expired && report.failure.is_none());
+    assert!(!store.has_pending_recovery_key().unwrap());
+    assert_eq!(
+        recovery_key_id(&store.read_confirmed_recovery_key().unwrap().unwrap()),
+        original
+    );
+    assert_eq!(
+        store.recovery_transfer_progress().unwrap().unwrap().state,
+        credentials_core::store::RecoveryTransferProgressState::Expired
+    );
 }

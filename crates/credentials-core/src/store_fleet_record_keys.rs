@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cortexkit_fleet_records::{fingerprint, DeviceKey};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -53,9 +53,10 @@ const REMOVED_FROM_ACCOUNT_SETTING: &str = "fleet.computer_removed_from_account"
 /// the person gave for their computers then don't count here, and nobody is asked for new
 /// ones. The records stay, and count again when the computer comes back.
 ///
-/// Ask this only where a permission takes effect or a new one is prepared. Removing a
-/// permission must not depend on it: a removal that finds nothing to remove here would give
-/// the permission back when the computer returns.
+/// Ask this where a permission takes effect or a new one is prepared, and when displaying or
+/// revoking an unchecked shown row. Ordinary grant-id removals must not depend on it: a
+/// removal that finds nothing to remove here would give the permission back when the computer
+/// returns.
 pub(crate) fn computer_was_removed(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM settings WHERE name = ?1)",
@@ -433,6 +434,18 @@ impl FleetRecordTransaction<'_, '_> {
             ))
         })?;
         rows.collect()
+    }
+
+    /// Distinguish unknown signers from removed ones. A signer awaiting
+    /// reconciliation, or registered here but not yet counting, is not unknown either.
+    pub(super) fn non_unknown_shown_signers(&self) -> rusqlite::Result<BTreeSet<String>> {
+        let mut signers: BTreeSet<_> = read_counted(self.tx)?
+            .into_iter()
+            .map(|key| key.fingerprint)
+            .collect();
+        signers.extend(self.removed_keys()?.into_keys());
+        signers.extend(desktop_key(self.tx)?.map(|key| fingerprint(&key)));
+        Ok(signers)
     }
 
     /// Use only after a successful read. Only an observed absence writes a

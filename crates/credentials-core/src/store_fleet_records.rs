@@ -57,6 +57,8 @@ mod secret_head_stamps;
 pub(crate) mod secret_switch;
 #[path = "store_fleet_record_secrets.rs"]
 pub(crate) mod secrets;
+#[path = "store_fleet_shown.rs"]
+pub(super) mod shown;
 #[path = "store_fleet_record_suppression.rs"]
 mod suppression;
 pub(crate) use grants::TIMED_START_GRACE_MS;
@@ -84,6 +86,9 @@ pub use secret_switch::{
     commit::SecretSwitchDataStep,
     LegacyTable, SecretSwitchRefusal, SecretSwitchRetireSet, SwitchInventoryEntry, SwitchOutcome,
     SwitchRole, VerifiedHead,
+};
+pub use shown::{
+    ShownGrant, ShownGroup, ShownHolder, ShownMember, ShownStatus, MAX_SHOWN_STATUS_RECORDS,
 };
 
 #[cfg(test)]

@@ -195,14 +195,12 @@ struct Selector {
 
 impl Selector {
     /// A secret's row has one action, so a cancel of that action takes the whole row.
-    fn covers(&self, row: &Row) -> bool {
-        self.row_key
-            .as_deref()
-            .is_none_or(|key| key == row.row_key())
+    fn covers<'a>(&self, row_key: &str, mut actions: impl Iterator<Item = &'a str>) -> bool {
+        self.row_key.as_deref().is_none_or(|key| key == row_key)
             && self
                 .action_id
                 .as_deref()
-                .is_none_or(|id| row.actions().iter().any(|action| action.id == id))
+                .is_none_or(|id| actions.any(|action| action == id))
     }
 }
 
@@ -218,13 +216,59 @@ struct Revocations {
 
 impl Revocations {
     fn removed(&self, target: &str, grant_id: &str, row: &Row) -> bool {
+        self.selectors(target, grant_id).any(|selector| {
+            selector.covers(
+                row.row_key(),
+                row.actions().iter().map(|action| action.id.as_str()),
+            )
+        })
+    }
+
+    fn selectors(&self, target: &str, grant_id: &str) -> impl Iterator<Item = &Selector> {
         [
             self.by_target.get(target).and_then(|g| g.get(grant_id)),
             self.fleet_wide.get(grant_id),
         ]
         .into_iter()
         .flatten()
-        .any(|selectors| selectors.iter().any(|selector| selector.covers(row)))
+        .flatten()
+    }
+}
+
+/// Only checked records can suppress a shown member. Pending local removal intents do not
+/// belong here, and a checked cancel can arrive before this vault has a copy of the grant.
+pub(crate) struct CheckedShownCancels(Revocations);
+
+impl CheckedShownCancels {
+    pub(crate) fn read(tx: &FleetRecordTransaction<'_, '_>, fleet: &str) -> rusqlite::Result<Self> {
+        let mut revocations = Revocations::default();
+        let mut add = |computers, cancels| match computers {
+            Computers::Fleet => select(&mut revocations.fleet_wide, cancels),
+            Computers::Listed(targets) => {
+                if let [target] = targets.as_slice() {
+                    select(
+                        revocations.by_target.entry(target.clone()).or_default(),
+                        cancels,
+                    );
+                }
+            }
+        };
+        for bytes in tx.off_target_revokes(fleet)? {
+            let Ok(Record::Revoke(revoke)) = Record::decode(&bytes) else {
+                return Err(rusqlite::Error::InvalidQuery);
+            };
+            add(revoke.computers, revoke.cancels);
+        }
+        for removal in tx.removals(fleet)? {
+            add(removal.computers, removal.cancels);
+        }
+        Ok(Self(revocations))
+    }
+
+    pub(crate) fn covers(&self, target: &str, grant_id: &str, row: &str, action: &str) -> bool {
+        self.0
+            .selectors(target, grant_id)
+            .any(|selector| selector.covers(row, std::iter::once(action)))
     }
 }
 

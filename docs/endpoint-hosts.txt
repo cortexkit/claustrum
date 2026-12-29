@@ -1447,6 +1447,7 @@ crates/credentials-core/src/fleet_record_guard/join_keep_tests.rs INLINE_001 x.t
 crates/credentials-core/src/fleet_record_guard/off_target_tests.rs INLINE_001 x.test
 crates/credentials-core/src/fleet_record_guard/permission_row_tests.rs INLINE_001 a.example
 crates/credentials-core/src/fleet_record_guard/permission_row_tests.rs INLINE_002 b.example
+crates/credentials-core/src/fleet_record_guard/shown_tests.rs INLINE_001 login.test
 crates/credentials-core/src/settings.rs INLINE_001 json-schema.org
 crates/credentials-core/src/store_approver_key_tests.rs INLINE_001 example.com
 crates/credentials-core/src/store_approver_key_tests.rs INLINE_002 a.example.com

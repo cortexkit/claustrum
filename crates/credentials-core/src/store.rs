@@ -1736,6 +1736,7 @@ pub struct EncryptedStore {
     closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64,
     /// When each open approval card for a saved secret was last asked for.
     agent_card_asks: store_agent_secrets::fleet_agent_cards::CardAsks,
+    shown_grants: Mutex<fleet_records::shown::ShownProjection>,
     grant_revoke_finalization_ready: tokio::sync::Notify,
     safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
@@ -2473,6 +2474,7 @@ impl EncryptedStore {
                 store_agent_secrets::fleet_agent_cards::NEVER_CLEANED,
             ),
             agent_card_asks: Default::default(),
+            shown_grants: Mutex::default(),
             grant_revoke_finalization_ready: tokio::sync::Notify::new(),
             safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]

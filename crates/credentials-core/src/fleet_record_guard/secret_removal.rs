@@ -233,9 +233,18 @@ pub(crate) fn remove_deleted_credential_grants(
 /// Whether the switch to fleet permissions is done and the fleet's records are here.
 pub(super) fn leftovers_can_end(tx: &FleetRecordTransaction<'_, '_>) -> rusqlite::Result<bool> {
     let fleet = tx.current_fleet()?;
+    fleet_secret_records_ready(tx, &fleet)
+}
+
+/// A fleet page's unchecked rows and leftover removals both require completed catch-up
+/// for a named fleet that is not paused.
+pub(crate) fn fleet_secret_records_ready(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+) -> rusqlite::Result<bool> {
     Ok(!fleet.is_empty()
         && tx.secret_catch_up_status()? == SecretCatchUpStatus::Complete
-        && !tx.fleet_is_paused(&fleet)?)
+        && !tx.fleet_is_paused(fleet)?)
 }
 
 /// Remove, in the same way, the grants of secrets that an earlier version of the vault deleted

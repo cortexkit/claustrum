@@ -4,6 +4,16 @@ use rusqlite::params;
 use super::{AcceptedGrant, FleetRecordTransaction};
 
 impl FleetRecordTransaction<'_, '_> {
+    /// A checked identity takes precedence over any unchecked copy, across fleets.
+    pub(super) fn checked_grant_id(&self, id: &str) -> rusqlite::Result<bool> {
+        let verified: bool = self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM first_verified_fleet WHERE grant_id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(verified || self.reserved_digest(id)?.is_some() || self.has_inert_grant_id(id)?)
+    }
+
     /// Remember the verified fleet even if the pair will be held, refused, or kept inert.
     pub(crate) fn remember_verified_grant(
         &self,

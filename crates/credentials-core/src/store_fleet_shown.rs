@@ -1,0 +1,315 @@
+//! Volatile candidates for the Secrets page. The projection neither records trusted signing
+//! keys nor grants permissions. Acquire its lock inside a store transaction; never hold it
+//! across an await.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, MutexGuard, PoisonError},
+};
+
+use serde::Serialize;
+
+use super::{
+    computer_was_removed, EncryptedStore, FleetRecordTransaction, RecordKey, StoreOpError,
+};
+use crate::fleet_record_guard::{
+    fleet_secret_records_ready, CheckedShownCancels, RecordShownError,
+};
+
+/// THRESHOLD: the maximum number of unchecked records the store retains, across all grant IDs.
+const MAX_SHOWN_RECORDS: usize = 256;
+/// THRESHOLD: the maximum number of digests of one ID a single carrier status request can check.
+pub const MAX_SHOWN_STATUS_RECORDS: usize = 64;
+
+/// The signed holder's display fields. Omit non-display data such as the flow code hash.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ShownHolder {
+    Agent {
+        agent_id: String,
+        workers: bool,
+    },
+    Flow {
+        flow_id: String,
+        install_id: String,
+        version: u64,
+    },
+}
+
+/// A checked shape and an unchecked signature; never store the container or payload here.
+#[derive(Debug)]
+pub struct ShownGrant {
+    pub fleet: String,
+    pub key: RecordKey,
+    pub target: String,
+    pub signer: String,
+    pub issued_at_ms: u64,
+    pub expires_at_ms: Option<u64>,
+    pub name: String,
+    pub row_key: String,
+    pub action_id: String,
+    pub holder: ShownHolder,
+    pub methods: Option<Vec<String>>,
+    pub sign_in: bool,
+}
+
+impl ShownGrant {
+    fn rank(&self) -> (u64, &str, &str) {
+        // Every bucket key starts with "grant.", so its suffix orders the keys the same way.
+        (self.issued_at_ms, &self.key.id, &self.key.digest)
+    }
+
+    fn unexpired(&self, now: u64) -> bool {
+        self.expires_at_ms.is_none_or(|end| now < end)
+    }
+}
+
+#[derive(Debug)]
+pub struct ShownMember {
+    /// The allocation is the identity of this insertion. Holding an old snapshot keeps that
+    /// identity distinct even if exactly the same bytes are removed and reinserted.
+    pub grant: Arc<ShownGrant>,
+    /// Only local display/revoke gates. A locally ineligible member still counts in the group.
+    pub locally_eligible: bool,
+}
+
+#[derive(Debug)]
+pub struct ShownGroup {
+    members: Vec<ShownMember>,
+}
+
+/// Evidence for one exact record from one status pass, after validating its target. Applied
+/// needs a uniquely paired target; Ended does not. Local filters cannot produce Ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShownStatus {
+    Applied,
+    Ended,
+    Undecided,
+}
+
+impl ShownGroup {
+    pub fn members(&self) -> &[ShownMember] {
+        &self.members
+    }
+
+    pub fn can_query(&self) -> bool {
+        self.members.len() <= MAX_SHOWN_STATUS_RECORDS
+    }
+
+    /// Compare every current candidate with the group sent for status, not just the digest
+    /// reported applied.
+    pub fn same_candidates(&self, queried: &Self) -> bool {
+        self.members.len() == queried.members.len()
+            && self
+                .members
+                .iter()
+                .zip(&queried.members)
+                .all(|(current, old)| Arc::ptr_eq(&current.grant, &old.grant))
+    }
+
+    /// Resolve a conflict only when exactly one member is applied and every sibling ended.
+    /// The caller must check `same_candidates` before applying evidence to the current group.
+    pub fn applied_member(
+        &self,
+        statuses: &BTreeMap<RecordKey, ShownStatus>,
+    ) -> Option<&ShownMember> {
+        if !self.can_query() {
+            return None;
+        }
+        let mut applied = None;
+        for member in &self.members {
+            match statuses.get(&member.grant.key) {
+                Some(ShownStatus::Ended) => (),
+                Some(ShownStatus::Applied) if applied.is_none() => applied = Some(member),
+                _ => return None,
+            }
+        }
+        applied.filter(|member| member.locally_eligible)
+    }
+}
+
+type Digests = BTreeMap<String, Arc<ShownGrant>>;
+
+#[derive(Default)]
+pub(in crate::store) struct ShownProjection {
+    groups: BTreeMap<(String, String), Digests>,
+}
+
+impl ShownProjection {
+    fn insert(&mut self, grant: ShownGrant) {
+        let id = (grant.fleet.clone(), grant.key.id.clone());
+        let digests = self.groups.entry(id.clone()).or_default();
+        if digests
+            .get(&grant.key.digest)
+            .is_some_and(|old| old.signer == grant.signer)
+        {
+            return;
+        }
+        digests.insert(grant.key.digest.clone(), Arc::new(grant));
+        if digests.len() > MAX_SHOWN_RECORDS {
+            self.groups.remove(&id);
+            return;
+        }
+
+        let mut count: usize = self.groups.values().map(BTreeMap::len).sum();
+        if count <= MAX_SHOWN_RECORDS {
+            return;
+        }
+        let mut ranked: Vec<_> = self
+            .groups
+            .iter()
+            .filter_map(|(id, digests)| {
+                let newest = digests.values().map(|grant| grant.rank()).max()?;
+                Some((newest, id, digests.len()))
+            })
+            .collect();
+        ranked.sort_unstable();
+        let mut evict = Vec::new();
+        for (_, id, len) in ranked {
+            evict.push(id.clone());
+            count -= len;
+            if count <= MAX_SHOWN_RECORDS {
+                break;
+            }
+        }
+        for id in evict {
+            self.groups.remove(&id);
+        }
+    }
+
+    fn remove(&mut self, fleet: &str, key: &RecordKey) {
+        let id = (fleet.to_owned(), key.id.clone());
+        if let Some(digests) = self.groups.get_mut(&id) {
+            digests.remove(&key.digest);
+            if digests.is_empty() {
+                self.groups.remove(&id);
+            }
+        }
+    }
+
+    pub(in crate::store) fn retain_fleet(&mut self, fleet: &str) {
+        self.groups
+            .retain(|(candidate_fleet, _), _| candidate_fleet == fleet);
+    }
+
+    fn groups(&self, fleet: &str) -> Vec<Vec<Arc<ShownGrant>>> {
+        let mut groups: Vec<Vec<_>> = self
+            .groups
+            .iter()
+            .filter(|((candidate_fleet, _), _)| candidate_fleet == fleet)
+            .map(|(_, digests)| digests.values().cloned().collect())
+            .collect();
+        for digests in &mut groups {
+            digests.sort_unstable_by(|a, b| b.rank().cmp(&a.rank()));
+        }
+        groups.sort_unstable_by(|a, b| b[0].rank().cmp(&a[0].rank()));
+        groups
+    }
+}
+
+impl EncryptedStore {
+    pub(in crate::store) fn lock_shown(&self) -> MutexGuard<'_, ShownProjection> {
+        self.shown_grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn with_shown_read<T>(
+        &self,
+        read: impl FnOnce(&FleetRecordTransaction<'_, '_>) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreOpError> {
+        // Use the writer connection without writing a row or claiming the lease. A separate
+        // reader could hold a pre-adoption snapshot and insert an old-fleet candidate after
+        // adoption had already dropped it.
+        self.store
+            .with_conn_mut(|conn| {
+                let tx = conn.transaction()?;
+                read(&FleetRecordTransaction::for_read(&tx, self))
+            })
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn keep_shown(
+        &self,
+        grant: ShownGrant,
+        machine: &str,
+    ) -> Result<(), RecordShownError> {
+        self.with_shown_read(|tx| {
+            let fleet = tx.current_fleet()?;
+            if fleet.is_empty() || fleet != grant.fleet {
+                return Ok(Err(RecordShownError::StoreError));
+            }
+            if grant.target != machine && !tx.non_unknown_shown_signers()?.contains(&grant.signer) {
+                self.lock_shown().insert(grant);
+            }
+            Ok(Ok(()))
+        })
+        .map_err(|_| RecordShownError::StoreError)?
+    }
+
+    /// Take a read-only snapshot for a status pass. Use the same group read again inside the
+    /// final page or revoke transaction, after fresh evidence has arrived.
+    pub fn fleet_shown_groups(
+        &self,
+        machine: Option<&str>,
+        now: u64,
+    ) -> Result<Vec<ShownGroup>, StoreOpError> {
+        self.with_shown_read(|tx| tx.shown_groups(machine, now))
+    }
+}
+
+impl FleetRecordTransaction<'_, '_> {
+    pub(crate) fn drop_shown_delivery(&self, fleet: &str, key: &RecordKey) {
+        self.vault().lock_shown().remove(fleet, key);
+    }
+
+    pub(crate) fn shown_groups(
+        &self,
+        machine: Option<&str>,
+        now: u64,
+    ) -> rusqlite::Result<Vec<ShownGroup>> {
+        let Some(machine) = machine.filter(|id| !id.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let fleet = self.current_fleet()?;
+        if !fleet_secret_records_ready(self, &fleet)? || computer_was_removed(self.connection())? {
+            return Ok(Vec::new());
+        }
+        let groups = self.vault().lock_shown().groups(&fleet);
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let signers = self.non_unknown_shown_signers()?;
+        let cancels = CheckedShownCancels::read(self, &fleet)?;
+        groups
+            .into_iter()
+            .map(|digests| {
+                let checked = self.checked_grant_id(&digests[0].key.id)?;
+                let members = digests
+                    .into_iter()
+                    .map(|grant| {
+                        let locally_eligible = !checked
+                            && grant.target != machine
+                            && grant.unexpired(now)
+                            && !signers.contains(&grant.signer)
+                            && !cancels.covers(
+                                &grant.target,
+                                &grant.key.id,
+                                &grant.row_key,
+                                &grant.action_id,
+                            );
+                        ShownMember {
+                            grant,
+                            locally_eligible,
+                        }
+                    })
+                    .collect();
+                Ok(ShownGroup { members })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "store_fleet_shown_tests.rs"]
+mod tests;

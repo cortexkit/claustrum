@@ -33,6 +33,9 @@ pub(crate) const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 pub(super) const REPORT: &str = "callosum.fleet_result_report";
 pub(super) const REVOKE_SIGN: &str = "callosum.fleet_revoke_sign";
 const STARTUP_WAIT_LIMIT: Duration = Duration::from_secs(5);
+/// Shared permissions pause until the watch brings a book, and Connected Devices often starts
+/// or restarts a moment after the vault. The wait doubles up to the usual retry interval.
+const WATCH_REOPEN_WAIT: Duration = Duration::from_secs(1);
 
 async fn revoke_store_work<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, StoreOpError> + Send + 'static,
@@ -308,14 +311,20 @@ impl Carrier {
 
     async fn run_watch(surface: &Arc<ReadSurface>, callosum: &Callosum, retry_interval: Duration) {
         let carrier = &surface.fleet_carrier;
+        let first_wait = WATCH_REOPEN_WAIT.min(retry_interval);
+        let mut wait = first_wait;
         loop {
             let refused = carrier.watch_once(surface, callosum, retry_interval).await;
             {
                 let _serial = carrier.serial.lock().await;
+                if carrier.rows().is_some() {
+                    wait = first_wait;
+                }
                 carrier.replace_rows(None);
                 surface.store().fleet_guard_watch_ended(refused);
             }
-            sleep(retry_interval).await;
+            sleep(wait).await;
+            wait = wait.saturating_mul(2).min(retry_interval);
             carrier.bookkeeping.notify_one();
         }
     }

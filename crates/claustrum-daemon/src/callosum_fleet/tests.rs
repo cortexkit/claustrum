@@ -3635,6 +3635,47 @@ async fn fleet_guard_start_hands_reports_over_before_the_read_and_refreshes_them
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_lost_key_watch_reopens_after_a_second_and_backs_off_while_it_keeps_ending() {
+    use crate::federation::outbound::SubscriptionEvent;
+    let (surface, _, store, _db, _root) = scoped_rig_with_db(247);
+    let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    let devices = json!({"devices":[]});
+    let _stub = CarrierStub::attach(&surface, devices.clone(), json!({"peers":[]}), false);
+    let watch = surface.fleet_carrier.test_watch();
+    let book =
+        || SubscriptionEvent::Data(fixture_watch_book(&surface, &devices, &json!({"peers":[]})));
+    let until = |readable: bool| {
+        let store = &store;
+        async move {
+            while store.fleet_guard_book_epoch().is_some() != readable {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tokio::time::Instant::now()
+        }
+    };
+    let run = Carrier::start(&surface, None, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let _task = crate::AbortOnDrop(tokio::spawn(run));
+    watch.send(book()).await.unwrap();
+    until(true).await;
+
+    for (ends, least, most) in [(1, 0, 2), (8, 120, 200), (1, 0, 2)] {
+        for _ in 0..ends {
+            watch.send(SubscriptionEvent::End).await.unwrap();
+        }
+        let lost = until(false).await;
+        watch.send(book()).await.unwrap();
+        let waited = until(true).await - lost;
+        assert!(
+            (Duration::from_secs(least)..=Duration::from_secs(most)).contains(&waited),
+            "{ends} ends: {waited:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_phone_secret_approval_waits_for_the_first_keybook_attempt_after_a_start() {
     let (surface, admin, store, _, _root) = scoped_rig_with_db(244);
     let surface = ready_surface(surface);

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cingulate_grant::SubjectKind;
 use serde_json::{json, Value};
 
-use super::{listing_local_use, rusqlite_err, secret_rows, EncryptedStore};
+use super::{listing_local_use, rusqlite_err, EncryptedStore};
 use crate::fleet_record_guard::{
     list_inert_secret_copies, listed_holder, listed_payload_holder, own_secret_grants,
     record_duration, InertSecretCopy, OwnGrantState, OwnSecretGrant,
@@ -48,6 +48,7 @@ pub(super) fn fleet_list(
     tx: &rusqlite::Transaction<'_>,
     page: FleetPageInputs<'_>,
     now: i64,
+    mut secrets: Vec<Value>,
 ) -> rusqlite::Result<Value> {
     let records = FleetRecordTransaction::for_read(tx, store);
     // Before the catch-up completes this vault may not yet hold every grant that serves
@@ -60,7 +61,6 @@ pub(super) fn fleet_list(
         }
         _ => Vec::new(),
     };
-    let mut secrets = secret_rows(tx)?;
     let sign_in = grant_sign_in_column(tx)?;
     let mut local = tx.prepare(&format!(
         "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use, {sign_in}

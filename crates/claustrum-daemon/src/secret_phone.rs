@@ -1105,7 +1105,27 @@ pub(crate) fn parse(
         }
         "secret.deposit" => {
             let kind = text(params, "kind")?;
+            let programs_only = kind == "agent_api_key" && params.get("programs_only").is_some();
             let (fields, location) = match kind {
+                "agent_api_key" if programs_only => {
+                    keys(
+                        params,
+                        &[
+                            "deposit_id",
+                            "member_id",
+                            "name",
+                            "kind",
+                            "programs_only",
+                            "enc_b64url",
+                            "ciphertext_b64url",
+                        ],
+                        &[],
+                    )?;
+                    if params["programs_only"] != true {
+                        return Err(SecretError::InvalidParams);
+                    }
+                    (Value::Null, None)
+                }
                 "local_program" => {
                     keys(
                         params,
@@ -1182,7 +1202,11 @@ pub(crate) fn parse(
             };
             let name = text(params, "name")?;
             agent_secret::validate_name(name)?;
-            let scope = SecretScope::from_input(kind, &fields, location)?;
+            let scope = if programs_only {
+                SecretScope::ProgramsOnly
+            } else {
+                SecretScope::from_input(kind, &fields, location)?
+            };
             let deposit_id = text(params, "deposit_id")?;
             if !valid_ulid(deposit_id) {
                 return Err(SecretError::InvalidParams);

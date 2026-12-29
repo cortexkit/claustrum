@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
 
 use super::super::approval::requested_at_ms;
+use super::hour::has_hour;
 use super::OpenCard;
 
 #[path = "store_fleet_agent_claims.rs"]
@@ -60,6 +61,7 @@ struct Card {
     /// Whether Approvals reported an answer to this card, verified or not.
     settled: bool,
     answer_only: bool,
+    has_hour: bool,
 }
 
 impl Card {
@@ -74,13 +76,14 @@ impl Card {
 
 fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
     tx.query_row(
-        "SELECT c.request_id, c.active, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
+        concat!("SELECT c.request_id, c.active, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
                 c.asking_owner, c.asking_kind, c.asking_ref, c.asking_epoch, c.expires_at_ms,
                 c.local_program, f.statement_bytes, f.statement_sha256, f.filing_destination,
                 c.settled_card_id IS NOT NULL,
-                c.settled_card_id IS NULL AND c.answer_until_ms IS NOT NULL
+                c.settled_card_id IS NULL AND c.answer_until_ms IS NOT NULL, ",
+                has_hour!("c"), "
            FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
-          WHERE c.request_id = ?1",
+          WHERE c.request_id = ?1"),
         [request_id],
         |r| {
             Ok(Card {
@@ -101,6 +104,7 @@ fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
                 filing_destination: r.get(14)?,
                 settled: r.get(15)?,
                 answer_only: r.get(16)?,
+                has_hour: r.get(17)?,
             })
         },
     )
@@ -131,7 +135,7 @@ pub(super) fn commit(
         return Ok(Some(card.expires_at_ms));
     }
     let until = match choice.strip_prefix("grant:") {
-        Some(record_id) => grant_answer(tx, &card, card_id, choice, record_id, record)?,
+        Some(record_id) => grant_answer(tx, &card, card_id, choice, record_id, record, now)?,
         None => local_answer(tx, &card, card_id, choice, record, now)?,
     };
     match until {
@@ -273,6 +277,10 @@ struct Container<'a> {
     record: &'a RawValue,
 }
 
+pub(super) fn answered_at_ms(record: &Value) -> Option<i64> {
+    record["answered_at_ms"].as_i64()
+}
+
 /// Check the answer's container names the chosen alternative exactly: its record id,
 /// record digest and payload digest. Its signature is left to the guard.
 fn grant_answer(
@@ -282,6 +290,7 @@ fn grant_answer(
     choice: &str,
     record_id: &str,
     record: &Value,
+    now: i64,
 ) -> rusqlite::Result<Option<i64>> {
     if card.head_agent_id.is_none() {
         return Ok(None);
@@ -296,6 +305,20 @@ fn grant_answer(
         .optional()?;
     let Some((record_digest, payload_digest, deliver_until_ms)) = prepared else {
         return Ok(None);
+    };
+    let answer_until = if card.has_hour {
+        if answered_at_ms(record).is_none_or(|answered| answered >= card.expires_at_ms)
+            || now > deliver_until_ms
+        {
+            return Ok(None);
+        }
+        // Delivery at the last millisecond is in time, but the saved answer's end is exclusive.
+        let Some(end) = deliver_until_ms.checked_add(1) else {
+            return Ok(None);
+        };
+        end
+    } else {
+        deliver_until_ms
     };
     let Some(container) = record["grant_container_b64url"]
         .as_str()
@@ -323,7 +346,7 @@ fn grant_answer(
             card_id,
             card.request_id,
             choice,
-            deliver_until_ms,
+            answer_until,
             container,
             sha256_hex_of_bytes(&container)
         ],
@@ -334,7 +357,7 @@ fn grant_answer(
           WHERE request_id = ?1 AND record_id != ?2 AND active = 1",
         params![card.request_id, record_id],
     )?;
-    Ok(Some(deliver_until_ms))
+    Ok(Some(answer_until))
 }
 
 fn duration_ms(duration: &str) -> Option<u64> {

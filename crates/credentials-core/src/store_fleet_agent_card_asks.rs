@@ -7,7 +7,7 @@
 //!
 //! The same times decide which open card gives way when there are too many of them.
 
-use super::{has_hour, observe_feed_record, store_error, EncryptedStore, OpenCard};
+use super::{has_hour, observe_record, store_error, AnswerSource, EncryptedStore, OpenCard};
 use crate::agent_secret::{SecretError, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL};
 use rusqlite::params;
 use serde_json::Value;
@@ -273,10 +273,10 @@ impl EncryptedStore {
             .min()
     }
 
-    /// Apply the record of one agent card that Approvals returned outside the answer feed.
-    /// The feed brings the same record too, and whichever comes second changes nothing.
+    /// Apply the record Approvals returned to a detach. A permanent answer on a card with
+    /// `grant.hour` that is missing its press time has to wait for the feed.
     pub fn apply_agent_card_record(&self, record: &Value, now: i64) -> Result<(), SecretError> {
-        self.fenced_write(|tx| observe_feed_record(tx, record, now))
+        self.fenced_write(|tx| observe_record(tx, record, now, AnswerSource::Detach))
             .map_err(store_error)
     }
 }

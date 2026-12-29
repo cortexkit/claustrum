@@ -372,7 +372,7 @@ async fn detach_selection_is_rechecked_after_prepare_and_an_in_flight_answer_sti
         state(&store, &card),
         State {
             active: true,
-            until: Some(DELIVERY_END),
+            until: Some(DELIVERY_END + 1),
             settled: Some("filed".into()),
             attempts: 1,
             preparations: 1,

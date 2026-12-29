@@ -749,6 +749,65 @@ pub(in crate::store) fn observe_feed_record(
     record: &Value,
     now: i64,
 ) -> rusqlite::Result<()> {
+    observe_record(tx, record, now, AnswerSource::Feed)
+}
+
+enum AnswerSource {
+    Feed,
+    Detach,
+}
+
+struct MatchedCard {
+    request_id: String,
+    filed: Option<String>,
+    settled: Option<String>,
+    expiry: i64,
+    has_hour: bool,
+    reserved_hour: Option<String>,
+    exact_statement: bool,
+}
+
+// A filed or settled ID binds even a closed card. Only an unknown ID may fall back to the
+// statement, since Approvals may have filed the card without the vault receiving its reply.
+fn match_card(
+    tx: &Transaction<'_>,
+    card_id: &str,
+    statement: Option<&[u8]>,
+) -> rusqlite::Result<Option<MatchedCard>> {
+    tx.query_row(
+        concat!(
+            "SELECT c.request_id,c.card_id,c.settled_card_id,c.expires_at_ms, ",
+            has_hour!("c"),
+            ", json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id'),
+               COALESCE(f.statement_bytes=?3,0)
+             FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
+            WHERE c.card_id=?1 OR c.settled_card_id=?1
+               OR (c.attempts>0 AND f.statement_sha256=?2 AND f.statement_bytes=?3)
+            ORDER BY CASE WHEN c.settled_card_id=?1 THEN 0 WHEN c.card_id=?1 THEN 1 ELSE 2 END
+            LIMIT 1"
+        ),
+        params![card_id, statement.map(sha256_hex_of_bytes), statement],
+        |r| {
+            Ok(MatchedCard {
+                request_id: r.get(0)?,
+                filed: r.get(1)?,
+                settled: r.get(2)?,
+                expiry: r.get(3)?,
+                has_hour: r.get(4)?,
+                reserved_hour: r.get(5)?,
+                exact_statement: r.get(6)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn observe_record(
+    tx: &Transaction<'_>,
+    record: &Value,
+    now: i64,
+    source: AnswerSource,
+) -> rusqlite::Result<()> {
     let Some(card_id) = record["elicitation_id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -769,24 +828,34 @@ pub(in crate::store) fn observe_feed_record(
     let statement = statement
         .and_then(Value::as_str)
         .and_then(|b64| BASE64_URL_SAFE_NO_PAD.decode(b64).ok());
-    let own: Option<(String, Option<String>, Option<String>, i64)> = tx.query_row(
-        "SELECT c.request_id,c.card_id,c.settled_card_id,c.expires_at_ms FROM secret_agent_cards c
-            JOIN secret_filed_requests f USING(request_id)
-           WHERE c.attempts>0 AND (c.card_id=?1 OR (f.statement_sha256=?2 AND f.statement_bytes=?3))",
-        params![card_id, statement.as_deref().map(sha256_hex_of_bytes), statement],
-        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-    ).optional()?;
-    let Some((id, filed, settled, expiry)) = own else {
+    let Some(card) = match_card(tx, card_id, statement.as_deref())? else {
         return Ok(());
     };
+    let state = record["state"].as_str();
+    let choice = record["answered_choice_id"].as_str().unwrap_or_default();
+    if state == Some("answered") && card.has_hour && choice != "decline" {
+        if !card.exact_statement {
+            return Ok(());
+        }
+        // A detach reply without the press time leaves a permanent choice to the feed.
+        if matches!(source, AnswerSource::Detach)
+            && choice
+                .strip_prefix("grant:")
+                .is_some_and(|id| Some(id) != card.reserved_hour.as_deref())
+            && answers::answered_at_ms(record).is_none()
+        {
+            return Ok(());
+        }
+    }
+    let id = card.request_id;
     hour::observe_deadline(tx, now, Some(&id))?;
-    match record["state"].as_str() {
+    match state {
         Some("answered") => {
-            if settled.is_some() {
+            if card.settled.is_some() {
                 // A second settlement cannot replace the first or cause another filing.
                 return Ok(());
             }
-            let until = answers::commit(tx, &id, card_id, record, now)?.unwrap_or(expiry);
+            let until = answers::commit(tx, &id, card_id, record, now)?.unwrap_or(card.expiry);
             let recorded = tx.execute(
                 "UPDATE secret_agent_cards SET settled_card_id=?2,answer_until_ms=?3 WHERE request_id=?1
                    AND (active=1 OR answer_until_ms IS NULL)",
@@ -795,7 +864,7 @@ pub(in crate::store) fn observe_feed_record(
             if recorded == 0 {
                 return Ok(());
             }
-            if let Some(other) = filed.filter(|filed| filed != card_id) {
+            if let Some(other) = card.filed.filter(|filed| filed != card_id) {
                 tx.execute(
                     "INSERT OR IGNORE INTO secret_agent_card_withdrawals (card_id,request_id) VALUES (?1,?2)",
                     params![other,id],
@@ -803,7 +872,7 @@ pub(in crate::store) fn observe_feed_record(
             }
         }
         Some("expired" | "withdrawn") => {
-            if settled.is_none() {
+            if card.settled.is_none() {
                 close(tx, &id)?;
             }
             forget_closed_card(tx, &id, card_id)?;

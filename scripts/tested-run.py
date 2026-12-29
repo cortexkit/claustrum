@@ -12,7 +12,7 @@ artifacts, and people install and test those. The release job must publish the s
   tested-run.py check-assets DIRECTORY
                                    check the flat inventory and its causes file against CHECKED_SHA
   tested-run.py check-platform DIRECTORY
-                                   check the ZIPs and sidecars of PLATFORM before storing them
+                                   check the ZIPs and sidecars of PLATFORM before using them
   tested-run.py compare DIRECTORY  compare the files downloaded from the draft release
                                    with TESTED_SHA256, which `fetch` handed over
   tested-run.py report             end a trial with the files a release would have uploaded
@@ -38,6 +38,7 @@ WORKFLOW = ".github/workflows/release.yml"
 MANIFEST = "release-manifest.json"
 CAUSES = "causes-claustrum.json"
 CAUSES_ARTIFACT = "rehearsal-causes"
+INTEL_PROOF = "Verify Intel macOS packages and tests"
 
 
 def platform_files(platform: str) -> list[str]:
@@ -72,9 +73,18 @@ def objection(run: dict, artifacts: list[dict], sha: str, needed: dict[str, list
     return f"it doesn't hold exactly one unexpired {', '.join(missing)}" if missing else None
 
 
-def choose(runs: list[tuple[dict, list[dict]]], sha: str, needed: dict[str, list[str]], named: str) -> int:
-    """Return the id of the one usable run. `runs` pairs each run with its artifacts."""
-    objections = {run["id"]: objection(run, artifacts, sha, needed) for run, artifacts in runs}
+def intel_proof_objection(actions: str, run: dict) -> str | None:
+    # GitHub can call a run successful with skipped jobs. An older attempt's success
+    # doesn't prove the packages of a newer attempt, which may have replaced them.
+    jobs = api_list(f"{actions}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?", "jobs")
+    proofs = [job["conclusion"] for job in jobs if job["name"] == INTEL_PROOF]
+    if proofs != ["success"]:
+        return f"its latest attempt doesn't have exactly one successful '{INTEL_PROOF}' job"
+    return None
+
+
+def choose(objections: dict[int, str | None], sha: str, named: str) -> int:
+    """Return the id of the one run that met all the release requirements."""
     usable = [run_id for run_id, reason in objections.items() if reason is None]
     if len(usable) == 1:
         return usable[0]
@@ -112,8 +122,11 @@ def pick(manifest: Path) -> None:
     else:
         found = api_list(f"{actions}/workflows/{Path(WORKFLOW).name}/runs?event=workflow_dispatch"
                          f"&head_sha={sha}&", "workflow_runs")
-    runs = [(run, api_list(f"{actions}/runs/{run['id']}/artifacts?", "artifacts")) for run in found]
-    run_id = choose(runs, sha, needed, named)
+    objections = {}
+    for run in found:
+        artifacts = api_list(f"{actions}/runs/{run['id']}/artifacts?", "artifacts")
+        objections[run["id"]] = objection(run, artifacts, sha, needed) or intel_proof_objection(actions, run)
+    run_id = choose(objections, sha, named)
 
     # Check the causes file against its checksum and the commit before touching a draft.
     metadata = {name: needed[name] for name in ("rehearsal-manifest", CAUSES_ARTIFACT)}
@@ -163,20 +176,24 @@ def check_causes(path: Path) -> None:
         raise ValueError(f"{CAUSES} differs from the checked commit {revision}")
 
 
+def check_sidecar(directory: Path, sidecar: str, digest: str) -> None:
+    name = sidecar.removesuffix(".sha256")
+    # Windows runners may write " *" before the name and a CR after it.
+    line = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]" + re.escape(name) + r"\r?\n?",
+                        (directory / sidecar).read_bytes().decode("utf-8", "replace"))
+    if line is None:
+        raise ValueError(f"{sidecar} must describe {name}")
+    if line.group(1).lower() != digest:
+        raise ValueError(f"{name} doesn't match its checksum file")
+
+
 def check_download(directory: Path, needed: dict[str, list[str]]) -> dict[str, str]:
     """Check the downloaded artifacts, one folder each, and return every file's sha256."""
     check_inventory(directory, {f"{artifact}/{name}" for artifact, names in needed.items() for name in names})
     digests = {name: sha256(directory / artifact / name) for artifact, names in needed.items() for name in names}
     for artifact, names in needed.items():
         for sidecar in (name for name in names if name.endswith(".sha256")):
-            name = sidecar[:-len(".sha256")]
-            # Windows runners may write " *" before the name and a CR after it.
-            line = re.fullmatch(r"([0-9a-fA-F]{64}) [ *]" + re.escape(name) + r"\r?\n?",
-                                (directory / artifact / sidecar).read_bytes().decode("utf-8", "replace"))
-            if line is None:
-                raise ValueError(f"{sidecar} must describe {name}")
-            if line.group(1).lower() != digests[name]:
-                raise ValueError(f"{name} doesn't match its checksum file")
+            check_sidecar(directory / artifact, sidecar, digests[sidecar.removesuffix(".sha256")])
     check_causes(directory / CAUSES_ARTIFACT / CAUSES)
     return digests
 
@@ -237,6 +254,7 @@ def check_platform(directory: Path) -> None:
             for entry in archive.namelist():
                 if PurePosixPath(entry).name in (CAUSES, f"{CAUSES}.sha256"):
                     raise ValueError(f"{name} contains {entry}, which belongs beside the ZIPs")
+        check_sidecar(directory, f"{name}.sha256", sha256(directory / name))
 
 
 def compare(directory: Path) -> None:

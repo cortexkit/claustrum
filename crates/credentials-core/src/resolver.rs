@@ -88,7 +88,7 @@ pub use custody::{
 pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;
 pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};
-#[cfg(all(target_os = "linux", feature = "test-support"))]
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
 pub(crate) use recovery_custody::select_scoped_recovery_from;
 pub(crate) use recovery_custody::{scoped_recovery_store_state, select_scoped_recovery};
 pub use setup::{ScopedSetup, ScopedSetupLease, SetupOutcome};

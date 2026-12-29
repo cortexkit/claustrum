@@ -222,7 +222,7 @@ impl AuthenticatedRecovery {
     }
 
     /// Exercise scoped recovery without touching native stores on the test machine.
-    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
     pub fn scoped_password_custody_for_test(
         &self,
         custody: &Custody,
@@ -386,6 +386,10 @@ impl RecoveryCustody {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "recover_guard_tests.rs"]
+pub(crate) mod guard_tests;
 
 #[cfg(test)]
 mod tests {

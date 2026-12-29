@@ -2022,6 +2022,10 @@ fn output_failed(_: io::Error) -> CliError {
 }
 
 #[cfg(test)]
+#[path = "recovery_cli_guard_tests.rs"]
+mod guard_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{CliError, MasterKeyError, RecoveryRefusal::*};
     use std::process::ExitCode;

@@ -1,6 +1,7 @@
 use super::super::{
     commit_admin, resolve_store_key, store_path, CliError, FlagSpec, GlobalArgs, ParsedOptions,
 };
+use super::report::reportln;
 use credentials_core::{
     admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V1},
     federation::is_lower_hex_16_bytes,
@@ -103,78 +104,83 @@ pub(crate) fn cmd(
     let report = SyncStatus::read(&store_path(global), &resolve_store_key(global)?)
         .map_err(CliError::Store)?;
     if opts.has_flag("--json") {
-        println!(
+        reportln!(
             "{}",
             serde_json::to_string(&report)
                 .map_err(|_| CliError::Io("could not serialize sync status".into()))?
-        );
+        )?;
     } else {
-        print_status(&report);
+        print_status(&report)?;
     }
     Ok(())
 }
 
-fn print_status(report: &SyncStatus) {
-    println!("sync: {}", report.health);
-    println!(
+fn print_status(report: &SyncStatus) -> Result<(), CliError> {
+    reportln!("sync: {}", report.health)?;
+    reportln!(
         "owned items: {}; outgoing notes: {}; duplicates: {}",
-        report.owned_items, report.outgoing_notes, report.duplicates
-    );
+        report.owned_items,
+        report.outgoing_notes,
+        report.duplicates
+    )?;
     if report.recovery_pending {
-        println!("waiting for the startup check");
+        reportln!("waiting for the startup check")?;
     }
     if let Some(abandon_id) = &report.abandon_id {
-        println!("abandonment: {abandon_id}");
+        reportln!("abandonment: {abandon_id}")?;
     }
     for row in &report.held_rows {
-        println!(
+        reportln!(
             "held {}: waiting for {} ({})",
-            row.selector, row.fingerprint, row.stream_key
-        );
+            row.selector,
+            row.fingerprint,
+            row.stream_key
+        )?;
     }
     for p in &report.peers {
         if p.fingerprint.is_empty() {
-            println!("local vault:");
+            reportln!("local vault:")?;
         } else {
             let binding = match p.bound {
                 Some(true) => "bound",
                 Some(false) => "unbound",
                 None => "binding unknown",
             };
-            println!(
+            reportln!(
                 "{} ({binding}, box {}, stream {}):",
                 p.fingerprint,
                 p.box_id.as_deref().unwrap_or("-"),
                 p.stream_key
-            );
-            println!(
+            )?;
+            reportln!(
                 "  generations: written {} / delivered {} / read {} / applied {}",
                 p.last_written.as_deref().unwrap_or("-"),
                 p.last_delivered.as_deref().unwrap_or("-"),
                 p.last_read.as_deref().unwrap_or("-"),
                 p.last_applied.as_deref().unwrap_or("-")
-            );
+            )?;
             if let Some((items, notes)) = p.retained_items.zip(p.retained_notes) {
-                println!(
+                reportln!(
                     "  retained items: {items}; notes: {notes}; duplicates: {}",
                     p.duplicates
-                );
+                )?;
             }
             if let Some((items, notes)) = p.local_items.zip(p.local_notes) {
-                println!("  current local items: {items}; notes: {notes}");
+                reportln!("  current local items: {items}; notes: {notes}")?;
             }
             if let Some(first) = &p.first_abandon_generation {
-                println!("  first abandonment generation: {first}");
+                reportln!("  first abandonment generation: {first}")?;
             }
             if let Some(abandon_id) = &p.retained_abandon_id {
-                println!("  retained abandonment: {abandon_id}");
+                reportln!("  retained abandonment: {abandon_id}")?;
             }
         }
         for (reason, count) in &p.refusal_counts {
-            println!("  {reason}: {count}");
+            reportln!("  {reason}: {count}")?;
         }
         if !p.conditions.is_empty() {
-            println!("  conditions: {}", p.conditions.join(", "));
+            reportln!("  conditions: {}", p.conditions.join(", "))?;
         }
     }
+    Ok(())
 }

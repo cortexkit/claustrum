@@ -10,6 +10,7 @@
 //! process on the machine and lands in shell history, and this command's whole purpose is
 //! to place a credential the operator does not want to leak. A refusal names the path and
 //! the rule that failed, never a byte of what was read.
+use super::report::reportln;
 use crate::{
     commit_admin, optional, required, resolve_store_key, status_cli, store_path, CliError,
     GlobalArgs,
@@ -267,12 +268,12 @@ fn phone_gate(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     if action == "status" {
         let db = store_path(global);
         if !db.exists() {
-            println!("member mapping off\nphone setting off");
+            reportln!("member mapping off\nphone setting off")?;
             return Ok(());
         }
         let [member, phone] = credentials_core::store::secret_phone_gate_status_read_only(&db)
             .map_err(|_| CliError::Usage("cannot read phone gate settings".into()))?;
-        println!("member mapping {member}\nphone setting {phone}");
+        reportln!("member mapping {member}\nphone setting {phone}")?;
         return Ok(());
     }
     let enabled = match action.as_str() {
@@ -305,7 +306,7 @@ fn multi_host(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         let status =
             credentials_core::store::secret_multi_host_status_read_only(&store_path(global))
                 .map_err(|_| CliError::Usage("cannot read multi-host setting".into()))?;
-        println!("multi-host setting {status}");
+        reportln!("multi-host setting {status}")?;
         return Ok(());
     }
     let enabled = match action.as_str() {
@@ -338,7 +339,7 @@ fn basic_auth(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         let status =
             credentials_core::store::secret_basic_auth_status_read_only(&store_path(global))
                 .map_err(|_| CliError::Usage("cannot read basic-auth setting".into()))?;
-        println!("basic-auth setting {status}");
+        reportln!("basic-auth setting {status}")?;
         return Ok(());
     }
     let enabled = match action.as_str() {
@@ -371,7 +372,7 @@ fn local_programs(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         let status =
             credentials_core::store::secret_local_programs_status_read_only(&store_path(global))
                 .map_err(|_| CliError::Usage("cannot read local-programs setting".into()))?;
-        println!("local-programs setting {status}");
+        reportln!("local-programs setting {status}")?;
         return Ok(());
     }
     let enabled = match action.as_str() {
@@ -991,7 +992,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         credentials_core::store::agent_secret_inventory_read_only(&db, key.as_ref())
             .map_err(CliError::Store)?
     else {
-        println!("{NO_TABLES}");
+        reportln!("{NO_TABLES}")?;
         return Ok(());
     };
     let permissions = permissions::Permissions::read(global, &mut listing, key.as_ref(), true)
@@ -1015,7 +1016,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         && listing.phones.is_empty()
         && permissions.is_empty()
     {
-        println!("{NO_SECRETS}");
+        reportln!("{NO_SECRETS}")?;
     }
     for secret in &listing.secrets {
         let columns = (
@@ -1086,7 +1087,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             Err(_) if refused => "scope=address-refused".into(),
             Err(_) => "scope=unreadable".into(),
         };
-        println!(
+        reportln!(
             "{} {} {} {scope}{}",
             secret.name,
             secret.kind,
@@ -1096,28 +1097,28 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             } else {
                 ""
             }
-        );
+        )?;
         if refused {
-            println!("  This key can't be used: its address isn't allowed any more. Delete it and save it again.");
+            reportln!("  This key can't be used: its address isn't allowed any more. Delete it and save it again.")?;
         }
         if secret.state == "other_computer" {
-            println!("  This password came here with the vault of another computer and works only there. Delete it and save the one of this computer.");
+            reportln!("  This password came here with the vault of another computer and works only there. Delete it and save the one of this computer.")?;
         }
         if let Some(conflict) = &secret.sync_conflict {
-            status_cli::print_sync_conflict("secret", &secret.name, conflict);
+            status_cli::print_sync_conflict("secret", &secret.name, conflict)?;
         }
         if let Some(sync) = &secret.sync {
-            print_sync_items(sync, &stamp);
+            print_sync_items(sync, &stamp)?;
         }
-        permissions.print_under(&secret.name);
+        permissions.print_under(&secret.name)?;
         for grant in &secret.grants {
-            print_list_grant(grant, &stamp);
+            print_list_grant(grant, &stamp)?;
         }
         for grant in &secret.flow_grants {
             // A flow grant lists the installed version that owns it in place of an asking
             // scope, and prints its approved methods where an agent grant prints coverage.
             // Its duration is always `version`, so it needs no column of its own.
-            println!(
+            reportln!(
                 "  grant {} {} version{}{}",
                 grant.grant_id,
                 flow_holder(grant),
@@ -1126,13 +1127,13 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
                     None => String::new(),
                 },
                 asking_member(grant.asking_member_id.as_deref())
-            );
+            )?;
         }
     }
     if !listing.other_computers.is_empty() {
         let names = computer_names(&db)?;
         for secret in &listing.other_computers {
-            println!(
+            reportln!(
                 "{} {} active {} computer={}  (works only on {})",
                 secret.name,
                 secret.scope.kind(),
@@ -1141,20 +1142,20 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
                 names
                     .get(&secret.computer)
                     .map_or("that computer", String::as_str)
-            );
+            )?;
             if secret.sync_conflict.is_some() {
-                println!("  Your computers have different values of it. Choose one on the computer it works on, or delete it.");
+                reportln!("  Your computers have different values of it. Choose one on the computer it works on, or delete it.")?;
             }
-            print_sync_items(&secret.sync, &stamp);
+            print_sync_items(&secret.sync, &stamp)?;
         }
     }
     for key in &listing.ssh_keys {
-        println!("ssh-key {} {}", key.credential_id, key.fingerprint);
+        reportln!("ssh-key {} {}", key.credential_id, key.fingerprint)?;
         for grant in &key.grants {
-            print_list_grant(grant, &stamp);
+            print_list_grant(grant, &stamp)?;
         }
     }
-    permissions.print(true);
+    permissions.print(true)?;
     // Phone keys are reported by their LAST OBSERVED pairing, never by a check made now:
     // this verb does not check the pairing at all, so "superseded" means a lookup saw
     // something else, not that the pairing is known to be dead.
@@ -1164,13 +1165,14 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             (false, Some(at)) => format!("current as of {}", stamp(at)),
             (false, None) => "superseded".to_owned(),
         };
-        println!(
+        reportln!(
             "phone {} pairing {} {state}",
-            phone.fingerprint, phone.pairing_id
-        );
+            phone.fingerprint,
+            phone.pairing_id
+        )?;
     }
     if key.is_none() && status_cli::sync_conflicts_may_exist(&db) {
-        println!("{}", status_cli::SYNC_CONFLICTS_NEED_KEY);
+        reportln!("{}", status_cli::SYNC_CONFLICTS_NEED_KEY)?;
     }
     Ok(())
 }
@@ -1195,25 +1197,29 @@ fn local_program_tokens(scope: &agent_secret::SecretScope) -> String {
     tokens.join(" ")
 }
 
-fn print_sync_items(sync: &credentials_core::store::SyncInventory, stamp: &impl Fn(i64) -> String) {
+fn print_sync_items(
+    sync: &credentials_core::store::SyncInventory,
+    stamp: &impl Fn(i64) -> String,
+) -> Result<(), CliError> {
     for item in &sync.items {
         let in_use = if item.in_use { " (in use)" } else { "" };
-        println!(
+        reportln!(
             "  sync {}:{} owner={} created={}{}",
             item.item_id,
             item.version,
             item.owner,
             stamp(item.created_at_ms),
             in_use
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn print_list_grant(
     grant: &credentials_core::store::OperatorGrantRow,
     stamp: &impl Fn(i64) -> String,
-) {
-    println!(
+) -> Result<(), CliError> {
+    reportln!(
         "  grant {} {}/{}:{} {} {}{}{}",
         grant.grant_id,
         grant.scope_owner,
@@ -1226,7 +1232,7 @@ fn print_list_grant(
         },
         asking_member(grant.asking_member_id.as_deref()),
         local_use_suffix(grant)
-    );
+    )
 }
 
 fn local_use_suffix(grant: &credentials_core::store::OperatorGrantRow) -> String {
@@ -1257,7 +1263,7 @@ fn asking_member(id: Option<&str>) -> String {
 
 fn grants(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
     let Some(mut listing) = read_listing(global)? else {
-        println!("{NO_TABLES}");
+        reportln!("{NO_TABLES}")?;
         return Ok(());
     };
     let permissions = permissions::Permissions::read(global, &mut listing, None, false)
@@ -1269,16 +1275,16 @@ fn grants(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         && listing.ssh_keys.iter().all(|key| key.grants.is_empty())
         && permissions.is_empty()
     {
-        println!("{NO_SECRET_GRANTS}");
+        reportln!("{NO_SECRET_GRANTS}")?;
     }
     for secret in &listing.secrets {
         for grant in &secret.grants {
-            print_grant(grant, &format!("secret|{}", secret.name));
+            print_grant(grant, &format!("secret|{}", secret.name))?;
         }
         for grant in &secret.flow_grants {
             // A flow grant never expires, so its expiry is the same "none" a permanent
             // agent grant prints, and its methods take the coverage column's place.
-            println!(
+            reportln!(
                 "{} secret|{} {} version{} expiry=none last_use={}{}",
                 grant.grant_id,
                 secret.name,
@@ -1292,20 +1298,22 @@ fn grants(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
                     .map(|at| at.to_string())
                     .unwrap_or_else(|| "never".into()),
                 asking_member(grant.asking_member_id.as_deref())
-            );
+            )?;
         }
     }
     for key in &listing.ssh_keys {
         for grant in &key.grants {
-            print_grant(grant, &format!("{} {}", key.credential_id, key.fingerprint));
+            print_grant(grant, &format!("{} {}", key.credential_id, key.fingerprint))?;
         }
     }
-    permissions.print(false);
-    Ok(())
+    permissions.print(false)
 }
 
-fn print_grant(grant: &credentials_core::store::OperatorGrantRow, subject: &str) {
-    println!(
+fn print_grant(
+    grant: &credentials_core::store::OperatorGrantRow,
+    subject: &str,
+) -> Result<(), CliError> {
+    reportln!(
         "{} {} {}/{}:{} {} {} expiry={} last_use={}{}{}",
         grant.grant_id,
         subject,
@@ -1324,7 +1332,7 @@ fn print_grant(grant: &credentials_core::store::OperatorGrantRow, subject: &str)
             .unwrap_or_else(|| "never".into()),
         asking_member(grant.asking_member_id.as_deref()),
         local_use_suffix(grant)
-    );
+    )
 }
 
 fn read_listing(
@@ -1520,11 +1528,11 @@ fn home_show(global: &GlobalArgs) -> Result<(), CliError> {
             role: credentials_core::store::SecretHomeRole::Single,
         }
     };
-    println!(
+    reportln!(
         "secrets.home_member {}\nrole {}",
         status.setting.as_deref().unwrap_or("unset"),
         status.role.as_str()
-    );
+    )?;
     Ok(())
 }
 

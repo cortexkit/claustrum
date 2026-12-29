@@ -4,6 +4,7 @@ pub mod desktop_confirm_cli;
 pub mod federation_cli;
 pub mod import_detect;
 pub mod make_room;
+pub(crate) mod report;
 pub mod secret_cli;
 pub mod secret_switch_cli;
 mod shown_grants;

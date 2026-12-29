@@ -107,6 +107,16 @@ fn admin_online(
     expected: Value,
     reply: Option<(FrameType, Value)>,
 ) -> std::process::Output {
+    admin_online_with_stdout(vault, args, expected, reply, std::process::Stdio::piped())
+}
+
+fn admin_online_with_stdout(
+    vault: &GrantCliVault,
+    args: &[&str],
+    expected: Value,
+    reply: Option<(FrameType, Value)>,
+    stdout: std::process::Stdio,
+) -> std::process::Output {
     let key = resolver::resolve(
         &ResolverConfig {
             data_dir: vault.data_dir.clone(),
@@ -194,6 +204,7 @@ fn admin_online(
     let mut command = cli();
     isolated_cli::assert_isolated(&command);
     let out = command
+        .stdout(stdout)
         .args(args)
         .arg("--data-dir")
         .arg(&vault.data_dir)
@@ -492,6 +503,30 @@ fn shown_page() -> Value {
                        "duration": "version", "methods": ["GET"], "state": "live"}}
         ]
     }})
+}
+
+#[test]
+fn remote_permission_reports_keep_success_when_the_reader_has_gone() {
+    let vault = GrantCliVault::new("closed-shown-reports");
+    vault.bootstrap();
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    secret_page::switched(&store, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+    drop(store);
+    for verb in ["list", "grants"] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = admin_online_with_stdout(
+            &vault,
+            &["secret", verb],
+            json!({"op":"secret.list","v":1}),
+            Some((FrameType::Response, shown_page())),
+            writer.into(),
+        );
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{verb}: {out:?}"
+        );
+    }
 }
 
 #[test]

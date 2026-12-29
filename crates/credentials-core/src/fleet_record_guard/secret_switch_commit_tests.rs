@@ -78,6 +78,39 @@ fn commit(
 }
 
 #[test]
+fn switching_copies_website_coverage_to_both_retired_grant_tables() {
+    let (_dir, _, store) = forwarded_rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    agent_grant(
+        &store,
+        "agent",
+        "permanent",
+        "head",
+        "scope",
+        Some(AGENT),
+        "",
+    );
+    flow_grant(&store, "flow", "install-flow", Some("[\"GET\"]"));
+    let tables = ["secret_grants", "secret_flow_grants"];
+    let before = tables.map(|table| table_rows(&store, &format!("SELECT covered FROM {table}")));
+    for rows in &before {
+        assert!(
+            matches!(rows[0].get("covered"), Some(SqlValue::Text(covered))
+            if serde_json::from_str::<Vec<String>>(covered).unwrap().len() == 1)
+        );
+    }
+    let prepared = prepare_switch(&guard, &store, 1).unwrap();
+    commit(&guard, &store, &prepared.run_id, 2).unwrap();
+    for (table, expected) in tables.into_iter().zip(before) {
+        assert_eq!(
+            table_rows(&store, &format!("SELECT covered FROM retired_{table}")),
+            expected,
+            "{table}"
+        );
+    }
+}
+
+#[test]
 fn commit_switches_the_mode_retires_legacy_rows_and_consumes_forwarded_requests() {
     let (_dir, _, store) = forwarded_rig();
     let guard = FleetRecordGuard::new(MACHINE.into());

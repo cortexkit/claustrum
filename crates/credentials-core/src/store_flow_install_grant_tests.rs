@@ -60,7 +60,8 @@ fn put_scope(store: &EncryptedStore, name: &str, scope: &SecretScope) {
                  VALUES (?1,?2,?3,'active',?4,?5,?6,?7,?8,1,'test',x'00',?9)",
                 params![name, scope.kind(), incarnation, host, prefix, location, origin,
                     scope.scope_json().unwrap(), NOW],
-            )
+            )?;
+            crate::store::secret_coverage::seed_rules(tx, &incarnation, scope)
         })
         .unwrap();
 }

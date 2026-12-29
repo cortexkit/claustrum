@@ -102,17 +102,25 @@ fn status(
         prepared_record_waits!("p"),
         ") AND NOT EXISTS (
                     SELECT 1 FROM secret_prepared_cancellations c WHERE c.record_id = p.record_id
-                )
+                ), p.incarnation, p.credential_id, p.destination, p.covered
          FROM secret_prepared_records p
          WHERE p.flow_install_id = ?1 AND p.flow_version = ?2
            AND json_extract(CAST(p.payload AS TEXT), '$.rows[0].holder.code_hash') = ?3",
     ))?;
     let mut rows = prepared.query(params![install, version_sql, code_hash, now])?;
     while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        let pending: bool = row.get(2)?;
+        let covers = !pending || row.get::<_, Option<String>>(4)?.is_some() || {
+            let incarnation: String = row.get(3)?;
+            let destination = crate::store::fleet_records::secrets::decode_destination(row, 5)?;
+            let covered = crate::store::secret_coverage::covered_column(row, 6)?;
+            website_covers(tx, &name, &incarnation, &destination, covered.as_deref())?
+        };
         if let Err(error) = items.add(Item {
             kind: Kind::Grant,
-            name: row.get(1)?,
-            state: if row.get(2)? {
+            name,
+            state: if pending && covers {
                 State::Pending
             } else {
                 State::Ended
@@ -131,10 +139,28 @@ fn status(
             // The record stays accepted when its key is replaced, but every use is refused
             // until the person approves the new key.
             let replaced = tx.accepted_key_is_replaced(&grant.record_id, &grant.row_key)?;
+            let covered =
+                if let Some(usage) = tx.listed_secret_use(&grant.record_id, &grant.row_key)? {
+                    match &usage.pin {
+                        crate::store::fleet_records::secrets::SecretPin::Secret(incarnation) => {
+                            !usage.destination_changed
+                                && website_covers(
+                                    tx,
+                                    &grant.binding_name,
+                                    incarnation,
+                                    &usage.destination,
+                                    usage.covered.as_deref(),
+                                )?
+                        }
+                        crate::store::fleet_records::secrets::SecretPin::Credential(_) => true,
+                    }
+                } else {
+                    false
+                };
             if let Err(error) = items.add(Item {
                 kind: Kind::Grant,
                 name: grant.binding_name,
-                state: if replaced {
+                state: if replaced || !covered {
                     State::Ended
                 } else {
                     State::Granted
@@ -223,6 +249,22 @@ fn status(
     let mut items: Vec<_> = items.0.into_values().collect();
     items.sort_unstable_by(|a, b| (a.kind, a.id(), &a.name).cmp(&(b.kind, b.id(), &b.name)));
     Ok(Ok(serde_json::json!({"items": items})))
+}
+
+fn website_covers(
+    tx: &FleetRecordTransaction<'_, '_>,
+    name: &str,
+    incarnation: &str,
+    destination: &cingulate_grant::SecretDestination,
+    covered: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let Some((current, scope)) = tx.current_secret_scope(name)? else {
+        return Ok(false);
+    };
+    Ok(current == incarnation
+        && tx
+            .secret_coverage(incarnation, &scope, destination, covered, None)?
+            .covers_any())
 }
 
 /// The state of a grant that names a key, from the same checks that release makes.

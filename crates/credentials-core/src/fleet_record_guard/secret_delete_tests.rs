@@ -203,10 +203,14 @@ fn save_again(store: &EncryptedStore, incarnation: &str) {
 fn set_incarnation(store: &EncryptedStore, incarnation: &str) {
     let changed = store
         .with_fleet_record_transaction(|tx| {
-            tx.test_execute(
+            tx.test_execute("DELETE FROM agent_secret_rules WHERE incarnation = (SELECT incarnation FROM agent_secrets WHERE name = 'sample')", [])?;
+            let changed = tx.test_execute(
                 "UPDATE agent_secrets SET incarnation = ?1 WHERE name = 'sample'",
                 [incarnation],
-            )
+            )?;
+            let (_, scope) = tx.current_secret_scope("sample")?.expect("seeded secret");
+            crate::store::secret_coverage::seed_rules(tx.test_connection(), incarnation, &scope)?;
+            Ok(changed)
         })
         .unwrap();
     assert_eq!(changed, 1);

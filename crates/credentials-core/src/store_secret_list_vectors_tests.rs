@@ -93,6 +93,7 @@ fn fix_incarnation(
     let blob = agent_secret::seal(&store.key, INCARNATION, name, scope, material).unwrap();
     store
         .fenced_write(|tx| {
+            tx.execute("DELETE FROM agent_secret_rules WHERE incarnation = (SELECT incarnation FROM agent_secrets WHERE name = ?1)", [name])?;
             assert_eq!(
                 tx.execute(
                     "UPDATE agent_secrets SET incarnation=?1,envelope=?2 WHERE name=?3",
@@ -104,7 +105,7 @@ fn fix_incarnation(
                 "UPDATE secret_deposit_tombstones SET incarnation=?1 WHERE deposit_id=?2",
                 rusqlite::params![INCARNATION, ID],
             )?;
-            Ok(())
+            crate::store::secret_coverage::seed_rules(tx, INCARNATION, scope)
         })
         .unwrap();
 }

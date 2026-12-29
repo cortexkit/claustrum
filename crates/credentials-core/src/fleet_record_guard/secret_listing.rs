@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 
 use super::{
     effect,
-    secret_permission::secret_destination,
     secret_preparation::{action_survives, is_checked_use, matches_machine, signs_in},
 };
 use crate::store::fleet_records::{secrets::SecretPin, FleetRecordTransaction, RecordKey};
@@ -138,11 +137,15 @@ fn matches_current_secret(
         return Ok(false);
     };
     Ok(current == incarnation
-        && secret_destination(&scope).is_ok_and(|derived| {
-            derived.kind == usage.destination.kind
-                && derived.r#use == usage.destination.r#use
-                && derived.machine_id == usage.destination.machine_id
-        }))
+        && tx
+            .secret_coverage(
+                incarnation,
+                &scope,
+                &usage.destination,
+                usage.covered.as_deref(),
+                None,
+            )?
+            .covers_any())
 }
 
 /// The Secrets page holder: `{kind: "agent", agent_id, workers}` or

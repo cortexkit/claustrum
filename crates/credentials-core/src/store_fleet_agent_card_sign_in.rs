@@ -14,7 +14,7 @@ use super::{
     encode,
     hour::{HeadAsks, HourChoice},
 };
-use crate::agent_secret::statement_with_sign_in;
+use crate::agent_secret::{statement_with_sign_in, SecretScope};
 use crate::fleet_record_guard::FleetRecordGuard;
 use crate::store::{
     fleet_records::{secrets::SecretPin, FleetRecordTransaction},
@@ -31,12 +31,13 @@ struct Unsent {
     expires_at_ms: i64,
     body: Vec<u8>,
     statement: Vec<u8>,
+    covered: Option<String>,
 }
 
 fn load(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<Option<Unsent>> {
     tx.query_row(
         "SELECT c.fleet_id, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
-                c.coverage = 'agent_and_workers', c.expires_at_ms, c.request_body, f.statement_bytes
+                c.coverage = 'agent_and_workers', c.expires_at_ms, c.request_body, f.statement_bytes, c.covered
            FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
           WHERE c.request_id = ?1 AND c.active = 1 AND c.local_program = 0",
         [request_id],
@@ -51,6 +52,7 @@ fn load(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<Option<Unsen
                 expires_at_ms: r.get(6)?,
                 body: r.get(7)?,
                 statement: r.get(8)?,
+                covered: crate::store::secret_coverage::covered_column(r, 9)?,
             })
         },
     )
@@ -85,7 +87,19 @@ pub(super) fn ask_to_sign_in(
     ) else {
         return Ok(None);
     };
-    if statement["use"] != scope.use_fields() {
+    let Ok(reviewed) = SecretScope::from_use(scope.kind(), &statement["use"]) else {
+        return Ok(None);
+    };
+    if !crate::store::secret_coverage::check(
+        tx,
+        &card.incarnation,
+        &scope,
+        Some(&reviewed),
+        card.covered.as_deref(),
+        None,
+    )?
+    .covers_any()
+    {
         return Ok(None);
     }
     let Ok(statement) = statement_with_sign_in(statement) else {
@@ -99,7 +113,7 @@ pub(super) fn ask_to_sign_in(
             fleet: &card.fleet,
             agent_id: head,
             name: &card.name,
-            scope: &scope,
+            scope: &reviewed,
             workers: card.workers,
             sign_in: true,
         };
@@ -136,13 +150,16 @@ pub(super) fn ask_to_sign_in(
         )?;
         let pin = SecretPin::Secret(card.incarnation.clone());
         for alternative in &choices.alternatives {
-            records.save_secret_preparation(
+            records.save_secret_preparation_with_review(
                 alternative,
                 &pin,
                 &card.name,
                 None,
                 None,
                 Some((request_id, generation)),
+                crate::store::fleet_records::secrets::PreparationReview::Copied(
+                    card.covered.as_deref(),
+                ),
             )?;
         }
         choices.write_to(&mut body["grant"], &statement_b64url);

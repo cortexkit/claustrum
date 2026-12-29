@@ -118,6 +118,7 @@ pub(crate) enum SwitchPlan {
         workers: bool,
         incarnation: String,
         scope: SecretScope,
+        covered: Option<String>,
     },
     FlowSecret {
         name: String,
@@ -125,6 +126,7 @@ pub(crate) enum SwitchPlan {
         incarnation: String,
         scope: SecretScope,
         methods: Option<Vec<String>>,
+        covered: Option<String>,
     },
     FlowCredential {
         name: String,
@@ -309,12 +311,14 @@ impl FleetRecordTransaction<'_, '_> {
             Option<String>,
             String,
             bool,
+            Option<String>,
+            Option<String>,
         );
         let rows: Vec<Row> = self
             .tx
             .prepare(
                 "SELECT grant_id, secret_name, incarnation, scope_kind, coverage, agent_id,
-                        asking_member_id, local_use IS NOT NULL
+                        asking_member_id, local_use IS NOT NULL, settlement_destination, covered
                    FROM secret_grants WHERE duration = 'permanent' ORDER BY grant_id",
             )?
             .query_map([], |r| {
@@ -327,17 +331,46 @@ impl FleetRecordTransaction<'_, '_> {
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
+                    crate::store::secret_coverage::covered_column(r, 9)?,
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
-        for (grant_id, name, incarnation, scope_kind, coverage, agent_id, asking, local) in rows {
+        for (
+            grant_id,
+            name,
+            incarnation,
+            scope_kind,
+            coverage,
+            agent_id,
+            asking,
+            local,
+            signed,
+            covered,
+        ) in rows
+        {
             let workers = coverage == "agent_and_workers";
             let current = secret_scope(self.tx, &name)?;
-            let destination = current
+            let mut effective = None;
+            if let Some((_, scope)) = current
                 .as_ref()
                 .filter(|(current, _)| *current == incarnation)
-                .and_then(|(_, scope)| derived(scope));
+            {
+                let reviewed = signed.as_deref().and_then(|raw| {
+                    crate::store::secret_coverage::parse_local_destination(scope.kind(), raw)
+                });
+                if signed.is_none() || reviewed.is_some() {
+                    effective = crate::store::secret_coverage::effective_scope(
+                        self.tx,
+                        &incarnation,
+                        scope,
+                        reviewed.as_ref(),
+                        covered.as_deref(),
+                    )?;
+                }
+            }
+            let destination = effective.as_ref().and_then(derived);
             let agent = agent_id.as_deref().filter(|id| !id.is_empty());
             let display_name = agent.and_then(|id| heads.get(id).copied());
             let reason = if !asking.is_empty() {
@@ -353,13 +386,14 @@ impl FleetRecordTransaction<'_, '_> {
             } else {
                 subject_reason(current.as_ref(), &incarnation, destination.is_some())
             };
-            let plan = match (&reason, agent, current) {
-                (None, Some(agent_id), Some((_, scope))) => Some(SwitchPlan::Agent {
+            let plan = match (&reason, agent, effective) {
+                (None, Some(agent_id), Some(scope)) => Some(SwitchPlan::Agent {
                     name: name.clone(),
                     agent_id: agent_id.to_owned(),
                     workers,
                     incarnation: incarnation.clone(),
                     scope,
+                    covered,
                 }),
                 _ => None,
             };
@@ -387,12 +421,20 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     fn flow_secret_items(&self, machine: &str) -> rusqlite::Result<Vec<SwitchItem>> {
-        type Row = (String, String, String, FlowIdentity, Option<String>, String);
+        type Row = (
+            String,
+            String,
+            String,
+            FlowIdentity,
+            Option<String>,
+            String,
+            Option<String>,
+        );
         let rows: Vec<Row> = self
             .tx
             .prepare(
                 "SELECT grant_id, secret_name, incarnation, flow_id, flow_version, flow_code_hash,
-                        flow_install_id, methods, asking_member_id
+                        flow_install_id, methods, asking_member_id, covered
                    FROM secret_flow_grants ORDER BY grant_id",
             )?
             .query_map([], |r| {
@@ -408,25 +450,30 @@ impl FleetRecordTransaction<'_, '_> {
                     },
                     r.get(7)?,
                     r.get(8)?,
+                    crate::store::secret_coverage::covered_column(r, 9)?,
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
-        for (grant_id, name, incarnation, flow, raw_methods, asking) in rows {
+        for (grant_id, name, incarnation, flow, raw_methods, asking, covered) in rows {
             let methods = parse_methods(raw_methods.as_deref());
             // Automations may use every scope a fleet row can sign; a local program has no
             // derived destination and is left off below.
-            let mut current = secret_scope(self.tx, &name)?;
-            // The new record signs what the automation's own card showed.
-            if let Some((_, scope)) = &mut current {
-                if let Some(narrowed) = scope.for_unrecorded_automation() {
-                    *scope = narrowed;
-                }
-            }
-            let destination = current
+            let current = secret_scope(self.tx, &name)?;
+            let effective = match current
                 .as_ref()
                 .filter(|(current, _)| *current == incarnation)
-                .and_then(|(_, scope)| derived(scope));
+            {
+                Some((_, scope)) => crate::store::secret_coverage::effective_scope(
+                    self.tx,
+                    &incarnation,
+                    scope,
+                    None,
+                    covered.as_deref(),
+                )?,
+                None => None,
+            };
+            let destination = effective.as_ref().and_then(derived);
             let reason = if !asking.is_empty() {
                 because("asked_on_other_computer")
             } else if flow.validate().is_err() {
@@ -447,13 +494,14 @@ impl FleetRecordTransaction<'_, '_> {
                 (!valid).then(|| "methods_invalid".to_owned())
             };
             let methods = methods.ok().flatten();
-            let plan = match (&reason, current) {
-                (None, Some((_, scope))) => Some(SwitchPlan::FlowSecret {
+            let plan = match (&reason, effective) {
+                (None, Some(scope)) => Some(SwitchPlan::FlowSecret {
                     name: name.clone(),
                     flow: flow.clone(),
                     incarnation: incarnation.clone(),
                     scope,
                     methods: methods.clone(),
+                    covered,
                 }),
                 _ => None,
             };
@@ -712,8 +760,8 @@ impl FleetRecordTransaction<'_, '_> {
         )?;
         for record in &baseline.records {
             self.tx.execute(
-                "INSERT INTO secret_switch_run_records (run_id, record_id, record_digest)
-                 VALUES (?1, ?2, ?3)",
+                "INSERT INTO secret_switch_run_records (run_id, record_id, record_digest, covered)
+                 VALUES (?1, ?2, ?3, (SELECT covered FROM secret_prepared_records WHERE record_id = ?2))",
                 params![run_id, record.record_id, record.record_digest],
             )?;
         }

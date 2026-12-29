@@ -2286,6 +2286,8 @@ mod access_switches;
 mod unused;
 pub(crate) use unused::never_held_anything;
 pub use unused::vault_never_held_anything;
+#[path = "store_secret_coverage.rs"]
+pub(crate) mod secret_coverage;
 #[path = "store_secret_edit_init.rs"]
 mod secret_edit_init;
 #[path = "store_agent_secrets.rs"]

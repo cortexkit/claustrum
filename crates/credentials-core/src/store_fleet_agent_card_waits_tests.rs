@@ -254,6 +254,9 @@ fn a_late_yes_gives_nothing_after_the_secret_changed() {
         let vault = Vault::new("day-card-changed", Asks::Worker);
         waits_for(&vault, NOW);
         let body = send_at(&vault.store, "card", NOW);
+        if change.contains("SET incarnation") {
+            execute(&vault.store, "DELETE FROM agent_secret_rules");
+        }
         execute(&vault.store, change);
         let yes = NOW + 5 * HOUR;
         answer_at(&vault, "card", &body, "session", yes, yes);

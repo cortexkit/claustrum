@@ -59,6 +59,7 @@ pub struct FleetSecretUse {
     pub(crate) pin: SecretPin,
     pub(crate) first_released: bool,
     pub(crate) expires_at_ms: Option<u64>,
+    pub(crate) covered: Option<String>,
 }
 
 /// A flow preparation and the request id its reply names. A repeat request for the same
@@ -374,7 +375,26 @@ impl FleetRecordGuard {
                     if prepared.subject == pin
                         && prepared.resolved_provider.as_deref() == provider_key
                     {
-                        return Ok(Ok(previous));
+                        let covers = match &prepared.subject {
+                            SecretPin::Secret(incarnation) => {
+                                match tx.current_secret_scope(&prepared.binding_name)? {
+                                    Some((current, scope)) if current == *incarnation => tx
+                                        .secret_coverage(
+                                            incarnation,
+                                            &scope,
+                                            &prepared.destination,
+                                            prepared.covered.as_deref(),
+                                            Some(&call.target),
+                                        )?
+                                        .allows_use(),
+                                    _ => false,
+                                }
+                            }
+                            SecretPin::Credential(_) => true,
+                        };
+                        if covers {
+                            return Ok(Ok(previous));
+                        }
                     }
                 }
             }
@@ -414,7 +434,9 @@ impl FleetRecordGuard {
         match tx.subject_status(&state.binding(), self.secret_catalog(), true)? {
             SubjectStatus::DestinationChanged => state.hold(tx)?,
             SubjectStatus::Current => return Ok(Some(state)),
-            SubjectStatus::Missing | SubjectStatus::Changed => (),
+            SubjectStatus::Missing
+            | SubjectStatus::Changed
+            | SubjectStatus::CoverageUnavailable => (),
         }
         Ok(None)
     }

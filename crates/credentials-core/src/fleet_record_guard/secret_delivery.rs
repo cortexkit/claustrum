@@ -174,7 +174,7 @@ pub(super) fn settle_verified(
     let accepted_before = env.accepted_before(key);
     // The preparation holds the bytes that the person was asked about, action included. A
     // record with the other action therefore finds no preparation, also after a restart.
-    let Some(prepared) = tx.prepared_secret(
+    let Some(mut prepared) = tx.prepared_secret(
         key,
         record_bytes,
         &grant.payload_digest,
@@ -226,9 +226,17 @@ pub(super) fn settle_verified(
             return finalize(tx, key, hash, "not_prepared");
         }
     }
+    if let crate::store::fleet_records::secrets::SecretPin::Secret(incarnation) = &prepared.subject
+    {
+        if accepted_before {
+            prepared.covered = tx.accepted_secret_covered(&key.id, row.row_key(), incarnation)?;
+        }
+    }
     match tx.subject_status(&prepared, env.secret_catalog, true)? {
         SubjectStatus::Current => {}
         SubjectStatus::Missing => return wait(tx, key, "subject_unknown"),
+        SubjectStatus::CoverageUnavailable if accepted_before => {}
+        SubjectStatus::CoverageUnavailable => return finalize(tx, key, hash, "not_prepared"),
         SubjectStatus::Changed | SubjectStatus::DestinationChanged => {
             tx.deactivate_preparation(&key.id)?;
             return finalize(tx, key, hash, "not_prepared");

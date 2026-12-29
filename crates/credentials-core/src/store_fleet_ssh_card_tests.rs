@@ -1267,10 +1267,12 @@ fn seed_secret(
     let blob = agent_secret::seal(&store.key, incarnation, name, &scope, &material).unwrap();
     store
         .fenced_write(|tx| {
+            tx.execute("DELETE FROM agent_secret_rules WHERE incarnation = (SELECT incarnation FROM agent_secrets WHERE name = ?1)", [name])?;
             tx.execute(
                 "UPDATE agent_secrets SET incarnation=?1, envelope=?2 WHERE name=?3",
                 rusqlite::params![incarnation, blob, name],
-            )
+            )?;
+            crate::store::secret_coverage::seed_rules(tx, incarnation, &scope)
         })
         .unwrap();
 }

@@ -316,8 +316,11 @@ impl EncryptedStore {
                         {
                             continue;
                         }
-                        if !state.matches_scope(&record.scope) {
+                        let coverage = state.coverage(&records, &record.scope, &call.target)?;
+                        if coverage == crate::store::secret_coverage::Coverage::Changed {
                             mismatched.push(state);
+                        } else if !coverage.allows_use() {
+                            continue;
                         } else if grant_revoke_barrier::fleet_grant_is_gated(raw, self, &state.key)?
                         {
                             gated = true;
@@ -601,8 +604,11 @@ impl EncryptedStore {
                         detail = "flow_method";
                         continue;
                     }
-                    if !state.matches_scope(&record.scope) {
+                    let coverage = state.coverage(&records, &record.scope, &call.target)?;
+                    if coverage == crate::store::secret_coverage::Coverage::Changed {
                         mismatched.push(state);
+                    } else if !coverage.allows_use() {
+                        continue;
                     } else if grant_revoke_barrier::fleet_grant_is_gated(raw, self, &state.key)? {
                         gated = true;
                     } else if selected.is_none() {

@@ -4,9 +4,10 @@ use super::secret_preparation::{action_survives, is_checked_use, serves_on, sign
 use super::{effect, FleetRecordGuard, FleetSecretUse};
 use crate::agent_secret::{FlowIdentity, SecretScope, UseTarget};
 use crate::store::fleet_records::{
-    secrets::{expected_destination, PreparedSecret, SecretPin},
+    secrets::{PreparedSecret, SecretPin},
     AcceptedGrant, FleetRecordTransaction, GrantRow,
 };
+use crate::store::secret_coverage::Coverage;
 use cingulate_grant::{SecretDestination, SecretKind};
 
 impl FleetRecordGuard {
@@ -61,6 +62,7 @@ impl FleetRecordGuard {
                         pin: stored.binding.subject,
                         first_released: stored.first_released,
                         expires_at_ms: grant.expires_at_ms,
+                        covered: stored.binding.covered,
                     });
                 }
             }
@@ -92,7 +94,7 @@ impl FleetSecretUse {
             subject: self.pin.clone(),
             destination: self.destination.clone(),
             resolved_provider: self.resolved_provider.clone(),
-            flow: self.row.holder["kind"] == "flow",
+            covered: self.covered.clone(),
         }
     }
 
@@ -103,13 +105,22 @@ impl FleetSecretUse {
             && signed_scope(&self.destination).is_some_and(|scope| target.matches(&scope))
     }
 
-    pub(crate) fn matches_scope(&self, scope: &SecretScope) -> bool {
-        let flow = self.row.holder["kind"] == "flow";
-        expected_destination(scope, &self.destination, flow).is_some_and(|derived| {
-            derived.kind == self.destination.kind
-                && derived.r#use == self.destination.r#use
-                && derived.machine_id == self.destination.machine_id
-        })
+    pub(crate) fn coverage(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        scope: &SecretScope,
+        target: &UseTarget,
+    ) -> rusqlite::Result<Coverage> {
+        let SecretPin::Secret(incarnation) = &self.pin else {
+            return Ok(Coverage::Unavailable);
+        };
+        tx.secret_coverage(
+            incarnation,
+            scope,
+            &self.destination,
+            self.covered.as_deref(),
+            Some(target),
+        )
     }
 
     pub(crate) fn hold(&self, tx: &FleetRecordTransaction<'_, '_>) -> rusqlite::Result<()> {

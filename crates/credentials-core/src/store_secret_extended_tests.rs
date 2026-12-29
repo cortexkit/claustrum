@@ -15,7 +15,11 @@ fn replace_scope(store: &EncryptedStore, scope: &SecretScope) {
     };
     let blob = agent_secret::seal(&store.key, INCARNATION, "key", scope, &material).unwrap();
     let (host, prefix, location, origin) = phone::columns(scope);
-    store.fenced_write(|tx| tx.execute("UPDATE agent_secrets SET kind=?1,host=?2,path_prefix=?3,location=?4,origin=?5,scope_json=?6,envelope=?7 WHERE name='key'",rusqlite::params![scope.kind(),host,prefix,location,origin,scope.scope_json().unwrap(),blob])).unwrap();
+    store.fenced_write(|tx| {
+        tx.execute("UPDATE agent_secrets SET kind=?1,host=?2,path_prefix=?3,location=?4,origin=?5,scope_json=?6,envelope=?7 WHERE name='key'",rusqlite::params![scope.kind(),host,prefix,location,origin,scope.scope_json().unwrap(),blob])?;
+        tx.execute("DELETE FROM agent_secret_rules WHERE incarnation = ?1", [INCARNATION])?;
+        crate::store::secret_coverage::seed_rules(tx, INCARNATION, scope)
+    }).unwrap();
 }
 
 fn extended_scopes() -> Vec<SecretScope> {
@@ -33,6 +37,59 @@ fn extended_scopes() -> Vec<SecretScope> {
         )
         .unwrap(),
     ]
+}
+
+#[test]
+fn uncovered_website_skips_once_without_consuming_it() {
+    let (_root, store) = setup("uncovered-once");
+    let live = SecretScope::from_input(
+        "agent_api_key",
+        &json!({"rules":[{"host":"x.test","path_prefix":"/repos/a"},{"host":"x.test","path_prefix":"/elsewhere"}]}),
+        Some("header:X-Api-Key"),
+    ).unwrap();
+    replace_scope(&store, &live);
+    grant(&store, "once", "once", NOW + 1000, NOW);
+    grant(&store, "unreadable", "permanent", 0, NOW);
+    store
+        .fenced_write(|tx| {
+            let reviewed =
+                crate::store::secret_coverage::snapshot(tx, INCARNATION, &live, Some(&scope()))?;
+            tx.execute(
+                "UPDATE secret_grants SET covered = ?1 WHERE grant_id = 'once'",
+                [reviewed],
+            )?;
+            tx.execute(
+                "UPDATE secret_grants SET covered = x'00' WHERE grant_id = 'unreadable'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let mut elsewhere = call();
+    if let agent_secret::UseTarget::ApiKey { path, .. } = &mut elsewhere.target {
+        *path = "/elsewhere/item".into();
+    }
+    assert_eq!(
+        use_reply(&store, &elsewhere, NOW)["status"],
+        "approval_required"
+    );
+    assert_eq!(
+        count(
+            &store,
+            "SELECT COUNT(*) FROM secret_grants WHERE first_released = 0 AND last_use_ms IS NULL"
+        ),
+        2
+    );
+    assert_eq!(use_reply(&store, &call(), NOW)["status"], "released");
+    assert_eq!(
+        count(
+            &store,
+            "SELECT COUNT(*) FROM secret_grants WHERE grant_id = 'once'"
+        ),
+        0
+    );
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants WHERE grant_id = 'unreadable' AND first_released = 0 AND last_use_ms IS NULL"), 1);
 }
 
 fn blob(store: &EncryptedStore) -> Vec<u8> {

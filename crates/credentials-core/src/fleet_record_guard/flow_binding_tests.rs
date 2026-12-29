@@ -32,12 +32,16 @@ fn seed_other_secret(store: &EncryptedStore) {
 }
 
 fn put_secret(store: &EncryptedStore, name: &str, incarnation: &str, path: &str) {
-    store.with_fleet_record_transaction(|tx| tx.test_execute(
-        "INSERT INTO agent_secrets
-         (name, kind, incarnation, state, host, path_prefix, location, record_version, key_id, envelope, created_at_ms)
-         VALUES (?1, 'agent_api_key', ?2, 'active', 'x.test', ?3, 'header:X-Api-Key', 1, 'test', x'00', 1)",
-        params![name, incarnation, path],
-    )).unwrap();
+    crate::test_support::secret_page::agent_secret(
+        store,
+        name,
+        incarnation,
+        &crate::agent_secret::SecretScope::ApiKey {
+            host: "x.test".into(),
+            path_prefix: Some(path.into()),
+            location: "header:X-Api-Key".into(),
+        },
+    );
 }
 
 fn replaces(built: &BuiltSecretPermission) -> Vec<Value> {

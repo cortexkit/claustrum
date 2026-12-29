@@ -61,6 +61,51 @@ fn api(fields: serde_json::Value) -> SecretScope {
 }
 
 #[test]
+fn offline_recovery_open_initializes_schema_102_website_reviews() {
+    let (root, legacy) = old_store("secret-edit-recovery-open");
+    let scope = api(json!({"host":"api.test"}));
+    let incarnation = put(&legacy, "reports", &scope, false);
+    legacy
+        .fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO secret_grants
+            (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,
+             expires_at_ms,granted_at_ms,envelope_sha256)
+            VALUES ('agent','reports',?1,'owner','head','head','scope','permanent',0,1,'digest')",
+                [&incarnation],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    drop(legacy);
+
+    let sqlite = reopen_sqlite(&root);
+    EncryptedStore::migrate(&sqlite).unwrap();
+    assert!(!sqlite.with_conn(initialized).unwrap());
+    let recovered =
+        EncryptedStore::open_for_recovery(sqlite, MasterKey::from_bytes([KEY; 32])).unwrap();
+    recovered
+        .store
+        .with_conn(|conn| {
+            assert!(initialized(conn)?);
+            let (rule, id): (String, String) = conn.query_row(
+                "SELECT rule, local_id FROM agent_secret_rules WHERE incarnation = ?1",
+                [&incarnation],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(rule, r#"{"host":"api.test"}"#);
+            let covered: String = conn.query_row(
+                "SELECT covered FROM secret_grants WHERE grant_id = 'agent'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(serde_json::from_str::<Vec<String>>(&covered).unwrap(), [id]);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn schema_102_website_reviews_are_backfilled_once_without_widening() {
     let (root, legacy) = old_store("secret-edit-legacy-reviews");
     let scope = api(

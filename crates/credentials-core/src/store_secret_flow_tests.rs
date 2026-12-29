@@ -164,13 +164,13 @@ fn secret_flow_pending_retries_bind_identity_methods_and_incarnation_not_target(
     )
     .unwrap();
     store
-        .store
-        .with_conn(|c| {
-            c.execute(
+        .fenced_write(|tx| {
+            tx.execute("DELETE FROM agent_secret_rules WHERE incarnation = (SELECT incarnation FROM agent_secrets WHERE name = 'key')", [])?;
+            tx.execute(
                 "UPDATE agent_secrets SET incarnation=?1,envelope=?2 WHERE name='key'",
                 rusqlite::params![incarnation, blob],
-            )
-            .map(|_| ())
+            )?;
+            crate::store::secret_coverage::seed_rules(tx, &incarnation, &scope())
         })
         .unwrap();
     let recreated = request(&store, &install(), NOW);
@@ -552,13 +552,13 @@ fn secret_flow_runtime_refuses_identity_method_target_and_incarnation_without_pe
     )
     .unwrap();
     store
-        .store
-        .with_conn(|c| {
-            c.execute(
+        .fenced_write(|tx| {
+            tx.execute("DELETE FROM agent_secret_rules", [])?;
+            tx.execute(
                 "UPDATE agent_secrets SET incarnation=?1,envelope=?2",
                 rusqlite::params![incarnation, blob],
-            )
-            .map(|_| ())
+            )?;
+            crate::store::secret_coverage::seed_rules(tx, &incarnation, &scope())
         })
         .unwrap();
     assert_eq!(

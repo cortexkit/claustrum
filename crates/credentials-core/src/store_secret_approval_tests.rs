@@ -492,7 +492,7 @@ fn secret_approval_incarnation_cannot_survive_delete_and_recreate() {
     );
     sql(
         &store,
-        "UPDATE agent_secrets SET incarnation='ffffffffffffffffffffffffffffffff'",
+        "DELETE FROM agent_secret_rules; UPDATE agent_secrets SET incarnation='ffffffffffffffffffffffffffffffff'",
     );
     assert_eq!(
         phone(
@@ -952,7 +952,7 @@ fn secret_ckios_resend_vectors_are_emitted_by_vault_code_and_pinned() {
         agent_secret::approval_statement(a, MEMBER, &incarnation, &call(), &scope(), NOW + 600_000);
     let statement = serde_json::to_vec(&s).unwrap();
     let digest = phone::hex(&payload_hash(&statement));
-    store.fenced_write(|tx|tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms) VALUES (?1,'approve','key',?2,?3,'reserved:prefrontal-core','head','H',7,'scope','agent-A',?4,?5,?6)",rusqlite::params![a,incarnation,MEMBER,statement,digest,NOW+600_000]).map(|_|())).unwrap();
+    store.fenced_write(|tx|tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,covered) VALUES (?1,'approve','key',?2,?3,'reserved:prefrontal-core','head','H',7,'scope','agent-A',?4,?5,?6,(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=?2))",rusqlite::params![a,incarnation,MEMBER,statement,digest,NOW+600_000]).map(|_|())).unwrap();
     let item = json!({"request_id":a,"statement_sha256":digest});
     let send = |e: &Value, now: i64| -> (Vec<u8>, Vec<u8>, Value) {
         let bytes = serde_json::to_vec(e).unwrap();
@@ -1062,7 +1062,7 @@ fn secret_ckios_vectors_are_emitted_by_vault_code_and_pinned() {
             };
             let bytes = serde_json::to_vec(&s).unwrap();
             let hash = phone::hex(&payload_hash(&bytes));
-            store.fenced_write(|tx|tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms) VALUES (?1,?2,'key',?3,?4,'reserved:prefrontal-core','head','H',7,'scope','agent-A',?5,?6,?7)",rusqlite::params![id,if delete {"delete"}else{"approve"},incarnation,MEMBER,bytes,hash,NOW+600_000]).map(|_|())).unwrap();
+            store.fenced_write(|tx|tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,covered) VALUES (?1,?2,'key',?3,?4,'reserved:prefrontal-core','head','H',7,'scope','agent-A',?5,?6,?7,CASE WHEN ?2='approve' THEN (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=?3) END)",rusqlite::params![id,if delete {"delete"}else{"approve"},incarnation,MEMBER,bytes,hash,NOW+600_000]).map(|_|())).unwrap();
             statements.push(json!({"request_id":id,"statement_b64url":URL_SAFE_NO_PAD.encode(&bytes),"statement_sha256":hash}));
         }
         let mut items =

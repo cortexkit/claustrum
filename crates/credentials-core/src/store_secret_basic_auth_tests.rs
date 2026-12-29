@@ -257,7 +257,10 @@ fn nameless_multi_host_scope_counts_secrets_not_matching_rules() {
         &SecretMaterial::ApiKey(Secret::new(b"token".to_vec())),
     )
     .unwrap();
-    store.fenced_write(|tx| tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,location,record_version,key_id,envelope,created_at_ms,scope_json) VALUES ('rules','agent_api_key',?1,'active','authorization_basic:git@example.test',1,?2,?3,?4,?5)", rusqlite::params![incarnation, store.key_id.to_hex(), blob, NOW, scope.scope_json().unwrap()]).map(|_| ())).unwrap();
+    store.fenced_write(|tx| {
+        tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,location,record_version,key_id,envelope,created_at_ms,scope_json) VALUES ('rules','agent_api_key',?1,'active','authorization_basic:git@example.test',1,?2,?3,?4,?5)", rusqlite::params![incarnation, store.key_id.to_hex(), blob, NOW, scope.scope_json().unwrap()])?;
+        crate::store::secret_coverage::seed_rules(tx, incarnation, &scope)
+    }).unwrap();
     let mut named = call();
     named.name = "rules".into();
     if let agent_secret::UseTarget::ApiKey { host, .. } = &mut named.target {

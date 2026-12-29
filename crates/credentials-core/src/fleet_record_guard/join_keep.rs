@@ -573,7 +573,8 @@ impl FleetRecordGuard {
         if refused_since_the_join(tx, row, None)? || ends_soon(key.expires_at_ms, now) {
             return Ok(Fit::Drop);
         }
-        let Some(plan) = self.key_plan(tx, &key)? else {
+        let covered = tx.join_secret_covered(row)?;
+        let Some(plan) = self.key_plan(tx, &key, covered)? else {
             return Ok(Fit::Drop);
         };
         match &plan {
@@ -631,12 +632,27 @@ impl FleetRecordGuard {
         &self,
         tx: &FleetRecordTransaction<'_, '_>,
         key: &FleetSecretUse,
+        covered: Option<String>,
     ) -> rusqlite::Result<Option<SwitchPlan>> {
         let holder = &key.row.holder;
         let name = key.binding_name.clone();
         Ok(match (&key.pin, holder_flow(holder)) {
             (SecretPin::Secret(incarnation), flow) => {
-                let Some((_, scope)) = tx.current_secret_scope(&name)? else {
+                let Some((current, scope)) = tx.current_secret_scope(&name)? else {
+                    return Ok(None);
+                };
+                let Some(reviewed) =
+                    super::signed_scope(&key.destination).filter(|_| current == *incarnation)
+                else {
+                    return Ok(None);
+                };
+                let Some(scope) = tx.effective_secret_scope(
+                    incarnation,
+                    &scope,
+                    Some(&reviewed),
+                    covered.as_deref(),
+                )?
+                else {
                     return Ok(None);
                 };
                 let incarnation = incarnation.clone();
@@ -647,6 +663,7 @@ impl FleetRecordGuard {
                         incarnation,
                         scope,
                         methods: key.methods.clone(),
+                        covered,
                     }),
                     None => holder["agent_id"]
                         .as_str()
@@ -656,6 +673,7 @@ impl FleetRecordGuard {
                             workers: holder["workers"] == true,
                             incarnation,
                             scope,
+                            covered,
                         }),
                 }
             }

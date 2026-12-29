@@ -1161,10 +1161,12 @@ fn seed_agent_secret(
     let blob = agent_secret::seal(&store.key, incarnation, name, scope, &material).unwrap();
     store
         .fenced_write(|tx| {
+            tx.execute("DELETE FROM agent_secret_rules WHERE incarnation = (SELECT incarnation FROM agent_secrets WHERE name = ?1)", [name])?;
             tx.execute(
                 "UPDATE agent_secrets SET incarnation=?1, envelope=?2, scope_json=?3 WHERE name=?4",
                 rusqlite::params![incarnation, blob, scope_json, name],
-            )
+            )?;
+            crate::store::secret_coverage::seed_rules(tx, incarnation, scope)
         })
         .unwrap();
 }
@@ -1237,7 +1239,7 @@ fn pairing_bound_sample_envelope_signed_with_test_key_is_granted() {
     store
         .fenced_write(|tx| {
             tx.execute(
-                "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'',NULL)",
+                "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use,covered) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'',NULL,(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=?3))",
                 rusqlite::params![
                     request_id,
                     statement["secret"]["name"].as_str().unwrap(),
@@ -1343,7 +1345,7 @@ fn fleet_sample_envelope_signed_with_consent_key_is_granted() {
                 ],
             )?;
             tx.execute(
-                "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,secret_name,incarnation,asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,card_id,attempts) VALUES (?1,'fleet-A',?2,?3,'key',?4,?5,?6,?7,?8,'scope',x'7b7d',?9,0,?10,1)",
+                "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,secret_name,incarnation,asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,card_id,attempts,covered) VALUES (?1,'fleet-A',?2,?3,'key',?4,?5,?6,?7,?8,'scope',x'7b7d',?9,0,?10,1,(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=?4))",
                 rusqlite::params![
                     request_id,
                     "22222222222222222222222222222222",
@@ -1507,7 +1509,7 @@ fn library_only_statement_exceptions_pass_the_real_approval_transaction() {
         store
             .fenced_write(|tx| {
                 tx.execute(
-                    "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,NULL)",
+                    "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use,covered) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,NULL,CASE WHEN ?2='approve' THEN (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=?4) END)",
                     rusqlite::params![
                         request_id,
                         if delete { "delete" } else { "approve" },

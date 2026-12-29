@@ -398,6 +398,11 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn test_connection(&self) -> &rusqlite::Connection {
+        self.tx
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_execute(
         &self,
         sql: &str,

@@ -769,7 +769,7 @@ impl EncryptedStore {
             let Some(record) = self.enrolled_ssh(tx, &ssh.key, &ssh.local_use, Some(ssh.data.public_key()))? else { return Ok(Forwarded::Refused(Refusal { detail: "ssh_key", addressed: true })); };
             let aad_hash = request.map(|r| phone::hex(&payload_hash(r.aad)));
             if let Some(request) = request.filter(|_| !fresh_card) {
-                if let Some(answer) = replay(tx, self, request, aad_hash.as_deref().expect("receipt hash"), &record.incarnation, &[ReceiptGrant::Agent, ReceiptGrant::Once], now)? { return Ok(answer); }
+                if let Some(answer) = replay(tx, self, request, aad_hash.as_deref().expect("receipt hash"), &record.incarnation, &[ReceiptGrant::Agent, ReceiptGrant::Once], None, now)? { return Ok(answer); }
             }
             let mut card = None;
             let fleet_grant = match fleet {
@@ -1148,34 +1148,61 @@ impl EncryptedStore {
                 format!("AND duration = 'session' AND {sign_in} = 1 AND NOT {gated}")
             }
         };
-        let grant = tx.query_row(
-            &format!("SELECT grant_id, duration, first_released, {gated}, {sign_in} FROM secret_grants
+        let mut stmt = tx.prepare(&format!("SELECT grant_id, duration, first_released, {gated}, {sign_in}, settlement_destination, covered FROM secret_grants
               WHERE secret_name = ?1 AND incarnation = ?2 AND {}
                 AND asking_member_id = '' AND coverage = 'scope'
                 AND scope_owner = ?4 AND scope_kind = ?5 AND scope_ref = ?6
-                 AND settlement_destination = ?7 AND local_use IS ?8 AND sudo_start_id IS ?10
+                 AND (local_use IS NULL OR settlement_destination = ?7) AND local_use IS ?8 AND sudo_start_id IS ?10
                 AND (duration = 'once' OR (duration = 'session' AND local_use IS NULL AND session_epoch = ?9))
                 {only}
                ORDER BY {gated}, (duration = 'once'), {sign_in} DESC, CASE WHEN duration = 'session' THEN expires_at_ms ELSE 0 END DESC,
-                 granted_at_ms, grant_id LIMIT 1", timed_grant_serves("?3")),
-            rusqlite::params![call.name, record.incarnation, now, asking.owner, asking.kind,
-                asking.scope_ref, record.scope.use_fields().to_string(), local_use, super::sql_i64(asking.epoch)?,
-                call.target.sudo_start_id()],
-            |r| Ok((Grant { id: r.get(0)?, duration: r.get(1)?, first: r.get(2)? }, r.get::<_, bool>(3)?, r.get::<_, bool>(4)?)),
-        ).optional()?;
-        let Some((grant, gated, sign_in)) = grant else {
-            return Ok(Ok(None));
-        };
-        if gated {
-            return Ok(Err(SecretError::GrantRevocationsPending));
+                 granted_at_ms, grant_id", timed_grant_serves("?3")))?;
+        let mut rows = stmt.query(rusqlite::params![
+            call.name,
+            record.incarnation,
+            now,
+            asking.owner,
+            asking.kind,
+            asking.scope_ref,
+            record.scope.use_fields().to_string(),
+            local_use,
+            super::sql_i64(asking.epoch)?,
+            call.target.sudo_start_id()
+        ])?;
+        while let Some(row) = rows.next()? {
+            let destination: Option<String> = row.get(5)?;
+            let covered = crate::store::secret_coverage::covered_column(row, 6)?;
+            if local_use.is_none()
+                && (destination.is_none()
+                    || !crate::store::secret_coverage::check_local(
+                        tx,
+                        &record.incarnation,
+                        &record.scope,
+                        destination.as_deref(),
+                        covered.as_deref(),
+                        Some(&call.target),
+                    )?
+                    .allows_use())
+            {
+                continue;
+            }
+            if row.get::<_, bool>(3)? {
+                return Ok(Err(SecretError::GrantRevocationsPending));
+            }
+            let grant = Grant {
+                id: row.get(0)?,
+                duration: row.get(1)?,
+                first: row.get(2)?,
+            };
+            let reply = release_with_sign_in(record, row.get(4)?, now)
+                .map_err(|_| rusqlite_err("secret release failed"))?;
+            self.commit_agent_release(tx, call, LOCAL_ASKING_MEMBER, &grant, record, now)?;
+            return Ok(Ok(Some(SecretUseOutcome {
+                reply,
+                last_use: None,
+            })));
         }
-        let reply = release_with_sign_in(record, sign_in, now)
-            .map_err(|_| rusqlite_err("secret release failed"))?;
-        self.commit_agent_release(tx, call, LOCAL_ASKING_MEMBER, &grant, record, now)?;
-        Ok(Ok(Some(SecretUseOutcome {
-            reply,
-            last_use: None,
-        })))
+        Ok(Ok(None))
     }
 
     /// [`Self::secret_use_from`] for a call a paired computer forwarded, whose release
@@ -1381,6 +1408,7 @@ impl EncryptedStore {
                 &aad_sha256,
                 &record.incarnation,
                 &kinds,
+                Some((&record.scope, &call.target)),
                 now,
             )? {
                 return Ok(replay);
@@ -1587,7 +1615,14 @@ fn choose_grant(
     }
     let closed = store.grant_revoke_barrier().is_closed();
     let provenance = if closed { "provenance" } else { "'operator'" };
-    let mut stmt=conn.prepare(&format!("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use,{provenance} FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR {}) AND asking_member_id=?4 AND sudo_start_id IS ?5 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id", timed_grant_serves("?3")))?;
+    let website = if matches!(call.target, agent_secret::UseTarget::LocalProgram(_)) {
+        None
+    } else {
+        crate::store::fleet_records::secrets::secret_scope(conn, &call.name)?
+            .filter(|(current, _)| current == incarnation)
+            .map(|(_, scope)| scope)
+    };
+    let mut stmt=conn.prepare(&format!("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use,{provenance},covered,settlement_destination FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR {}) AND asking_member_id=?4 AND sudo_start_id IS ?5 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id", timed_grant_serves("?3")))?;
     let rows = stmt.query_map(
         rusqlite::params![
             incarnation,
@@ -1607,12 +1642,26 @@ fn choose_grant(
                 r.get::<_, bool>(6)?,
                 r.get::<_, Option<String>>(7)?,
                 r.get::<_, String>(8)?,
+                crate::store::secret_coverage::covered_column(r, 9)?,
+                r.get::<_, Option<String>>(10)?,
             ))
         },
     )?;
     let mut gated = false;
     for row in rows {
-        let (id, owner, kind, scope_ref, coverage, duration, first, local_use, provenance) = row?;
+        let (
+            id,
+            owner,
+            kind,
+            scope_ref,
+            coverage,
+            duration,
+            first,
+            local_use,
+            provenance,
+            covered,
+            destination,
+        ) = row?;
         match &call.target {
             agent_secret::UseTarget::LocalProgram(local) => {
                 let Some(raw) = local_use else {
@@ -1637,7 +1686,18 @@ fn choose_grant(
                 }
             }
             agent_secret::UseTarget::ApiKey { .. } | agent_secret::UseTarget::SiteLogin { .. } => {
-                if local_use.is_some() {
+                let Some(scope) = &website else { continue };
+                if local_use.is_some()
+                    || !crate::store::secret_coverage::check_local(
+                        conn,
+                        incarnation,
+                        scope,
+                        destination.as_deref(),
+                        covered.as_deref(),
+                        Some(&call.target),
+                    )?
+                    .allows_use()
+                {
                     continue;
                 }
             }
@@ -1675,6 +1735,7 @@ fn choose_grant(
 /// refuses the request rather than letting it fall through to a fresh release.
 /// `kinds` names the receipt kinds the calling path can have written, so an agent
 /// call never replays a flow release or the reverse.
+#[allow(clippy::too_many_arguments)]
 fn replay(
     tx: &rusqlite::Transaction<'_>,
     store: &EncryptedStore,
@@ -1682,6 +1743,7 @@ fn replay(
     aad_sha256: &str,
     incarnation: &str,
     kinds: &[ReceiptGrant],
+    scope_and_target: Option<(&SecretScope, &agent_secret::UseTarget)>,
     now: i64,
 ) -> rusqlite::Result<Option<Forwarded>> {
     let row = tx
@@ -1740,6 +1802,38 @@ fn replay(
     };
     if !live {
         return Ok(denied);
+    }
+    // A consumed Once has only its receipt. Edits invalidate those receipts as well as
+    // lasting ones; existing lasting grants must still cover the same target on a retry.
+    if let Some((scope, target)) = scope_and_target.filter(|_| kind != ReceiptGrant::Once) {
+        let query = match kind {
+            ReceiptGrant::Agent => {
+                "SELECT covered, settlement_destination FROM secret_grants WHERE grant_id = ?1"
+            }
+            ReceiptGrant::Flow => {
+                "SELECT covered, NULL FROM secret_flow_grants WHERE grant_id = ?1"
+            }
+            ReceiptGrant::Once => unreachable!(),
+        };
+        let (covered, destination): (_, Option<String>) =
+            tx.query_row(query, [&grant_id], |row| {
+                Ok((
+                    crate::store::secret_coverage::covered_column(row, 0)?,
+                    row.get(1)?,
+                ))
+            })?;
+        if !crate::store::secret_coverage::check_local(
+            tx,
+            incarnation,
+            scope,
+            destination.as_deref(),
+            covered.as_deref(),
+            Some(target),
+        )?
+        .allows_use()
+        {
+            return Ok(denied);
+        }
     }
     if kind != ReceiptGrant::Once && store.grant_revoke_barrier().is_closed() {
         let sql = match kind {
@@ -1910,10 +2004,40 @@ fn pending(
         // A request is reused only for the same asker, so two computers whose agents carry
         // the same scope stamp each get their own approval, never a shared one.
         let start_id = call.target.sudo_start_id();
-        let prior=tx.query_row("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL AND incarnation=?1 AND mapped_owner=?2 AND mapped_kind=?3 AND mapped_ref=?4 AND coverage=?5 AND asking_member_id=?6 AND local_use IS ?7 AND sudo_start_id IS ?8",rusqlite::params![incarnation,call.scope.owner,call.scope.kind,call.scope.scope_ref,call.coverage,asking_member,local_use,start_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,i64>(2)?))).optional()?;
-        if let Some((id, bytes, expiry)) = prior {
+        let mut stmt = tx.prepare("SELECT request_id,statement_bytes,request_expires_at_ms,covered FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL AND incarnation=?1 AND mapped_owner=?2 AND mapped_kind=?3 AND mapped_ref=?4 AND coverage=?5 AND asking_member_id=?6 AND local_use IS ?7 AND sudo_start_id IS ?8 ORDER BY request_id")?;
+        let mut requests = stmt.query(rusqlite::params![
+            incarnation,
+            call.scope.owner,
+            call.scope.kind,
+            call.scope.scope_ref,
+            call.coverage,
+            asking_member,
+            local_use,
+            start_id
+        ])?;
+        while let Some(row) = requests.next()? {
+            let covered = crate::store::secret_coverage::covered_column(row, 3)?;
+            if local_use.is_none() {
+                let Some(scope) = scope else { continue };
+                if !crate::store::secret_coverage::check(
+                    tx,
+                    incarnation,
+                    scope,
+                    None,
+                    covered.as_deref(),
+                    Some(&call.target),
+                )?
+                .allows_use()
+                {
+                    continue;
+                }
+            }
+            let id: String = row.get(0)?;
+            let bytes: Vec<u8> = row.get(1)?;
             return Ok(Ok(LocalUseOutcome::Done(approval_reply(
-                &id, &bytes, expiry,
+                &id,
+                &bytes,
+                row.get(2)?,
             ))));
         }
         // The per-scope limit counts this asker's requests only, so another computer
@@ -1969,7 +2093,11 @@ fn pending(
         let bytes = serde_json::to_vec(&statement)
             .map_err(|_| rusqlite_err("statement encoding failed"))?;
         let digest = phone::hex(&payload_hash(&bytes));
-        tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use,sudo_start_id) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",rusqlite::params![id,call.name,incarnation,member,call.scope.owner,call.scope.kind,call.scope.scope_ref,super::sql_i64(call.scope.epoch)?,call.coverage,call.agent_id,bytes,digest,expiry,asking_member,local_use,start_id])?;
+        let covered = scope
+            .map(|scope| crate::store::secret_coverage::snapshot(tx, incarnation, scope, None))
+            .transpose()?
+            .flatten();
+        tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use,sudo_start_id,covered) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",rusqlite::params![id,call.name,incarnation,member,call.scope.owner,call.scope.kind,call.scope.scope_ref,super::sql_i64(call.scope.epoch)?,call.coverage,call.agent_id,bytes,digest,expiry,asking_member,local_use,start_id,covered])?;
         Ok(Ok(LocalUseOutcome::Done(approval_reply(
             &id, &bytes, expiry,
         ))))
@@ -2058,8 +2186,8 @@ mod v2_use_tests {
                         blob,
                         V2_NOW
                     ],
-                )
-                .map(|_| ())
+                )?;
+                crate::store::secret_coverage::seed_rules(tx, &incarnation, &scope)
             })
             .unwrap();
         (root, Arc::new(store))
@@ -2202,8 +2330,8 @@ mod receipt_tests {
                 tx.execute(
                     "INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms) VALUES ('key',?1,?2,'active',?3,?4,?5,?6,1,?7,?8,?9)",
                     rusqlite::params![scope.kind(), incarnation, host, prefix, location, origin, store.key_id.to_hex(), blob, NOW],
-                )
-                .map(|_| ())
+                )?;
+                crate::store::secret_coverage::seed_rules(tx, incarnation, &scope)
             })
             .unwrap();
     }
@@ -2243,7 +2371,7 @@ mod receipt_tests {
 
     /// An agent grant for [`ASKER`] on the secret's current incarnation.
     fn agent_grant(store: &EncryptedStore, id: &str, duration: &str, expiry: i64) {
-        store.fenced_write(|tx| tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,asking_member_id) SELECT ?1,name,incarnation,'reserved:prefrontal-core','head','H','scope',?2,?3,?4,'envelope-hash',?5 FROM agent_secrets WHERE name='key'", rusqlite::params![id, duration, expiry, NOW, ASKER]).map(|_| ())).unwrap();
+        store.fenced_write(|tx| tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,asking_member_id,covered) SELECT ?1,name,incarnation,'reserved:prefrontal-core','head','H','scope',?2,?3,?4,'envelope-hash',?5,(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=agent_secrets.incarnation) FROM agent_secrets WHERE name='key'", rusqlite::params![id, duration, expiry, NOW, ASKER]).map(|_| ())).unwrap();
     }
 
     #[test]
@@ -2284,7 +2412,7 @@ mod receipt_tests {
     /// A flow grant for [`ASKER`] matching [`flow_call`].
     fn flow_grant(store: &EncryptedStore, id: &str) {
         let flow = flow_call().flow;
-        store.fenced_write(|tx| tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id) SELECT ?1,name,incarnation,?2,?3,?4,?5,'[\"GET\"]',?6,'envelope-hash',?7 FROM agent_secrets WHERE name='key'", rusqlite::params![id, flow.flow_id, crate::store::sql_i64(flow.version)?, flow.code_hash, flow.install_id, NOW, ASKER]).map(|_| ())).unwrap();
+        store.fenced_write(|tx| tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id,covered) SELECT ?1,name,incarnation,?2,?3,?4,?5,'[\"GET\"]',?6,'envelope-hash',?7,(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=agent_secrets.incarnation) FROM agent_secrets WHERE name='key'", rusqlite::params![id, flow.flow_id, crate::store::sql_i64(flow.version)?, flow.code_hash, flow.install_id, NOW, ASKER]).map(|_| ())).unwrap();
     }
 
     fn count(store: &EncryptedStore, query: &str) -> i64 {
@@ -2662,13 +2790,14 @@ mod receipt_tests {
                 tx.execute(
                     "INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10)",
                     rusqlite::params![name, scope.kind(), incarnation, host, prefix, location, origin, store.key_id.to_hex(), blob, NOW],
-                ).map(|_| ())
+                )?;
+                crate::store::secret_coverage::seed_rules(tx, incarnation, &scope)
             }).unwrap();
         };
         seed_basic("basic", "00000000000000000000000000000003");
         store.fenced_write(|tx| {
             tx.execute(
-                "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,asking_member_id) SELECT 'once-basic',name,incarnation,'reserved:prefrontal-core','head','H','scope','once',?1,?2,'envelope-hash',?3 FROM agent_secrets WHERE name='basic'",
+                "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,asking_member_id,covered) SELECT 'once-basic',name,incarnation,'reserved:prefrontal-core','head','H','scope','once',?1,?2,'envelope-hash',?3,(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=agent_secrets.incarnation) FROM agent_secrets WHERE name='basic'",
                 rusqlite::params![NOW + LIFETIME * 2, NOW, ASKER],
             ).map(|_| ())
         }).unwrap();
@@ -2867,7 +2996,7 @@ mod receipt_tests {
     fn a_forwarded_release_audits_its_asker_and_a_local_release_audits_what_it_always_did() {
         let (_root, store) = setup("receipt-audit-asker");
         // A local permanent grant (asker '') and a forwarded permanent grant for ASKER.
-        store.fenced_write(|tx| tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,asking_member_id) SELECT 'local-1',name,incarnation,'reserved:prefrontal-core','head','H','scope','permanent',0,?1,'envelope-hash','' FROM agent_secrets WHERE name='key'", [NOW]).map(|_| ())).unwrap();
+        store.fenced_write(|tx| tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,asking_member_id,covered) SELECT 'local-1',name,incarnation,'reserved:prefrontal-core','head','H','scope','permanent',0,?1,'envelope-hash','',(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=agent_secrets.incarnation) FROM agent_secrets WHERE name='key'", [NOW]).map(|_| ())).unwrap();
         agent_grant(&store, "forwarded-1", "permanent", 0);
         store.secret_use(&call(), || NOW).unwrap();
         let seals = Cell::new(0);
@@ -2884,7 +3013,7 @@ mod receipt_tests {
 
         // Flow releases follow the same rule.
         let flow = flow_call().flow;
-        store.fenced_write(|tx| tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id) SELECT 'local-flow',name,incarnation,?1,?2,?3,?4,'[\"GET\"]',?5,'envelope-hash','' FROM agent_secrets WHERE name='key'", rusqlite::params![flow.flow_id, crate::store::sql_i64(flow.version)?, flow.code_hash, flow.install_id, NOW]).map(|_| ())).unwrap();
+        store.fenced_write(|tx| tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id,covered) SELECT 'local-flow',name,incarnation,?1,?2,?3,?4,'[\"GET\"]',?5,'envelope-hash','',(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=agent_secrets.incarnation) FROM agent_secrets WHERE name='key'", rusqlite::params![flow.flow_id, crate::store::sql_i64(flow.version)?, flow.code_hash, flow.install_id, NOW]).map(|_| ())).unwrap();
         flow_grant(&store, "forwarded-flow");
         store.secret_flow_use(&flow_call(), || NOW).unwrap();
         let flow_aad = aad().iter().rev().copied().collect::<Vec<_>>();

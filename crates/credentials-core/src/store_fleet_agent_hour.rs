@@ -354,8 +354,8 @@ pub(super) fn materialize_answer(
     let saved = tx.execute(
         "INSERT INTO secret_prepared_records
              (record_id, record_digest, payload_digest, record, payload, deliver_until_ms,
-              request_id, generation, incarnation, binding_name, destination)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, request_id, generation, incarnation, binding_name, destination
+              request_id, generation, incarnation, binding_name, destination, covered)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, request_id, generation, incarnation, binding_name, destination, covered
            FROM secret_prepared_records WHERE record_id=?7 AND active=1",
         params![reserved, fingerprint(record), hour.payload_digest, record, payload, hour.deliver_until_ms, source.id],
     )?;

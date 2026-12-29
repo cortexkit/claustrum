@@ -658,14 +658,39 @@ impl EncryptedStore {
         let Some(local_use) = local_use(card, &statement).filter(|_| present) else {
             return Ok(false);
         };
+        let covered = tx.query_row(
+            "SELECT covered FROM secret_agent_cards WHERE request_id = ?1",
+            [&card.request_id],
+            |row| crate::store::secret_coverage::covered_column(row, 0),
+        )?;
+        if !card.local_program {
+            let Some((incarnation, scope)) =
+                crate::store::fleet_records::secrets::secret_scope(tx, &card.secret_name)?
+            else {
+                return Ok(false);
+            };
+            if card.filing_destination.is_none()
+                || !crate::store::secret_coverage::check_local(
+                    tx,
+                    &incarnation,
+                    &scope,
+                    card.filing_destination.as_deref(),
+                    covered.as_deref(),
+                    None,
+                )?
+                .covers_any()
+            {
+                return Ok(false);
+            }
+        }
         let session_epoch = (envelope.duration == "session").then_some(card.asking_epoch);
         let id = super::super::next_secret_grant_id(tx, now)?;
         let hash = sha256_hex_of_bytes(bytes);
         tx.execute(
             "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind, scope_ref,
                  coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id, card_ref,
-                 asking_member_id, local_use, session_epoch, settlement_destination, provenance, sudo_start_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scope', ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?14, ?15, 'card', ?16)",
+                  asking_member_id, local_use, session_epoch, settlement_destination, provenance, sudo_start_id, covered)
+              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scope', ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?14, ?15, 'card', ?16, ?17)",
             params![
                 id,
                 card.secret_name,
@@ -683,6 +708,7 @@ impl EncryptedStore {
                 session_epoch,
                 card.filing_destination,
                 card.sudo_start_id,
+                covered,
             ],
         )?;
         // From the filed statement alone: it is what the person signed.

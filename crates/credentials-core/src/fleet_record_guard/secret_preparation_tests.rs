@@ -266,10 +266,16 @@ async fn prepared_and_accepted_incarnations_do_not_follow_delete_and_recreate() 
     store
         .secret_operator_delete_audited(&call.name, "operator")
         .unwrap();
-    seed_secret(&store);
-    store.with_fleet_record_transaction(|tx| tx.test_execute(
-        "UPDATE agent_secrets SET incarnation = '00000000000000000000000000000002' WHERE name = ?1", [&call.name],
-    )).unwrap();
+    crate::test_support::secret_page::agent_secret(
+        &store,
+        &call.name,
+        "00000000000000000000000000000002",
+        &crate::agent_secret::SecretScope::ApiKey {
+            host: "x.test".into(),
+            path_prefix: Some("/repos/a".into()),
+            location: "header:X-Api-Key".into(),
+        },
+    );
     assert_preparation_state(&store, &outstanding, Some(&call), 4, false);
     assert_preparation_state(&store, &agent, None, 4, false);
     let repeated = guard
@@ -328,24 +334,24 @@ async fn recheck_remembers_destination_drift_after_it_reverts() {
         ResultState::Waiting,
         "signer_unknown",
     );
-    let path = |prefix| {
+    let location = |location| {
         store
             .with_fleet_record_transaction(|tx| {
                 tx.test_execute(
-                    "UPDATE agent_secrets SET path_prefix = ?1 WHERE name = ?2",
-                    params![prefix, call.name],
+                    "UPDATE agent_secrets SET location = ?1 WHERE name = ?2",
+                    params![location, call.name],
                 )
             })
             .unwrap()
     };
-    path("/changed");
+    location("header:X-Other-Key");
     recheck(&guard, &store, 5, vec![]).await;
     assert_answer(
         store.fleet_held_record(&held_key).unwrap().unwrap().answer,
         ResultState::Waiting,
         "signer_unknown",
     );
-    path("/repos/a");
+    location("header:X-Api-Key");
     assert_answer(
         deliver(&guard, &store, &held_bytes, 6, &book, &reports).await,
         ResultState::Refused,

@@ -110,7 +110,8 @@ fn seed(store: &EncryptedStore, name: &str, scope: &SecretScope, material: &Secr
     let (host, prefix, location, origin) = phone::columns(scope);
     store
         .fenced_write(|tx| {
-            tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10)", rusqlite::params![name, scope.kind(), incarnation, host, prefix, location, origin, store.key_id.to_hex(), blob, NOW]).map(|_| ())
+            tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10)", rusqlite::params![name, scope.kind(), incarnation, host, prefix, location, origin, store.key_id.to_hex(), blob, NOW])?;
+            crate::store::secret_coverage::seed_rules(tx, incarnation, scope)
         })
         .unwrap();
 }

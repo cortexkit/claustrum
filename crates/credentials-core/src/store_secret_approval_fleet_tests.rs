@@ -115,6 +115,7 @@ fn setup(tag: &str) -> (TestTempDir, EncryptedStore) {
                 rusqlite::params![scope.kind(), incarnation(), host, prefix, location, origin,
                     store.key_id.to_hex(), blob, NOW],
             )?;
+            crate::store::secret_coverage::seed_rules(tx, &incarnation(), &scope)?;
             tx.execute(
                 "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state)
                  VALUES (?1,?2,100,0,'counting')",
@@ -189,8 +190,9 @@ fn file_card_at(
             tx.execute(
                 "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,secret_name,incarnation,
                      asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,
-                     card_id,attempts)
-                 VALUES (?1,'fleet-A',?2,?3,'key',?4,?5,?6,?7,7,'scope',x'7b7d',?8,?9,'card-' || ?1,1)",
+                     card_id,attempts,covered)
+                 VALUES (?1,'fleet-A',?2,?3,'key',?4,?5,?6,?7,7,'scope',x'7b7d',?8,?9,'card-' || ?1,1,
+                         CASE WHEN NOT ?9 THEN (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=?4) END)",
                 rusqlite::params![id, issuer, head, incarnation(), call.scope.owner, call.scope.kind,
                     call.scope.scope_ref, expiry, local],
             )?;

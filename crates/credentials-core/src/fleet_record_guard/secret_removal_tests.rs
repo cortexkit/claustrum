@@ -27,12 +27,16 @@ pub(super) fn signer_book(signer: &SigningKey) -> Book<'static> {
 }
 
 pub(super) fn put_other_secret(store: &EncryptedStore) {
-    store.with_fleet_record_transaction(|tx| tx.test_execute(
-        "INSERT INTO agent_secrets
-         (name, kind, incarnation, state, host, path_prefix, location, record_version, key_id, envelope, created_at_ms)
-         VALUES ('other', 'agent_api_key', ?1, 'active', 'x.test', '/repos/a', 'header:X-Api-Key', 1, 'test', x'00', 1)",
-        [OTHER_INC],
-    )).unwrap();
+    crate::test_support::secret_page::agent_secret(
+        store,
+        "other",
+        OTHER_INC,
+        &crate::agent_secret::SecretScope::ApiKey {
+            host: "x.test".into(),
+            path_prefix: Some("/repos/a".into()),
+            location: "header:X-Api-Key".into(),
+        },
+    );
 }
 
 pub(super) fn prepare_flow(

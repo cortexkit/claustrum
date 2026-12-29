@@ -49,7 +49,10 @@ fn seed(store: &EncryptedStore, name: &str, scope: &SecretScope, material: &Secr
     let incarnation = format!("{:032x}", name.bytes().map(u64::from).sum::<u64>());
     let blob = agent_secret::seal(&store.key, &incarnation, name, scope, material).unwrap();
     let (host, prefix, location, origin) = phone::columns(scope);
-    store.fenced_write(|tx|tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",rusqlite::params![name,scope.kind(),incarnation,host,prefix,location,origin,store.key_id.to_hex(),blob,NOW,scope.scope_json().unwrap()]).map(|_|())).unwrap();
+    store.fenced_write(|tx| {
+        tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",rusqlite::params![name,scope.kind(),incarnation,host,prefix,location,origin,store.key_id.to_hex(),blob,NOW,scope.scope_json().unwrap()])?;
+        crate::store::secret_coverage::seed_rules(tx, &incarnation, scope)
+    }).unwrap();
 }
 fn setup(tag: &str) -> (crate::test_support::TestTempDir, Arc<EncryptedStore>) {
     let (root, store) = rig(tag, 65);
@@ -74,7 +77,7 @@ fn count(store: &EncryptedStore, query: &str) -> i64 {
         .unwrap()
 }
 fn grant(store: &EncryptedStore, id: &str, duration: &str, expiry: i64, created: i64) {
-    store.fenced_write(|tx|tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256) SELECT ?1,name,incarnation,'reserved:prefrontal-core','head','H','scope',?2,?3,?4,'envelope-hash' FROM agent_secrets WHERE name='key'",rusqlite::params![id,duration,expiry,created]).map(|_|())).unwrap();
+    store.fenced_write(|tx|tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,covered) SELECT ?1,name,incarnation,'reserved:prefrontal-core','head','H','scope',?2,?3,?4,'envelope-hash',(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=agent_secrets.incarnation) FROM agent_secrets WHERE name='key'",rusqlite::params![id,duration,expiry,created]).map(|_|())).unwrap();
 }
 fn use_reply(store: &EncryptedStore, call: &SecretUse, now: i64) -> Value {
     store
@@ -207,7 +210,8 @@ fn secret_release_is_by_kind_and_sender_only() {
             )),
         },
     );
-    sql(&store,"UPDATE secret_grants SET secret_name='login',incarnation=(SELECT incarnation FROM agent_secrets WHERE name='login'),first_released=0");
+    sql(&store,"UPDATE secret_grants SET secret_name='login',incarnation=(SELECT incarnation FROM agent_secrets WHERE name='login'),first_released=0,
+         covered=(SELECT json_group_array(local_id) FROM agent_secret_rules r JOIN agent_secrets s USING (incarnation) WHERE s.name='login')");
     let mut login_call = call();
     login_call.name = "login".into();
     login_call.target = agent_secret::UseTarget::SiteLogin {

@@ -58,6 +58,14 @@ pub struct OpenCard {
     pub expires_at_ms: i64,
 }
 
+struct PriorWebsiteCard {
+    open: OpenCard,
+    same_asker: bool,
+    past_question: bool,
+    covered: Option<String>,
+    destination: Option<String>,
+}
+
 /// The format to use only if a fleet head needs a new card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FleetCardMode {
@@ -274,35 +282,70 @@ pub(super) fn prepare(
         }
     } else {
         // The open card of a join already asks to keep a permission that covers this caller.
-        if let Some(stamp) = stamp {
-            for (open, row) in records.asked_secret_rows(&call.name, incarnation, now)? {
+        if let (Some(stamp), CardSubject::Secret(secret)) = (stamp, &subject) {
+            for (open, row) in records.asked_secret_rows(
+                &call.name,
+                incarnation,
+                now,
+                &secret.scope,
+                &call.target,
+            )? {
                 if stamp.matches(records, &row)? {
                     return Ok(Ok(CardPreparation::Done(Some(open))));
                 }
             }
         }
-        let prior: Option<(OpenCard, bool, bool)> = tx.query_row(
+        let prior = tx.query_row(
             concat!("SELECT request_id, CASE WHEN ", has_hour!("c"), " THEN expires_at_ms
                           ELSE COALESCE(answer_until_ms,expires_at_ms) END,
                     asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND asking_epoch=?8 AND coverage=?9,
                     (settled_card_id IS NULL AND answer_until_ms IS NOT NULL)
-                      OR COALESCE(answer_until_ms,expires_at_ms)<=?10
-               FROM secret_agent_cards c WHERE active=1 AND computer_id=?1 AND secret_name=?2
+                       OR COALESCE(answer_until_ms,expires_at_ms)<=?10,
+                    c.covered, f.filing_destination
+                FROM secret_agent_cards c JOIN secret_filed_requests f USING (request_id)
+                WHERE active=1 AND computer_id=?1 AND secret_name=?2
                 AND incarnation=?3 AND head_agent_id IS ?4
                  AND (?4 IS NOT NULL OR (asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND local_program=0))"),
             params![machine, call.name, incarnation, head, asking.owner, asking.scope_ref,
                 asking.kind, epoch, call.coverage, now],
-            |r| Ok((OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? }, r.get(2)?, r.get(3)?)),
+            |r| Ok(PriorWebsiteCard {
+                open: OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? },
+                same_asker: r.get(2)?,
+                past_question: r.get(3)?,
+                covered: crate::store::secret_coverage::covered_column(r, 4)?,
+                destination: r.get(5)?,
+            }),
         ).optional()?;
         match prior {
             // A card past its question deadline can still have an answer in transit or waiting
             // for verification. Replace it only once the new card is certain.
-            Some((late, _, true)) => {
-                replaced = Some(late.request_id);
+            Some(prior) if prior.past_question => {
+                replaced = Some(prior.open.request_id);
             }
-            Some((open, true, false)) => return Ok(Ok(CardPreparation::Done(Some(open)))),
-            Some((other, false, false)) if probe => probe_exclusion = Some(other.request_id),
-            Some((other, false, false)) => close(tx, &other.request_id)?,
+            Some(prior) => {
+                let covers_use = match &subject {
+                    CardSubject::Secret(secret) if prior.same_asker => {
+                        crate::store::secret_coverage::check_local(
+                            tx,
+                            incarnation,
+                            &secret.scope,
+                            prior.destination.as_deref(),
+                            prior.covered.as_deref(),
+                            Some(&call.target),
+                        )?
+                        .allows_use()
+                    }
+                    _ => false,
+                };
+                if covers_use {
+                    return Ok(Ok(CardPreparation::Done(Some(prior.open))));
+                }
+                if probe {
+                    probe_exclusion = Some(prior.open.request_id);
+                } else {
+                    close(tx, &prior.open.request_id)?;
+                }
+            }
             None => {}
         }
     }
@@ -395,6 +438,12 @@ pub(super) fn prepare(
         close(tx, &replaced)?;
     }
     let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(&bytes);
+    let covered = match &subject {
+        CardSubject::Secret(secret) => {
+            crate::store::secret_coverage::snapshot(tx, incarnation, &secret.scope, None)?
+        }
+        CardSubject::SshKey { .. } => None,
+    };
     let body = if let (Some(head), Some(choices)) = (head, choices) {
         let generation: u64 = tx.query_row(
             "INSERT INTO secret_agent_card_generations (computer_id,agent_id,secret_name,incarnation,generation)
@@ -411,13 +460,14 @@ pub(super) fn prepare(
         ]))?);
         let pin = SecretPin::Secret(incarnation.to_owned());
         for alternative in &choices.alternatives {
-            records.save_secret_preparation(
+            records.save_secret_preparation_with_review(
                 alternative,
                 &pin,
                 &call.name,
                 None,
                 None,
                 Some((&id, generation)),
+                crate::store::fleet_records::secrets::PreparationReview::Copied(covered.as_deref()),
             )?;
         }
         let mut grant = json!({
@@ -437,11 +487,11 @@ pub(super) fn prepare(
     )?;
     tx.execute(
         "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,secret_name,incarnation,
-             asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,sudo_start_id)
-           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+             asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,sudo_start_id,covered)
+           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
         params![id, fleet, machine, head, call.name, incarnation, asking.owner, asking.kind,
             asking.scope_ref, epoch, call.coverage, encode(&body)?, expiry, local_program,
-            call.target.sudo_start_id()],
+            call.target.sudo_start_id(), covered],
     )?;
     Ok(Ok(CardPreparation::Done(Some(OpenCard {
         request_id: id,

@@ -126,7 +126,7 @@ fn destination(row: &GrantRow) -> rusqlite::Result<SecretDestination> {
 }
 
 /// Today's secret-row scope label for a secret's signed destination.
-fn secret_scope_label(name: &str, scope: &SecretScope) -> Option<String> {
+pub(crate) fn secret_scope_label(name: &str, scope: &SecretScope) -> Option<String> {
     Some(match scope {
         SecretScope::ApiKey {
             host, path_prefix, ..
@@ -265,8 +265,38 @@ fn render(
     let subject_id = text(&row.subject, "id")?;
     let (subject_label, scope_label) = match text(&row.subject, "kind")? {
         "secret" => {
-            let label = secret_destination_label(subject_id, &destination, sign_in)
-                .ok_or(rusqlite::Error::InvalidQuery)?;
+            let mut effective = None;
+            if let Some(usage) = tx.listed_secret_use(&grant.key.id, &row.row_key)? {
+                if let crate::store::fleet_records::secrets::SecretPin::Secret(incarnation) =
+                    &usage.pin
+                {
+                    if let Some((current, scope)) = tx.current_secret_scope(subject_id)? {
+                        if current == *incarnation
+                            && !usage.destination_changed
+                            && usage.destination.machine_id.is_none()
+                        {
+                            if let Some(reviewed) = signed_scope(&usage.destination) {
+                                effective = tx.effective_secret_scope(
+                                    incarnation,
+                                    &scope,
+                                    Some(&reviewed),
+                                    usage.covered.as_deref(),
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+            let label = match effective {
+                Some(scope) if sign_in && scope.is_site_login() => {
+                    sign_in_label(subject_id, scope.sites())
+                }
+                Some(scope) => {
+                    secret_scope_label(subject_id, &scope).ok_or(rusqlite::Error::InvalidQuery)?
+                }
+                None => secret_destination_label(subject_id, &destination, sign_in)
+                    .ok_or(rusqlite::Error::InvalidQuery)?,
+            };
             (subject_id, label)
         }
         // An automation's saved key: the subject names the key id, and the destination is

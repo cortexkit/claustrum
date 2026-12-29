@@ -1925,6 +1925,7 @@ impl EncryptedStore {
              record_version, key_id, envelope, created_at_ms, scope_json) VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?11)",
             params![name, scope.kind(), incarnation, host, prefix, location, origin, self.key_id.to_hex(), blob, now, scope_json],
         )?;
+        crate::store::secret_coverage::seed_rules(tx, &incarnation, scope)?;
         Ok(incarnation)
     }
 

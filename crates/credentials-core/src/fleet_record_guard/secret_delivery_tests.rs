@@ -145,8 +145,9 @@ fn prepare(
             tx.test_execute(
                 "INSERT INTO secret_prepared_records
                (record_id, record_digest, payload_digest, record, payload, deliver_until_ms,
-                incarnation, binding_name, request_id, destination)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?9, 'sample', ?7, ?8)",
+                 incarnation, binding_name, request_id, destination, covered)
+              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?9, 'sample', ?7, ?8,
+                      (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation = ?9))",
                 params![
                     key.id,
                     key.digest,
@@ -164,12 +165,21 @@ fn prepare(
 }
 
 fn seed_secret(store: &EncryptedStore) {
-    store.with_fleet_record_transaction(|tx| tx.test_execute(
-        "INSERT OR IGNORE INTO agent_secrets
-         (name, kind, incarnation, state, host, path_prefix, location, record_version, key_id, envelope, created_at_ms)
-         VALUES ('sample', 'agent_api_key', ?1, 'active', 'x.test', '/repos/a', 'header:X-Api-Key', 1, 'test', x'00', 1)",
-        [SECRET_INC],
-    )).unwrap();
+    store.with_fleet_record_transaction(|tx| {
+        if tx.test_execute(
+            "INSERT OR IGNORE INTO agent_secrets
+             (name, kind, incarnation, state, host, path_prefix, location, record_version, key_id, envelope, created_at_ms)
+             VALUES ('sample', 'agent_api_key', ?1, 'active', 'x.test', '/repos/a', 'header:X-Api-Key', 1, 'test', x'00', 1)",
+            [SECRET_INC],
+        )? == 1 {
+            // Some delivery fixtures make the same reviewed row temporarily unavailable.
+            tx.test_execute(
+                "INSERT INTO agent_secret_rules (incarnation, local_id, rule) VALUES (?1, ?2, ?3)",
+                params![SECRET_INC, "1".repeat(32), r#"{"host":"x.test","path_prefix":"/repos/a"}"#],
+            )?;
+        }
+        Ok(())
+    }).unwrap();
 }
 
 fn known_secret(n: u8) -> (String, Record, Vec<u8>) {

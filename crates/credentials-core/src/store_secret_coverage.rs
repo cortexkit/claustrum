@@ -1,0 +1,344 @@
+//! Match a website review against the stable rules of its pinned secret row.
+
+use super::secret_edit_init::{canonical_rules, mint_rule_id};
+use crate::agent_secret::{SecretRule, SecretScope, UseTarget, DEFAULT_SECRET_PORT};
+use rusqlite::{params, Connection};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A durable destination mismatch is different from a missing review or an uncovered use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Coverage {
+    Changed,
+    Unavailable,
+    Available { allows_use: bool },
+}
+
+impl Coverage {
+    pub(crate) fn covers_any(self) -> bool {
+        matches!(self, Self::Available { .. })
+    }
+
+    pub(crate) fn allows_use(self) -> bool {
+        matches!(self, Self::Available { allows_use: true })
+    }
+}
+
+pub(crate) fn seed_rules(
+    conn: &Connection,
+    incarnation: &str,
+    scope: &SecretScope,
+) -> rusqlite::Result<()> {
+    if super::read_schema_version(conn)? < super::SECRET_EDIT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    for rule in canonical_rules(scope)?.into_iter().collect::<BTreeSet<_>>() {
+        conn.execute(
+            "INSERT INTO agent_secret_rules (incarnation, local_id, rule) VALUES (?1, ?2, ?3)",
+            params![incarnation, mint_rule_id()?, rule],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn covered_column(
+    row: &rusqlite::Row<'_>,
+    at: usize,
+) -> rusqlite::Result<Option<String>> {
+    Ok(row.get_ref(at)?.as_str().ok().map(str::to_owned))
+}
+
+fn stored_rules(
+    conn: &Connection,
+    incarnation: &str,
+) -> rusqlite::Result<BTreeMap<String, String>> {
+    let mut stmt = conn
+        .prepare_cached("SELECT rule, local_id FROM agent_secret_rules WHERE incarnation = ?1")?;
+    let rows = stmt.query_map([incarnation], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
+fn single_rules(scope: &SecretScope) -> Vec<SecretScope> {
+    match scope {
+        SecretScope::ApiKeyRules { rules, location } => rules
+            .iter()
+            .map(|rule| {
+                if rule.port.is_none() && !rule.host.starts_with("*.") {
+                    SecretScope::ApiKey {
+                        host: rule.host.clone(),
+                        path_prefix: rule.path_prefix.clone(),
+                        location: location.clone(),
+                    }
+                } else {
+                    SecretScope::ApiKeyRules {
+                        rules: vec![rule.clone()],
+                        location: location.clone(),
+                    }
+                }
+            })
+            .collect(),
+        SecretScope::SiteLoginOrigins { origins } => origins
+            .iter()
+            .map(|origin| SecretScope::SiteLogin {
+                origin: origin.clone(),
+            })
+            .collect(),
+        SecretScope::LocalProgram { .. } => Vec::new(),
+        _ => vec![scope.clone()],
+    }
+}
+
+fn api_rule(scope: &SecretScope) -> Option<SecretRule> {
+    match scope {
+        SecretScope::ApiKey {
+            host, path_prefix, ..
+        } => Some(SecretRule {
+            host: host.clone(),
+            path_prefix: path_prefix.clone(),
+            port: None,
+        }),
+        SecretScope::ApiKeyRules { rules, .. } => match rules.as_slice() {
+            [rule] => Some(rule.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn contains_rule(live: &SecretScope, reviewed: &SecretScope) -> bool {
+    let target = match reviewed {
+        SecretScope::SiteLogin { origin } => UseTarget::SiteLogin {
+            origin: origin.clone(),
+        },
+        _ => {
+            let Some(rule) = api_rule(reviewed) else {
+                return false;
+            };
+            let host = if let Some(suffix) = rule.host.strip_prefix("*.") {
+                // A wildcard covers one label; only the same wildcard covers the whole rule.
+                if api_rule(live).is_none_or(|live| live.host != rule.host) {
+                    return false;
+                }
+                format!("a.{suffix}")
+            } else {
+                rule.host
+            };
+            UseTarget::ApiKey {
+                scheme: "https".into(),
+                host,
+                port: rule.port.unwrap_or(DEFAULT_SECRET_PORT),
+                path: rule.path_prefix.unwrap_or_else(|| "/".into()),
+                query: None,
+            }
+        }
+    };
+    target.matches(live)
+}
+
+/// Capture the supporting rules at review time, never when an old review is used again.
+pub(crate) fn snapshot(
+    conn: &Connection,
+    incarnation: &str,
+    live: &SecretScope,
+    reviewed: Option<&SecretScope>,
+) -> rusqlite::Result<Option<String>> {
+    if matches!(live, SecretScope::LocalProgram { .. }) {
+        return Ok(None);
+    }
+    let rules = stored_rules(conn, incarnation)?;
+    let mut ids = BTreeSet::new();
+    let reviewed = reviewed.map(single_rules);
+    for rule in single_rules(live) {
+        if reviewed.as_ref().is_some_and(|reviewed| {
+            !reviewed
+                .iter()
+                .any(|reviewed| contains_rule(&rule, reviewed))
+        }) {
+            continue;
+        }
+        for key in canonical_rules(&rule)? {
+            if let Some(id) = rules.get(&key) {
+                ids.insert(id);
+            }
+        }
+    }
+    serde_json::to_string(&ids)
+        .map(Some)
+        .map_err(|_| super::rusqlite_err("website review encoding failed"))
+}
+
+fn decode_set(covered: Option<&str>) -> Option<BTreeSet<String>> {
+    let list: Vec<String> = serde_json::from_str(covered?).ok()?;
+    let ids: BTreeSet<_> = list.into_iter().collect();
+    ids.iter()
+        .all(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .then_some(ids)
+}
+
+pub(crate) fn has_set(covered: Option<&str>) -> bool {
+    decode_set(covered).is_some()
+}
+
+pub(crate) fn check_local(
+    conn: &Connection,
+    incarnation: &str,
+    live: &SecretScope,
+    destination: Option<&str>,
+    covered: Option<&str>,
+    target: Option<&UseTarget>,
+) -> rusqlite::Result<Coverage> {
+    let reviewed = destination.and_then(|raw| parse_local_destination(live.kind(), raw));
+    if destination.is_some() && reviewed.is_none() {
+        return Ok(Coverage::Unavailable);
+    }
+    check(conn, incarnation, live, reviewed.as_ref(), covered, target)
+}
+
+pub(crate) fn parse_local_destination(kind: &str, raw: &str) -> Option<SecretScope> {
+    let fields = serde_json::from_str(raw).ok()?;
+    SecretScope::from_use(kind, &fields).ok()
+}
+
+/// With no target this asks whether anything remains covered. With a target it also
+/// requires both the reviewed destination and one of its supporting live rules to allow it.
+/// Callers check the holder, method and incarnation independently.
+pub(crate) fn check(
+    conn: &Connection,
+    incarnation: &str,
+    live: &SecretScope,
+    reviewed: Option<&SecretScope>,
+    covered: Option<&str>,
+    target: Option<&UseTarget>,
+) -> rusqlite::Result<Coverage> {
+    Ok(evaluate(conn, incarnation, live, reviewed, covered, target)?.0)
+}
+
+/// A pending answer cannot introduce any destination outside the stored review.
+pub(crate) fn covers_review(
+    conn: &Connection,
+    incarnation: &str,
+    live: &SecretScope,
+    reviewed: &SecretScope,
+    covered: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let (coverage, effective) = evaluate(conn, incarnation, live, Some(reviewed), covered, None)?;
+    Ok(coverage.covers_any()
+        && single_rules(reviewed)
+            .iter()
+            .all(|rule| effective.contains(rule)))
+}
+
+/// A new record keeping an existing permission can only show its still-covered destination.
+pub(crate) fn effective_scope(
+    conn: &Connection,
+    incarnation: &str,
+    live: &SecretScope,
+    reviewed: Option<&SecretScope>,
+    covered: Option<&str>,
+) -> rusqlite::Result<Option<SecretScope>> {
+    let (_, effective) = evaluate(conn, incarnation, live, reviewed, covered, None)?;
+    let Some(first) = effective.first() else {
+        return Ok(None);
+    };
+    let scope = match first {
+        SecretScope::ApiKey { location, .. } | SecretScope::ApiKeyRules { location, .. } => {
+            let rules: Vec<_> = effective.iter().filter_map(api_rule).collect();
+            match rules.as_slice() {
+                [rule] if rule.port.is_none() && !rule.host.starts_with("*.") => {
+                    SecretScope::ApiKey {
+                        host: rule.host.clone(),
+                        path_prefix: rule.path_prefix.clone(),
+                        location: location.clone(),
+                    }
+                }
+                _ => SecretScope::ApiKeyRules {
+                    rules,
+                    location: location.clone(),
+                },
+            }
+        }
+        SecretScope::SiteLogin { .. } if effective.len() > 1 => SecretScope::SiteLoginOrigins {
+            origins: effective
+                .iter()
+                .flat_map(|scope| scope.sites().iter().cloned())
+                .collect(),
+        },
+        _ => first.clone(),
+    };
+    Ok(scope.canonicalized().ok())
+}
+
+fn evaluate(
+    conn: &Connection,
+    incarnation: &str,
+    live: &SecretScope,
+    reviewed: Option<&SecretScope>,
+    covered: Option<&str>,
+    target: Option<&UseTarget>,
+) -> rusqlite::Result<(Coverage, Vec<SecretScope>)> {
+    if matches!(live, SecretScope::LocalProgram { .. }) {
+        return Ok((
+            if reviewed.is_some_and(|reviewed| reviewed != live) {
+                Coverage::Changed
+            } else {
+                Coverage::Available {
+                    allows_use: target.is_none_or(|target| target.matches(live)),
+                }
+            },
+            Vec::new(),
+        ));
+    }
+    let Some(covered) = decode_set(covered) else {
+        return Ok((Coverage::Unavailable, Vec::new()));
+    };
+    if reviewed.is_some_and(|reviewed| {
+        reviewed.kind() != live.kind()
+            || reviewed.use_fields()["location"] != live.use_fields()["location"]
+    }) {
+        return Ok((Coverage::Changed, Vec::new()));
+    }
+    if covered.is_empty() {
+        return Ok((Coverage::Unavailable, Vec::new()));
+    }
+    let ids = stored_rules(conn, incarnation)?;
+    let mut effective = Vec::new();
+    let mut allows_use = false;
+    let signed_rules = reviewed.map(single_rules);
+    for rule in single_rules(live) {
+        if !canonical_rules(&rule)?
+            .iter()
+            .any(|key| ids.get(key).is_some_and(|id| covered.contains(id)))
+        {
+            continue;
+        }
+        if let Some(signed_rules) = &signed_rules {
+            for signed in signed_rules
+                .iter()
+                .filter(|signed| contains_rule(&rule, signed))
+            {
+                if !effective.contains(signed) {
+                    effective.push(signed.clone());
+                }
+                allows_use |=
+                    target.is_none_or(|target| target.matches(signed) && target.matches(&rule));
+            }
+        } else {
+            allows_use |= target.is_none_or(|target| target.matches(&rule));
+            if !effective.contains(&rule) {
+                effective.push(rule);
+            }
+        }
+    }
+    Ok((
+        if effective.is_empty() {
+            Coverage::Unavailable
+        } else {
+            Coverage::Available { allows_use }
+        },
+        effective,
+    ))
+}

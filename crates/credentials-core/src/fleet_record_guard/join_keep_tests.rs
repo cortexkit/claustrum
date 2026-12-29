@@ -145,11 +145,21 @@ impl Rig {
 
     /// Make the secret `sample` a saved login. The permissions of these tests are for one.
     fn holds_a_login(&self) {
-        self.sql(
-            "UPDATE agent_secrets SET kind = 'site_login', origin = 'https://x.test',
+        self.store
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute(
+                    "DELETE FROM agent_secret_rules WHERE incarnation = ?1",
+                    [SECRET_INC],
+                )?;
+                tx.test_execute(
+                    "UPDATE agent_secrets SET kind = 'site_login', origin = 'https://x.test',
                 host = NULL, path_prefix = NULL, location = NULL WHERE name = 'sample'",
-            [],
-        );
+                    [],
+                )?;
+                let (_, scope) = tx.current_secret_scope("sample")?.expect("seeded login");
+                crate::store::secret_coverage::seed_rules(tx.test_connection(), SECRET_INC, &scope)
+            })
+            .unwrap();
     }
 
     async fn give_login(&self, input: GrantInput) {
@@ -575,6 +585,10 @@ async fn a_gone_fonso_app_or_key_is_not_on_the_card() {
 
     let rig = full_rig().await;
     rig.joined();
+    rig.sql(
+        "DELETE FROM agent_secret_rules WHERE incarnation = ?1",
+        [SECRET_INC],
+    );
     rig.sql(
         "UPDATE agent_secrets SET incarnation = '00000000000000000000000000000002'",
         [],

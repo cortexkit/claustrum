@@ -221,12 +221,17 @@ impl EncryptedStore {
         now: i64,
     ) -> rusqlite::Result<Vec<Value>> {
         let sign_in = crate::store::fleet_records::secrets::grant_sign_in_column(conn)?;
-        let mut stmt = conn.prepare(&format!("SELECT g.grant_id,g.agent_id,g.scope_kind,g.scope_ref,s.name,s.kind,s.host,s.path_prefix,s.origin,g.duration,g.expires_at_ms,g.granted_at_ms,g.card_ref,s.location,s.scope_json,{sign_in} FROM secret_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name WHERE g.local_use IS NULL AND (g.duration='permanent' OR g.expires_at_ms>?1) AND (?2 IS NULL OR g.agent_id=?2) ORDER BY g.grant_id"))?;
+        let mut stmt = conn.prepare(&format!("SELECT g.grant_id,g.agent_id,g.scope_kind,g.scope_ref,s.name,s.kind,s.host,s.path_prefix,s.origin,g.duration,g.expires_at_ms,g.granted_at_ms,g.card_ref,s.location,s.scope_json,{sign_in},g.covered,g.settlement_destination FROM secret_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name WHERE g.local_use IS NULL AND (g.duration='permanent' OR g.expires_at_ms>?1) AND (?2 IS NULL OR g.agent_id=?2) ORDER BY g.grant_id"))?;
         let rows = stmt.query_map(rusqlite::params![now,agent_id],|r| {
                 let name: String = r.get(4)?;
                 let kind: String = r.get(5)?;
                 let raw: Option<String> = r.get(14)?;
-                let label = if kind == "site_login" && r.get(15)? {
+                let sign_in = kind == "site_login" && r.get(15)?;
+                let covered = crate::store::secret_coverage::covered_column(r, 16)?;
+                let signed: Option<String> = r.get(17)?;
+                let label = if let Some(label) = reviewed_permission_label(conn, &name, covered.as_deref(), signed.as_deref(), sign_in)? {
+                    label
+                } else if sign_in {
                     let sites = match &raw {
                         Some(raw) => SecretScope::from_scope_json(&kind, None, raw)
                             .map_err(|_| rusqlite_err("invalid stored secret scope"))?
@@ -1227,13 +1232,31 @@ impl EncryptedStore {
             }
             return Ok(false);
         }
+        let Ok(reviewed) = agent_secret::SecretScope::from_use(scope.kind(), &statement["use"])
+        else {
+            return Ok(false);
+        };
+        let covered = conn.query_row(
+            "SELECT covered FROM secret_pending_requests WHERE request_id = ?1",
+            [&item.request_id],
+            |row| crate::store::secret_coverage::covered_column(row, 0),
+        )?;
+        if !crate::store::secret_coverage::covers_review(
+            conn,
+            &p.incarnation,
+            &scope,
+            &reviewed,
+            covered.as_deref(),
+        )? {
+            return Ok(false);
+        }
         if flow_item {
             return self.secret_flow_approval_item_tx(
                 mode,
                 item,
                 e,
                 &p,
-                &scope,
+                &reviewed,
                 actor,
                 envelope_hash,
                 card_ref,
@@ -1265,7 +1288,7 @@ impl EncryptedStore {
                 coverage,
                 agent_id: p.agent_id.as_deref(),
             },
-            &scope,
+            &reviewed,
             p.expiry,
             &p.asking_member,
         );
@@ -1282,7 +1305,7 @@ impl EncryptedStore {
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
         )?;
-        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id,provenance) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'card')",rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,p.coverage,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member])?;
+        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id,provenance,settlement_destination,covered) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'card',?15,?16)",rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,p.coverage,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member,reviewed.use_fields().to_string(),covered])?;
         envelope_audit(
             tx,
             &self.audit_key,
@@ -1491,10 +1514,6 @@ impl EncryptedStore {
         ) else {
             return Ok(false);
         };
-        // The card showed the scope as an automation may get it.
-        let Some(scope) = scope.for_unrecorded_automation() else {
-            return Ok(false);
-        };
         let flow = agent_secret::FlowIdentity {
             flow_id: flow_id.clone(),
             version,
@@ -1525,7 +1544,7 @@ impl EncryptedStore {
             &p.incarnation,
             &p.name,
             &flow,
-            &scope,
+            scope,
             methods.as_deref(),
             p.expiry,
             &p.asking_member,
@@ -1533,7 +1552,7 @@ impl EncryptedStore {
             Ok(statement) => statement,
             Err(_) => return Ok(false),
         };
-        // Rebuild from the pending identity and sealed secret scope, never from signed claims.
+        // The caller already checked the reviewed scope against the row with the request's incarnation.
         if serde_json::to_vec(&expected).ok().as_deref() != Some(p.bytes.as_slice()) {
             return Ok(false);
         }
@@ -1551,7 +1570,7 @@ impl EncryptedStore {
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
         )?;
-        tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,card_ref,asking_member_id,provenance) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'card')",rusqlite::params![id,p.name,p.incarnation,flow.flow_id,super::sql_i64(flow.version)?,flow.code_hash,flow.install_id,p.methods,now,envelope_hash,card_ref,p.asking_member])?;
+        tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,card_ref,asking_member_id,provenance,covered) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'card',(SELECT covered FROM secret_pending_requests WHERE request_id = ?13))",rusqlite::params![id,p.name,p.incarnation,flow.flow_id,super::sql_i64(flow.version)?,flow.code_hash,flow.install_id,p.methods,now,envelope_hash,card_ref,p.asking_member,item.request_id])?;
         envelope_audit(
             tx,
             &self.audit_key,
@@ -1801,6 +1820,39 @@ fn extended_permission_scope_label(
     }
 }
 
+fn reviewed_permission_label(
+    conn: &rusqlite::Connection,
+    name: &str,
+    covered: Option<&str>,
+    destination: Option<&str>,
+    sign_in: bool,
+) -> rusqlite::Result<Option<String>> {
+    let Some((incarnation, scope)) =
+        crate::store::fleet_records::secrets::secret_scope(conn, name)?
+    else {
+        return Ok(None);
+    };
+    let reviewed = destination
+        .and_then(|raw| crate::store::secret_coverage::parse_local_destination(scope.kind(), raw));
+    if destination.is_some() && reviewed.is_none() {
+        return Ok(None);
+    }
+    let effective = crate::store::secret_coverage::effective_scope(
+        conn,
+        &incarnation,
+        &scope,
+        reviewed.as_ref(),
+        covered,
+    )?;
+    Ok(effective.and_then(|scope| {
+        if sign_in && scope.is_site_login() {
+            Some(agent_secret::sign_in_label(name, scope.sites()))
+        } else {
+            crate::fleet_record_guard::secret_scope_label(name, &scope)
+        }
+    }))
+}
+
 /// One `permissions.list` row per live flow grant.
 ///
 /// A flow grant has no wall-clock expiry and no agent, so it carries no `expires_at_ms`
@@ -1809,12 +1861,15 @@ fn extended_permission_scope_label(
 /// name and kind. `methods` describes how an API key may be used, so a site login, which
 /// has no method at all, omits the key rather than sending an empty list.
 fn flow_permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Value>> {
-    conn.prepare("SELECT g.grant_id,g.flow_id,g.flow_version,g.flow_install_id,s.name,s.kind,s.host,s.path_prefix,COALESCE(s.origin,''),g.methods,g.granted_at_ms,g.card_ref,s.location,s.scope_json FROM secret_flow_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name ORDER BY g.grant_id")?
+    conn.prepare("SELECT g.grant_id,g.flow_id,g.flow_version,g.flow_install_id,s.name,s.kind,s.host,s.path_prefix,COALESCE(s.origin,''),g.methods,g.granted_at_ms,g.card_ref,s.location,s.scope_json,g.covered FROM secret_flow_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name ORDER BY g.grant_id")?
         .query_map([], |r| {
             let name: String = r.get(4)?;
             let kind: String = r.get(5)?;
             let api_key = kind == "agent_api_key";
-            let label = if let Some(raw) = r.get::<_,Option<String>>(13)? {
+            let covered = crate::store::secret_coverage::covered_column(r, 14)?;
+            let label = if let Some(label) = reviewed_permission_label(conn, &name, covered.as_deref(), None, false)? {
+                label
+            } else if let Some(raw) = r.get::<_,Option<String>>(13)? {
                 let location: Option<String> = r.get(12)?;
                 extended_permission_scope_label(&name, &kind, location.as_deref(), &raw, true)?
             } else if api_key {
@@ -3314,8 +3369,8 @@ console.log('2 Node Ed25519 verification checks passed');
                         blob,
                         V2_NOW
                     ],
-                )
-                .map(|_| ())
+                )?;
+                crate::store::secret_coverage::seed_rules(tx, &incarnation, &scope)
             })
             .unwrap();
         let approval_pub = v2_signer()
@@ -3651,11 +3706,12 @@ console.log('2 Node Ed25519 verification checks passed');
             } else {
                 agent_secret::SecretMaterial::ApiKey(Secret::new(b"material-canary".to_vec()))
             };
-            store.store.with_conn(|c| {
-                let incarnation: String = c.query_row("SELECT incarnation FROM agent_secrets", [], |r| r.get(0))?;
+            store.fenced_write(|tx| {
+                let incarnation: String = tx.query_row("SELECT incarnation FROM agent_secrets", [], |r| r.get(0))?;
                 let blob = agent_secret::seal(&store.key, &incarnation, "key", &scope, &material).unwrap();
-                c.execute("UPDATE agent_secrets SET kind=?1,host=NULL,path_prefix=NULL,location=?2,origin=NULL,scope_json=?3,envelope=?4", rusqlite::params![scope.kind(), if login { None } else { Some("header:X-Api-Key") }, scope.scope_json().unwrap(), blob])?;
-                Ok(())
+                tx.execute("UPDATE agent_secrets SET kind=?1,host=NULL,path_prefix=NULL,location=?2,origin=NULL,scope_json=?3,envelope=?4", rusqlite::params![scope.kind(), if login { None } else { Some("header:X-Api-Key") }, scope.scope_json().unwrap(), blob])?;
+                tx.execute("DELETE FROM agent_secret_rules WHERE incarnation = ?1", [&incarnation])?;
+                crate::store::secret_coverage::seed_rules(tx, &incarnation, &scope)
             }).unwrap();
             (root, store)
         }

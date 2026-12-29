@@ -390,8 +390,10 @@ impl FleetRecordTransaction<'_, '_> {
             [new_fleet],
         )?;
         let mut insert = self.tx.prepare(
-            "INSERT INTO fleet_join_keep (grant_id, row_key, fleet_id, kind, actions)
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (grant_id, row_key) DO NOTHING",
+            "INSERT INTO fleet_join_keep (grant_id, row_key, fleet_id, kind, actions, covered)
+             VALUES (?1, ?2, ?3, ?4, ?5,
+                 (SELECT covered FROM fleet_secret_covered WHERE grant_id = ?1 AND row_key = ?2 AND ?4 = 'secret'))
+             ON CONFLICT (grant_id, row_key) DO NOTHING",
         )?;
         for row in in_effect {
             insert.execute(params![
@@ -415,6 +417,13 @@ impl FleetRecordTransaction<'_, '_> {
 
     pub(crate) fn join_tables_present(&self) -> rusqlite::Result<bool> {
         schema_present(self.tx)
+    }
+
+    pub(crate) fn join_secret_covered(&self, row: &KeptRow) -> rusqlite::Result<Option<String>> {
+        self.tx.query_row(
+            "SELECT covered FROM fleet_join_keep WHERE grant_id = ?1 AND row_key = ?2 AND kind = 'secret'",
+            params![row.grant_id, row.row_key], |r| crate::store::secret_coverage::covered_column(r, 0),
+        ).optional().map(Option::flatten)
     }
 
     /// A different account must not inherit the previous person's join list, open cards or
@@ -589,14 +598,18 @@ impl FleetRecordTransaction<'_, '_> {
         name: &str,
         incarnation: &str,
         now: i64,
+        scope: &crate::agent_secret::SecretScope,
+        target: &crate::agent_secret::UseTarget,
     ) -> rusqlite::Result<Vec<(OpenCard, super::GrantRow)>> {
         if !schema_present(self.tx)? {
             return Ok(Vec::new());
         }
-        self.tx
+        let rows = self.tx
             .prepare(concat!(
                 "SELECT r.row_key, r.holder, r.subject, r.resource, r.actions, r.groups,
-                        c.card_key, c.deliver_until_ms FROM ",
+                        c.card_key, c.deliver_until_ms, k.covered,
+                        (SELECT u.destination FROM fleet_secret_grant_use u WHERE u.grant_id = k.grant_id AND u.row_key = k.row_key)
+                        FROM ",
                 asked_rows!(),
                 " AND k.kind = 'secret' AND json_extract(r.subject, '$.kind') = 'secret'
                   AND json_extract(r.subject, '$.id') = ?2
@@ -617,9 +630,27 @@ impl FleetRecordTransaction<'_, '_> {
                         actions: decode(r, 4)?,
                         groups: decode(r, 5)?,
                     },
+                    crate::store::secret_coverage::covered_column(r, 8)?,
+                    super::secrets::decode_destination(r, 9)?,
                 ))
             })?
-            .collect()
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut covered_rows = Vec::new();
+        for (card, row, covered, destination) in rows {
+            if self
+                .secret_coverage(
+                    incarnation,
+                    scope,
+                    &destination,
+                    covered.as_deref(),
+                    Some(target),
+                )?
+                .allows_use()
+            {
+                covered_rows.push((card, row));
+            }
+        }
+        Ok(covered_rows)
     }
 
     /// Close cards that ended by themselves, forget the rows whose answer has come, and

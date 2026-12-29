@@ -92,10 +92,10 @@ impl FleetRecordGuard {
         {
             return Ok(None);
         }
-        if !state.matches_scope(&scope) {
+        let coverage = state.coverage(tx, &scope, &call.target)?;
+        if coverage == crate::store::secret_coverage::Coverage::Changed {
             state.hold(tx)?;
-            return Ok(None);
         }
-        Ok(Some(state))
+        Ok(coverage.allows_use().then_some(state))
     }
 }

@@ -47,9 +47,10 @@ fn agent_grant(
         store,
         "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind,
              scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id,
-             asking_member_id)
+              asking_member_id, covered)
          SELECT ?1, name, incarnation, 'reserved:prefrontal', ?2, 'H', ?3, ?4, 9999999999999, 1,
-                'hash', ?5, ?6 FROM agent_secrets WHERE name = 'sample'",
+                'hash', ?5, ?6, (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation = agent_secrets.incarnation)
+           FROM agent_secrets WHERE name = 'sample'",
         rusqlite::params![id, scope_kind, coverage, duration, agent, asking],
     );
     assert_eq!(inserted, 1);
@@ -59,8 +60,9 @@ fn flow_grant(store: &EncryptedStore, id: &str, install: &str, methods: Option<&
     let inserted = sql(
         store,
         "INSERT INTO secret_flow_grants (grant_id, secret_name, incarnation, flow_id, flow_version,
-             flow_code_hash, flow_install_id, methods, granted_at_ms, envelope_sha256)
-         SELECT ?1, name, incarnation, 'release-flow', 1, ?2, ?3, ?4, 1, 'hash'
+              flow_code_hash, flow_install_id, methods, granted_at_ms, envelope_sha256, covered)
+         SELECT ?1, name, incarnation, 'release-flow', 1, ?2, ?3, ?4, 1, 'hash',
+                (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation = agent_secrets.incarnation)
            FROM agent_secrets WHERE name = 'sample'",
         rusqlite::params![id, FLOW_HASH, install, methods],
     );

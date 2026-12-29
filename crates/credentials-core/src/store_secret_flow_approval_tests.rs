@@ -254,7 +254,8 @@ fn pending(
     let bytes = serde_json::to_vec(&statement).unwrap();
     let digest = phone::hex(&payload_hash(&bytes));
     store.fenced_write(|tx| {
-        tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,statement_bytes,statement_sha256,request_expires_at_ms) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7)",rusqlite::params![id,name,incarnation,MEMBER,bytes,digest,NOW+600_000])?;
+        let covered = crate::store::secret_coverage::snapshot(tx, &incarnation, scope, None)?;
+        tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,statement_bytes,statement_sha256,request_expires_at_ms,covered) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8)",rusqlite::params![id,name,incarnation,MEMBER,bytes,digest,NOW+600_000,covered])?;
         if is_flow {
             tx.execute("UPDATE secret_pending_requests SET flow_id=?2,flow_version=?3,flow_code_hash=?4,flow_install_id=?5,methods=?6 WHERE request_id=?1",rusqlite::params![id,identity.flow_id,super::sql_i64(identity.version)?,identity.code_hash,identity.install_id,methods.as_ref().map(|m|serde_json::to_string(m).unwrap())])?;
         } else {

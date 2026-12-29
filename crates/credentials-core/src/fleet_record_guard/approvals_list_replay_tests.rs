@@ -201,7 +201,7 @@ fn hold(
         store
             .with_fleet_record_transaction(|tx| {
                 // Several permissions of one card can be for the same secret.
-                tx.test_execute(
+                if tx.test_execute(
                     "INSERT OR IGNORE INTO agent_secrets
                      (name, kind, incarnation, state, host, path_prefix, location, origin,
                       record_version, key_id, envelope, created_at_ms)
@@ -215,7 +215,17 @@ fn hold(
                         target["location"].as_str(),
                         target["origin"].as_str(),
                     ],
-                )
+                )? == 1
+                {
+                    let (incarnation, scope) =
+                        tx.current_secret_scope(name)?.expect("seeded secret");
+                    crate::store::secret_coverage::seed_rules(
+                        tx.test_connection(),
+                        &incarnation,
+                        &scope,
+                    )?;
+                }
+                Ok(())
             })
             .unwrap();
         let (incarnation, _) = store

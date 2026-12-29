@@ -757,9 +757,10 @@ fn a_removed_computer_uses_no_permission_for_a_day_or_one_use_until_it_returns()
                 tx.test_execute(
                     "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
                          scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
-                         envelope_sha256, agent_id, session_epoch, settlement_destination)
+                         envelope_sha256, agent_id, session_epoch, settlement_destination, covered)
                      VALUES ('here', 'sample', ?1, 'reserved:prefrontal', 'head', 'H', 'scope',
-                             ?4, 100, 1, 'digest', ?2, 1, ?3)",
+                             ?4, 100, 1, 'digest', ?2, 1, ?3,
+                             (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation = ?1))",
                     params![
                         SECRET_INC,
                         AGENT,

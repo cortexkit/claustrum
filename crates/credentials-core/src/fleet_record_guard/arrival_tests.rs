@@ -208,9 +208,15 @@ async fn a_held_secret_permission_still_ends_with_its_time_its_secret_or_its_des
                 seed_secret(&store);
             }
             3 => {
-                sql(&store, "UPDATE agent_secrets SET host = 'other.test'");
+                sql(
+                    &store,
+                    "UPDATE agent_secrets SET location = 'header:X-Other-Key', host = 'other.test'",
+                );
                 look(&store, LAST + 2, vec![]).await;
-                sql(&store, "UPDATE agent_secrets SET host = 'x.test'");
+                sql(
+                    &store,
+                    "UPDATE agent_secrets SET location = 'header:X-Api-Key', host = 'x.test'",
+                );
             }
             4 => removed_after = Some(SIGNED + 1),
             _ => sql(&store, "UPDATE secret_prepared_records SET active = 0"),

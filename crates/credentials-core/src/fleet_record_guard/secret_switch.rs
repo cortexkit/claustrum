@@ -403,22 +403,35 @@ impl FleetRecordGuard {
         plan: &SwitchPlan,
         built: &BuiltSecretPermission,
     ) -> rusqlite::Result<()> {
-        let (name, provider, flow) = match plan {
-            SwitchPlan::Agent { name, .. } => (name, None, None),
-            SwitchPlan::FlowSecret { name, flow, .. } => (name, None, Some(flow)),
+        let (name, provider, flow, covered) = match plan {
+            SwitchPlan::Agent { name, covered, .. } => (name, None, None, covered.as_deref()),
+            SwitchPlan::FlowSecret {
+                name,
+                flow,
+                covered,
+                ..
+            } => (name, None, Some(flow), covered.as_deref()),
             SwitchPlan::FlowCredential {
                 name,
                 flow,
                 provider,
                 ..
-            } => (name, Some(*provider), Some(flow)),
+            } => (name, Some(*provider), Some(flow), None),
         };
         if let Some(flow) = flow {
             tx.deactivate_flow_binding_preparation(&flow.install_id, name)?;
         }
         // No request id: a switch record answers no agent card, so its container applies on
         // delivery without waiting for a feed answer.
-        tx.save_secret_preparation(built, &plan.pin(), name, provider, flow, None)
+        tx.save_secret_preparation_with_review(
+            built,
+            &plan.pin(),
+            name,
+            provider,
+            flow,
+            None,
+            crate::store::fleet_records::secrets::PreparationReview::Copied(covered),
+        )
     }
 
     /// For the switch commit, inside its one transaction and before it writes anything:

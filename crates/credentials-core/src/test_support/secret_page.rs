@@ -77,7 +77,8 @@ pub fn agent_secret(store: &EncryptedStore, name: &str, incarnation: &str, scope
                     origin,
                     scope_json
                 ],
-            )
+            )?;
+            crate::store::secret_coverage::seed_rules(tx.test_connection(), incarnation, scope)
         })
         .unwrap();
 }
@@ -244,6 +245,15 @@ pub fn accept_secret_grant(
                         row.subject().id
                     ],
                 )?;
+                if let Some((_, scope)) = tx.current_secret_scope(&row.subject().id)?.filter(|(current, _)| current == incarnation) {
+                    if let Some(reviewed) = row.subject().destination.as_ref().and_then(crate::fleet_record_guard::signed_scope) {
+                        let covered = crate::store::secret_coverage::snapshot(tx.test_connection(), incarnation, &scope, Some(&reviewed))?;
+                        tx.test_execute(
+                            "INSERT INTO fleet_secret_covered (grant_id, row_key, incarnation, covered) VALUES (?1, ?2, ?3, ?4)",
+                            params![key.id, row.row_key(), incarnation, covered],
+                        )?;
+                    }
+                }
             }
             Ok(())
         })
@@ -433,12 +443,23 @@ pub fn local_secret_grant(
     let local_use = local_use.map(|request| stored_local_use(name, request));
     store
         .with_fleet_record_transaction(|tx| {
+            let covered = match tx.current_secret_scope(name)? {
+                Some((current, scope)) if current == incarnation && local_use.is_none() => {
+                    crate::store::secret_coverage::snapshot(
+                        tx.test_connection(),
+                        incarnation,
+                        &scope,
+                        None,
+                    )?
+                }
+                _ => None,
+            };
             tx.test_execute(
                 "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
                      scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
-                     envelope_sha256, agent_id, local_use, last_use_ms, session_epoch)
+                     envelope_sha256, agent_id, local_use, last_use_ms, session_epoch, covered)
                  VALUES (?1, ?2, ?3, 'reserved:prefrontal', 'head', 'scope', 'scope', ?4, ?5, 1,
-                     'test-envelope', ?6, ?7, ?8, 1)",
+                     'test-envelope', ?6, ?7, ?8, 1, ?9)",
                 params![
                     grant_id,
                     name,
@@ -447,7 +468,8 @@ pub fn local_secret_grant(
                     expires_at_ms,
                     agent_id,
                     local_use,
-                    last_use_ms
+                    last_use_ms,
+                    covered,
                 ],
             )
         })

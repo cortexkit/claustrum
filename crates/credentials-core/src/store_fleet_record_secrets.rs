@@ -8,11 +8,12 @@ use serde_json::Value;
 use super::{
     decode, encode, sql_i64, AcceptedGrant, FleetRecordTransaction, RecordAnswer, RecordKey,
 };
-use crate::agent_secret::{FlowIdentity, SecretScope};
+use crate::agent_secret::{FlowIdentity, SecretScope, UseTarget};
 use crate::fleet_record_guard::{
     secret_permission::secret_destination, signed_scope, BuiltSecretPermission,
 };
 use crate::store::flow_entries::{EntryPin, FlowProvider};
+use crate::store::secret_coverage::{self, covered_column, Coverage};
 use crate::store::{
     read_schema_version, SECRET_GRANT_SIGN_IN_SCHEMA_VERSION, SECRET_PERMISSION_SCHEMA_VERSION,
 };
@@ -161,8 +162,7 @@ pub(crate) struct PreparedSecret {
     pub subject: SecretPin,
     pub destination: SecretDestination,
     pub resolved_provider: Option<String>,
-    /// Held by an automation, whose record signs the scope as an automation may get it.
-    pub flow: bool,
+    pub covered: Option<String>,
 }
 
 /// The destination a new record would sign today in place of `signed`. For an automation the
@@ -180,9 +180,9 @@ pub(crate) fn expected_destination(
     secret_destination(&scope.for_automation(address)?).ok()
 }
 
-/// Whether a signed row's key names an automation as its holder.
-fn held_by_flow(row_key: &str) -> bool {
-    row_key.starts_with("flow:")
+pub(crate) enum PreparationReview<'a> {
+    New,
+    Copied(Option<&'a str>),
 }
 
 pub(crate) struct AcceptedSecretUse {
@@ -200,6 +200,7 @@ pub(crate) struct ListedSecretUse {
     pub methods: Option<Vec<String>>,
     pub last_use_ms: Option<i64>,
     pub destination_changed: bool,
+    pub covered: Option<String>,
 }
 
 pub(in crate::store) fn permission_mode_is_fleet(conn: &Connection) -> rusqlite::Result<bool> {
@@ -270,6 +271,7 @@ pub(crate) enum SubjectStatus {
     Missing,
     Changed,
     DestinationChanged,
+    CoverageUnavailable,
 }
 
 pub(crate) fn secret_scope(
@@ -356,7 +358,7 @@ impl FleetRecordTransaction<'_, '_> {
             .query_row(
                 "SELECT CASE WHEN flow_install_id IS NULL AND NOT ?7 THEN request_id END, binding_name,
                         credential_id, incarnation, entry_fingerprint, entry_replaced, destination, resolved_provider,
-                        flow_install_id IS NOT NULL
+                        covered
              FROM secret_prepared_records WHERE record_id = ?1 AND record_digest = ?2
                 AND payload_digest = ?3 AND record = ?4 AND payload = ?5
                 AND (?7 OR (active = 1 AND deliver_until_ms >= ?6))
@@ -377,7 +379,7 @@ impl FleetRecordTransaction<'_, '_> {
                         subject: SecretPin::read(row, 2)?,
                         destination: decode_destination(row, 6)?,
                         resolved_provider: row.get(7)?,
-                        flow: row.get(8)?,
+                        covered: covered_column(row, 8)?,
                     })
                 },
             )
@@ -427,10 +429,19 @@ impl FleetRecordTransaction<'_, '_> {
                 if current != *incarnation {
                     return Ok(SubjectStatus::Changed);
                 }
-                match expected_destination(&scope, &prepared.destination, prepared.flow) {
-                    Some(expected) => encode(&expected)? == encode(&prepared.destination)?,
-                    None => false,
-                }
+                return Ok(
+                    match self.secret_coverage(
+                        incarnation,
+                        &scope,
+                        &prepared.destination,
+                        prepared.covered.as_deref(),
+                        None,
+                    )? {
+                        Coverage::Available { .. } => SubjectStatus::Current,
+                        Coverage::Changed => SubjectStatus::DestinationChanged,
+                        Coverage::Unavailable => SubjectStatus::CoverageUnavailable,
+                    },
+                );
             }
             SecretPin::Credential(pin) => {
                 let Some(provider) = prepared
@@ -462,6 +473,45 @@ impl FleetRecordTransaction<'_, '_> {
         })
     }
 
+    pub(crate) fn secret_coverage(
+        &self,
+        incarnation: &str,
+        live: &SecretScope,
+        signed: &SecretDestination,
+        covered: Option<&str>,
+        target: Option<&UseTarget>,
+    ) -> rusqlite::Result<Coverage> {
+        if !secret_coverage::has_set(covered) {
+            return Ok(Coverage::Unavailable);
+        }
+        let Some(reviewed) = signed_scope(signed).filter(|_| signed.machine_id.is_none()) else {
+            return Ok(Coverage::Changed);
+        };
+        secret_coverage::check(self.tx, incarnation, live, Some(&reviewed), covered, target)
+    }
+
+    pub(crate) fn accepted_secret_covered(
+        &self,
+        id: &str,
+        row: &str,
+        incarnation: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        self.tx.query_row(
+            "SELECT covered FROM fleet_secret_covered WHERE grant_id = ?1 AND row_key = ?2 AND incarnation = ?3",
+            params![id, row, incarnation], |row| covered_column(row, 0),
+        ).optional().map(Option::flatten)
+    }
+
+    pub(crate) fn effective_secret_scope(
+        &self,
+        incarnation: &str,
+        live: &SecretScope,
+        reviewed: Option<&SecretScope>,
+        covered: Option<&str>,
+    ) -> rusqlite::Result<Option<SecretScope>> {
+        secret_coverage::effective_scope(self.tx, incarnation, live, reviewed, covered)
+    }
+
     /// Remember observed drift even when there is no verified container or use call yet.
     pub(crate) fn hold_changed_secret_destinations(
         &self,
@@ -471,14 +521,15 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> rusqlite::Result<()> {
         let mut stmt = self.tx.prepare(concat!(
             "SELECT record_id, NULL, binding_name, credential_id, incarnation, entry_fingerprint,
-                    entry_replaced, destination, resolved_provider, flow_install_id IS NOT NULL
+                    entry_replaced, destination, resolved_provider, covered
              FROM secret_prepared_records WHERE active = 1 AND (deliver_until_ms >= ?1 OR ",
             prepared_record_waits!("secret_prepared_records"),
             ")
              UNION ALL
              SELECT u.grant_id, u.row_key, u.binding_name, u.credential_id, u.incarnation,
-                    u.entry_fingerprint, u.entry_replaced, u.destination, u.resolved_provider, 0
+                     u.entry_fingerprint, u.entry_replaced, u.destination, u.resolved_provider, c.covered
              FROM fleet_secret_grant_use u JOIN fleet_accepted_grants g ON g.grant_id = u.grant_id
+              LEFT JOIN fleet_secret_covered c USING (grant_id, row_key, incarnation)
              WHERE g.fleet_id = ?2 AND u.destination_changed = 0 AND (g.expires_at_ms IS NULL OR g.expires_at_ms > ?1)",
         ))?;
         let rows = stmt
@@ -490,12 +541,11 @@ impl FleetRecordTransaction<'_, '_> {
                     SecretPin::read(r, 3)?,
                     decode_destination(r, 7)?,
                     r.get::<_, Option<String>>(8)?,
-                    r.get::<_, bool>(9)?,
+                    covered_column(r, 9)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, row, name, pin, destination, provider, prepared_for_flow) in rows {
-            let flow = prepared_for_flow || row.as_deref().is_some_and(held_by_flow);
+        for (id, row, name, pin, destination, provider, covered) in rows {
             let changed = match pin {
                 SecretPin::Credential(pin) => {
                     let signed_use_unavailable =
@@ -517,10 +567,14 @@ impl FleetRecordTransaction<'_, '_> {
                 }
                 SecretPin::Secret(incarnation) => {
                     if let Some((current, scope)) = self.current_secret_scope(&name)? {
-                        let derived = expected_destination(&scope, &destination, flow);
                         current == incarnation
-                            && derived.as_ref().map(encode).transpose()?.as_ref()
-                                != Some(&encode(&destination)?)
+                            && self.secret_coverage(
+                                &incarnation,
+                                &scope,
+                                &destination,
+                                covered.as_deref(),
+                                None,
+                            )? == Coverage::Changed
                     } else {
                         false
                     }
@@ -554,16 +608,53 @@ impl FleetRecordTransaction<'_, '_> {
         flow: Option<&FlowIdentity>,
         request: Option<(&str, u64)>,
     ) -> rusqlite::Result<()> {
+        self.save_secret_preparation_with_review(
+            record,
+            pin,
+            binding_name,
+            provider,
+            flow,
+            request,
+            PreparationReview::New,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn save_secret_preparation_with_review(
+        &self,
+        record: &BuiltSecretPermission,
+        pin: &SecretPin,
+        binding_name: &str,
+        provider: Option<&str>,
+        flow: Option<&FlowIdentity>,
+        request: Option<(&str, u64)>,
+        review: PreparationReview<'_>,
+    ) -> rusqlite::Result<()> {
         let (incarnation, credential) = match pin {
             SecretPin::Secret(incarnation) => (incarnation, None),
             SecretPin::Credential(pin) => (&pin.incarnation, Some(pin)),
+        };
+        let covered = match review {
+            PreparationReview::Copied(covered) => covered.map(str::to_owned),
+            PreparationReview::New if credential.is_none() => {
+                let Some((current, scope)) = self.current_secret_scope(binding_name)? else {
+                    return Err(rusqlite::Error::InvalidQuery);
+                };
+                let Some(reviewed) =
+                    signed_scope(&record.destination).filter(|_| current == *incarnation)
+                else {
+                    return Err(rusqlite::Error::InvalidQuery);
+                };
+                secret_coverage::snapshot(self.tx, incarnation, &scope, Some(&reviewed))?
+            }
+            PreparationReview::New => None,
         };
         self.tx.execute(
             "INSERT INTO secret_prepared_records
              (record_id, record_digest, payload_digest, record, payload, deliver_until_ms,
               request_id, generation, incarnation, credential_id, entry_fingerprint, entry_replaced,
-              binding_name, destination, resolved_provider, flow_install_id, flow_version)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+               binding_name, destination, resolved_provider, flow_install_id, flow_version, covered)
+              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 record.record_id,
                 record.record_digest,
@@ -581,7 +672,8 @@ impl FleetRecordTransaction<'_, '_> {
                 encode(&record.destination)?,
                 provider,
                 flow.map(|f| &f.install_id),
-                flow.map(|f| sql_i64(f.version)).transpose()?
+                flow.map(|f| sql_i64(f.version)).transpose()?,
+                covered,
             ],
         )?;
         Ok(())
@@ -815,13 +907,14 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> rusqlite::Result<Option<AcceptedSecretUse>> {
         self.tx.query_row(
             "SELECT binding_name, credential_id, incarnation, entry_fingerprint, entry_replaced,
-                    destination, resolved_provider, methods, first_released
-             FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2 AND destination_changed = 0",
+                    destination, resolved_provider, methods, first_released, c.covered
+             FROM fleet_secret_grant_use u LEFT JOIN fleet_secret_covered c USING (grant_id, row_key, incarnation)
+             WHERE grant_id = ?1 AND row_key = ?2 AND destination_changed = 0",
             params![id, row], |r| Ok(AcceptedSecretUse {
                 binding: PreparedSecret {
                     answer_request_id: None, binding_name: r.get(0)?, subject: SecretPin::read(r, 1)?,
                     destination: decode_destination(r, 5)?, resolved_provider: r.get(6)?,
-                    flow: held_by_flow(row),
+                    covered: covered_column(r, 9)?,
                 },
                  methods: if r.get::<_, Option<String>>(7)?.is_some() { Some(decode(r, 7)?) } else { None },
                  first_released: r.get(8)?,
@@ -890,8 +983,9 @@ impl FleetRecordTransaction<'_, '_> {
         self.tx
             .query_row(
                 "SELECT binding_name, credential_id, incarnation, entry_fingerprint, entry_replaced,
-                        destination, methods, last_use_ms, destination_changed
-                 FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2",
+                         destination, methods, last_use_ms, destination_changed, c.covered
+                  FROM fleet_secret_grant_use u LEFT JOIN fleet_secret_covered c USING (grant_id, row_key, incarnation)
+                  WHERE grant_id = ?1 AND row_key = ?2",
                 params![id, row],
                 |r| {
                     Ok(ListedSecretUse {
@@ -905,6 +999,7 @@ impl FleetRecordTransaction<'_, '_> {
                         },
                         last_use_ms: r.get(7)?,
                         destination_changed: r.get(8)?,
+                        covered: covered_column(r, 9)?,
                     })
                 },
             )
@@ -979,6 +1074,15 @@ impl FleetRecordTransaction<'_, '_> {
             )? != 1
             {
                 return Err(rusqlite::Error::InvalidQuery);
+            }
+            if !accepted_before {
+                self.tx.execute(
+                    "INSERT INTO fleet_secret_covered (grant_id, row_key, incarnation, covered)
+                     SELECT record_id, ?2, incarnation, covered FROM secret_prepared_records
+                     WHERE record_id = ?1 AND credential_id IS NULL AND covered IS NOT NULL
+                     ON CONFLICT (grant_id, row_key) DO NOTHING",
+                    params![grant.key.id, row.row_key()],
+                )?;
             }
         }
         self.tx.execute(

@@ -194,6 +194,42 @@ async fn accepted_secret_permissions_work_again_after_a_recovery_past_their_dead
 }
 
 #[tokio::test]
+async fn recovery_does_not_restore_missing_accepted_coverage_from_the_preparation() {
+    let (dir, descriptor, store) = secret_rig();
+    sealed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let call = versioned("sample", 1);
+    let built = prepare_flow(&guard, &store, &call, 1).unwrap();
+    let (key, bytes) = signed_preparation(&built, &key(52));
+    assert_eq!(arrives(&guard, &store, &bytes, 2).await, applied());
+    assert_eq!(serving(&guard, &store, &call, 2).len(), 1);
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert_eq!(
+                tx.test_execute(
+                    "DELETE FROM fleet_secret_covered WHERE grant_id = ?1",
+                    [&key.id]
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    let store = recover(&dir, &descriptor, store);
+    let late = built.deliver_until_ms as u64 + 1_000;
+    assert_eq!(arrives(&guard, &store, &bytes, late).await, applied());
+    store.fleet_records_caught_up(FLEET, 9).unwrap();
+    store.with_fleet_record_transaction(|tx| {
+        let row: String = tx.test_query("SELECT row_key FROM fleet_secret_grant_use WHERE grant_id = ?1", [&key.id], |r| r.get(0))?;
+        assert!(guard.fleet_secret_use_state(tx, &key, &row, late)?.is_none());
+        assert!(tx.test_query("SELECT NOT destination_changed AND NOT first_released FROM fleet_secret_grant_use WHERE grant_id = ?1", [&key.id], |r| r.get::<_, bool>(0))?);
+        assert_eq!(tx.test_query("SELECT COUNT(*) FROM fleet_secret_covered WHERE grant_id = ?1", [&key.id], |r| r.get::<_, i64>(0))?, 0);
+        Ok(())
+    }).unwrap();
+}
+
+#[tokio::test]
 async fn a_recovery_brings_back_no_permission_that_had_ended() {
     let (dir, descriptor, store) = secret_rig();
     sealed_secret(&store);

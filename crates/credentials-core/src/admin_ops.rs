@@ -19,7 +19,6 @@ use crate::account_approval;
 pub use crate::account_approval::AccountApprovalPlan;
 use crate::admin_approval::{ApprovalContext, ApprovalGuard};
 use crate::admin_widening::WideningClass;
-use crate::agent_secret::SecretPut;
 use crate::audit::AuditRecord;
 use crate::audit::{AuditCtx, AuditOp};
 use crate::charge_basis::{ChargeAllowance, ChargeBasis};
@@ -32,11 +31,20 @@ use crate::store::{
 };
 use crate::store::{IncarnationFence, ShownRevokeRequest};
 
+#[path = "admin_secret_put.rs"]
+mod secret_put;
+pub use secret_put::SecretPutBody;
+
+#[cfg(test)]
+#[path = "admin_program_secret_put_tests.rs"]
+mod program_secret_put_tests;
+
 /// The admin-op schema version. Bumped only on a breaking op-body change; the
 /// module refuses any other version rather than best-effort parsing it.
 pub const ADMIN_OP_SCHEMA_V1: u32 = 1;
 pub const ADMIN_OP_SCHEMA_V2: u32 = 2;
 pub const ADMIN_OP_SCHEMA_V3: u32 = 3;
+pub const ADMIN_OP_SCHEMA_V4: u32 = 4;
 pub const INVALID_CHARGE_ALLOWANCE: &str = "invalid_params: The allowance is invalid or not permitted for this charge basis and operation version.";
 
 /// Operator signing is for short machine-authentication transcripts, not artifacts.
@@ -740,47 +748,10 @@ pub enum AdminOpBody {
     /// rewrite `op`, so carrying material here adds no new trust boundary.
     ///
     /// An API key uses `host` (optional `path_prefix` and `port`) or `rules`, plus `location`;
-    /// a login uses `origin` or `origins`. The vault validates them with the same
-    /// parser a phone deposit uses, so the two paths cannot accept different shapes.
+    /// a login uses `origin` or `origins`. In v4 an API key instead uses
+    /// `programs_only: true` and supplies no scope fields or location.
     #[serde(rename = "admin.secret_put")]
-    SecretPut {
-        v: u32,
-        kind: String,
-        name: String,
-        host: Option<String>,
-        path_prefix: Option<String>,
-        /// The port beside `host`; absent for 443.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        port: Option<u16>,
-        location: Option<String>,
-        origin: Option<String>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "present_scope_value"
-        )]
-        rules: Option<serde_json::Value>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "present_scope_value"
-        )]
-        origins: Option<serde_json::Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        program: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        r#use: Option<String>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "present_scope_value"
-        )]
-        targets: Option<serde_json::Value>,
-        material_b64url: String,
-        /// v3 only: create the secret marked this computer only, so it never syncs.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        this_computer_only: Option<bool>,
-    },
+    SecretPut(SecretPutBody),
     /// `ck auth secret this-computer-only`: keep an agent secret on this computer only,
     /// or let it sync again. Setting the mark deletes the secret from the person's other
     /// computers, with the same review and refusals as `admin.set_this_computer_only`
@@ -1443,39 +1414,7 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("v", v)
                 .field("enabled", enabled)
                 .finish(),
-            // Secondary defence only: the CLI never renders this body. The material itself
-            // is redacted here for the same reason `RevokeHandle` redacts its bearer — a
-            // derived Debug could put a live password in a crash report — and the scope
-            // fields stay visible because they are non-secret metadata an operator
-            // diagnosing a bad put needs to see.
-            AdminOpBody::SecretPut {
-                v,
-                kind,
-                name,
-                host,
-                path_prefix,
-                port,
-                location,
-                origin,
-                rules,
-                origins,
-                this_computer_only,
-                ..
-            } => f
-                .debug_struct("SecretPut")
-                .field("v", v)
-                .field("kind", kind)
-                .field("name", name)
-                .field("host", host)
-                .field("path_prefix", path_prefix)
-                .field("port", port)
-                .field("location", location)
-                .field("origin", origin)
-                .field("rules", rules)
-                .field("origins", origins)
-                .field("material_b64url", &"<redacted>")
-                .field("this_computer_only", this_computer_only)
-                .finish(),
+            AdminOpBody::SecretPut(body) => body.fmt(f),
             AdminOpBody::SecretSetThisComputerOnly {
                 v,
                 name,
@@ -1718,7 +1657,6 @@ impl AdminOpBody {
             | AdminOpBody::SecretBasicAuthSet { v, .. }
             | AdminOpBody::SecretLocalProgramsSet { v, .. }
             | AdminOpBody::SecretDesktopConfirmSet { v, .. }
-            | AdminOpBody::SecretPut { v, .. }
             | AdminOpBody::SecretSetThisComputerOnly { v, .. }
             | AdminOpBody::SecretDelete { v, .. }
             | AdminOpBody::ModuleSecretList { v, .. }
@@ -1744,6 +1682,7 @@ impl AdminOpBody {
             | AdminOpBody::MemberList { v }
             | AdminOpBody::ApprovalPreview { v, .. }
             | AdminOpBody::Status { v } => *v,
+            AdminOpBody::SecretPut(body) => body.version(),
         }
     }
 
@@ -1768,10 +1707,11 @@ impl AdminOpBody {
                 ..
             } => ADMIN_OP_SCHEMA_V3,
             AdminOpBody::SetThisComputerOnly { items: Some(_), .. } => ADMIN_OP_SCHEMA_V2,
-            AdminOpBody::SecretPut {
-                this_computer_only: Some(_),
-                ..
-            } => ADMIN_OP_SCHEMA_V3,
+            AdminOpBody::SecretPut(body) => match (body.version(), body.this_computer_only()) {
+                (ADMIN_OP_SCHEMA_V4, _) => ADMIN_OP_SCHEMA_V4,
+                (_, Some(_)) => ADMIN_OP_SCHEMA_V3,
+                _ => ADMIN_OP_SCHEMA_V2,
+            },
             AdminOpBody::SshKeyAgentAllow { .. } | AdminOpBody::SshKeyAgentDeny { .. } => {
                 ADMIN_OP_SCHEMA_V2
             }
@@ -1822,7 +1762,6 @@ impl AdminOpBody {
             | AdminOpBody::SecretBasicAuthSet { .. }
             | AdminOpBody::SecretLocalProgramsSet { .. }
             | AdminOpBody::SecretDesktopConfirmSet { .. }
-            | AdminOpBody::SecretPut { .. }
             | AdminOpBody::SecretDelete { .. }
             | AdminOpBody::ModuleSecretList { .. }
             | AdminOpBody::ModuleSecretDelete { .. }
@@ -1884,7 +1823,7 @@ impl AdminOpBody {
         use AdminOpBody::*;
         let newer_write_version = match self {
             Store { .. } | StoreWithCategories { .. } => Some(ADMIN_OP_SCHEMA_V2),
-            StoreWithMediaChoice { .. } | GatewayCreate { .. } | SecretPut { .. } => {
+            StoreWithMediaChoice { .. } | GatewayCreate { .. } | SecretPut(_) => {
                 Some(ADMIN_OP_SCHEMA_V3)
             }
             _ => None,
@@ -2039,7 +1978,7 @@ impl AdminOpBody {
             | AdminOpBody::SecretBasicAuthSet { .. }
             | AdminOpBody::SecretLocalProgramsSet { .. }
             | AdminOpBody::SecretDesktopConfirmSet { .. }
-            | AdminOpBody::SecretPut { .. }
+            | AdminOpBody::SecretPut(_)
             | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::SecretDelete { .. }
             | AdminOpBody::ModuleSecretList { .. }
@@ -2164,7 +2103,7 @@ impl AdminOpBody {
             AdminOpBody::SecretBasicAuthSet { .. } => "admin.secret_basic_auth_set",
             AdminOpBody::SecretLocalProgramsSet { .. } => "admin.secret_local_programs_set",
             AdminOpBody::SecretDesktopConfirmSet { .. } => "admin.secret_desktop_confirm_set",
-            AdminOpBody::SecretPut { .. } => "admin.secret_put",
+            AdminOpBody::SecretPut(_) => "admin.secret_put",
             AdminOpBody::SecretSetThisComputerOnly { .. } => "admin.secret_set_this_computer_only",
             AdminOpBody::SecretDelete { .. } => "admin.secret_delete",
             AdminOpBody::ModuleSecretList { .. } => "admin.module_secret_list",
@@ -2255,7 +2194,7 @@ impl AdminOpBody {
             | AdminOpBody::SecretBasicAuthSet { .. }
             | AdminOpBody::SecretLocalProgramsSet { .. }
             | AdminOpBody::SecretDesktopConfirmSet { .. }
-            | AdminOpBody::SecretPut { .. }
+            | AdminOpBody::SecretPut(_)
             | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::SecretDelete { .. }
             | AdminOpBody::ModuleSecretList { .. }
@@ -2585,10 +2524,18 @@ impl AdminOpBody {
     /// Keep put validation ahead of the confirmation prompt. Preview has no material.
     pub fn validate_before_approval(&self) -> Result<(), StoreOpError> {
         self.validate_sync_items()?;
-        if matches!(self, Self::SecretPut { .. }) {
-            EncryptedStore::validate_secret_put(
-                &self.clone().into_secret_put().expect("matched SecretPut"),
-            )?;
+        self.validate_secret_put_form()?;
+        if let Self::SecretPut(body) = self {
+            EncryptedStore::prepare_admin_secret_put(body.clone())?;
+        }
+        Ok(())
+    }
+
+    pub fn validate_secret_put_form(&self) -> Result<(), StoreOpError> {
+        if let Self::SecretPut(body) = self {
+            body.validate_form().map_err(|_| {
+                StoreOpError::Encode("invalid_params: programs_only requires v4, agent_api_key, and no scope fields or location".into())
+            })?;
         }
         Ok(())
     }
@@ -2776,49 +2723,12 @@ impl AdminOpBody {
     /// Whether this saves a secret whose rule names a port or an IP address, which needs
     /// Approvals to declare that it can show one.
     pub fn saves_port_or_address(&self) -> bool {
-        matches!(self, Self::SecretPut { .. })
-            && self
-                .clone()
-                .into_secret_put()
-                .and_then(|put| put.scope_and_material().ok())
-                .is_some_and(|(scope, _)| scope.names_port_or_address())
-    }
-
-    fn into_secret_put(self) -> Option<SecretPut> {
-        let AdminOpBody::SecretPut {
-            kind,
-            name,
-            host,
-            path_prefix,
-            port,
-            location,
-            origin,
-            rules,
-            origins,
-            material_b64url,
-            program,
-            r#use,
-            targets,
-            ..
-        } = self
-        else {
-            return None;
+        let Self::SecretPut(body) = self else {
+            return false;
         };
-        Some(SecretPut {
-            kind,
-            name,
-            host,
-            path_prefix,
-            port,
-            location,
-            origin,
-            rules,
-            origins,
-            material_b64url,
-            program,
-            r#use,
-            targets,
-        })
+        body.clone()
+            .scope_and_material()
+            .is_ok_and(|(scope, _)| scope.names_port_or_address())
     }
 }
 
@@ -2961,6 +2871,7 @@ fn apply_op(
         terminal,
         account_approval,
     } = runtime;
+    op.validate_secret_put_form()?;
     if !op.has_valid_schema_version() {
         return Err(StoreOpError::Encode(format!(
             "unsupported admin op schema version/variant pairing {}",
@@ -3743,20 +3654,8 @@ fn apply_op(
             )?;
             Ok(serde_json::json!({"desktop_confirm": enabled, "changed": changed}))
         }
-        put @ AdminOpBody::SecretPut { .. } => {
-            let this_computer_only = matches!(
-                put,
-                AdminOpBody::SecretPut {
-                    this_computer_only: Some(true),
-                    ..
-                }
-            );
-            store.secret_put_approved(
-                &put.into_secret_put().expect("matched SecretPut"),
-                actor,
-                approval,
-                this_computer_only,
-            )
+        AdminOpBody::SecretPut(body) => {
+            store.secret_put_from_admin_body_approved(body, actor, approval)
         }
         AdminOpBody::SecretSetThisComputerOnly {
             name,
@@ -4726,11 +4625,9 @@ mod tests {
         assert_eq!(serde_json::to_value(op).unwrap(), extended);
         extended["rules"] = serde_json::Value::Null;
         let op: AdminOpBody = serde_json::from_value(extended).unwrap();
-        let AdminOpBody::SecretPut { rules, origins, .. } = op else {
-            panic!()
-        };
-        assert_eq!(rules, Some(serde_json::Value::Null));
-        assert_eq!(origins, None);
+        let encoded = serde_json::to_value(op).unwrap();
+        assert_eq!(encoded.get("rules"), Some(&serde_json::Value::Null));
+        assert_eq!(encoded.get("origins"), None);
     }
 
     #[test]
@@ -4767,23 +4664,25 @@ mod tests {
 
     #[test]
     fn debug_never_renders_agent_secret_material() {
-        let op = AdminOpBody::SecretPut {
-            port: None,
-            v: 2,
-            kind: "agent_api_key".into(),
-            name: "billing-key".into(),
-            host: Some("x.test".into()),
-            path_prefix: Some("/v1".into()),
-            location: Some("authorization_bearer".into()),
-            origin: None,
-            rules: None,
-            origins: None,
-            program: None,
-            r#use: None,
-            targets: None,
-            material_b64url: "TUFURVJJQUwtQ0FOQVJZ".into(),
-            this_computer_only: None,
-        };
+        let op = AdminOpBody::SecretPut(SecretPutBody::legacy(
+            2,
+            crate::agent_secret::SecretPut {
+                port: None,
+                kind: "agent_api_key".into(),
+                name: "billing-key".into(),
+                host: Some("x.test".into()),
+                path_prefix: Some("/v1".into()),
+                location: Some("authorization_bearer".into()),
+                origin: None,
+                rules: None,
+                origins: None,
+                program: None,
+                r#use: None,
+                targets: None,
+                material_b64url: "TUFURVJJQUwtQ0FOQVJZ".into(),
+            },
+            None,
+        ));
         let rendered = format!("{op:?}");
         assert!(
             !rendered.contains("TUFURVJJQUwtQ0FOQVJZ"),
@@ -5498,23 +5397,25 @@ mod admin_schema_v2_tests {
             ),
             (
                 "SecretPut",
-                AdminOpBody::SecretPut {
-                    port: None,
-                    v: v2,
-                    kind: "agent_api_key".into(),
-                    name: "key".into(),
-                    host: Some("x.test".into()),
-                    path_prefix: None,
-                    location: Some("authorization_bearer".into()),
-                    origin: None,
-                    rules: None,
-                    origins: None,
-                    program: None,
-                    r#use: None,
-                    targets: None,
-                    material_b64url: "".into(),
-                    this_computer_only: None,
-                },
+                AdminOpBody::SecretPut(SecretPutBody::legacy(
+                    v2,
+                    crate::agent_secret::SecretPut {
+                        port: None,
+                        kind: "agent_api_key".into(),
+                        name: "key".into(),
+                        host: Some("x.test".into()),
+                        path_prefix: None,
+                        location: Some("authorization_bearer".into()),
+                        origin: None,
+                        rules: None,
+                        origins: None,
+                        program: None,
+                        r#use: None,
+                        targets: None,
+                        material_b64url: "".into(),
+                    },
+                    None,
+                )),
                 v2,
                 None,
             ),

@@ -464,7 +464,10 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         }),
         ProviderRemove { service, .. } => Conditional(Predicate::ProviderRemove(service)),
         SshKeyAgentAllow { id, targets, .. } => Conditional(Predicate::SshAllow { id, targets }),
-        SecretPut { name, kind, .. } => Conditional(Predicate::SecretPut { name, kind }),
+        SecretPut(body) => Conditional(Predicate::SecretPut {
+            name: body.name(),
+            kind: body.kind(),
+        }),
         SecretHomeSet { home, .. } => Conditional(Predicate::SecretHome(home)),
         Store {
             id,
@@ -540,9 +543,7 @@ impl AdminOpBody {
 
         let mut body = self.clone();
         match &mut body {
-            SecretPut {
-                material_b64url, ..
-            } => material_b64url.zeroize(),
+            SecretPut(body) => body.erase_material(),
             RecoveryPasswordFileCreate { password, .. } => password.zeroize(),
             GitHubAppCreateComplete { code, .. } => code.zeroize(),
             Store { record, .. }

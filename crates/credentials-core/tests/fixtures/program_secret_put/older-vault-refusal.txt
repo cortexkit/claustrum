@@ -1,0 +1,1 @@
+unsupported admin op schema version/variant pairing 4 (admin.secret_put accepts v2 and v3; this_computer_only requires v3)

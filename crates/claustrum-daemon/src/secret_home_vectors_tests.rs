@@ -1082,6 +1082,54 @@ mod secret_home_vectors {
         pin_secrets_case("put.sudo.stored", method, valid, &reply);
     }
 
+    #[tokio::test]
+    async fn desktop_program_secret_put_validates_and_stores_only_when_enabled() {
+        let rig = Rig::new(240).await;
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        let program: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-core/tests/fixtures/program_secret_put/v4.json"
+        )).unwrap();
+        let marked: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-core/tests/fixtures/program_secret_put/v4-this-computer-only.json"
+        )).unwrap();
+        let tip = rig.store.audit_tip().unwrap();
+        let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, program.clone()).await;
+        assert_eq!(result(&reply)["error"]["code"], "secret_local_programs_disabled");
+
+        let mut legacy_mark = program.clone();
+        legacy_mark["v"] = 2.into();
+        let mut null_location = program.clone();
+        null_location["location"] = serde_json::Value::Null;
+        for invalid in [legacy_mark, null_location] {
+            let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, invalid).await;
+            assert_eq!(result(&reply)["error"]["code"], "invalid_params");
+        }
+        let mut missing_website = program.clone();
+        missing_website["v"] = 2.into();
+        missing_website.as_object_mut().unwrap().remove("programs_only");
+        let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, missing_website).await;
+        assert_eq!(result(&reply)["error"]["code"], "invalid_credential_id");
+        assert_eq!(rig.store.audit_tip().unwrap(), tip);
+        let db = rig.db();
+        let count: u32 = db.query_row("SELECT count(*) FROM agent_secrets", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 0);
+
+        rig.store.set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet)).unwrap();
+        for params in [program, marked] {
+            let name = params["name"].as_str().unwrap().to_owned();
+            let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, params).await;
+            let stored = result(&reply);
+            assert_eq!(stored["status"], "stored", "{stored}");
+            let row: (String, Option<String>, String) = db.query_row(
+                "SELECT scope_json, location, incarnation FROM agent_secrets WHERE name=?1",
+                [&name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).unwrap();
+            assert_eq!(row.0, r#"{"rules":[]}"#);
+            assert_eq!(row.1, None);
+            assert_eq!(stored["incarnation"], row.2);
+        }
+    }
+
     fn delete_envelope(request: &serde_json::Value) -> serde_json::Value {
         let statement = URL_SAFE_NO_PAD.decode(request["statement_b64url"].as_str().unwrap()).unwrap();
         json!({"v":"ck-secret-use-envelope/v1","decision":"delete","duration":"none",

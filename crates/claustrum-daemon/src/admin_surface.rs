@@ -138,6 +138,8 @@ impl std::fmt::Debug for AdminApplyError {
 }
 
 pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
+    op.validate_secret_put_form()
+        .map_err(AdminApplyError::Store)?;
     if !op.has_valid_schema_version() {
         return Err(AdminApplyError::UnsupportedSchemaVersion {
             version: op.schema_version(),
@@ -146,7 +148,7 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
                 AdminOpBody::Store { .. } => "admin.store accepts v1 to v3; this_computer_only requires v2 or v3",
                 AdminOpBody::StoreWithCategories { .. } => "credential write accepts v1 and v2; this_computer_only requires v2",
                 AdminOpBody::SetThisComputerOnly { .. } => "SetThisComputerOnly accepts v1 and v2; items require v2",
-                AdminOpBody::SecretPut { .. } => "admin.secret_put accepts v2 and v3; this_computer_only requires v3",
+                AdminOpBody::SecretPut(_) => "admin.secret_put accepts v2 to v4; this_computer_only requires v3 or v4",
                 AdminOpBody::SecretSetThisComputerOnly { .. } => "admin.secret_set_this_computer_only accepts v1",
                 AdminOpBody::StoreWithMediaChoice { .. } | AdminOpBody::GatewayCreate { .. } => "credential write accepts v2 and v3; this_computer_only requires v3",
                 _ => "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3",
@@ -5473,9 +5475,10 @@ mod tests {
                 body["v"] = json!(4);
             }
             // admin.store v3 is a marked replacement; v4 is the first unknown version.
-            // admin.secret_put v3 is a marked create.
-            if matches!(op, "store" | "secret_put") {
+            if op == "store" {
                 body["v"] = json!(4);
+            } else if op == "secret_put" {
+                body["v"] = json!(5);
             }
             if matches!(op, "set_category" | "set_providers") {
                 body["mode"] = json!("set");
@@ -5502,7 +5505,7 @@ mod tests {
             } else if op == "set_this_computer_only" {
                 "unsupported admin op schema version/variant pairing 3 (SetThisComputerOnly accepts v1 and v2; items require v2)"
             } else if op == "secret_put" {
-                "unsupported admin op schema version/variant pairing 4 (admin.secret_put accepts v2 and v3; this_computer_only requires v3)"
+                "unsupported admin op schema version/variant pairing 5 (admin.secret_put accepts v2 to v4; this_computer_only requires v3 or v4)"
             } else if op == "secret_set_this_computer_only" {
                 "unsupported admin op schema version/variant pairing 3 (admin.secret_set_this_computer_only accepts v1)"
             } else {

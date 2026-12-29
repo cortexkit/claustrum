@@ -3,7 +3,7 @@
 //! across an await.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, MutexGuard, PoisonError},
 };
 
@@ -259,6 +259,22 @@ impl EncryptedStore {
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    /// Checked identities win across fleets. The inert-copy index starts with fleet and
+    /// target, so checking IDs separately would scan it once per candidate group.
+    fn checked_shown_ids(&self, ids: &[&str]) -> rusqlite::Result<BTreeSet<String>> {
+        let mut stmt = self.connection().prepare(
+            "WITH candidates(id) AS (SELECT value FROM json_each(?1))
+             SELECT grant_id FROM first_verified_fleet WHERE grant_id IN candidates
+             UNION SELECT grant_id FROM fleet_accepted_grants WHERE grant_id IN candidates
+             UNION SELECT revoke_id FROM fleet_record_removals WHERE revoke_id IN candidates
+             UNION SELECT record_id FROM fleet_secret_inert_copies WHERE record_id IN candidates",
+        )?;
+        let ids = serde_json::to_string(ids)
+            .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+        let rows = stmt.query_map([ids], |row| row.get(0))?;
+        rows.collect()
+    }
+
     pub(crate) fn drop_shown_delivery(&self, fleet: &str, key: &RecordKey) {
         self.vault().lock_shown().remove(fleet, key);
     }
@@ -281,10 +297,12 @@ impl FleetRecordTransaction<'_, '_> {
         }
         let signers = self.non_unknown_shown_signers()?;
         let cancels = CheckedShownCancels::read(self, &fleet)?;
-        groups
+        let ids: Vec<_> = groups.iter().map(|g| g[0].key.id.as_str()).collect();
+        let checked_ids = self.checked_shown_ids(&ids)?;
+        Ok(groups
             .into_iter()
             .map(|digests| {
-                let checked = self.checked_grant_id(&digests[0].key.id)?;
+                let checked = checked_ids.contains(&digests[0].key.id);
                 let members = digests
                     .into_iter()
                     .map(|grant| {
@@ -304,9 +322,9 @@ impl FleetRecordTransaction<'_, '_> {
                         }
                     })
                     .collect();
-                Ok(ShownGroup { members })
+                ShownGroup { members }
             })
-            .collect()
+            .collect())
     }
 }
 

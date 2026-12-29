@@ -258,10 +258,16 @@ fn shown_signers_count_unreconciled_removed_and_local_keys_without_reconciling()
 fn shown_checked_ids_look_across_fleets_but_ignore_unverified_holds() {
     let (_root, store) = taxonomy_tests::rig("shown-checked-id", 45);
     secret_page::switched(&store, FLEET, true);
-    for id in 1..=5 {
+    for id in 1..=6 {
         store.keep_shown(grant(id, 0), MACHINE).unwrap();
     }
     store.with_fleet_record_transaction(|tx| {
+        tx.test_execute(
+            "INSERT INTO fleet_accepted_grants (grant_id, record_digest, issuer, fleet_id,
+             computers, issued_at_ms, deliver_until_ms, replaces, accepted_at_ms)
+             VALUES (?1, ?2, 'claustrum', ?3, ?4, 10, 11, '[]', 10)",
+            params![grant(6, 0).key.id, grant(6, 1).key.digest, OTHER_FLEET,
+                serde_json::to_string(&Computers::Listed(vec![MACHINE.into()])).unwrap()])?;
         tx.test_execute("INSERT INTO first_verified_fleet (grant_id, row_key, fleet_id) VALUES (?1, ?2, ?3)",
             params![grant(1, 0).key.id, grant(1, 0).row_key, OTHER_FLEET])?;
         tx.test_execute("INSERT INTO fleet_record_removals VALUES (?1, ?2, ?3, 'null', '[]', 10, 'null')",
@@ -276,13 +282,13 @@ fn shown_checked_ids_look_across_fleets_but_ignore_unverified_holds() {
         tx.hold_off_target_container(FLEET, &grant(5, 0).key.digest, b"unchecked off-target container")
     }).unwrap();
     let groups = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
-    assert_eq!(groups.len(), 5);
+    assert_eq!(groups.len(), 6);
     assert_eq!(
         groups
             .iter()
             .map(|g| g.members()[0].locally_eligible)
             .collect::<Vec<_>>(),
-        [true, true, false, false, false]
+        [false, true, true, false, false, false]
     );
 }
 

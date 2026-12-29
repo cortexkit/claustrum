@@ -46,14 +46,6 @@ impl EncryptedStore {
 }
 
 impl FleetRecordTransaction<'_, '_> {
-    pub(super) fn has_inert_grant_id(&self, id: &str) -> rusqlite::Result<bool> {
-        self.tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM fleet_secret_inert_copies WHERE record_id = ?1)",
-            [id],
-            |row| row.get(0),
-        )
-    }
-
     pub(crate) fn hold_off_target_container(
         &self,
         fleet: &str,

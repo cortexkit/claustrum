@@ -164,6 +164,8 @@ struct State {
     cancels: BTreeMap<String, Cancelling>,
     finals: VecDeque<(TimeSample, AttemptReport)>,
     unsaved_final: Option<String>,
+    #[cfg(test)]
+    step_time: Option<TimeSample>,
 }
 
 #[derive(Clone)]
@@ -200,6 +202,8 @@ struct Live {
     card: Option<Card>,
     saw_approved_receipt: bool,
     saw_start_receipt: bool,
+    #[cfg(test)]
+    commit_recheck_time: Option<TimeSample>,
 }
 
 struct Cancelling {
@@ -414,6 +418,8 @@ impl Live {
             card: None,
             saw_approved_receipt: false,
             saw_start_receipt: false,
+            #[cfg(test)]
+            commit_recheck_time: None,
         }
     }
 
@@ -437,6 +443,8 @@ impl Live {
         // Only local facts: the last network read finished before taking the change lock.
         self.peer.check(&self.frozen).map_err(End::Failed)?;
         let now = TimeSample::now().ok_or(End::Failed(Failure::Store))?;
+        #[cfg(test)]
+        let now = self.commit_recheck_time.unwrap_or(now);
         if self.clock.remaining(now).is_zero() {
             return Err(End::Expired);
         }
@@ -519,6 +527,10 @@ impl State {
     }
 
     fn time_or_retire(&mut self, token: &Arc<TurnToken>) -> Option<TimeSample> {
+        #[cfg(test)]
+        if let Some(now) = self.step_time {
+            return Some(now);
+        }
         if let Some(now) = TimeSample::now() {
             return Some(now);
         }

@@ -33,6 +33,10 @@ use crate::{
     },
 };
 
+use super::super::{
+    clock::TimeSample,
+    receiving::{Failure, ReceivingPeer, VerifiedOffer},
+};
 use super::*;
 
 const OWN_STATIC: [u8; 32] = [1; 32];
@@ -53,7 +57,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-struct Rig {
+pub(in crate::recovery_transfer) struct Rig {
     surface: Arc<ReadSurface>,
     admin: Arc<AdminSurface>,
     store: Arc<EncryptedStore>,
@@ -62,14 +66,14 @@ struct Rig {
     computers: Value,
     paired: Value,
     key_id: String,
-    signer: String,
+    pub(in crate::recovery_transfer) signer: String,
     peer_public: [u8; 32],
     _watch: Subscription,
     _root: TestTempDir,
 }
 
 impl Rig {
-    async fn new() -> Self {
+    pub(in crate::recovery_transfer) async fn new() -> Self {
         let (surface, admin, store, db, root) = scoped_rig_with_db(140);
         surface.recovery_transfer_peers.use_test_wall(TEST_WALL);
         let own = member_id_for_static_key(&OWN_STATIC);
@@ -199,6 +203,70 @@ impl Rig {
         json!({"action":"offer","recovery_key_id":self.key_id})
     }
 
+    fn receiving_peer(&self) -> ReceivingPeer {
+        ReceivingPeer::new(
+            &self.surface.recovery_transfer_peers,
+            self.store.clone(),
+            self.admin.home().outbound().unwrap().clone(),
+        )
+    }
+
+    async fn answer_receiving_offer(&self, peer: &ReceivingPeer, key_id: &str, issued_at_ms: u64) {
+        let candidate = wait_for_signal(peer.fresh(CALLER)).await.ok().unwrap();
+        let offer = Offer {
+            process_id: "b".repeat(32),
+            sender_binding_sha256: "f".repeat(64),
+            sender: candidate.peer().clone(),
+            receiver: candidate.own().clone(),
+            fleet_id: candidate.fleet().to_owned(),
+            recovery_key_id: key_id.to_owned(),
+            issued_at_ms,
+        };
+        self.stand.answer(
+            TARGET_MODULE,
+            OP_RECOVERY_KEY_COLLECT,
+            Reply::Ok(json!(ReplyKind::Offer(offer))),
+        );
+    }
+
+    pub(in crate::recovery_transfer) async fn receiving_offer(
+        &self,
+        key_id: &str,
+    ) -> (ReceivingPeer, VerifiedOffer) {
+        let peer = self.receiving_peer();
+        self.answer_receiving_offer(&peer, key_id, TimeSample::now().unwrap().wall_ms)
+            .await;
+        let offer = wait_for_signal(peer.offer(CALLER, key_id))
+            .await
+            .ok()
+            .unwrap();
+        (peer, offer)
+    }
+
+    pub(in crate::recovery_transfer) fn import_target(
+        &self,
+        routes: crate::RouteEpochs,
+        expected: &str,
+    ) -> super::super::receiving::ImportTarget {
+        use crate::recovery_import_route::{preflight, Preflight, StatusView};
+
+        let view = StatusView {
+            data_dir: self.db.parent().unwrap().to_owned(),
+            fleet: self.admin.fleet_recovery(),
+        };
+        let Preflight::Confirm(baseline) =
+            preflight(&self.store, &routes, &view, expected).unwrap()
+        else {
+            panic!("the receiver has a different baseline");
+        };
+        super::super::receiving::ImportTarget {
+            surface: self.surface.clone(),
+            routes: Arc::new(routes),
+            view,
+            baseline,
+        }
+    }
+
     async fn offer(&self) -> Offer {
         let reply = self
             .call(CALLER, OP_RECOVERY_KEY_COLLECT, self.offer_params())
@@ -325,6 +393,25 @@ impl Rig {
         work: impl Future<Output = T>,
         change: impl FnOnce(),
     ) -> T {
+        let (reached, resume, continued) = self.arm_fence(point);
+        let change_at_fence = async {
+            wait_for_signal(reached).await.unwrap();
+            change();
+            resume.send(()).unwrap();
+            wait_for_signal(continued).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(work, change_at_fence);
+        result
+    }
+
+    fn arm_fence(
+        &self,
+        point: FencePoint,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    ) {
         let (queued, reached) = tokio::sync::oneshot::channel();
         let (resume, waiting) = tokio::sync::oneshot::channel();
         let (done, continued) = tokio::sync::oneshot::channel();
@@ -341,20 +428,70 @@ impl Rig {
             .unwrap()
             .replace((point, gate))
             .is_none());
-        let change_at_fence = async {
-            wait_for_signal(reached).await.unwrap();
-            change();
-            resume.send(()).unwrap();
-            wait_for_signal(continued).await.unwrap();
-        };
-        let (result, ()) = tokio::join!(work, change_at_fence);
-        result
+        (reached, resume, continued)
     }
 
     fn repaired_receiver(&self) -> Value {
         let mut changed = self.paired.clone();
         changed["devices"][0]["pairing_id"] = json!("9d3a2f6e-9a1d-4b42-8c56-cf6c6d3d4a9e:2");
         changed
+    }
+
+    fn rotate_observed_peer_key(&self) {
+        let client = self.admin.home().outbound().unwrap();
+        let mut keys = (*client.watched_peer_keys().unwrap()).clone();
+        let registered = &mut keys["peers"][0]["key_record"]["keys"]["fleet_record_ed25519"];
+        let der = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap();
+        registered["pub"] = json!(hex(key.public_key().as_ref()));
+        registered["version"] = json!("2");
+        let keys = Arc::new(keys);
+        client.set_watched_peer_keys(&self._watch, Some(keys.clone()));
+        self.surface
+            .recovery_transfer_peers
+            .peers_observed(Some(keys));
+    }
+
+    fn change_fleet(&self) {
+        let successor = "bb".repeat(16);
+        let owner = member_id_for_static_key(&OWN_STATIC);
+        // Adoption writes through the vault connection, where the transfer
+        // generation observes the fleet change. Seed the successor's epoch row first.
+        assert_eq!(
+            rusqlite::Connection::open(&self.db)
+                .unwrap()
+                .execute(
+                    "INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, state, created_at_ms)
+                     VALUES (?1, 1, x'00', ?2, json_array(?2), 'current', 1)",
+                    [&successor, &owner],
+                )
+                .unwrap(),
+            1
+        );
+        let before = self.store.recovery_transfer_generation().unwrap();
+        let (adoption, _) = self
+            .store
+            .fleet_adopt_on(&successor, None, TEST_WALL.try_into().unwrap())
+            .unwrap();
+        assert!(adoption.adopted);
+        assert_ne!(self.store.recovery_transfer_generation().unwrap(), before);
+    }
+
+    fn replace_local_signing_key(&self) {
+        use credentials_core::{fleet::RECORD_KEY_ID, CredentialKind, VaultRecord};
+
+        self.store
+            .overwrite_unconditional_audited(
+                RECORD_KEY_ID,
+                &VaultRecord::new_static(
+                    CredentialKind::SigningKey,
+                    "vault",
+                    self.signer.as_bytes().to_vec(),
+                    None,
+                ),
+                AuditCtx::admin(AuditOp::Overwrite),
+            )
+            .unwrap();
     }
 
     async fn approved_phone_request(&self, issue: u64) -> RequestBody {
@@ -1697,8 +1834,135 @@ async fn recovery_peer_ingress_stalled_roster_read_has_bounded_fair_waiters() {
 }
 
 #[tokio::test]
-async fn recovery_receiver_uses_real_carrier_and_stops_before_local_commit() {
-    receiver_commit_case(CommitCase::BindingChanged).await;
+async fn recovery_receiver_refuses_a_sender_changed_before_installation_without_sending() {
+    receiver_commit_case(CommitCase::InstallBindingChanged).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_receiver_refuses_an_offer_outside_its_clock_skew_before_signing() {
+    let rig = Rig::new().await;
+    let mut peer = rig.receiving_peer();
+    peer.offer_wall = Some(TEST_WALL);
+    for (issue, accepted) in [
+        (TEST_WALL - TRANSFER_SKEW_LIMIT_MS, true),
+        (TEST_WALL + TRANSFER_SKEW_LIMIT_MS, true),
+        (TEST_WALL - TRANSFER_SKEW_LIMIT_MS - 1, false),
+        (TEST_WALL + TRANSFER_SKEW_LIMIT_MS + 1, false),
+    ] {
+        rig.answer_receiving_offer(&peer, &rig.key_id, issue).await;
+        let offered = wait_for_signal(peer.offer(CALLER, &rig.key_id)).await;
+        if accepted {
+            assert_eq!(offered.ok().unwrap().offered().issued_at_ms, issue);
+        } else {
+            assert!(matches!(
+                offered,
+                Err(Failure::Peer(RefusalBody {
+                    code: RefusalCode::TransferClock,
+                    ..
+                }))
+            ));
+        }
+    }
+    assert!(!rig
+        .stand
+        .methods(&crate::federation::remote_read::fed_provider_module(CALLER))
+        .contains(&OP_RECOVERY_KEY_REQUEST.to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_receiver_discards_the_start_if_the_sender_changes_during_signing() {
+    use super::super::receiving::Prepared;
+
+    let rig = Rig::new().await;
+    let (peer, offer) = rig.receiving_offer(&rig.key_id).await;
+    let prepared = rig
+        .at_fence(
+            FencePoint::AfterReceiveSign,
+            Prepared::after_confirmation(&peer, offer),
+            || rig.observe_pairing_notice(&rig.repaired_receiver()),
+        )
+        .await;
+    assert!(matches!(prepared, Err(Failure::SenderChanged)));
+    assert!(rig.store.recovery_transfer_progress().unwrap().is_none());
+    assert!(!rig
+        .stand
+        .methods(&crate::federation::remote_read::fed_provider_module(CALLER))
+        .contains(&OP_RECOVERY_KEY_REQUEST.to_owned()));
+}
+
+async fn receiving_ack(rig: &Rig) -> (ReceivingPeer, RequestBody) {
+    let (peer, offer) = rig.receiving_offer(&rig.key_id).await;
+    let (_, mut ack) = offer.start_body(
+        &[0x21; 1216],
+        "9".repeat(32),
+        TEST_WALL,
+        TEST_WALL + TRANSFER_VALIDITY_LIMIT_MS,
+    );
+    ack.request_sha256 = Some(super::super::approvals::sha256(
+        &ack.canonical_bytes().unwrap(),
+    ));
+    ack.action = MutationAction::Ack;
+    ack.receive_key_b64url = None;
+    (peer, ack)
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_receiver_does_not_enter_ack_signing_with_a_changed_local_identity() {
+    for change in ["signing key", "fleet", "member"] {
+        let rig = Rig::new().await;
+        let (peer, ack) = receiving_ack(&rig).await;
+        assert!(peer.sign_ack(&ack).is_ok());
+        match change {
+            "signing key" => rig.replace_local_signing_key(),
+            "fleet" => rig.change_fleet(),
+            "member" => assert!(rig
+                .store
+                .set_federation_self_member_audited(
+                    OTHER,
+                    AuditCtx::vault(AuditOp::FederationSelfSet),
+                )
+                .unwrap()),
+            _ => unreachable!(),
+        }
+        // The signer also checks its key ID. Observe entry to distinguish
+        // rejecting the changed key before signing from the signer's refusal.
+        let (mut entered, resume, _) = rig.arm_fence(FencePoint::BeforeAckSign);
+        drop(resume);
+        let result = tokio::task::spawn_blocking(move || peer.sign_ack(&ack))
+            .await
+            .unwrap();
+        assert!(matches!(result, Err(Failure::SenderChanged)), "{change}");
+        assert_eq!(
+            entered.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty),
+            "{change}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_receiver_discards_an_ack_if_the_local_identity_changes_during_signing() {
+    let rig = Rig::new().await;
+    let (peer, ack) = receiving_ack(&rig).await;
+    let result = rig
+        .at_fence(
+            FencePoint::AfterAckSign,
+            async {
+                tokio::task::spawn_blocking(move || peer.sign_ack(&ack))
+                    .await
+                    .unwrap()
+            },
+            || rig.change_fleet(),
+        )
+        .await;
+    assert!(matches!(result, Err(Failure::SenderChanged)));
+}
+
+#[tokio::test]
+async fn recovery_receiver_rechecks_the_frozen_peer_at_the_last_commit_fence() {
+    receiver_commit_case(CommitCase::BindingChanged(BindingChange::Pairing)).await;
+    receiver_commit_case(CommitCase::BindingChanged(BindingChange::PeerKey)).await;
+    receiver_commit_case(CommitCase::BindingChanged(BindingChange::Fleet)).await;
 }
 
 #[tokio::test]
@@ -1741,8 +2005,16 @@ async fn recovery_receiver_refuses_a_changed_unreadable_baseline_without_writing
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingChange {
+    Pairing,
+    PeerKey,
+    Fleet,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CommitCase {
-    BindingChanged,
+    InstallBindingChanged,
+    BindingChanged(BindingChange),
     Confirmed(super::super::receiving::Carrier),
     FailStartRecord,
     FailCommitRecord,
@@ -1757,15 +2029,11 @@ enum CommitCase {
 
 async fn receiver_commit_case(case: CommitCase) {
     use super::super::{
-        clock::TimeSample,
-        receiving::{
-            CancelOutcome, Carrier, Failure, ImportTarget, Phase, Prepared, ReceivingPeer,
-        },
+        receiving::{CancelOutcome, Carrier, Phase, Prepared},
         Side,
     };
     use crate::{
-        federation::remote_read::fed_provider_module,
-        recovery_import_route::{self, ImportHooks, Preflight, StatusView},
+        federation::remote_read::fed_provider_module, recovery_import_route::ImportHooks,
         RouteEpochs,
     };
     use credentials_core::{
@@ -2036,11 +2304,11 @@ async fn receiver_commit_case(case: CommitCase) {
     let wrap_fault = Mutex::new(None);
     let wrap_fault = Arc::new(wrap_fault);
     routes.9 = match case {
-        CommitCase::BindingChanged | CommitCase::UnreadableChanged => ImportHooks {
+        CommitCase::UnreadableChanged => ImportHooks {
             before_lock: Some(pause),
             ..Default::default()
         },
-        CommitCase::CancelBeforeCommit => ImportHooks {
+        CommitCase::BindingChanged(_) | CommitCase::CancelBeforeCommit => ImportHooks {
             after_transfer_committing_record: Some(pause),
             ..Default::default()
         },
@@ -2083,21 +2351,7 @@ async fn receiver_commit_case(case: CommitCase) {
         }
         _ => ImportHooks::default(),
     };
-    let view = StatusView {
-        data_dir: data_dir.clone(),
-        fleet: rig.admin.fleet_recovery(),
-    };
-    let Preflight::Confirm(baseline) =
-        recovery_import_route::preflight(&rig.store, &routes, &view, &expected).unwrap()
-    else {
-        panic!("the receiver has a different baseline");
-    };
-    let target = ImportTarget {
-        surface: rig.surface.clone(),
-        routes: Arc::new(routes),
-        view,
-        baseline,
-    };
+    let target = rig.import_target(routes, &expected);
     let verified = wait_for_signal(peer.offer(CALLER, &expected))
         .await
         .ok()
@@ -2112,9 +2366,21 @@ async fn receiver_commit_case(case: CommitCase) {
         CommitCase::Confirmed(carrier) | CommitCase::CrashAfterPublication(carrier) => carrier,
         _ => Carrier::Admin,
     };
+    if case == CommitCase::InstallBindingChanged {
+        rig.observe_pairing_notice(&rig.repaired_receiver());
+    }
     let started = service.install_and_drive(peer, prepared, carrier, target);
-    if case == CommitCase::FailStartRecord {
-        assert!(matches!(started, Err(Failure::Store)));
+    if matches!(
+        case,
+        CommitCase::InstallBindingChanged | CommitCase::FailStartRecord
+    ) {
+        assert!(matches!(
+            (case, started),
+            (
+                CommitCase::InstallBindingChanged,
+                Err(Failure::SenderChanged)
+            ) | (CommitCase::FailStartRecord, Err(Failure::Store))
+        ));
         assert!(service.report(None).ok().flatten().is_none());
         assert!(!rig
             .stand
@@ -2129,7 +2395,7 @@ async fn receiver_commit_case(case: CommitCase) {
 
     if matches!(
         case,
-        CommitCase::BindingChanged
+        CommitCase::BindingChanged(_)
             | CommitCase::UnreadableChanged
             | CommitCase::CancelBeforeCommit
             | CommitCase::CancelAfterStage
@@ -2138,16 +2404,20 @@ async fn receiver_commit_case(case: CommitCase) {
         let paused = service.report(None).ok().flatten().unwrap();
         assert_eq!(paused.expires_at_ms, started.expires_at_ms - 1);
         let saved = rig.store.recovery_transfer_progress().unwrap().unwrap();
-        if matches!(
-            case,
-            CommitCase::BindingChanged | CommitCase::UnreadableChanged
-        ) {
+        if case == CommitCase::UnreadableChanged {
             assert!(paused.phase == Phase::Approved);
             assert_eq!(saved.expires_at_ms, started.expires_at_ms);
-            if case == CommitCase::BindingChanged {
-                rig.observe_pairing_notice(&rig.repaired_receiver());
-            } else {
-                damage_confirmed(b"different unreadable row");
+            damage_confirmed(b"different unreadable row");
+        } else if let CommitCase::BindingChanged(change) = case {
+            assert!(paused.phase == Phase::Approved);
+            assert_eq!(
+                saved.state,
+                credentials_core::store::RecoveryTransferProgressState::Committing
+            );
+            match change {
+                BindingChange::Pairing => rig.observe_pairing_notice(&rig.repaired_receiver()),
+                BindingChange::PeerKey => rig.rotate_observed_peer_key(),
+                BindingChange::Fleet => rig.change_fleet(),
             }
         } else {
             assert_eq!(saved.expires_at_ms, paused.expires_at_ms);
@@ -2163,6 +2433,10 @@ async fn receiver_commit_case(case: CommitCase) {
             let result = wait_for_signal(service.cancel(&started.request_id, carrier)).await;
             if case == CommitCase::CancelBeforeCommit {
                 assert!(paused.phase == Phase::Approved);
+                assert_eq!(
+                    saved.state,
+                    credentials_core::store::RecoveryTransferProgressState::Committing
+                );
                 assert!(matches!(result, Ok(CancelOutcome::Cancelled(_))));
             } else {
                 assert!(paused.phase == Phase::Committing);
@@ -2179,7 +2453,7 @@ async fn receiver_commit_case(case: CommitCase) {
     }
 
     let (phase, progress, wrote_key, sent_ack) = match case {
-        CommitCase::BindingChanged
+        CommitCase::BindingChanged(_)
         | CommitCase::FailCommitRecord
         | CommitCase::UnreadableChanged => (Phase::Failed, "failed", false, false),
         CommitCase::CancelBeforeCommit => (Phase::Cancelled, "cancelled", false, false),
@@ -2201,7 +2475,7 @@ async fn receiver_commit_case(case: CommitCase) {
         service.progress(&rig.store).ok().flatten().unwrap()["state"],
         progress
     );
-    if case == CommitCase::BindingChanged {
+    if matches!(case, CommitCase::BindingChanged(_)) {
         assert!(matches!(
             service.report(None).ok().flatten().unwrap().failure,
             Some(Failure::SenderChanged)

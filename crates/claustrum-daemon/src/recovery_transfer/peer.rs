@@ -51,7 +51,7 @@ use super::{
 
 #[cfg(test)]
 #[path = "peer_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,6 +63,9 @@ pub(super) enum FencePoint {
     Release,
     BeforeAuditAppend,
     AfterAuditAppend,
+    AfterReceiveSign,
+    BeforeAckSign,
+    AfterAckSign,
 }
 
 #[cfg(test)]

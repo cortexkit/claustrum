@@ -1006,10 +1006,37 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
         phone_reply(&store, "secret.phone_keys_register", &register).await,
         json!({"status":"stored"})
     );
+    // Fail at commit, after the list has selected the ended candidate for retirement.
+    // Neither the updated phone observation nor the in-memory removal may survive.
+    let before = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        conn.execute("UPDATE secret_phone_observations SET observed_at_ms=0", [])
+            .unwrap(),
+        1
+    );
+    conn.execute_batch(
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_list_commit AFTER UPDATE ON secret_phone_observations
+         BEGIN INSERT INTO child VALUES (1); END;",
+    )
+    .unwrap();
+    assert_eq!(code(list(true, false).await), "store_error");
+    let after = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
+    assert_eq!(after.len(), 1, "a failed list must not retire a candidate");
+    assert!(after[0].same_candidates(&before[0]));
+    let observed = || {
+        let query = "SELECT observed_at_ms FROM secret_phone_observations";
+        conn.query_row(query, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(observed(), 0);
+    conn.execute_batch("DROP TRIGGER fail_list_commit").unwrap();
     let PhoneAnswer::Reply(page) = list(true, false).await else {
         panic!("expected list reply");
     };
     assert_eq!(page["mode"], "fleet");
+    assert!(observed() > 0);
     assert!(page.get("shown_grants").is_none());
     assert!(store
         .fleet_shown_groups(Some(MACHINE), 20)

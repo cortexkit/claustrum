@@ -225,6 +225,14 @@ fn a_sealed_file_with_only_a_locked_next_refuses_setup_without_writes() {
         source: KeySource::Password,
     };
     check_error(selected.resolve_for_startup(&config, None).unwrap_err());
+    // No password brings a Current back, so the start must not ask for one.
+    assert!(!matches!(
+        selected.look_before_start(None),
+        Ok(super::super::closed::StartLook::Closed(
+            _,
+            MasterKeyError::PasswordNeeded
+        ))
+    ));
     let (source, open) = selected.key_status(None).unwrap().unwrap();
     assert_eq!(source, KeySource::Password);
     check_error(open.unwrap_err());

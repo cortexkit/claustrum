@@ -268,6 +268,10 @@ fn key_status_can_report_pending_without_asking_for_a_selected_backend() {
     let pending = encode_key_source_v2(FIRST, None).unwrap();
     fs::write(&marker, &pending).unwrap();
     assert!(matches!(vault.read().key_status(None), Ok(None)));
+    assert!(matches!(
+        vault.read().look_before_start(None),
+        Ok(closed::StartLook::NotSetUp)
+    ));
     assert_eq!(fs::read(marker).unwrap(), pending);
     assert!(!vault
         .config

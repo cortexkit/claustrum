@@ -143,7 +143,7 @@ operate on the store as a whole:
 |------|------------------------|
 | `bootstrap` | creates the vault; there is no daemon yet |
 | `rotate-master-key` | re-wraps every record and the sealed audit key in one transaction |
-| `recovery-key import`, `recover`, `recovery-key create --replace --discard-pending` | manage recovery material or restore master-key custody under the lease; see [section 10](#10-backups-and-restore) |
+| `recovery-key import`, `recover`, `recovery-key create --replace --discard-pending` | import from a connected computer or manage recovery material under the lease; see [section 10](#10-backups-and-restore) |
 
 Every other write verb commits through the running daemon, and falls back to the offline
 lease path automatically when no daemon is reachable. If the vault is restarting or
@@ -3073,7 +3073,7 @@ too old. The older daemon rejects the unknown operation in memory; the refusal
 names the operation, not the password. Exit 47 means to update the vault or
 stop it before rerunning the command.
 
-**Stop the vault module before running `ck auth recover`, `recovery-key import`
+**Stop the vault module before running `ck auth recover`, importing from words or a file,
 or `recovery-key create --replace --discard-pending`.** Keep it stopped until
 the command finishes. An import or recovery command that needs the writer
 lease exits 3 if the vault holds it; the pending-change repair exits 46.
@@ -3175,6 +3175,23 @@ means the import was kept. If a change is pending, let the vault heal it on rest
 it remains pending, you can discard the unfinished change from the app before trying
 again. See [the import wire contract](wire-contract-v1.md#19e-desktop-recovery-key-import-recoverykey_import)
 for the resend rules.
+
+**Import from a connected computer.** Leave the destination vault running and run
+`ck auth recovery-key import --from-other-computer`. Verify it's you when asked here.
+Once the request is filed, answer on a device the giving computer trusts. The command
+doesn't wait for that answer; check `ck auth status` for the outcome. Leaving the
+command does not cancel the request. If your computers keep different keys, use
+`--expect-id <32 hex>` to select one; the IDs do not tell you which key is newer.
+An existing different or unreadable key requires `--replace`.
+
+During setup, ask whether to import from another computer. Only if the person chooses
+that option, call this command once with `--json`.
+Do not pass recovery material, repeat the request, or replace a key automatically.
+`waiting` means filed, `approved` or `committing` means not yet kept, and `stored` means
+the import completed. `already_kept` means no import was needed. An unconfirmed result
+means check status rather than assume the vault did nothing. A request can still be
+allowed later on a device the giving computer trusts. On any refusal, offer import
+from words or a file instead.
 
 **Offline import in a terminal or during setup.** For a terminal import, start the
 provisioned destination vault to read `fleet_recovery_key_id` from `ck auth status --json`.

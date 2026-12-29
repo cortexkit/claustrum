@@ -460,6 +460,7 @@ fn recovery_import_validates_usage_before_touching_a_missing_store() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.starts_with("ck auth recovery-key import --expect-id <32 hex>"));
     assert!(help.contains("--recovery-file <file>") && help.contains("--replace"));
+    assert!(help.contains("--from-other-computer") && help.contains("--json"));
     for flag in ["--words-stdin", "--password-stdin"] {
         assert_eq!(
             help.lines()
@@ -492,6 +493,41 @@ fn recovery_import_validates_usage_before_touching_a_missing_store() {
     );
     assert!(!vault.data.exists());
     assert!(!vault.key_path.exists());
+}
+
+#[test]
+fn recovery_import_peer_form_never_takes_material_or_uses_an_offline_vault() {
+    let vault = Vault::new("peer-offline");
+    let command = ["recovery-key", "import", "--from-other-computer", "--json"];
+    for input in [
+        &["--words-stdin"][..],
+        &["--password-stdin"],
+        &["--passkey-secret-stdin"],
+        &["--recovery-file", "missing-file"],
+    ] {
+        let output = vault.output(&[&command[..], input].concat());
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains("cannot be used with a recovery file or stdin flags"),
+            "{err}"
+        );
+    }
+    let output = vault.output(&command);
+    assert_eq!(output.status.code(), Some(1));
+    let fixture = include_str!("fixtures/recovery-transfer-v1/cli-results.jsonl");
+    let sample = fixture
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|sample| sample["case"] == "vault_not_running")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        sample["stdout"]
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("recovery words or a recovery file"));
+    assert!(!vault.data.exists());
 }
 
 #[test]

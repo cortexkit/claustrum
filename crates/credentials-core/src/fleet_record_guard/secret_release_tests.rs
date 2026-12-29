@@ -175,6 +175,7 @@ async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
     assert_miss(run(&store, MACHINE, 5));
     assert_eq!(row_state(&store, &old), (true, Some(3)));
     let store = restart(store, &descriptor);
+    submit_test_book(&store, json!({"fleet_id": FLEET, "membership": "test"}));
     set_scope(&store, ORIGINAL);
     let signer = key(52);
     let book = Book {
@@ -236,6 +237,8 @@ async fn fleet_named_flow_checks_signed_methods_after_cleanup_and_restart() {
     assert_eq!(run(&call, 3), Err(SecretError::NotFound));
     assert_eq!(row_state(&store, &old), (false, None));
     call.method = Some("GET".into());
+    assert_eq!(run(&call, 4), Err(SecretError::GrantRevocationsPending));
+    submit_test_book(&store, json!({"fleet_id": FLEET, "membership": "test"}));
     assert_eq!(run(&call, 4).unwrap()["status"], "released");
 
     set_scope(&store, "header:X-Changed");
@@ -530,6 +533,7 @@ async fn fleet_entry_target_checks_precede_drift_and_the_hold_survives_reversion
         applied()
     );
     let store = restart(store, &descriptor);
+    submit_test_book(&store, json!({"fleet_id": FLEET, "membership": "test"}));
     let by_credential = entry_call(
         &approval,
         EntryFlowUseSelector::Credential(provider.default_id.into()),

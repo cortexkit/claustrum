@@ -10,7 +10,7 @@ use cortexkit_fleet_records::{
 };
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use p256::ecdsa::SigningKey;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::{
     agent_policy::github_vocabulary::{V1, V1_1},
@@ -84,6 +84,22 @@ fn fleet(store: &EncryptedStore, current: &str) {
          ON CONFLICT(name) DO UPDATE SET value = excluded.value", [current],
     )
         })
+        .unwrap();
+}
+
+fn submit_test_book(store: &EncryptedStore, fields: Value) {
+    use crate::store::fleet_guard_state::GuardBook;
+
+    let mut body = json!({"box_id": "test", "devices": [], "computers": []});
+    body.as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let book = GuardBook::decode(&body, "test").unwrap();
+    store
+        .prepare_fleet_guard_startup(true, || store.retry_fleet_guard_mark())
+        .unwrap();
+    store
+        .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
         .unwrap();
 }
 
@@ -1154,6 +1170,7 @@ async fn vocabulary_withdrawal_suspends_correct_labels_but_does_not_clear_final_
 async fn learning_signer_and_action_activates_correct_label_and_finalizes_wrong_label() {
     let (_dir, _, store) = rig();
     fleet(&store, FLEET);
+    store.fleet_records_caught_up(FLEET, 0).unwrap();
     app(&store, "demo", "20418", Some(AGENT));
     let mut guard = FleetRecordGuard::new(MACHINE.into());
     guard.vocabulary = Box::leak(Box::new(Vocabulary::new(&[V1])));
@@ -1717,6 +1734,8 @@ async fn fleet_round_trip_after_restart_reports_current_fleet_and_merges_signed_
         superseded
     );
 
+    store.fleet_records_caught_up(FLEET, 0).unwrap();
+    peer_store.fleet_records_caught_up(FLEET, 0).unwrap();
     let local = guard
         .recheck(
             &store,

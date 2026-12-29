@@ -9644,9 +9644,11 @@ terminal `cancelled` on `CANCEL`, approximately 250 ms coalescing and sheddable 
 `bot_grants.active` returns exactly `{mode, generation, bindings}` with `mode: "grants"`.
 Bindings are `[{service: "github", agent, identity: "github_app:<slug>", resources}]` with
 sorted lowercase `owner/name` resources. `agent` is the recorded bot holder.
-The view uses the inventory after the grants-mode holder rule and ignores the
-fleet pause. A binding includes a repository while any of its rows survives;
-removed and expired rows do not contribute.
+Only grant rows for a uniquely active App and its recorded holder contribute.
+Bindings stay listed during a fleet pause; the list is not permission to act, and
+token requests that otherwise qualify are refused with `grant_paused` (transient).
+A binding includes a repository while any of its rows survives; real removals
+still take effect during a pause, and removed and expired rows do not contribute.
 
 Every commit that changes this view advances `generation`. An apply followed by a
 revoke advances it twice even if a watch coalesces both writes and the bindings

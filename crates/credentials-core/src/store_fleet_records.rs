@@ -472,11 +472,7 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     pub(crate) fn fleet_is_paused(&self, fleet: &str) -> rusqlite::Result<bool> {
-        self.tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM fleet_paused_fleets WHERE fleet_id = ?1 AND paused = 1)",
-            [fleet],
-            |row| row.get(0),
-        )
+        Ok(!self.vault().shared_fleet_allowed_in(self.tx, fleet)?)
     }
 
     pub(crate) fn local_removals(&self, fleet: &str) -> rusqlite::Result<Vec<(String, String)>> {

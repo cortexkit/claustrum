@@ -165,25 +165,21 @@ pub(super) fn lasting_grant_is_gated(provenance: &str) -> bool {
 }
 
 /// Whether a secret or saved-key grant must wait for removals that are still on their way:
-/// those of the durable removal queue, or those of a fleet paused by a recovery or adoption
-/// until Connected Devices has delivered everything again.
+/// those of the durable removal queue, or those of a fleet whose shared permissions are paused.
 pub(super) fn fleet_grant_is_gated(
-    conn: &rusqlite::Connection,
+    tx: &rusqlite::Transaction<'_>,
     store: &EncryptedStore,
     key: &super::fleet_records::RecordKey,
 ) -> rusqlite::Result<bool> {
-    let paused: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM fleet_paused_fleets WHERE paused = 1
-           AND fleet_id = (SELECT value FROM settings WHERE name = ?1))",
-        [super::fleet_store::CURRENT_FLEET_SETTING],
-        |r| r.get(0),
-    )?;
-    if paused {
+    let fleet = super::fleet_guard_state::current_fleet(tx)?.unwrap_or_default();
+    if !store.shared_fleet_allowed_in(tx, &fleet)? {
         return Ok(true);
     }
-    fleet_grant_is_gated_in_snapshot(conn, store.grant_revoke_barrier().is_closed(), key)
+    fleet_grant_is_gated_in_snapshot(tx, store.grant_revoke_barrier().is_closed(), key)
 }
 
+/// The local revocation queue alone. Callers handle the shared-fleet pause according to
+/// whether they are deciding use or projecting inventory.
 pub(super) fn fleet_grant_is_gated_in_snapshot(
     conn: &rusqlite::Connection,
     closed: bool,

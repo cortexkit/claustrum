@@ -1057,6 +1057,64 @@ fn restart_is_closed_with_an_unwritten_or_unpublished_transition() {
 }
 
 #[tokio::test]
+async fn fleet_guard_pause_fences_a_join_reader_waiting_to_take_its_connection() {
+    use crate::store::fleet_records::JoinStep;
+    use std::sync::Arc;
+    use tokio::sync::oneshot;
+
+    let (_dir, _, vault) = rig("guard-fence-join-reader");
+    let vault = Arc::new(vault);
+    caught(&vault, A, Some("M"));
+    submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+    vault
+        .fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO fleet_join (singleton, fleet_id, joined_at_ms) VALUES (1, ?1, 0)",
+                [A],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(vault.fleet_join_step(1).unwrap(), JoinStep::Due);
+    assert!(vault.fleet_join_card_due(1).unwrap());
+
+    let (waiting_tx, waiting_rx) = oneshot::channel();
+    let (resume_tx, resume_rx) = oneshot::channel();
+    let reader = tokio::task::spawn_blocking({
+        let vault = Arc::clone(&vault);
+        move || {
+            waiting_tx.send(()).unwrap();
+            resume_rx.blocking_recv().unwrap();
+            (
+                vault.fleet_join_step(1).unwrap(),
+                vault.fleet_join_card_due(1).unwrap(),
+            )
+        }
+    });
+    waiting_rx.await.unwrap();
+    vault
+        .store
+        .with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TEMP TRIGGER fail_guard BEFORE UPDATE ON fleet_guard_state
+         BEGIN SELECT RAISE(ABORT, 'guard test writer failure'); END",
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        vault.submit_fleet_guard_book(&book(json!({"fleet_id": A, "membership": "N"})), || Ok(())),
+        Err(GuardTransitionError::Store(_)),
+    ));
+    assert!(
+        former_list(&vault, A),
+        "the stored eligibility row must still be valid"
+    );
+
+    resume_tx.send(()).unwrap();
+    assert_eq!(reader.await.unwrap(), (JoinStep::AwaitingRecords, false));
+}
+
+#[tokio::test]
 async fn reader_of_the_old_rows_checks_the_live_fence_in_its_transaction() {
     use std::sync::Arc;
     use tokio::sync::oneshot;

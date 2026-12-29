@@ -451,14 +451,17 @@ impl FleetRecordTransaction<'_, '_> {
     /// its list isn't over, no card is open and no pause runs. On a computer that was removed from the person's
     /// account the list waits as it is, so that the card can follow if the computer returns.
     pub(crate) fn join_card_due(&self, fleet: &str, now: i64) -> rusqlite::Result<bool> {
-        if self.computer_was_removed()? || list_is_over(self.tx, now)? {
+        if self.computer_was_removed()?
+            || list_is_over(self.tx, now)?
+            || self.vault().grant_revoke_barrier().is_closed()
+            || self.fleet_is_paused(fleet)?
+        {
             return Ok(false);
         }
         self.tx.query_row(
             concat!(
                 "SELECT EXISTS(SELECT 1 FROM fleet_join WHERE fleet_id = ?1
                      AND next_card_at_ms <= ?2)
-                 AND NOT EXISTS(SELECT 1 FROM fleet_paused_fleets WHERE fleet_id = ?1 AND paused = 1)
                  AND NOT EXISTS(SELECT 1 FROM fleet_join_cards WHERE state IN ",
                 open_states!(),
                 ")"
@@ -575,11 +578,11 @@ impl FleetRecordTransaction<'_, '_> {
     pub(crate) fn join_awaits_records(&self, fleet: &str) -> rusqlite::Result<bool> {
         Ok(schema_present(self.tx)?
             && self.tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM fleet_join WHERE fleet_id = ?1)
-                    AND EXISTS(SELECT 1 FROM fleet_paused_fleets WHERE fleet_id = ?1 AND paused = 1)",
+                "SELECT EXISTS(SELECT 1 FROM fleet_join WHERE fleet_id = ?1)",
                 [fleet],
                 |r| r.get(0),
-            )?)
+            )?
+            && self.fleet_is_paused(fleet)?)
     }
 
     /// The former records' rows for the secret `name` that a card asks for now, each with
@@ -693,11 +696,12 @@ impl FleetRecordTransaction<'_, '_> {
     }
 }
 
-fn step(conn: &Connection, removals_pending: bool, now: i64) -> rusqlite::Result<JoinStep> {
-    if !schema_present(conn)? {
+fn step(records: &FleetRecordTransaction<'_, '_>, now: i64) -> rusqlite::Result<JoinStep> {
+    let tx = records.tx;
+    if !schema_present(tx)? {
         return Ok(JoinStep::Nothing);
     }
-    let due: bool = conn.query_row(
+    let due: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM fleet_join_cards WHERE state IN ('unfiled', 'attempted', 'withdrawing')
             OR (state = 'filed' AND deliver_until_ms <= ?1) OR state <> logged_state)",
         [now],
@@ -706,11 +710,10 @@ fn step(conn: &Connection, removals_pending: bool, now: i64) -> rusqlite::Result
     if due {
         return Ok(JoinStep::Due);
     }
-    let join: Option<(i64, bool, bool)> = conn
+    let join: Option<(i64, String, bool)> = tx
         .query_row(
             concat!(
-                "SELECT next_card_at_ms,
-                    EXISTS(SELECT 1 FROM fleet_paused_fleets p WHERE p.fleet_id = j.fleet_id AND paused = 1),
+                "SELECT next_card_at_ms, fleet_id,
                     EXISTS(SELECT 1 FROM fleet_join_cards WHERE state IN ",
                 open_states!(),
                 ") FROM fleet_join j"
@@ -719,17 +722,20 @@ fn step(conn: &Connection, removals_pending: bool, now: i64) -> rusqlite::Result
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((next, paused, open)) = join else {
+    let Some((next, fleet, open)) = join else {
         return Ok(JoinStep::Nothing);
     };
     Ok(if open {
         JoinStep::Nothing
-    } else if list_is_over(conn, now)? {
+    } else if list_is_over(tx, now)? {
         JoinStep::Due
-    } else if paused || removals_pending || computer_was_removed(conn)? {
+    } else if records.fleet_is_paused(&fleet)?
+        || records.vault().grant_revoke_barrier().is_closed()
+        || computer_was_removed(tx)?
+    {
         JoinStep::AwaitingRecords
     } else if now < next {
-        JoinStep::At(list_ends_at(conn)?.map_or(next, |end| next.min(end)))
+        JoinStep::At(list_ends_at(tx)?.map_or(next, |end| next.min(end)))
     } else {
         JoinStep::Due
     })
@@ -737,17 +743,11 @@ fn step(conn: &Connection, removals_pending: bool, now: i64) -> rusqlite::Result
 
 impl EncryptedStore {
     pub fn fleet_join_step(&self, now: i64) -> Result<JoinStep, StoreOpError> {
-        let removals_pending = self.grant_revoke_barrier().is_closed();
-        self.store
-            .with_conn(|conn| step(conn, removals_pending, now))
-            .map_err(Into::into)
+        self.with_fleet_record_read(|tx| step(tx, now))
     }
 
     /// Whether a new card may be made now.
     pub fn fleet_join_card_due(&self, now: i64) -> Result<bool, StoreOpError> {
-        if self.grant_revoke_barrier().is_closed() {
-            return Ok(false);
-        }
         self.with_fleet_record_read(|tx| {
             Ok(schema_present(tx.tx)? && tx.join_card_due(&tx.current_fleet()?, now)?)
         })
@@ -1065,20 +1065,26 @@ pub(in crate::store) fn asked_for_another_bot(
 /// Whether a card for this bot has to wait: the records of the joined fleet are still on
 /// their way, and the bot has permissions that the join's own card will ask for.
 pub(in crate::store) fn bot_awaits_join_card(
-    conn: &Connection,
+    tx: &Transaction<'_>,
+    store: &EncryptedStore,
     grant_id: &str,
 ) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM fleet_join j JOIN fleet_paused_fleets p USING (fleet_id)
-            WHERE p.paused = 1)
-          AND EXISTS(SELECT 1 FROM bot_grant_proposals b, fleet_join_keep k
+    let fleet: Option<String> = tx
+        .query_row(
+            "SELECT fleet_id FROM fleet_join WHERE EXISTS(
+            SELECT 1 FROM bot_grant_proposals b, fleet_join_keep k
               JOIN fleet_grant_rows r ON r.grant_id = k.grant_id AND r.row_key = k.row_key
             WHERE b.grant_id = ?1 AND k.kind = 'bot' AND k.refused = 0 AND k.record_id IS NULL
               AND json_extract(r.subject, '$.id') = 'github_app:' || b.app_id
               AND json_extract(r.holder, '$.agent_id') = b.agent_id)",
-        [grant_id],
-        |r| r.get(0),
-    )
+            [grant_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match fleet {
+        Some(fleet) => Ok(!store.shared_fleet_allowed_in(tx, &fleet)?),
+        None => Ok(false),
+    }
 }
 
 /// The person said no to a request of this Fonso for this secret after the join.

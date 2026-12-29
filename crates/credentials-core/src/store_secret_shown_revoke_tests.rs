@@ -189,7 +189,7 @@ fn shown_revoke_checks_local_gates_before_and_after_lookup_even_on_failure() {
     for (close, open) in [
         ("UPDATE secret_permission_state SET mode='forwarded'", "UPDATE secret_permission_state SET mode='fleet'"),
         ("UPDATE secret_switch_runs SET caught_up_receipt_id=NULL", "UPDATE secret_switch_runs SET caught_up_receipt_id=1"),
-        ("INSERT INTO fleet_paused_fleets(fleet_id, paused) SELECT value, 1 FROM settings WHERE name='fleet.current'", "DELETE FROM fleet_paused_fleets"),
+        ("UPDATE fleet_paused_fleets SET paused = 1", "UPDATE fleet_paused_fleets SET paused = 0"),
         ("INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.computer_removed_from_account', 'true', 0)", "DELETE FROM settings WHERE name='fleet.computer_removed_from_account'"),
     ] {
         let good = ShownRevokeEvidence::Lookup { group: snapshot(&store, &r), reply: Some(reply(&[(&r, applied_a())])) };

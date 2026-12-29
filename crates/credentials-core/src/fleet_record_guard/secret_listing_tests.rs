@@ -796,6 +796,25 @@ async fn grant_states_answer_only_for_this_computers_exact_records_in_request_or
 }
 
 #[tokio::test]
+async fn fleet_guard_pause_reports_own_secret_rows_held_instead_of_absent() {
+    let (_dir, _, store) = secret_rig();
+    seed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let flow = apply_flow(&guard, &store, &versioned("sample", 1), &key(52), 4).await;
+    let row = || page(&store, &GrantStateReports::new())["secrets"][0]["fleet_grants"][0].clone();
+    let before = row();
+    assert_eq!(before["grant_id"], flow.id);
+    assert_eq!(before["state"], "live");
+
+    store.fleet_guard_watch_unsupported();
+    let held = row();
+    assert_eq!(held["grant_id"], before["grant_id"]);
+    assert_eq!(held["state"], "held");
+    submit_test_book(&store, json!({"fleet_id": FLEET, "membership": "test"}));
+    assert_eq!(row(), before);
+}
+
+#[tokio::test]
 async fn own_grants_are_held_while_the_computer_is_out_of_the_account() {
     let (_dir, _, store) = secret_rig();
     seed_secret(&store);

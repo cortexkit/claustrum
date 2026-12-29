@@ -235,6 +235,10 @@ impl RecoveryCustody {
 }
 
 #[cfg(test)]
+#[path = "recovery_custody_guard_tests.rs"]
+pub(super) mod guard_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::TestTempDir;

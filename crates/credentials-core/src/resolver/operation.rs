@@ -101,6 +101,10 @@ impl Custody {
 
     /// Internal callers have already selected or validated the source.
     pub(super) fn named_backend(&self, source: &KeySource) -> Box<dyn MasterKeyStore> {
+        #[cfg(test)]
+        if let Some(store) = super::recovery_custody::guard_tests::stand_in(source) {
+            return self.guard_backend(store);
+        }
         self.guard_backend(source.backend_named(SlotNames(Some(self.clone()))))
     }
 

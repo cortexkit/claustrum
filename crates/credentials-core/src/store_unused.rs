@@ -21,6 +21,7 @@ const BOOKKEEPING: &[&str] = &[
     "cortexkit_owner",
     "cortexkit_schema_version",
     "declared_grant_sets",
+    "fleet_guard_state",
     "grants_generation",
     "secret_permission_state",
     "sqlite_sequence",

@@ -219,6 +219,24 @@ fn protected_inputs_share_the_transactional_change_tracker() {
 }
 
 #[test]
+fn change_count_write_publishes_the_committed_mark() {
+    let (rig, vault) = Rig::new();
+    let before = read_mark(&rig.mark()).unwrap();
+    vault
+        .fenced_write_with_change_count(
+            |tx| {
+                tx.execute_batch(OWN)?;
+                Ok(((), true))
+            },
+            |_| {},
+        )
+        .unwrap();
+    let after = committed(&vault);
+    assert_ne!(before, after);
+    assert_eq!(read_mark(&rig.mark()), Some(after));
+}
+
+#[test]
 fn mark_frames_and_sorts_encoded_entries() {
     let (rig, vault) = Rig::new();
     write(
@@ -368,6 +386,51 @@ fn missing_corrupt_and_other_vault_marks_never_open_shared_use() {
 }
 
 #[test]
+fn read_mark_rejects_one_trailing_byte() {
+    let (rig, vault) = Rig::new();
+    let expected = committed(&vault);
+    let path = rig.mark();
+    assert_eq!(read_mark(&path), Some(expected));
+    let mut extended = expected.to_vec();
+    extended.push(0);
+    fs::write(&path, extended).unwrap();
+    assert_eq!(read_mark(&path), None);
+}
+
+#[test]
+fn mark_mismatch_invalidates_catch_up_for_other_fleets() {
+    let (rig, vault) = Rig::new();
+    const OTHER: &str = "dddddddddddddddddddddddddddddddd";
+    vault
+        .fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through, membership, mark_number)
+                 SELECT ?1, 0, '1', 'M', mark_number FROM fleet_guard_state WHERE singleton = 1",
+                [OTHER],
+            )
+        })
+        .unwrap();
+    drop(vault);
+    fs::remove_file(rig.mark()).unwrap();
+    let reopened = rig.reopen();
+    let state = |fleet| {
+        reopened
+            .store
+            .with_conn(|conn| {
+                conn.query_row(
+                "SELECT paused, invalidation_cause FROM fleet_paused_fleets WHERE fleet_id = ?1",
+                [fleet],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            })
+            .unwrap()
+    };
+    for fleet in [FLEET, OTHER] {
+        assert_eq!(state(fleet), (true, Some("mark_mismatch".into())));
+    }
+}
+
+#[test]
 fn offline_local_revoke_leaves_a_mark_the_daemon_recognizes() {
     let (rig, vault) = Rig::new();
     drop(vault);
@@ -420,6 +483,23 @@ fn a_failed_replacement_is_unpublished_even_when_its_bytes_are_visible() {
     assert_eq!(cause(&vault).as_deref(), Some("mark_mismatch"));
     assert_eq!(read_mark(&mark_path), Some(committed(&vault)));
     assert!(!allowed(&vault));
+}
+
+#[test]
+fn retry_publishes_again_after_a_failed_rename_with_no_dirty_rows() {
+    let (rig, vault) = Rig::new();
+    let path = rig.mark();
+    let before = read_mark(&path).unwrap();
+    fail_after_replace(&path);
+    write(&vault, OWN);
+    let expected = committed(&vault);
+    assert_ne!(before, expected);
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert!(path.with_file_name(PENDING).is_file());
+    assert!(!vault.store.with_conn(dirty).unwrap());
+    vault.retry_fleet_guard_mark().unwrap();
+    assert_eq!(read_mark(&path), Some(expected));
+    assert!(!path.with_file_name(PENDING).exists());
 }
 
 #[test]

@@ -149,6 +149,14 @@ pub struct QuestionEpoch(u64);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BookEpoch(u64);
 
+/// A hold acknowledgment is specific to one watch opening and one standing hold.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HoldAcknowledgment {
+    pub hold: String,
+    watch_epoch: u64,
+    hold_epoch: u64,
+}
+
 #[derive(Debug)]
 pub enum GuardTransitionError {
     /// Retry the existing transition before submitting any further book.
@@ -177,6 +185,7 @@ struct Live {
     startup_open: bool,
     startup_mark: StartupMark,
     watch_epoch: u64,
+    hold_epoch: u64,
     question_epoch: u64,
     named_on_watch: bool,
     readable: bool,
@@ -308,6 +317,9 @@ impl Live {
     }
 
     fn accept(&mut self, transition: Pending) {
+        if transition.hold_changed {
+            self.hold_epoch += 1;
+        }
         if transition.watch_epoch == self.watch_epoch {
             self.startup_open |= transition.opens_startup;
             if transition.opens_startup {

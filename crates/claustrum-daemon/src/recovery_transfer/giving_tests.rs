@@ -96,6 +96,42 @@ fn endpoint(n: u64) -> Endpoint {
     }
 }
 
+#[test]
+fn open_withdrawal_refuses_a_new_admission_even_for_the_same_digest() {
+    let fixture = Fixture::new();
+    let (_, store, _, _root) = crate::tests::tmp_surface_with_store(90);
+    let start = fixture.start(1, 2, 0, 60_000);
+    let request_id = &start.body().request_id;
+    let pending = credentials_core::store::RecoveryTransferWithdrawal {
+        request_id: request_id.clone(),
+        request_sha256: start.start_sha256().unwrap(),
+        expires_at_ms: WALL + 60_000,
+    };
+    store.insert_recovery_transfer_withdrawal(&pending).unwrap();
+    let service = GivingService {
+        state: Mutex::new(Giving::new(fixture.process.clone())),
+        wake: Default::default(),
+        replay_wall_ms: Some(std::sync::atomic::AtomicU64::new(WALL)),
+    };
+    let admit = || {
+        service.admit(
+            &store,
+            &start.body().receiver.computer,
+            &fixture.public,
+            &start,
+            Some(approvals::Admission {
+                evidence: approvals::Evidence::Replay(std::sync::Arc::default()),
+                signers: Default::default(),
+            }),
+        )
+    };
+    assert_eq!(error(admit()).code, RefusalCode::TransferRequestConflict);
+    store.remove_recovery_transfer_withdrawal(&pending).unwrap();
+    assert!(matches!(accept(admit()), MutationResult::Reserved { .. }));
+    store.insert_recovery_transfer_withdrawal(&pending).unwrap();
+    assert!(matches!(accept(admit()), MutationResult::Existing(_)));
+}
+
 fn accept<T>(result: GivingResult<T>) -> T {
     result.unwrap_or_else(|error| panic!("unexpected refusal: {:?}", error.code))
 }

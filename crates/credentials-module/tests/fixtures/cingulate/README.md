@@ -14,6 +14,8 @@ including the set's own `README.md`, so don't edit anything inside a folder.
 | `consent-app-features-v1` | `test-vectors/consent-app-features-v1`, tag `consent-app-features-v1.1` | `5e32e93fc7b34903858a9ac30141066c8e92c6ad2c4378b0fce4e9b7fdc43393` |
 | `secret-sign-in-v1` | `test-vectors/secret-sign-in-v1`, tag `secret-sign-in-v1` | `fcb22081a009aaf963c64827fd0d39547a103b49dec90cbee9a6de5eb7e51eea` |
 | `vault-recovery-transfer-statements-v1` | Supplied recovery transfer statement and answer sample set | `8154dee8611b7374b0818fd35a0108028f3527af43b6524a4187f56a40390872` |
+| `vault-recovery-transfer-served-v1` | Cingulate handler recordings with synthetic vaults and signer keys | `b3593f565165b4ee39a8b318479fb2e333dfbfee3db33391c1798f2bb84d5ee1` |
+| `vault-recovery-transfer-undo-1229` | Cingulate requester reads from a 0.95.0 → 0.94.0 → 0.95.0 trial | `6991b1b319190b68041e610d77ac33a42c9ad377de90ab375c598df2bef77a13` |
 
 `grant-card-batch-v2` and `flow-install-grants-v2` show a card that a device answered
 with one signature for all its permissions. The vault delivers their record containers in
@@ -35,3 +37,6 @@ website's sign-in button. The vault compares its own cards with them and replays
 `vault-recovery-transfer-statements-v1` pins the statement and envelope readers,
 name cleaning, and device signature verification. It is not a recording of
 served cards or proof that any signer is eligible.
+`vault-recovery-transfer-served-v1` and `vault-recovery-transfer-undo-1229`
+feed the requester-side replays in `crates/credentials-module/tests/support/access_cingulate_recovery_transfer.rs`.
+App-side calls and served times are covered by the manifests, not used as vault evidence.

@@ -24,6 +24,7 @@ use tokio::{task::JoinHandle, time::Instant};
 use crate::{
     federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     recovery_passkey_phone::{self, PhoneRequests, Settlement},
+    recovery_transfer::{approval_pass, PeerEvidence},
     secret_phone::approval_clock,
     secret_switch_preflight::APPROVALS_ROUTE,
 };
@@ -49,6 +50,29 @@ impl<'a> Cingulate<'a> {
     }
 
     async fn call_raw(&self, method: &str, params: Value) -> Result<Value, OutboundError> {
+        self.call_bounded(method, params, CALL_TIMEOUT).await
+    }
+
+    pub(crate) async fn transfer_call(
+        &self,
+        method: &str,
+        params: Value,
+        deadline: Instant,
+    ) -> Result<Value, OutboundError> {
+        self.call_bounded(
+            method,
+            params,
+            deadline.saturating_duration_since(Instant::now()),
+        )
+        .await
+    }
+
+    async fn call_bounded(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, OutboundError> {
         self.0
             .call(
                 APPROVALS_ROUTE,
@@ -57,7 +81,7 @@ impl<'a> Cingulate<'a> {
                     prelude: None,
                     request: json!({"method": method, "params": params}),
                 },
-                CALL_TIMEOUT,
+                timeout,
             )
             .await
     }
@@ -671,6 +695,23 @@ async fn read_feed(
     phone: &Arc<PhoneRequests>,
     acknowledged: &mut Option<i64>,
 ) -> Option<bool> {
+    read_feed_with_transfer(
+        cingulate,
+        store,
+        phone,
+        acknowledged,
+        &mut approval_pass::Feed::default(),
+    )
+    .await
+}
+
+async fn read_feed_with_transfer(
+    cingulate: &Cingulate<'_>,
+    store: &Arc<EncryptedStore>,
+    phone: &Arc<PhoneRequests>,
+    acknowledged: &mut Option<i64>,
+    transfer: &mut approval_pass::Feed,
+) -> Option<bool> {
     let _guard = phone.answers_lock.lock().await;
     let mut since = store_call(store, EncryptedStore::access_answers_cursor)
         .await
@@ -681,6 +722,7 @@ async fn read_feed(
     let mut is_first = true;
     loop {
         let page = cingulate.answers(since, is_first).await?;
+        transfer.extend(&page.records);
         is_first = false;
         let is_final = page.continuation.is_none();
         let cursor = page.cursor;
@@ -839,14 +881,46 @@ async fn file_switch_card(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn run_pass(
     cingulate: &Cingulate<'_>,
     store: &Arc<EncryptedStore>,
     phone: &Arc<PhoneRequests>,
     acknowledged: &mut Option<i64>,
 ) -> bool {
+    run_pass_with_transfer(cingulate, store, phone, acknowledged, None).await
+}
+
+async fn run_pass_with_transfer(
+    cingulate: &Cingulate<'_>,
+    store: &Arc<EncryptedStore>,
+    phone: &Arc<PhoneRequests>,
+    acknowledged: &mut Option<i64>,
+    transfer: Option<&approval_pass::Pass>,
+) -> bool {
     phone.advance();
-    let caught_up = read_feed(cingulate, store, phone, acknowledged).await == Some(true);
+    let mut feed = transfer.map(approval_pass::Pass::feed).unwrap_or_default();
+    let caught_up = read_feed_with_transfer(cingulate, store, phone, acknowledged, &mut feed).await
+        == Some(true);
+    let (other, transfer) = tokio::join!(
+        tend_other_cards(cingulate, store, phone, acknowledged, caught_up),
+        async {
+            match transfer {
+                Some(pass) => pass.run(feed).await,
+                None => false,
+            }
+        },
+    );
+    other || transfer
+}
+
+async fn tend_other_cards(
+    cingulate: &Cingulate<'_>,
+    store: &Arc<EncryptedStore>,
+    phone: &Arc<PhoneRequests>,
+    acknowledged: &mut Option<i64>,
+    caught_up: bool,
+) -> bool {
     if caught_up {
         card_check::run(cingulate, store, phone, acknowledged).await;
     }
@@ -903,14 +977,29 @@ pub(crate) fn spawn(
     store: Arc<EncryptedStore>,
     outbound: OutboundClient,
     phone: Arc<PhoneRequests>,
+    peers: Arc<PeerEvidence>,
 ) -> JoinHandle<()> {
-    tokio::spawn(async move { run(&store, &outbound, &phone, |_| {}).await })
+    let transfer = approval_pass::Pass::new(Arc::clone(&store), outbound.clone(), peers);
+    tokio::spawn(async move {
+        run_with_transfer(&store, &outbound, &phone, Some(&transfer), |_| {}).await
+    })
 }
 
+#[cfg(test)]
 async fn run(
     store: &Arc<EncryptedStore>,
     outbound: &OutboundClient,
     phone: &Arc<PhoneRequests>,
+    waiting: impl FnMut(bool),
+) {
+    run_with_transfer(store, outbound, phone, None, waiting).await;
+}
+
+async fn run_with_transfer(
+    store: &Arc<EncryptedStore>,
+    outbound: &OutboundClient,
+    phone: &Arc<PhoneRequests>,
+    transfer: Option<&approval_pass::Pass>,
     mut waiting: impl FnMut(bool),
 ) {
     let cingulate = Cingulate::new(outbound);
@@ -918,7 +1007,8 @@ async fn run(
     loop {
         let started = Instant::now();
         let mut next = started + PASS_INTERVAL;
-        let active = run_pass(&cingulate, store, phone, &mut acknowledged).await;
+        let active =
+            run_pass_with_transfer(&cingulate, store, phone, &mut acknowledged, transfer).await;
         waiting(active);
         if active {
             let now = Instant::now();
@@ -933,11 +1023,22 @@ async fn run(
             }
             tokio::select! {
                 () = phone.wake().notified() => {},
+                () = recovery_wake(transfer) => {},
                 () = tokio::time::sleep_until(next) => {},
             }
         } else {
-            phone.wake().notified().await;
+            tokio::select! {
+                () = phone.wake().notified() => {},
+                () = recovery_wake(transfer) => {},
+            }
         }
+    }
+}
+
+async fn recovery_wake(transfer: Option<&approval_pass::Pass>) {
+    match transfer {
+        Some(pass) => pass.woken().await,
+        None => std::future::pending().await,
     }
 }
 

@@ -25,10 +25,15 @@ const MAX_GIVING_FINAL_REPORTS: usize = 4;
 const GIVING_FINAL_RETENTION_LIMIT_MS: u64 = 3_600_000;
 
 #[cfg(test)]
+#[path = "giving_approval_replay.rs"]
+pub(crate) mod approval_replay;
+#[path = "giving_approvals.rs"]
+pub(super) mod approvals;
+#[cfg(test)]
 #[path = "giving_tests.rs"]
 mod tests;
 
-fn refusal(code: RefusalCode) -> RefusalBody {
+pub(super) fn refusal(code: RefusalCode) -> RefusalBody {
     RefusalBody {
         code,
         class: code.class(),
@@ -38,8 +43,11 @@ fn refusal(code: RefusalCode) -> RefusalBody {
 
 type GivingResult<T> = Result<T, RefusalBody>;
 
-pub(super) struct GivingService {
+pub(crate) struct GivingService {
     state: Mutex<Giving>,
+    wake: tokio::sync::Notify,
+    #[cfg(test)]
+    replay_wall_ms: Option<std::sync::atomic::AtomicU64>,
 }
 
 impl GivingService {
@@ -50,6 +58,9 @@ impl GivingService {
             .map_err(|_| refusal(RefusalCode::StoreError))?;
         Ok(Self {
             state: Mutex::new(Giving::new(format!("{:032x}", u128::from_be_bytes(bytes)))),
+            wake: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            replay_wall_ms: None,
         })
     }
 
@@ -63,8 +74,23 @@ impl GivingService {
             .state
             .lock()
             .map_err(|_| refusal(RefusalCode::StoreError))?;
-        let now = TimeSample::now().ok_or_else(|| refusal(RefusalCode::StoreError))?;
+        let now = self.sample()?;
         update(&mut state, now)
+    }
+
+    pub(super) fn sample(&self) -> GivingResult<TimeSample> {
+        #[cfg(test)]
+        if let Some(wall) = &self.replay_wall_ms {
+            return Ok(TimeSample {
+                wall_ms: wall.load(std::sync::atomic::Ordering::SeqCst),
+                elapsed: tokio::time::Instant::now(),
+            });
+        }
+        TimeSample::now().ok_or_else(|| refusal(RefusalCode::StoreError))
+    }
+
+    pub(super) async fn woken(&self) {
+        self.wake.notified().await;
     }
 }
 
@@ -118,6 +144,7 @@ struct Reservation {
     clock: Option<RequestClock>,
     phase: Phase,
     released: bool,
+    approval: Option<approvals::Work>,
 }
 
 enum Phase {
@@ -258,6 +285,7 @@ impl Giving {
                     .is_none_or(|clock| clock.remaining(now).is_zero())
             {
                 entry.phase = Phase::Final(FinalState::Expired);
+                entry.approval = None;
                 Self::retain_final(&mut self.finals, now, entry);
             }
             let signed_end = entry.body.expires_at_ms;
@@ -311,7 +339,7 @@ impl Giving {
 
     /// The caller checks current roster eligibility and passes the authenticated
     /// peer and its current bound key, not an identity or key taken from the body.
-    pub(super) fn mutate(
+    fn mutate(
         &mut self,
         receiver: &str,
         receiver_public: &[u8; 32],
@@ -349,6 +377,7 @@ impl Giving {
                 MutationAction::Cancel => {
                     if entry.phase.is_live() {
                         entry.phase = Phase::Final(FinalState::Cancelled);
+                        entry.approval = None;
                         Self::retain_final(&mut self.finals, now, entry);
                     }
                     if entry.released {
@@ -366,6 +395,7 @@ impl Giving {
                     }
                     let was_live = entry.phase.is_live();
                     entry.phase = Phase::Final(FinalState::Delivered);
+                    entry.approval = None;
                     if was_live {
                         Self::retain_final(&mut self.finals, now, entry);
                     } else if let Some(final_report) = self
@@ -413,6 +443,7 @@ impl Giving {
             clock,
             phase,
             released: false,
+            approval: None,
         };
         let receipt = entry.receipt();
         let result = if let Some(clock) = &entry.clock {
@@ -511,6 +542,7 @@ impl Giving {
             .filter(|entry| entry.key == *key)
         {
             entry.phase = Phase::Final(end);
+            entry.approval = None;
             Self::retain_final(&mut self.finals, now, entry);
         }
     }

@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use credentials_core::{
@@ -22,8 +22,12 @@ use crate::federation::{
     OutboundClient,
 };
 
+pub(crate) mod approval_pass;
+mod approvals;
 mod clock;
 mod giving;
+#[cfg(test)]
+pub(crate) use giving::approval_replay;
 mod publications;
 mod roster;
 #[cfg(test)]
@@ -203,6 +207,7 @@ pub(crate) struct PeerEvidence {
     state: Mutex<State>,
     pub(super) reads: tokio::sync::Mutex<()>,
     publication_changed: tokio::sync::Notify,
+    giving: OnceLock<Option<Arc<giving::GivingService>>>,
 }
 
 #[derive(Default)]
@@ -337,6 +342,12 @@ impl State {
 }
 
 impl PeerEvidence {
+    pub(crate) fn giving(&self) -> Option<Arc<giving::GivingService>> {
+        self.giving
+            .get_or_init(|| giving::GivingService::new().ok().map(Arc::new))
+            .clone()
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()

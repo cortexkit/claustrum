@@ -1148,6 +1148,7 @@ where
         Arc::clone(surface.store()),
         outbound.clone(),
         Arc::clone(routes.phone_requests()),
+        Arc::clone(&surface.recovery_transfer_peers),
     ));
     let _join_card_guard = access_cingulate::join::start(
         &surface,

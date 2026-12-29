@@ -1,0 +1,124 @@
+{
+  "cases": [
+    {
+      "case": "open-watch",
+      "request": {
+        "method": "consent.watch_pending",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ]
+        }
+      }
+    },
+    {
+      "case": "initial-watch",
+      "item": {
+        "type": "reread"
+      }
+    },
+    {
+      "case": "hidden-from-list",
+      "reply": {
+        "result": {
+          "records": [],
+          "revision": "pending-v1:1:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a:vault-recovery-transfer:served-time"
+        }
+      },
+      "request": {
+        "method": "consent.list_pending",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ]
+        }
+      }
+    },
+    {
+      "case": "hidden-from-get",
+      "reply": {
+        "code": "elicitation_not_found",
+        "message": "elicitation not found"
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "hidden-from-allow",
+      "reply": {
+        "result": {
+          "code": "not_found",
+          "ok": false
+        }
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "hidden-from-decline",
+      "reply": {
+        "result": {
+          "code": "not_found",
+          "ok": false
+        }
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "decline",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "hidden-from-history",
+      "reply": {
+        "result": {
+          "entries": [],
+          "names": {},
+          "servedAtMs": 1700000000000
+        }
+      },
+      "request": {
+        "method": "consent.history",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "limit": 1
+        }
+      }
+    },
+    {
+      "case": "no-watch-item-for-creation-or-answer",
+      "items": []
+    }
+  ],
+  "tag": "vault-recovery-transfer-served-v1"
+}

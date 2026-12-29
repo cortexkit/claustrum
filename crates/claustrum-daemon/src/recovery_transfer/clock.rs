@@ -88,9 +88,15 @@ impl RequestClock {
     }
 
     pub(super) fn remaining(&mut self, now: TimeSample) -> Duration {
-        let rollback = self.greatest_wall_ms.saturating_sub(now.wall_ms) > TRANSFER_SKEW_LIMIT_MS;
+        let remaining = self.remaining_at(now);
         self.greatest_wall_ms = self.greatest_wall_ms.max(now.wall_ms);
-        let remaining = if self.ended || rollback {
+        self.ended = remaining.is_zero();
+        remaining
+    }
+
+    pub(super) fn remaining_at(&self, now: TimeSample) -> Duration {
+        let rollback = self.greatest_wall_ms.saturating_sub(now.wall_ms) > TRANSFER_SKEW_LIMIT_MS;
+        if self.ended || rollback {
             Duration::ZERO
         } else if let Some(elapsed) = now.elapsed.checked_duration_since(self.observed.elapsed) {
             Duration::from_millis(
@@ -101,9 +107,7 @@ impl RequestClock {
             .min(self.elapsed_limit.saturating_sub(elapsed))
         } else {
             Duration::ZERO
-        };
-        self.ended = remaining.is_zero();
-        remaining
+        }
     }
 }
 

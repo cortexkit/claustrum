@@ -319,6 +319,7 @@ pub(crate) enum RecoveryAdminOp {
         request_id: String,
         recovery_key_id: String,
     },
+    Transfer(crate::recovery_transfer::local::Operation),
 }
 
 impl RecoveryAdminOp {
@@ -341,6 +342,12 @@ impl RecoveryAdminOp {
                 request_id,
                 recovery_key_id,
             },
+            AdminOpBody::RecoveryTransferStatus(args) => Self::Transfer(
+                crate::recovery_transfer::local::Operation::Status(args.request_id),
+            ),
+            AdminOpBody::RecoveryTransferCancel(args) => Self::Transfer(
+                crate::recovery_transfer::local::Operation::Cancel(args.request_id),
+            ),
             other => return ControlFlow::Continue(other),
         })
     }
@@ -1545,6 +1552,17 @@ impl AdminSurface {
         let version = validate_op(&op);
         let op = RecoveryAdminOp::split(op);
         if let Err(error) = version {
+            if matches!(&op, ControlFlow::Break(RecoveryAdminOp::Transfer(_))) {
+                return self
+                    .while_direct(channel, epoch, || {
+                        AdminOutcome::Ok(
+                            crate::recovery_create_route::Refusal::InvalidParams.body(),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        AdminOutcome::Refused("admin ops require the same direct bind".into())
+                    });
+            }
             return AdminDispatch::Local(Err(error)).into_admin_outcome();
         }
         let op = match op {

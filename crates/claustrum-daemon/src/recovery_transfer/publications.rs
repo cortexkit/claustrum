@@ -201,14 +201,15 @@ impl PeerEvidence {
     }
 }
 
-#[allow(dead_code, reason = "transfer status is not registered yet")]
+#[derive(serde::Serialize)]
 pub(crate) struct PassiveOffer {
     pub(crate) sender: Endpoint,
     pub(crate) receiver: Endpoint,
     pub(crate) recovery_key_id: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum OffersReason {
     ComputerRemoved,
     NoComputer,
@@ -217,7 +218,6 @@ pub(crate) enum OffersReason {
     Unknown,
 }
 
-#[allow(dead_code, reason = "transfer status is not registered yet")]
 pub(crate) struct PassiveOffers {
     pub(crate) offers: Vec<PassiveOffer>,
     pub(crate) offers_reason: Option<OffersReason>,
@@ -305,14 +305,20 @@ impl PassiveOffers {
 impl PeerEvidence {
     /// Read-only hints using this computer's names. A verified row does not
     /// establish that the other vault belongs to our current fleet.
-    #[allow(dead_code, reason = "transfer status is not registered yet")]
     pub(crate) async fn passive_offers(
         &self,
         store: Arc<EncryptedStore>,
-        client: &OutboundClient,
+        client: Option<&OutboundClient>,
         fleet: &FleetRecovery,
         deadline: Instant,
     ) -> PassiveOffers {
+        let Some(client) = client else {
+            let reason = match crate::blocking_task(move || store.removed_from_account()).await {
+                Ok(Ok(true)) => OffersReason::ComputerRemoved,
+                _ => OffersReason::Unknown,
+            };
+            return PassiveOffers::empty(reason, fleet.status_with_known());
+        };
         self.read_current(store, client, Side::Receiver, deadline, |state, names| {
             Ok(PassiveOffers::from_read(
                 state,

@@ -512,6 +512,10 @@ fn four_unconfirmed_cancels_fit_and_a_late_end_keeps_the_latest_report() {
             panic!("cancellation")
         };
         assert!(report.phase == Phase::Approved && report.cancel_unconfirmed);
+        let body = super::super::local::cancel_body(CancelOutcome::Cancelling(report));
+        assert_eq!(body["result"], "cancelling");
+        assert_eq!(body["transfer"]["state"], "approved");
+        assert_eq!(body["transfer"]["reason"], "cancel_unconfirmed");
         assert!(state.active(&token).is_none());
         assert!(state.live.is_none());
         pending.push(work);
@@ -523,6 +527,19 @@ fn four_unconfirmed_cancels_fit_and_a_late_end_keeps_the_latest_report() {
     let first = &pending[0];
     let confirmed = state.finish_cancel(first, f.now).unwrap();
     assert!(confirmed.phase == Phase::Cancelled && !confirmed.cancel_unconfirmed);
+    let body = super::super::local::cancel_body(CancelOutcome::Cancelled(confirmed));
+    assert_eq!(body["result"], "cancelled");
+    assert_eq!(body["transfer"]["state"], "cancelled");
+    assert!(body["transfer"]["reason"].is_null());
+    let Ok((outcome @ CancelOutcome::AlreadyFinal(_), None)) =
+        state.cancel(&first.start.request_id, Carrier::Admin, f.now)
+    else {
+        panic!("a confirmed cancellation is final");
+    };
+    assert_eq!(
+        super::super::local::cancel_body(outcome)["result"],
+        "already_final"
+    );
 
     let next = f.live(5);
     let latest = next.body.request_id.clone();
@@ -590,6 +607,18 @@ fn receiver_restart_uses_only_the_saved_phase_and_deadline_even_with_the_same_bo
     let statement = f.receipt(&live, ReceiptState::Approved);
     let mut state = service.lock().ok().unwrap();
     assert!(state.install(live, f.now, BOOT).is_ok());
+    drop(state);
+    let (report, progress) = service.latest_status(store).ok().unwrap();
+    let report = super::super::local::transfer_body(&report.unwrap());
+    assert_eq!(report["expires_at_ms"], signed_end);
+    assert_eq!(report["state"], "requesting");
+    assert!(report["answer_at"].is_null());
+    assert_eq!(
+        progress.unwrap(),
+        serde_json::json!({"request_id": id, "state": "requesting", "expires_at_ms": signed_end})
+    );
+
+    let mut state = service.lock().ok().unwrap();
     let live = state.live.as_mut().unwrap();
     assert!(live
         .apply(Next::Start, None, Ok(ReplyKind::Receipt(statement)), f.now)
@@ -597,9 +626,16 @@ fn receiver_restart_uses_only_the_saved_phase_and_deadline_even_with_the_same_bo
     let giver_end = live.attempt.report.expires_at_ms;
     assert_eq!(giver_end, WALL - 59_000);
     drop(state);
-    let progress = service.progress(store).ok().flatten().unwrap();
+    let (report, progress) = service.latest_status(store).ok().unwrap();
+    let report = super::super::local::transfer_body(&report.unwrap());
+    assert_eq!(report["expires_at_ms"], giver_end);
+    assert_eq!(report["state"], "approved");
     assert_eq!(
-        progress,
+        report["answer_at"],
+        serde_json::json!({"phone": false, "local_desktop": true})
+    );
+    assert_eq!(
+        progress.unwrap(),
         serde_json::json!({"request_id": id, "state": "approved", "expires_at_ms": giver_end})
     );
 

@@ -199,6 +199,9 @@ pub(crate) async fn serve_admin(
             )
             .await
         }
+        RecoveryAdminOp::Transfer(op) => {
+            return crate::recovery_transfer::local::serve_admin(op, surface, admin, header).await;
+        }
     };
     match result {
         Ok(reply) => AdminOutcome::Ok(reply),
@@ -653,6 +656,10 @@ mod tests {
         include!("../../credentials-module/tests/support/recovery_status.rs");
     }
 
+    mod transfer_tests {
+        include!("recovery_transfer/local_route_tests.rs");
+    }
+
     use super::*;
     use std::{
         fs,
@@ -1099,9 +1106,18 @@ mod tests {
             epoch: u32,
             params: Value,
         ) -> mpsc::Receiver<Frame> {
+            let body = serde_json::to_vec(&json!({"method":method,"params":params})).unwrap();
+            self.dispatch_bytes(channel, epoch, body).await
+        }
+
+        async fn dispatch_bytes(
+            &self,
+            channel: u16,
+            epoch: u32,
+            body: Vec<u8>,
+        ) -> mpsc::Receiver<Frame> {
             let (route, rx) = mpsc::channel(1);
             let (control, _rx) = mpsc::channel(1);
-            let body = serde_json::to_vec(&json!({"method":method,"params":params})).unwrap();
             let frame = Frame::build_with_version(
                 PROTOCOL_VERSION,
                 FrameType::Request,

@@ -112,7 +112,7 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 mod recovery_transfer;
-use recovery_transfer::peer as transfer_peer;
+use recovery_transfer::{local as transfer_local, peer as transfer_peer};
 mod secret_call_route;
 mod secret_delete_names;
 #[cfg(test)]
@@ -1923,6 +1923,7 @@ async fn handle_frame(
                         | recovery_status_route::DISCARD
                         | federation::sync_resolve::OP
                 ) || github_installations::is_picker_op(&r.method)
+                    || transfer_local::is_op(&r.method)
             }) {
                 let bind =
                     admin.capture_operator_bind(request.header.channel, request.header.epoch);
@@ -2198,7 +2199,11 @@ impl RouteRequest {
         // duplicate parameter names instead of seeing a last-value-wins JSON map.
         let strict_body = body
             .as_ref()
-            .is_ok_and(|r| r.method == OP_BUS_HUB_TLS_ROTATE || transfer_peer::is_op(&r.method))
+            .is_ok_and(|r| {
+                r.method == OP_BUS_HUB_TLS_ROTATE
+                    || transfer_peer::is_op(&r.method)
+                    || transfer_local::is_op(&r.method)
+            })
             .then(|| frame.body.into_boxed_slice());
         Self {
             header: frame.header,
@@ -2242,6 +2247,7 @@ impl std::fmt::Debug for ReadRequest {
                 | approver_key::SIGN
                 | approver_key::TAP_SIGN
         ) || login_daemon::Method::parse(&self.method).is_some()
+            || transfer_local::is_op(&self.method)
         {
             request.finish_non_exhaustive()
         } else {
@@ -2870,6 +2876,9 @@ async fn serve_operator(
         .await
     } else if method == recovery_import_route::IMPORT {
         recovery_import_route::serve(surface, routes, header, bind, admin, params).await
+    } else if transfer_local::is_op(&method) {
+        let params = (&params, request.strict_body.as_deref());
+        transfer_local::serve_desktop(&method, surface, routes, header, bind, admin, params).await
     } else if matches!(
         method.as_str(),
         recovery_status_route::STATUS | recovery_status_route::DISCARD
@@ -4587,6 +4596,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.password_file_create".into(), description: Some("Make a password-protected recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_import".into(), description: Some("Use a recovery key from your other computers on this vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.status".into(), description: Some("Show whether this vault and its fleet keep a recovery key.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: transfer_local::STATUS.into(), description: Some("Show recovery key offers and transfers for this vault.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: transfer_local::CANCEL.into(), description: Some("Stop a recovery key transfer before it commits.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "sync.resolve".into(), description: Some("Keep one copy of a synced key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_change_discard".into(), description: Some("Discard an unfinished recovery key change without creating a key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
@@ -5586,6 +5597,8 @@ mod tests {
             ),
             ("recovery.key_import", "Import a recovery key"),
             ("recovery.status", "Show recovery key status"),
+            ("recovery.transfer_status", "Show recovery key transfers"),
+            ("recovery.transfer_cancel", "Cancel a recovery key transfer"),
             ("sync.resolve", "Keep one copy of a synced key"),
             (
                 "recovery.key_change_discard",

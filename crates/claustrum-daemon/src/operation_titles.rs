@@ -126,6 +126,11 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ),
     (recovery_import_route::IMPORT, "Import a recovery key"),
     (recovery_status_route::STATUS, "Show recovery key status"),
+    (crate::transfer_local::STATUS, "Show recovery key transfers"),
+    (
+        crate::transfer_local::CANCEL,
+        "Cancel a recovery key transfer",
+    ),
     (
         federation::sync_resolve::OP,
         "Keep one copy of a synced key",

@@ -518,6 +518,8 @@ fn cleanup_watermark_refuses_replayed_starts_and_cancels_after_rollback() {
     let cancel = f.control(&later, MutationAction::Cancel);
     existing(f.mutate(&mut g, &cancel, 0, 1), ReceiptState::Cancelled);
     assert_eq!(g.reports(f.at(60_000, 1)).len(), 2);
+    g.maintain(f.at(60_000, 1));
+    assert!(g.reservations.is_empty());
     assert_eq!(
         error(f.mutate(&mut g, &later, 0, 2)).code,
         RefusalCode::TransferExpired
@@ -688,6 +690,20 @@ fn a_transient_release_refusal_leaves_the_request_approved_for_retry() {
             Release::Sealed
         ));
     }
+}
+
+#[test]
+fn giving_status_projects_expiry_without_maintaining_reservations() {
+    let f = Fixture::new();
+    let mut g = Giving::new(f.process.clone());
+    let start = f.start(1, 1, 119_000, 60_000);
+    let (key, _) = reserved(f.mutate(&mut g, &start, 0, 0));
+    let report = &g.reports(f.at(60_000, 1))[0];
+    assert_eq!(report.expires_at_ms, WALL + 60_000);
+    assert!(report.state == ReceiptState::Expired);
+    assert!(g.reservations[&key.id].phase.is_live());
+    assert!(g.finals.is_empty());
+    assert!(g.watermark.is_none());
 }
 
 #[test]

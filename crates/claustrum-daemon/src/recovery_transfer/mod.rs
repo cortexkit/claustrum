@@ -27,6 +27,7 @@ mod approvals;
 mod clock;
 pub(crate) mod desktop_sign;
 mod giving;
+pub(crate) mod local;
 #[cfg(test)]
 pub(crate) use giving::approval_replay;
 pub(crate) mod peer;
@@ -413,7 +414,6 @@ impl PeerEvidence {
             .clone()
     }
 
-    #[allow(dead_code, reason = "local receiving routes are not registered yet")]
     pub(crate) fn receiving(&self) -> Option<Arc<receiving::ReceivingService>> {
         // Share the boot ID with the giver role of this same daemon process.
         self.receiving

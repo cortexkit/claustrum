@@ -58,7 +58,7 @@ fn final_phase(report: &Report) -> Option<(Saved, Option<Code>)> {
     })
 }
 
-fn failed_code(failure: Option<&Failure>) -> Code {
+pub(in crate::recovery_transfer) fn failed_code(failure: Option<&Failure>) -> Code {
     match failure {
         Some(Failure::Peer(refused)) => Code::Peer(refused.code),
         Some(Failure::SenderUnavailable) => Code::TransferSenderUnavailable,

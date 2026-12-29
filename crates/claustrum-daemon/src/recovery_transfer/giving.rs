@@ -1,5 +1,4 @@
 //! In-process reservations and accounting for outgoing recovery transfers.
-#![allow(dead_code, reason = "local status is not registered yet")]
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -140,6 +139,7 @@ pub(super) enum MutationResult {
     /// Only the first admission can enqueue filing.
     Reserved {
         receipt: Receipt,
+        #[cfg(test)]
         statement: StatementTimes,
     },
     Existing(Receipt),
@@ -157,7 +157,7 @@ pub(super) struct CardReceipt {
     pub(super) answer_at: AnswerAt,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub(super) struct GivingReport {
     pub(super) request_id: String,
     pub(super) recovery_key_id: String,
@@ -373,6 +373,7 @@ impl Giving {
 
     /// The caller checks current roster eligibility and passes the authenticated
     /// peer and its current bound key, not an identity or key taken from the body.
+    #[cfg(test)]
     fn mutate(
         &mut self,
         receiver: &str,
@@ -495,10 +496,11 @@ impl Giving {
             approval: None,
         };
         let receipt = entry.receipt();
-        let result = if let Some(clock) = &entry.clock {
+        let result = if let Some(_clock) = &entry.clock {
             MutationResult::Reserved {
                 receipt,
-                statement: clock.statement_times(),
+                #[cfg(test)]
+                statement: _clock.statement_times(),
             }
         } else {
             MutationResult::Existing(receipt)
@@ -565,6 +567,7 @@ impl Giving {
     }
 
     /// Finish an open request on a decline or failure. Never replace a final receipt.
+    #[cfg(test)]
     pub(super) fn finish(
         &mut self,
         key: &RequestKey,
@@ -664,17 +667,42 @@ impl Giving {
         }
     }
 
-    pub(super) fn reports(&mut self, now: TimeSample) -> Vec<GivingReport> {
-        self.maintain(now);
-        self.reservations
+    pub(super) fn reports(&self, now: TimeSample) -> Vec<GivingReport> {
+        // Report expiry without changing which requests the vault can accept or release.
+        let mut finals: VecDeque<_> = self
+            .finals
+            .iter()
+            .filter(|final_report| {
+                final_report.ended.age(now) < Duration::from_millis(GIVING_FINAL_RETENTION_LIMIT_MS)
+            })
+            .map(|final_report| final_report.report.clone())
+            .collect();
+        let mut live = Vec::new();
+        for entry in self
+            .reservations
             .values()
             .filter(|entry| entry.phase.is_live())
-            .filter_map(Reservation::report)
-            .chain(
-                self.finals
-                    .iter()
-                    .map(|final_report| final_report.report.clone()),
-            )
-            .collect()
+        {
+            let Some(mut report) = entry.report() else {
+                continue;
+            };
+            if entry
+                .clock
+                .as_ref()
+                .is_some_and(|clock| clock.remaining_at(now).is_zero())
+            {
+                if !entry.released {
+                    report.state = ReceiptState::Expired;
+                }
+                if finals.len() == MAX_GIVING_FINAL_REPORTS {
+                    finals.pop_front();
+                }
+                finals.push_back(report);
+            } else {
+                live.push(report);
+            }
+        }
+        live.extend(finals);
+        live
     }
 }

@@ -2151,13 +2151,28 @@ async fn receiver_commit_case(case: CommitCase) {
             }
         } else {
             assert_eq!(saved.expires_at_ms, paused.expires_at_ms);
+            let other = if carrier == Carrier::Desktop {
+                Carrier::Admin
+            } else {
+                Carrier::Desktop
+            };
+            assert!(matches!(
+                service.cancel(&started.request_id, other).await,
+                Err(Failure::Unknown)
+            ));
             let result = wait_for_signal(service.cancel(&started.request_id, carrier)).await;
             if case == CommitCase::CancelBeforeCommit {
                 assert!(paused.phase == Phase::Approved);
                 assert!(matches!(result, Ok(CancelOutcome::Cancelled(_))));
             } else {
                 assert!(paused.phase == Phase::Committing);
-                assert!(matches!(result, Ok(CancelOutcome::Committing(_))));
+                let Ok(outcome @ CancelOutcome::Committing(_)) = result else {
+                    panic!("a staged import is already committing");
+                };
+                let body = crate::transfer_local::cancel_body(outcome);
+                assert_eq!(body["result"], "committing");
+                assert_eq!(body["transfer"]["state"], "committing");
+                assert!(body["transfer"]["reason"].is_null());
             }
         }
         release.send(()).unwrap();

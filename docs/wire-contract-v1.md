@@ -12760,6 +12760,73 @@ changed candidate id or version, is `not_found` permanent.
 Acknowledgment clears the current hand-over condition but keeps its counter
 and does not clear an unreadable retained list.
 
+## 19i. Local recovery transfers (`recovery.transfer_status`, `recovery.transfer_cancel`)
+
+Use the daemon-stamped, unscoped `operator_app:alfonso-desktop` route. These
+methods are also authenticated direct `admin.op` operations with `v:2`: sign
+the exact operation body with `op` and `v` beside the method's parameters.
+Neither method has an offline form. Neither changes `recovery.status`.
+
+**Status.** Send `{}` to read `{boot_id,offers,offers_reason,known,conflict,transfer,giving,progress}`.
+Each offer is `{sender,receiver,recovery_key_id}` and offers are ordered by the
+sender's full `computer` ID. Endpoints are `{computer,machine_id,name}`. Offer
+names are the names on this computer; they are not statements from the giver.
+`known` means every paired computer has a verified key publication, possibly
+empty. `conflict` means two verified IDs differ, even if a computer is not
+eligible to offer its key. With offers, `offers_reason` is null. Otherwise it
+is `computer_removed`, `no_computer`, `unusable`, `no_key` or `unknown`, in that
+order. A refused, timed-out or unready roster read is not proof of absence or
+ineligibility.
+
+`transfer` is null or the latest receiving attempt. Send `{request_id}` to read
+only `{boot_id,transfer}` for that live or retained receiving attempt. IDs
+are 32 lowercase hex characters. An unknown ID returns `request_unknown`.
+Every successful status reply includes the vault process's `boot_id`; no
+refusal includes it.
+
+A receiving attempt is `{request_id,recovery_key_id,sender,receiver,expires_at_ms,state,reason,answer_at,retry_at_ms}`.
+Its state is `requesting`, `waiting`, `approved`, `committing`, `imported`,
+`declined`, `expired`, `cancelled`, `failed` or `unfinished`. Only `waiting`
+means filed and awaiting an answer. `approved` is still cancellable, while
+`committing` is past the last cancellable check. `answer_at` is null until a
+filing receipt supplies `{phone,local_desktop}`. `reason` is null except for
+`failed`, `unfinished` or a cancellation not yet confirmed. `retry_at_ms`
+is null except for `transfer_receiver_busy`, where it is in the giver's clock.
+
+Each `giving` entry is `{request_id,recovery_key_id,receiver,expires_at_ms,state}`.
+Its state is `requesting`, `waiting`, `approved`, `delivered`, `declined`,
+`expired`, `cancelled` or `failed`. After a seal was released, the state stays
+`approved` until the receiver acknowledges delivery, even on cancellation or
+expiry. Giving uses the statement's end. Receiving uses the signed request end
+before it accepts the first statement, and that statement's end thereafter.
+
+`progress` is null or `{request_id,state,expires_at_ms,code?}`. It follows the
+latest in-memory attempt while the vault holds that report: `requesting`,
+`waiting`, `approved`, `committing`, `stored`, `declined`, `expired`, `failed`,
+`cancelled` or `unfinished`. Incomplete cancellation is `cancelled` here.
+Without an in-memory report, the recorded phase and deadline apply: a prior
+request in `requesting` is `interrupted` with `recovery_transfer_interrupted`,
+and a prior `committing` is `unfinished` with `recovery_change_unfinished`.
+The recorded deadline may still be the signed end if the vault stopped after
+accepting a statement but before its next progress write. Status cannot resume,
+authorize or acknowledge a transfer.
+
+**Cancel.** Send `{request_id}` from the same carrier class that started the
+receiving attempt. An unknown request or another carrier's request returns
+`request_unknown`. Success is `{result,transfer}`. The result is `cancelled`
+if the giver confirms cancellation, `cancelling` if confirmation is pending,
+`committing` if the last cancellable check passed, or `already_final` for a
+finished attempt. On `cancelling`, the transfer retains its previous state
+with `reason:"cancel_unconfirmed"`. A cancellation accepted locally stops
+delivery and import regardless of whether the giver confirms it.
+
+**Refusals.** An authenticated admin call's typed refusal is a normal
+`Response` containing the same `{result:{error:{code,class}}}` as on the
+desktop carrier. For an admin call, failed authentication, a locked vault or
+an operation that cannot be decoded still uses an `Error` frame.
+[Pinned refusal frame bodies](../crates/credentials-module/tests/fixtures/recovery-transfer-v1/local-refusal-frames.jsonl)
+are listed one body per line, without the frame header or line terminator.
+
 ## 20. `operator.op` — desktop vault operations
 
 The vault reads `RouteBindPeer.operator_app` (`operator-app/v1`). Its desktop

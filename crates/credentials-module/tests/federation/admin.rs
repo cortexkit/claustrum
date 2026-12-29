@@ -1796,6 +1796,18 @@ async fn offline_runs_of_the_outbound_admin_ops_answer_federation_requires_daemo
             v,
             home: SecretHomeTarget::Member(member),
         },
+        AdminOpBody::RecoveryTransferStatus(
+            credentials_core::admin_ops::RecoveryTransferStatusArgs {
+                v,
+                request_id: None,
+            },
+        ),
+        AdminOpBody::RecoveryTransferCancel(
+            credentials_core::admin_ops::RecoveryTransferCancelArgs {
+                v,
+                request_id: "00112233445566778899aabbccddeeff".into(),
+            },
+        ),
     ];
     let snapshot = |store: &EncryptedStore| {
         (
@@ -1880,6 +1892,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "recovery_transfer/giving_approval_replay.rs",
         "recovery_transfer/giving_approvals.rs",
         "recovery_transfer/giving_tests.rs",
+        "recovery_transfer/local.rs",
+        "recovery_transfer/local_route_tests.rs",
         "recovery_transfer/mod.rs",
         "recovery_transfer/peer.rs",
         "recovery_transfer/peer_tests.rs",

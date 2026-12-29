@@ -1353,11 +1353,12 @@ mod connectors_contract {
                 | crate::recovery_create_route::CONFIRM
                 | crate::recovery_file_route::PASSWORD_FILE_CREATE
                 | crate::recovery_import_route::IMPORT
+                | crate::transfer_local::CANCEL
                 | crate::recovery_status_route::DISCARD => {
                     assert!(matches!(op.kind, ManagementOperationKind::Mutate));
                     None
                 }
-                crate::recovery_status_route::STATUS => {
+                crate::recovery_status_route::STATUS | crate::transfer_local::STATUS => {
                     assert!(matches!(op.kind, ManagementOperationKind::Query));
                     None
                 }

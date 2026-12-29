@@ -43,7 +43,7 @@ use super::{
 pub(crate) use super::receiving_peer::{ReceivingPeer, VerifiedOffer};
 
 #[path = "receiving_progress.rs"]
-mod progress;
+pub(super) mod progress;
 
 #[cfg(test)]
 #[path = "receiving_tests.rs"]
@@ -323,13 +323,25 @@ impl ReceivingService {
     }
 
     /// Call on the blocking pool because a past attempt may require a store read.
+    #[cfg(test)]
     pub(crate) fn progress(&self, store: &EncryptedStore) -> Result<Option<Value>, Failure> {
+        self.latest_status(store).map(|(_, progress)| progress)
+    }
+
+    /// Take the report and its progress view from the same observation.
+    pub(super) fn latest_status(
+        &self,
+        store: &EncryptedStore,
+    ) -> Result<(Option<Report>, Option<Value>), Failure> {
         let mut state = self.lock()?;
         state.prune(TimeSample::now().ok_or(Failure::Store)?);
         if let Some(attempt) = state.latest.as_deref().and_then(|id| state.find(id)) {
-            return Ok(Some(progress::live(&attempt.report)));
+            return Ok((
+                Some(attempt.report.clone()),
+                Some(progress::live(&attempt.report)),
+            ));
         }
-        progress::recorded(store)
+        Ok((None, progress::recorded(store)?))
     }
 
     /// Cancel is ordered against delivery acceptance and the commit handoff. No

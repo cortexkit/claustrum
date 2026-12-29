@@ -140,6 +140,27 @@ pub struct SecretSwitchStatusArgs {
     pub v: u32,
 }
 
+/// Authenticated parameters of `recovery.transfer_status`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryTransferStatusArgs {
+    pub v: u32,
+    #[serde(
+        default,
+        deserialize_with = "present_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub request_id: Option<String>,
+}
+
+/// Authenticated parameters of `recovery.transfer_cancel`.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryTransferCancelArgs {
+    pub v: u32,
+    pub request_id: String,
+}
+
 /// One authenticated admin operation. `#[serde(tag = "op")]` so the discriminator
 /// is an `op` string inside the same object the transcript covers.
 #[derive(Clone, Serialize, Deserialize)]
@@ -243,6 +264,10 @@ pub enum AdminOpBody {
         request_id: String,
         recovery_key_id: String,
     },
+    #[serde(rename = "recovery.transfer_status")]
+    RecoveryTransferStatus(RecoveryTransferStatusArgs),
+    #[serde(rename = "recovery.transfer_cancel")]
+    RecoveryTransferCancel(RecoveryTransferCancelArgs),
     #[serde(rename = "admin.secret_switch_dry_run")]
     SecretSwitchDryRun(SecretSwitchArgs),
     #[serde(rename = "admin.secret_switch_status")]
@@ -979,7 +1004,9 @@ impl std::fmt::Debug for AdminOpBody {
                 .finish(),
             AdminOpBody::RecoveryPasskeyPhoneStatus { v, .. }
             | AdminOpBody::RecoveryPasswordFileCreate { v, .. }
-            | AdminOpBody::RecoveryKeyCreateConfirm { v, .. } => f
+            | AdminOpBody::RecoveryKeyCreateConfirm { v, .. }
+            | AdminOpBody::RecoveryTransferStatus(RecoveryTransferStatusArgs { v, .. })
+            | AdminOpBody::RecoveryTransferCancel(RecoveryTransferCancelArgs { v, .. }) => f
                 .debug_struct(self.op_name())
                 .field("v", v)
                 .finish_non_exhaustive(),
@@ -1603,6 +1630,8 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreatePrepare { v, .. }
             | AdminOpBody::RecoveryPasswordFileCreate { v, .. }
             | AdminOpBody::RecoveryKeyCreateConfirm { v, .. }
+            | AdminOpBody::RecoveryTransferStatus(RecoveryTransferStatusArgs { v, .. })
+            | AdminOpBody::RecoveryTransferCancel(RecoveryTransferCancelArgs { v, .. })
             | AdminOpBody::GitHubAppCreateApprove { v, .. }
             | AdminOpBody::GitHubAppCreateComplete { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
@@ -1731,6 +1760,8 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreatePrepare { .. }
             | AdminOpBody::RecoveryPasswordFileCreate { .. }
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
+            | AdminOpBody::RecoveryTransferStatus(_)
+            | AdminOpBody::RecoveryTransferCancel(_)
             | AdminOpBody::GatewayCreate { .. }
             | AdminOpBody::ProviderRemove { .. }
             | AdminOpBody::GrantRevokeV2 { .. }
@@ -1926,6 +1957,8 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreatePrepare { .. }
             | AdminOpBody::RecoveryPasswordFileCreate { .. }
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
+            | AdminOpBody::RecoveryTransferStatus(_)
+            | AdminOpBody::RecoveryTransferCancel(_)
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
@@ -2042,6 +2075,8 @@ impl AdminOpBody {
             AdminOpBody::RecoveryKeyCreatePrepare { .. } => "recovery.key_create_prepare",
             AdminOpBody::RecoveryPasswordFileCreate { .. } => "recovery.password_file_create",
             AdminOpBody::RecoveryKeyCreateConfirm { .. } => "recovery.key_create_confirm",
+            AdminOpBody::RecoveryTransferStatus(_) => "recovery.transfer_status",
+            AdminOpBody::RecoveryTransferCancel(_) => "recovery.transfer_cancel",
             AdminOpBody::GitHubAppCreateApprove { .. } => "admin.github_app_create_approve",
             AdminOpBody::GitHubAppCreateComplete { .. } => "admin.github_app_create_complete",
             AdminOpBody::GitHubAppRelayRetry { .. } => "admin.github_app_relay_retry",
@@ -2232,6 +2267,8 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreatePrepare { .. }
             | AdminOpBody::RecoveryPasswordFileCreate { .. }
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
+            | AdminOpBody::RecoveryTransferStatus(_)
+            | AdminOpBody::RecoveryTransferCancel(_)
             | AdminOpBody::GitHubAppCreateApprove { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
@@ -3663,6 +3700,8 @@ fn apply_op(
         | AdminOpBody::RecoveryKeyCreatePrepare { .. }
         | AdminOpBody::RecoveryPasswordFileCreate { .. }
         | AdminOpBody::RecoveryKeyCreateConfirm { .. }
+        | AdminOpBody::RecoveryTransferStatus(_)
+        | AdminOpBody::RecoveryTransferCancel(_)
         | AdminOpBody::GitHubAppCreateApprove { .. }
         | AdminOpBody::GitHubAppCreateComplete { .. }
         | AdminOpBody::GitHubAppInstallCheck { .. }
@@ -5222,6 +5261,24 @@ mod admin_schema_v2_tests {
                     request_id: "00112233445566778899aabbccddeeff".into(),
                     recovery_key_id: "ffeeddccbbaa99887766554433221100".into(),
                 },
+                v2,
+                None,
+            ),
+            (
+                "RecoveryTransferStatus",
+                AdminOpBody::RecoveryTransferStatus(RecoveryTransferStatusArgs {
+                    v: v2,
+                    request_id: None,
+                }),
+                v2,
+                None,
+            ),
+            (
+                "RecoveryTransferCancel",
+                AdminOpBody::RecoveryTransferCancel(RecoveryTransferCancelArgs {
+                    v: v2,
+                    request_id: "00112233445566778899aabbccddeeff".into(),
+                }),
                 v2,
                 None,
             ),

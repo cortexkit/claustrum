@@ -25,3 +25,7 @@ The recorded vault reply is not evidence that a recovery key was transferred.
 Regenerate these two files by running
 `recovery_transfer_approver_sign_pins_producer_samples` with
 `CK_EMIT_SECRET_VECTORS=1`.
+
+`cli-results.jsonl` has written samples of the command's JSON stdout and exit
+codes for Setup. The CLI tests check them against scripted local admin replies;
+these samples do not record a real transfer or a real user's computers.

@@ -6,7 +6,41 @@ use crate::recovery::{
     RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryFileKind, RecoveryKey,
     RecoveryRowError, RecoveryTransaction,
 };
-use crate::recovery_transfer::{transfer_card, Statement, MAX_TRANSFER_CARD_ID_BYTES};
+use crate::recovery_transfer::{transfer_card, RefusalCode, Statement, MAX_TRANSFER_CARD_ID_BYTES};
+
+fn recovery_transfer_approval_record(
+    statement: &Statement,
+    card_id: &str,
+    route: RecoveryTransferApproverRoute,
+    approver_key_fingerprint: &str,
+) -> Result<AuditRecord, StoreOpError> {
+    let invalid = || StoreOpError::Encode("invalid recovery transfer audit fields".into());
+    let card = transfer_card(statement).ok_or_else(invalid)?;
+    if card_id.is_empty()
+        || card_id.len() > MAX_TRANSFER_CARD_ID_BYTES
+        || !crate::federation::is_lower_hex_sha256(approver_key_fingerprint)
+    {
+        return Err(invalid());
+    }
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let encoded_card = URL_SAFE_NO_PAD.encode(card_id.as_bytes());
+    Ok(AuditRecord {
+        op: AuditOp::RecoveryKeyTransferApproved,
+        credential_id: Some(format!(
+            "recovery-transfer|{}|{}|{}|{}|{}|{}|{}",
+            card.receiver.computer,
+            card.receiver.machine_id,
+            card.recovery_key_id,
+            card.request_id,
+            encoded_card,
+            route.as_str(),
+            approver_key_fingerprint,
+        )),
+        payload_hash: Some(statement.sha256().to_string()),
+        actor: "vault".to_owned(),
+        alarm: Some(AlarmReason::AdminWrite),
+    })
+}
 
 /// Load the vault's sealed audit key, or create it on a brand-new vault.
 ///
@@ -1095,32 +1129,55 @@ impl EncryptedStore {
         route: RecoveryTransferApproverRoute,
         approver_key_fingerprint: &str,
     ) -> Result<AuditEntry, StoreOpError> {
-        let invalid = || StoreOpError::Encode("invalid recovery transfer audit fields".into());
-        let card = transfer_card(statement).ok_or_else(invalid)?;
-        if card_id.is_empty()
-            || card_id.len() > MAX_TRANSFER_CARD_ID_BYTES
-            || !crate::federation::is_lower_hex_sha256(approver_key_fingerprint)
-        {
-            return Err(invalid());
-        }
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-        let encoded_card = URL_SAFE_NO_PAD.encode(card_id.as_bytes());
-        self.append_audit(&AuditRecord {
-            op: AuditOp::RecoveryKeyTransferApproved,
-            credential_id: Some(format!(
-                "recovery-transfer|{}|{}|{}|{}|{}|{}|{}",
-                card.receiver.computer,
-                card.receiver.machine_id,
-                card.recovery_key_id,
-                card.request_id,
-                encoded_card,
-                route.as_str(),
-                approver_key_fingerprint,
-            )),
-            payload_hash: Some(statement.sha256().to_string()),
-            actor: "vault".to_owned(),
-            alarm: Some(AlarmReason::AdminWrite),
+        self.append_audit(&recovery_transfer_approval_record(
+            statement,
+            card_id,
+            route,
+            approver_key_fingerprint,
+        )?)
+    }
+
+    /// Recheck authority after acquiring the writer, so a change that wins that
+    /// race cannot leave an approval row. `before_append` checks only in-memory
+    /// evidence: it must not read the store or wait on another service.
+    pub fn append_recovery_transfer_approved_while_live(
+        &self,
+        statement: &Statement,
+        card_id: &str,
+        route: RecoveryTransferApproverRoute,
+        approver_key_fingerprint: &str,
+        generation: u64,
+        before_append: impl FnOnce() -> Result<(), RefusalCode>,
+    ) -> Result<Result<AuditEntry, RefusalCode>, StoreOpError> {
+        let record =
+            recovery_transfer_approval_record(statement, card_id, route, approver_key_fingerprint)?;
+        let card = transfer_card(statement)
+            .ok_or_else(|| StoreOpError::Encode("invalid recovery transfer audit fields".into()))?;
+        self.fenced_write_or_rollback(|tx| {
+            if Self::read_recovery_transfer_generation(tx)? != generation {
+                return Ok(Err(
+                    if crate::store::fleet_records::computer_was_removed(tx)? {
+                        RefusalCode::TransferKeyUnavailable
+                    } else {
+                        RefusalCode::TransferBindingChanged
+                    },
+                ));
+            }
+            if route == RecoveryTransferApproverRoute::LocalDesktop
+                && !self.transfer_approver_key_is_current(
+                    tx,
+                    &card.sender.machine_id,
+                    approver_key_fingerprint,
+                )?
+            {
+                return Ok(Err(RefusalCode::TransferApprovalInvalid));
+            }
+            if let Err(code) = before_append() {
+                return Ok(Err(code));
+            }
+            append_audit_tx(tx, &self.audit_key, &record).map(Ok)
         })
+        .map_err(Into::into)
     }
 
     /// Record a confirmed relay slot open without storing any credential or slot URL.

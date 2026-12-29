@@ -111,7 +111,7 @@ impl PairingPublisher<'_> {
             let removed = snapshot
                 .as_ref()
                 .and_then(|_| decode_removed_from_account(body));
-            transfer.pairing_observed(snapshot, removed);
+            transfer.pairing_body_observed(snapshot, removed, Some(body));
         }
     }
 

@@ -1,5 +1,5 @@
 //! Giver-side ingress. The background approval worker files cards after admission.
-//! Neither peer operation releases a key.
+//! Only a collection for an already authorized card can return a seal.
 
 use std::{
     collections::BTreeSet,
@@ -8,13 +8,17 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     federation::valid_member_id,
+    recovery::recovery_key_id,
     recovery_transfer::{
-        CollectRequest, ContractError, DecodedMutation, MutationAction, Offer, PeerReply, Receipt,
-        Refusal, RefusalBody, RefusalCode, ReplyKind, SignedMutation,
+        CollectRequest, ContractError, DecodedMutation, DeliveryContext, MutationAction, Offer,
+        PeerReply, Receipt, ReceiptState, Refusal, RefusalBody, RefusalCode, ReplyKind,
+        SealedReply, SignedMutation, TRANSFER_SEAL_WINDOW_LIMIT_MS,
     },
     store::EncryptedStore,
+    sync_seal,
 };
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
@@ -27,7 +31,10 @@ use tokio::{sync::mpsc, time::Instant};
 use crate::{
     admin_surface::AdminSurface,
     federation::{
-        ingress::{carries_bearer, OP_RECOVERY_KEY_COLLECT, OP_RECOVERY_KEY_REQUEST},
+        ingress::{
+            carries_bearer, sign_recovery_transfer_reply, OP_RECOVERY_KEY_COLLECT,
+            OP_RECOVERY_KEY_REQUEST,
+        },
         OutboundClient, RouteCaller, HOME_OP_DEADLINE,
     },
     send_route_result, uniform_not_found, wrap_result, ModuleError, ReadRequest, ReadSurface,
@@ -35,13 +42,25 @@ use crate::{
 
 use super::{
     approval_pass,
-    giving::{refusal, GivingService, MutationResult, RequestKey},
+    giving::{
+        approvals::Authorization, refusal, Giving, GivingResult, GivingService, MutationResult,
+        RequestKey,
+    },
     Candidate, EvidenceError, PeerEvidence, Side,
 };
 
 #[cfg(test)]
 #[path = "peer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FencePoint {
+    Offer,
+    Reserve,
+    Receipt,
+    Release,
+}
 
 pub(crate) fn is_op(method: &str) -> bool {
     matches!(method, OP_RECOVERY_KEY_REQUEST | OP_RECOVERY_KEY_COLLECT)
@@ -58,7 +77,10 @@ pub(crate) fn with_operations(mut ops: Vec<ManagementOperation>) -> Vec<Manageme
         },
         ManagementOperation {
             name: OP_RECOVERY_KEY_COLLECT.into(),
-            description: Some("Check for a recovery key offer or read a request's receipt.".into()),
+            description: Some(
+                "Check for a recovery key offer, read a receipt, or collect an authorized key."
+                    .into(),
+            ),
             kind: ManagementOperationKind::Query,
         },
     ]);
@@ -274,9 +296,8 @@ impl Peer<'_> {
                 request_id,
                 request_sha256,
                 nonce,
-                ..
+                card_id,
             }) => {
-                // A card ID does not convey authority. This route returns only receipts.
                 self.poll(
                     current,
                     process_id,
@@ -285,9 +306,9 @@ impl Peer<'_> {
                         digest: request_sha256,
                     },
                     nonce,
+                    card_id,
                 )
                 .await
-                .map(ReplyKind::Receipt)
             }
         }
     }
@@ -314,6 +335,8 @@ impl Peer<'_> {
         Ok(self
             .giving
             .on_blocking(move |state, _| {
+                #[cfg(test)]
+                fence.pause(FencePoint::Offer);
                 let now = fence.check()?;
                 state.check_offer_capacity(&fence.current.peer().computer, now)?;
                 let sender_binding_sha256 = fence
@@ -389,6 +412,8 @@ impl Peer<'_> {
                     }
                     // This is the last check before reserving, after waiting for the giver
                     // lock and reading the local withdrawal obligations.
+                    #[cfg(test)]
+                    fence.pause(FencePoint::Reserve);
                     Ok((observed, fence.check()?))
                 },
             )
@@ -406,16 +431,111 @@ impl Peer<'_> {
         process: String,
         key: RequestKey,
         nonce: String,
-    ) -> Result<Receipt, Error> {
+        card_id: Option<String>,
+    ) -> Result<ReplyKind, Error> {
+        let fence = self.fence(current.clone());
+        let first = key.clone();
+        let first_nonce = nonce.clone();
+        let first_process = process.clone();
+        let receipt = self
+            .giving
+            .on_blocking(move |state, _| {
+                #[cfg(test)]
+                fence.pause(FencePoint::Receipt);
+                let now = fence.check()?;
+                let receipt = state.poll(
+                    &fence.current.peer().computer,
+                    &first_process,
+                    &first,
+                    &first_nonce,
+                    now,
+                )?;
+                state.check_live_binding(&first.id, &fence.current)?;
+                Ok(receipt)
+            })
+            .await?;
+        if receipt.state != ReceiptState::Approved {
+            return Ok(ReplyKind::Receipt(receipt));
+        }
+        let Some(signers) = approval_pass::live_signer_evidence(
+            self.peers,
+            self.store,
+            self.outbound,
+            &current,
+            self.deadline,
+        )
+        .await
+        else {
+            return Err(Error::Unavailable);
+        };
         let fence = self.fence(current);
         Ok(self
             .giving
-            .on_blocking(move |state, _| {
-                let now = fence.check()?;
-                let receipt =
-                    state.poll(&fence.current.peer().computer, &process, &key, &nonce, now)?;
-                state.check_live_binding(&key.id, &fence.current)?;
-                Ok(receipt)
+            .on_blocking(move |state, now| {
+                let checked_at = fence.check()?;
+                let receipt = state.poll(
+                    &fence.current.peer().computer,
+                    &process,
+                    &key,
+                    &nonce,
+                    checked_at,
+                )?;
+                if receipt.state != ReceiptState::Approved {
+                    return Ok(ReplyKind::Receipt(receipt));
+                }
+                let Some(approval) = state.authorization(&key, checked_at) else {
+                    state.fail_open(&key, RefusalCode::TransferApprovalInvalid, checked_at);
+                    return Err(refusal(RefusalCode::TransferApprovalInvalid));
+                };
+                if let Err(code) = state
+                    .check_live_binding(&key.id, &fence.current)
+                    .map_err(|error| error.code)
+                    .and_then(|_| {
+                        signers.check_desktop(&fence.store, &fence.current, &approval.allow.route)
+                    })
+                    .and_then(|_| signers.check_phone(&approval.allow.route))
+                    .and_then(|_| approval.recheck(&signers.signers, checked_at))
+                {
+                    if code != RefusalCode::TransferApprovalsUnavailable {
+                        state.fail_open(&key, code, now);
+                    }
+                    return Err(refusal(code));
+                }
+                if card_id.as_deref() != Some(&approval.card_id) {
+                    return Ok(ReplyKind::Receipt(receipt));
+                }
+
+                let sealed = match fence.seal(state, &key, &approval, nonce, checked_at) {
+                    Ok(sealed) => sealed,
+                    Err(error) => {
+                        if error.code != RefusalCode::TransferExpired {
+                            state.fail_open(&key, error.code, checked_at);
+                        }
+                        return Err(error);
+                    }
+                };
+                // Recheck local registration and the observed roster after the work
+                // of sealing and signing, under the same lock that orders cancellation.
+                let final_check = || {
+                    #[cfg(test)]
+                    fence.pause(FencePoint::Release);
+                    approval.recheck(
+                        &signers.signers,
+                        fence.giving.sample().map_err(|error| error.code)?,
+                    )?;
+                    signers.check_desktop(&fence.store, &fence.current, &approval.allow.route)?;
+                    if Instant::now() >= fence.deadline {
+                        return Err(RefusalCode::TransferExpired);
+                    }
+                    let final_at = fence.check().map_err(|error| error.code)?;
+                    signers.check_phone(&approval.allow.route)?;
+                    if final_at.wall_ms >= sealed.context.expires_at_ms {
+                        return Err(RefusalCode::TransferExpired);
+                    }
+                    Ok(final_at)
+                };
+                state.mark_released(&key, &approval.card_id, checked_at, final_check)?;
+                Ok(ReplyKind::Sealed(sealed))
             })
             .await?)
     }
@@ -450,6 +570,26 @@ struct Fence {
 }
 
 impl Fence {
+    #[cfg(test)]
+    fn pause(&self, point: FencePoint) {
+        let gate = {
+            let mut slot = self.peers.peer_fence_gate.lock().unwrap();
+            if slot
+                .as_ref()
+                .is_some_and(|(expected, _)| *expected == point)
+            {
+                slot.take().map(|(_, gate)| gate)
+            } else {
+                None
+            }
+        };
+        if let Some(gate) = gate {
+            let _ = gate.queued.send(());
+            let _ = gate.resume.blocking_recv();
+            let _ = gate.done.send(());
+        }
+    }
+
     fn check(&self) -> Result<super::clock::TimeSample, RefusalBody> {
         self.peers
             .check_current(&self.store, &self.outbound, Side::Giver, &self.current)
@@ -458,5 +598,62 @@ impl Fence {
             return Err(refusal(RefusalCode::StoreError));
         }
         self.giving.sample()
+    }
+
+    fn seal(
+        &self,
+        state: &mut Giving,
+        key: &RequestKey,
+        approval: &Authorization,
+        nonce: String,
+        now: super::clock::TimeSample,
+    ) -> GivingResult<SealedReply> {
+        let (body, remaining) = state.delivery_request(key, now)?;
+        let window = remaining
+            .as_millis()
+            .min(u128::from(TRANSFER_SEAL_WINDOW_LIMIT_MS));
+        let expires_at_ms = u64::try_from(window)
+            .ok()
+            .filter(|window| *window != 0)
+            .and_then(|window| now.wall_ms.checked_add(window))
+            .ok_or_else(|| refusal(RefusalCode::TransferExpired))?;
+        let context = DeliveryContext {
+            v: DeliveryContext::VERSION.to_owned(),
+            process_id: body.process_id.clone(),
+            request_id: key.id.clone(),
+            request_sha256: key.digest.clone(),
+            statement_sha256: approval.prepared.statement.sha256().to_string(),
+            card_id: approval.card_id.clone(),
+            sender: body.sender.clone(),
+            receiver: body.receiver.clone(),
+            fleet_id: body.fleet_id.clone(),
+            recovery_key_id: body.recovery_key_id.clone(),
+            nonce,
+            issued_at_ms: now.wall_ms,
+            expires_at_ms,
+        };
+        let kept = self
+            .store
+            .read_confirmed_recovery_key()
+            .map_err(|_| refusal(RefusalCode::TransferKeyUnavailable))?
+            .filter(|kept| recovery_key_id(kept) == body.recovery_key_id)
+            .ok_or_else(|| refusal(RefusalCode::TransferKeyUnavailable))?;
+        let aad = context
+            .aad()
+            .map_err(|_| refusal(RefusalCode::StoreError))?;
+        let public = body
+            .receive_key()
+            .map_err(|_| refusal(RefusalCode::InvalidParams))?;
+        let sealed = sync_seal::seal(&public, kept.expose(), &aad)
+            .map_err(|_| refusal(RefusalCode::StoreError))?;
+        let mut reply = SealedReply {
+            context,
+            encapsulation_b64url: URL_SAFE_NO_PAD.encode(sealed.encapsulation),
+            ciphertext_b64url: URL_SAFE_NO_PAD.encode(sealed.ciphertext),
+            signature_b64url: String::new(),
+        };
+        sign_recovery_transfer_reply(&self.store, &body.sender_key_id, &mut reply)
+            .map_err(refusal)?;
+        Ok(reply)
     }
 }

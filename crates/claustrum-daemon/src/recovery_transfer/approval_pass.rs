@@ -1,13 +1,9 @@
 //! Tend live cards and reconcile persisted cleanup on the vault's requester route.
 
-#![allow(
-    dead_code,
-    reason = "peer admission and desktop signing are not registered yet"
-)]
-
 use std::{collections::BTreeMap, sync::Arc};
 
 use credentials_core::{
+    audit::RecoveryTransferApproverRoute,
     recovery_transfer::{AnswerAt, RefusalCode},
     store::{EncryptedStore, RecoveryTransferWithdrawal},
 };
@@ -21,15 +17,15 @@ use crate::{
 
 use super::{
     approvals::{
-        card_id, giving_question, Record, Signers, State, CARD_CAPABILITIES, GET_BY_KEY_CAPABILITY,
-        KIND,
+        card_id, giving_question, AnsweredRoute, Record, Signers, State, CARD_CAPABILITIES,
+        GET_BY_KEY_CAPABILITY, KIND,
     },
     clock::TimeSample,
     giving::{
         approvals::{Admission, Evidence, Job, Step},
-        GivingService,
+        Giving, GivingService,
     },
-    Candidate, EvidenceError, PeerEvidence, Side,
+    Candidate, EvidenceError, PeerEvidence, PhoneProofFence, Side,
 };
 
 /// Carry only records that name one of the bound, unanswered cards at the start
@@ -71,6 +67,8 @@ pub(crate) struct Pass {
     outbound: OutboundClient,
     peers: Arc<PeerEvidence>,
     giving: Option<Arc<GivingService>>,
+    #[cfg(test)]
+    pub(super) lose_committed_append_result: bool,
 }
 
 impl Pass {
@@ -85,6 +83,8 @@ impl Pass {
             outbound,
             peers,
             giving,
+            #[cfg(test)]
+            lose_committed_append_result: false,
         }
     }
 
@@ -195,7 +195,7 @@ impl Pass {
         let Some(current) = self.current_signers(&job, deadline).await else {
             return;
         };
-        let signers = job.prepared.signers.intersect(&current);
+        let signers = job.prepared.signers.intersect(&current.signers);
         let at = match readers(&self.outbound, &signers, deadline).await {
             Ok(at) => at,
             Err(reason) => {
@@ -209,7 +209,7 @@ impl Pass {
         else {
             return;
         };
-        if job.prepared.signers.intersect(&after_features) != signers {
+        if job.prepared.signers.intersect(&after_features.signers) != signers {
             self.fail(&job, RefusalCode::TransferNoReader).await;
             return;
         }
@@ -227,7 +227,7 @@ impl Pass {
                         .check_current(&store, &pass.outbound, Side::Giver, frozen)
                         .map_err(|error| super::giving::refusal(evidence_refusal(error)))?;
                 }
-                state.record_filing(&store, &job, &current, at, filing_lock.sample()?)
+                state.record_filing(&store, &job, &current.signers, at, filing_lock.sample()?)
             })
         })
         .await;
@@ -328,14 +328,84 @@ impl Pass {
                         return Ok(());
                     }
                 }
-                state.observe_record(&job, &value, &signers, giving.sample()?);
+                let now = giving.sample()?;
+                state.observe_record(&job, &value, &signers.signers, now);
+                if let Some(frozen) = job.prepared.evidence.candidate() {
+                    pass.authorize(state, &giving, &job, frozen, &signers, now);
+                }
                 Ok(())
             })
         })
         .await;
     }
 
-    async fn current_signers(&self, job: &Job, deadline: Instant) -> Option<Signers> {
+    fn authorize(
+        &self,
+        state: &mut Giving,
+        giving: &GivingService,
+        job: &Job,
+        frozen: &Candidate,
+        signers: &SignerEvidence,
+        now: TimeSample,
+    ) {
+        let Some(claim) = state.claim_allow(&job.key, now) else {
+            return;
+        };
+        let Some(approval) = state.authorization(&job.key, now) else {
+            state.fail_open(&job.key, RefusalCode::TransferApprovalInvalid, now);
+            return;
+        };
+        let route = match claim.route {
+            AnsweredRoute::Phone { .. } => RecoveryTransferApproverRoute::Phone,
+            AnsweredRoute::LocalDesktop {} => RecoveryTransferApproverRoute::LocalDesktop,
+        };
+        let check = |state: &mut Giving| {
+            self.peers
+                .check_observed_current(&self.outbound, Side::Giver, frozen)
+                .map_err(evidence_refusal)?;
+            signers.check_phone(&claim.route)?;
+            let now = giving.sample().map_err(|error| error.code)?;
+            if !state.claim_is_current(&job.key, &claim, now) {
+                return Err(RefusalCode::TransferExpired);
+            }
+            approval.recheck(&signers.signers, now)?;
+            Ok(now)
+        };
+        let result = self.store.append_recovery_transfer_approved_while_live(
+            &approval.prepared.statement,
+            &approval.card_id,
+            route,
+            &claim.fingerprint,
+            frozen.local_generation(),
+            || check(state).map(|_| ()),
+        );
+        #[cfg(test)]
+        let result = if self.lose_committed_append_result && matches!(result, Ok(Ok(_))) {
+            Err(credentials_core::store::StoreOpError::Store(
+                "injected loss of committed transfer audit result".into(),
+            ))
+        } else {
+            result
+        };
+        let authorized = match result {
+            Ok(Ok(_)) => self
+                .peers
+                .check_current(&self.store, &self.outbound, Side::Giver, frozen)
+                .map_err(evidence_refusal)
+                .and_then(|_| signers.check_desktop(&self.store, frozen, &claim.route))
+                .and_then(|_| check(state)),
+            Ok(Err(code)) => Err(code),
+            Err(_) => Err(RefusalCode::StoreError),
+        };
+        match authorized {
+            Ok(checked_at) => {
+                let _ = state.mark_authorized(&job.key, checked_at);
+            }
+            Err(code) => state.fail_open(&job.key, code, giving.sample().unwrap_or(now)),
+        }
+    }
+
+    async fn current_signers(&self, job: &Job, deadline: Instant) -> Option<SignerEvidence> {
         if !self.current(job) {
             return None;
         }
@@ -343,7 +413,10 @@ impl Pass {
             Evidence::Live(frozen) => frozen.as_ref(),
             #[cfg(test)]
             Evidence::Replay(current) => {
-                return current.try_lock().ok().map(|current| current.clone())
+                return current.try_lock().ok().map(|current| SignerEvidence {
+                    signers: current.clone(),
+                    observed: None,
+                });
             }
         };
         let fresh = self
@@ -371,7 +444,7 @@ impl Pass {
                 return None;
             }
         }
-        live_signers(&self.peers, &self.store, &self.outbound, frozen, deadline).await
+        live_signer_evidence(&self.peers, &self.store, &self.outbound, frozen, deadline).await
     }
 
     fn is_orphan(&self, id: &str) -> Option<bool> {
@@ -615,6 +688,52 @@ pub(super) async fn readers(
     signers.answer_at(&reply)
 }
 
+pub(super) struct SignerEvidence {
+    pub(super) signers: Signers,
+    observed: Option<(PhoneProofFence, Arc<()>)>,
+}
+
+impl SignerEvidence {
+    pub(super) fn check_phone(&self, route: &AnsweredRoute) -> Result<(), RefusalCode> {
+        if matches!(route, AnsweredRoute::LocalDesktop {}) {
+            return Ok(());
+        }
+        let unavailable = RefusalCode::TransferApprovalsUnavailable;
+        let (watch, revision) = self.observed.as_ref().ok_or(unavailable)?;
+        let observed = watch.lock().map_err(|_| unavailable)?;
+        let proof = observed.current.as_ref().ok_or(unavailable)?;
+        if !proof.still_matches(route, &self.signers) {
+            return Err(RefusalCode::TransferApprovalInvalid);
+        }
+        // If a notice changed the phone proof and then changed it back, do not
+        // combine the current appearance with a read from before that change.
+        Arc::ptr_eq(&observed.revision, revision)
+            .then_some(())
+            .ok_or(unavailable)
+    }
+
+    pub(super) fn check_desktop(
+        &self,
+        store: &EncryptedStore,
+        candidate: &Candidate,
+        route: &AnsweredRoute,
+    ) -> Result<(), RefusalCode> {
+        if matches!(route, AnsweredRoute::Phone { .. }) {
+            return Ok(());
+        }
+        let current = store
+            .approver_key(&candidate.own().machine_id)
+            .map_err(|_| RefusalCode::StoreError)?;
+        if current.as_ref().is_some_and(|key| {
+            key.registered && Some(key.fingerprint.as_str()) == self.signers.desktop_fingerprint()
+        }) {
+            Ok(())
+        } else {
+            Err(RefusalCode::TransferApprovalInvalid)
+        }
+    }
+}
+
 pub(super) async fn live_signers(
     peers: &PeerEvidence,
     store: &Arc<EncryptedStore>,
@@ -622,17 +741,31 @@ pub(super) async fn live_signers(
     candidate: &Candidate,
     deadline: Instant,
 ) -> Option<Signers> {
+    live_signer_evidence(peers, store, outbound, candidate, deadline)
+        .await
+        .map(|evidence| evidence.signers)
+}
+
+pub(super) async fn live_signer_evidence(
+    peers: &PeerEvidence,
+    store: &Arc<EncryptedStore>,
+    outbound: &OutboundClient,
+    candidate: &Candidate,
+    deadline: Instant,
+) -> Option<SignerEvidence> {
     let opening = outbound.route_opening("callosum")?;
+    let (observed, revision) = peers.phone_proof_fence();
     let roster = async {
         let body = callosum_lookup(Some(outbound), "callosum.paired_devices_read", deadline)
             .await
             .ok();
         let same_opening = outbound.route_opening("callosum").as_ref() == Some(&opening);
         // Consume pairing evidence when the read arrives, not after the separate key read.
-        peers
-            .check_pairing_read(if same_opening { body.clone() } else { None })
-            .then_some(body)
-            .flatten()
+        let checked = peers.check_pairing_read_at(
+            if same_opening { body.clone() } else { None },
+            Some(&revision),
+        )??;
+        Some((body?, checked))
     };
     let checked = Arc::clone(store);
     let machine = candidate.own().machine_id.clone();
@@ -647,8 +780,12 @@ pub(super) async fn live_signers(
         .ok()
     };
     let (roster, local) = tokio::join!(roster, local);
+    let (roster, checked) = roster?;
     let local = local?.filter(|_| giving_question(candidate.own(), candidate.peer()).is_some());
-    Signers::from_roster(&roster?, local)
+    Some(SignerEvidence {
+        signers: Signers::from_roster(&roster, local)?,
+        observed: Some((observed, checked)),
+    })
 }
 
 #[cfg(test)]

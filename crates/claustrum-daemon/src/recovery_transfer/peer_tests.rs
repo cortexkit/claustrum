@@ -1,9 +1,6 @@
 use std::time::Duration;
 
-use base64::{
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-    Engine as _,
-};
+use base64::engine::general_purpose::STANDARD;
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
     recovery::{RecoveryChange, RecoveryChangeActor, RecoveryKey},
@@ -11,7 +8,8 @@ use credentials_core::{
         decode_card_statement, transfer_card, RequestBody, TRANSFER_VALIDITY_LIMIT_MS,
     },
     signing::key_id_for_public,
-    test_support::TestTempDir,
+    sync_seal::{self, PrivateKey},
+    test_support::{approver_texts::jcs, TestTempDir},
 };
 use ring::{
     rand::SystemRandom,
@@ -39,13 +37,15 @@ const OWN_STATIC: [u8; 32] = [1; 32];
 const OWN_BOX: &str = "11111111111111111111111111111111";
 const PEER_BOX: &str = "22222222222222222222222222222222";
 const THIRD_BOX: &str = "33333333333333333333333333333333";
-const PEER_FP: &str = "22222222222222222222222222222222";
+const PEER_FP: &str = "222222222222222222222222f1130b7d";
 const THIRD_FP: &str = "33333333333333333333333333333333";
 const PHONE_FP: &str = "44444444444444444444444444444444";
 const PAIRING: &str = "9d3a2f6e-9a1d-4b42-8c56-cf6c6d3d4a9e:1";
-const CALLER: &str = "fed-computer:22222222222222222222222222222222";
+const CALLER: &str = "fed-computer:222222222222222222222222f1130b7d";
 const OTHER: &str = "fed-computer:33333333333333333333333333333333";
 const NONCE: &str = "abababababababababababababababab";
+const TEST_WALL: u64 = 1_800_000_000_000;
+const BOUND_CARD: &str = "transfer-card|opaque";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -55,6 +55,7 @@ struct Rig {
     surface: Arc<ReadSurface>,
     admin: Arc<AdminSurface>,
     store: Arc<EncryptedStore>,
+    db: std::path::PathBuf,
     stand: SharedCallosumStandIn,
     computers: Value,
     paired: Value,
@@ -67,7 +68,8 @@ struct Rig {
 
 impl Rig {
     async fn new() -> Self {
-        let (surface, admin, store, _, root) = scoped_rig_with_db(140);
+        let (surface, admin, store, db, root) = scoped_rig_with_db(140);
+        surface.recovery_transfer_peers.use_test_wall(TEST_WALL);
         let own = member_id_for_static_key(&OWN_STATIC);
         store.ensure_fleet_keys(1).unwrap();
         store.fleet_name_current(&"aa".repeat(16)).unwrap();
@@ -179,6 +181,7 @@ impl Rig {
             surface,
             admin,
             store,
+            db,
             stand,
             computers,
             paired,
@@ -235,6 +238,111 @@ impl Rig {
         json!(body.sign(&self.signer).unwrap())
     }
 
+    fn pass(&self) -> approval_pass::Pass {
+        approval_pass::Pass::new(
+            self.store.clone(),
+            self.admin.home().outbound().unwrap().clone(),
+            self.surface.recovery_transfer_peers.clone(),
+        )
+    }
+
+    async fn file_card(&self, start: &RequestBody, desktop: bool) -> Value {
+        assert_eq!(
+            self.call(CALLER, OP_RECOVERY_KEY_REQUEST, self.sign(start))
+                .await["state"],
+            "requesting"
+        );
+        self.answer_devices("consent.request", json!({"elicitation_id": BOUND_CARD}));
+        let pass = self.pass();
+        wait_for_signal(pass.run(pass.feed())).await;
+        let waiting = self
+            .call(CALLER, OP_RECOVERY_KEY_COLLECT, poll_for(start, None))
+            .await;
+        assert_eq!(waiting["state"], "waiting", "{waiting}");
+        let statement =
+            decode_card_statement(waiting["statement_b64url"].as_str().unwrap()).unwrap();
+        let card = transfer_card(&statement).unwrap();
+        json!({"kind":"vault_recovery_transfer", "dedup_key":start.request_id,
+        "elicitation_id":BOUND_CARD, "state":"pending", "created_at_ms":card.issued_at_ms,
+        "expires_at_ms":card.expires_at_ms, "vault_recovery_transfer":{
+            "statement_b64url":waiting["statement_b64url"],
+            "eligible_devices": if desktop { vec![] } else { vec![PHONE_FP] },
+            "local_desktop":desktop
+        }})
+    }
+
+    fn wall(&self, wall_ms: u64) {
+        self.surface
+            .recovery_transfer_peers
+            .giving()
+            .unwrap()
+            .set_test_wall(wall_ms);
+    }
+
+    fn giving_state(&self) -> Value {
+        self.surface
+            .recovery_transfer_peers
+            .giving()
+            .unwrap()
+            .with_giving(|state, now| Ok(json!(state.reports(now)[0].state)))
+            .map_err(|error| error.code)
+            .unwrap()
+    }
+
+    fn transfer_rows(&self) -> Vec<credentials_core::audit::AuditEntry> {
+        self.store
+            .read_audit(None)
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.op == "recovery_key_transfer_approved")
+            .collect()
+    }
+
+    fn observe_pairing_notice(&self, body: &Value) {
+        let peers = &self.surface.recovery_transfer_peers;
+        peers.pairing_body_observed(decode_snapshot(body), Some(false), Some(body));
+        peers.pairing_committed();
+    }
+
+    async fn call_during_pairing_change(
+        &self,
+        method: &str,
+        params: Value,
+        point: FencePoint,
+        changed: Value,
+    ) -> Value {
+        let (queued, reached) = tokio::sync::oneshot::channel();
+        let (resume, waiting) = tokio::sync::oneshot::channel();
+        let (done, continued) = tokio::sync::oneshot::channel();
+        let gate = crate::recovery_transfer::desktop_sign::TestGate {
+            queued,
+            resume: waiting,
+            done,
+        };
+        assert!(self
+            .surface
+            .recovery_transfer_peers
+            .peer_fence_gate
+            .lock()
+            .unwrap()
+            .replace((point, gate))
+            .is_none());
+        let change = async {
+            wait_for_signal(reached).await.unwrap();
+            self.observe_pairing_notice(&changed);
+            resume.send(()).unwrap();
+            wait_for_signal(continued).await.unwrap();
+        };
+        let (reply, ()) = tokio::join!(self.call(CALLER, method, params), change);
+        reply
+    }
+
+    fn repaired_receiver(&self) -> Value {
+        let mut changed = self.paired.clone();
+        changed["devices"][0]["pairing_id"] = json!("9d3a2f6e-9a1d-4b42-8c56-cf6c6d3d4a9e:2");
+        changed
+    }
+
     fn answer_devices(&self, method: &str, body: Value) {
         self.stand.answer(TARGET_MODULE, method, Reply::Ok(body));
     }
@@ -258,6 +366,15 @@ impl Rig {
         method: &str,
         params: Value,
     ) -> Value {
+        self.route_raw(
+            principal,
+            harness,
+            serde_json::to_vec(&json!({"method":method,"params":params})).unwrap(),
+        )
+        .await
+    }
+
+    async fn route_raw(&self, principal: Principal, harness: &str, body: Vec<u8>) -> Value {
         let (writer, mut replies) = mpsc::channel(1);
         let request = Frame::build_with_version(
             crate::PROTOCOL_VERSION,
@@ -266,7 +383,7 @@ impl Rig {
             20,
             1,
             1,
-            serde_json::to_vec(&json!({"method":method,"params":params})).unwrap(),
+            body,
         )
         .unwrap();
         let caller = crate::federation::ingress::map_route_caller(
@@ -286,7 +403,7 @@ impl Rig {
 fn code(reply: &Value) -> &str {
     reply["error"]["code"]
         .as_str()
-        .unwrap_or_else(|| panic!("expected a refusal: {reply}"))
+        .unwrap_or_else(|| panic!("expected a refusal, got kind {:?}", reply["kind"].as_str()))
 }
 
 #[tokio::test]
@@ -360,6 +477,55 @@ async fn recovery_peer_ingress_refuses_wrong_carriers_and_shapes_before_reads() 
         Request::decode(OP_RECOVERY_KEY_COLLECT, &params, duplicate.as_bytes()),
         Err(ContractError::Invalid)
     ));
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_rejects_duplicate_members_in_signed_mutation_params() {
+    let rig = Rig::new().await;
+    let start = rig.body(rig.offer().await, 1);
+    let params = rig.sign(&start);
+    let raw = format!(
+        r#"{{"method":"{OP_RECOVERY_KEY_REQUEST}","params":{{"body_b64url":{body},"body_b64url":{body},"signature_b64url":{signature}}}}}"#,
+        body = params["body_b64url"],
+        signature = params["signature_b64url"],
+    );
+    let before = rig.stand.methods("callosum");
+    let refused = rig
+        .route_raw(
+            Principal::Reserved {
+                module_id: "callosum".into(),
+            },
+            CALLER,
+            raw.into_bytes(),
+        )
+        .await;
+    assert_eq!(code(&refused), "invalid_params");
+    assert_eq!(rig.stand.methods("callosum"), before);
+
+    let valid = rig.call(CALLER, OP_RECOVERY_KEY_REQUEST, params).await;
+    assert_eq!(valid["state"], "requesting");
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_repeat_cannot_recover_a_receipt_after_a_binding_change() {
+    let rig = Rig::new().await;
+    let start = rig.body(rig.offer().await, 1);
+    rig.file_card(&start, false).await;
+    let signed = rig.sign(&start);
+    let original = rig
+        .call(CALLER, OP_RECOVERY_KEY_REQUEST, signed.clone())
+        .await;
+    assert_eq!(original["state"], "waiting");
+    assert_eq!(original["card_id"], BOUND_CARD);
+
+    // The authenticated member and its key still match, but its original
+    // raw roster name is gone. An exact signed repeat keeps the old binding.
+    let mut renamed = rig.computers.clone();
+    renamed["computers"][0]["name"] = json!("Studio West");
+    rig.answer_devices("callosum.computers_read", renamed);
+    let refused = rig.call(CALLER, OP_RECOVERY_KEY_REQUEST, signed).await;
+    assert_eq!(code(&refused), "transfer_binding_changed");
+    assert!(refused.get("kind").is_none());
 }
 
 #[tokio::test]
@@ -535,6 +701,538 @@ fn control(start: &RequestBody, action: MutationAction) -> RequestBody {
     }
 }
 
+fn allow_envelope(pending: &Value, device: &str, issued_at_ms: u64) -> String {
+    let statement = decode_card_statement(
+        pending["vault_recovery_transfer"]["statement_b64url"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    URL_SAFE_NO_PAD.encode(jcs(&json!({
+        "v":"ck-vault-recovery-transfer-envelope/v1", "decision":"allow",
+        "device_fingerprint":device, "issued_at_ms":issued_at_ms,
+        "request_id": pending["dedup_key"], "statement_sha256":statement.sha256(),
+    })))
+}
+
+fn settled(mut pending: Value, route: Value, envelope: &str, signature: &[u8]) -> Value {
+    pending["state"] = json!("answered");
+    pending["answered_choice_id"] = json!("allow");
+    pending["answered_at_ms"] = pending["created_at_ms"].clone();
+    pending["answered_route"] = route;
+    pending["envelope_b64url"] = json!(envelope);
+    pending["signature_b64url"] = json!(URL_SAFE_NO_PAD.encode(signature));
+    pending
+}
+
+fn phone_sign(envelope: &str) -> p256::ecdsa::DerSignature {
+    use p256::ecdsa::signature::Signer as _;
+    p256::ecdsa::SigningKey::from_slice(&[11; 32])
+        .unwrap()
+        .sign(&URL_SAFE_NO_PAD.decode(envelope).unwrap())
+}
+
+fn phone_answer(pending: Value, issue: u64) -> Value {
+    let envelope = allow_envelope(&pending, PHONE_FP, issue);
+    settled(
+        pending,
+        json!({"kind":"phone","device":PHONE_FP,"build":"production"}),
+        &envelope,
+        phone_sign(&envelope).as_bytes(),
+    )
+}
+
+async fn observe_answer(rig: &Rig, answer: Value, by_id: bool) {
+    let pass = rig.pass();
+    let mut feed = pass.feed();
+    if by_id {
+        rig.answer_devices("consent.get", answer);
+    } else {
+        // The by-ID lookup is not needed to retrieve an answer carried by the feed.
+        rig.answer_devices(
+            "consent.get",
+            json!({"error":{"code":"elicitation_not_found"}}),
+        );
+        feed.extend(&[answer]);
+    }
+    wait_for_signal(pass.run(feed)).await;
+}
+
+fn start_with_receiving_key(rig: &Rig, offer: Offer, id: u64) -> (RequestBody, PrivateKey) {
+    let private = PrivateKey::from_seed(&[21; 32], &[45; 64]).unwrap();
+    let public = private.public_key().unwrap();
+    let mut start = rig.body(offer, id);
+    start.receive_key_b64url = Some(
+        URL_SAFE_NO_PAD.encode([public.ml_kem_768.as_slice(), public.x25519.as_slice()].concat()),
+    );
+    (start, private)
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_audits_the_answer_then_signs_a_nonce_bound_seal() {
+    use credentials_core::{fleet::RECORD_KEY_ID, signing::public_key_ed25519};
+
+    let rig = Rig::new().await;
+    let (start, private) = start_with_receiving_key(&rig, rig.offer().await, 1);
+    let pending = rig.file_card(&start, false).await;
+    let answer = phone_answer(pending.clone(), TEST_WALL);
+    rig.wall(TEST_WALL + 180_000);
+
+    // Neither form of not-found proves a decision. A later successful by-ID
+    // read recovers the answer even with no feed event and an older envelope.
+    for refusal in [
+        json!({"ok":false,"code":"not_found"}),
+        json!({"error":{"code":"elicitation_not_found"}}),
+    ] {
+        observe_answer(&rig, refusal, true).await;
+        assert_eq!(rig.giving_state(), "waiting");
+        assert!(rig.transfer_rows().is_empty());
+    }
+    observe_answer(&rig, answer.clone(), true).await;
+    observe_answer(&rig, answer, false).await;
+    let rows = rig.transfer_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].actor, "vault");
+    assert_eq!(rows[0].alarm_reason.as_deref(), Some("admin_write"));
+    let statement_hash = decode_card_statement(
+        pending["vault_recovery_transfer"]["statement_b64url"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap()
+    .sha256()
+    .to_string();
+    assert_eq!(
+        rows[0].payload_hash.as_deref(),
+        Some(statement_hash.as_str())
+    );
+    assert_eq!(rig.store.verify_audit_chain().unwrap(), None);
+
+    for card in [None, Some("wrong-card")] {
+        let receipt = rig
+            .call(CALLER, OP_RECOVERY_KEY_COLLECT, poll_for(&start, card))
+            .await;
+        assert_eq!(receipt["kind"], "receipt");
+        assert_eq!(receipt["state"], "approved");
+        assert_eq!(receipt["nonce"], NONCE);
+    }
+    let reply = rig
+        .call(
+            CALLER,
+            OP_RECOVERY_KEY_COLLECT,
+            poll_for(&start, Some(BOUND_CARD)),
+        )
+        .await;
+    let PeerReply::Kind(reply) = PeerReply::decode(&serde_json::to_vec(&reply).unwrap()).unwrap()
+    else {
+        panic!("expected a sealed reply")
+    };
+    let ReplyKind::Sealed(sealed) = *reply else {
+        panic!("expected a sealed reply")
+    };
+    assert_eq!(
+        json!(sealed.context),
+        json!({
+            "v":"ck-vault-recovery-delivery/v1", "process_id":start.process_id,
+            "request_id":start.request_id, "request_sha256":start_digest(&start),
+            "statement_sha256":statement_hash, "card_id":BOUND_CARD,
+            "sender":start.sender, "receiver":start.receiver, "fleet_id":start.fleet_id,
+            "recovery_key_id":start.recovery_key_id, "nonce":NONCE,
+            "issued_at_ms":TEST_WALL + 180_000, "expires_at_ms":TEST_WALL + 190_000,
+        })
+    );
+    let meta = rig.store.meta(RECORD_KEY_ID).unwrap();
+    let record = rig
+        .store
+        .get_snapshot(RECORD_KEY_ID, &meta.incarnation.unwrap())
+        .unwrap();
+    let public_hex =
+        public_key_ed25519(std::str::from_utf8(record.record.payload.expose()).unwrap())
+            .unwrap()
+            .public_key_hex;
+    let public =
+        std::array::from_fn(|i| u8::from_str_radix(&public_hex[i * 2..i * 2 + 2], 16).unwrap());
+    sealed.verify(&public).unwrap();
+    let plaintext = sync_seal::open(
+        &private,
+        &URL_SAFE_NO_PAD
+            .decode(&sealed.encapsulation_b64url)
+            .unwrap(),
+        &URL_SAFE_NO_PAD.decode(&sealed.ciphertext_b64url).unwrap(),
+        &sealed.context.aad().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        plaintext.as_ref() == [9; 32],
+        "seal did not open to the selected fixture key"
+    );
+
+    rig.wall(start.expires_at_ms - 1);
+    let mut last = poll_for(&start, Some(BOUND_CARD));
+    let last_nonce = "bc".repeat(16);
+    last["nonce"] = json!(last_nonce);
+    let at_end = rig.call(CALLER, OP_RECOVERY_KEY_COLLECT, last).await;
+    assert_eq!(at_end["kind"], "sealed");
+    assert_eq!(at_end["context"]["nonce"], last_nonce);
+    assert_eq!(at_end["context"]["issued_at_ms"], start.expires_at_ms - 1);
+    assert_eq!(at_end["context"]["expires_at_ms"], start.expires_at_ms);
+
+    let mut paired = rig.paired.clone();
+    paired["devices"][2]["attested_by"] = json!("none");
+    rig.answer_devices("callosum.paired_devices_read", paired);
+    let mut next = poll_for(&start, Some(BOUND_CARD));
+    next["nonce"] = json!("cd".repeat(16));
+    let refused = rig.call(CALLER, OP_RECOVERY_KEY_COLLECT, next).await;
+    assert_eq!(code(&refused), "transfer_approval_invalid");
+    assert!(refused.get("context").is_none());
+    assert_eq!(rig.giving_state(), "approved");
+    assert_eq!(rig.transfer_rows(), rows);
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_checks_envelope_issue_time_by_feed_and_by_id() {
+    for by_id in [false, true] {
+        for (ahead, state, rows) in [(120_000, "approved", 1), (120_001, "failed", 0)] {
+            let rig = Rig::new().await;
+            let start = rig.body(rig.offer().await, 1);
+            let pending = rig.file_card(&start, false).await;
+            observe_answer(&rig, phone_answer(pending, TEST_WALL + ahead), by_id).await;
+            assert_eq!(rig.giving_state(), state);
+            assert_eq!(rig.transfer_rows().len(), rows);
+        }
+    }
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_pairing_change_at_offer_fence_suppresses_offer() {
+    let rig = Rig::new().await;
+    rig.offer().await;
+    let refused = rig
+        .call_during_pairing_change(
+            OP_RECOVERY_KEY_COLLECT,
+            rig.offer_params(),
+            FencePoint::Offer,
+            rig.repaired_receiver(),
+        )
+        .await;
+    assert_eq!(code(&refused), "transfer_binding_changed");
+    assert!(refused.get("kind").is_none());
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_pairing_change_at_reservation_fence_leaves_no_reservation() {
+    let rig = Rig::new().await;
+    let start = rig.body(rig.offer().await, 1);
+    let refused = rig
+        .call_during_pairing_change(
+            OP_RECOVERY_KEY_REQUEST,
+            rig.sign(&start),
+            FencePoint::Reserve,
+            rig.repaired_receiver(),
+        )
+        .await;
+    assert_eq!(code(&refused), "transfer_binding_changed");
+    assert!(!rig
+        .surface
+        .recovery_transfer_peers
+        .giving()
+        .unwrap()
+        .with_giving(|state, now| Ok(state.known_request(&start.request_id, now)))
+        .map_err(|error| error.code)
+        .unwrap());
+    assert!(rig
+        .store
+        .recovery_transfer_withdrawals()
+        .unwrap()
+        .is_empty());
+    assert!(!rig.stand.saw_method("consent.request"));
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_pairing_change_at_receipt_fence_suppresses_receipt() {
+    let rig = Rig::new().await;
+    let start = rig.body(rig.offer().await, 1);
+    rig.file_card(&start, false).await;
+    let refused = rig
+        .call_during_pairing_change(
+            OP_RECOVERY_KEY_COLLECT,
+            poll_for(&start, None),
+            FencePoint::Receipt,
+            rig.repaired_receiver(),
+        )
+        .await;
+    assert_eq!(code(&refused), "transfer_binding_changed");
+    assert!(refused.get("kind").is_none());
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_observed_phone_loss_discards_a_prepared_first_seal() {
+    let rig = Rig::new().await;
+    let (start, _) = start_with_receiving_key(&rig, rig.offer().await, 1);
+    let pending = rig.file_card(&start, false).await;
+    observe_answer(&rig, phone_answer(pending, TEST_WALL), true).await;
+    assert_eq!(rig.giving_state(), "approved");
+    let mut changed = rig.paired.clone();
+    changed["devices"][2]["direct_pairing"] = json!(false);
+    let refused = rig
+        .call_during_pairing_change(
+            OP_RECOVERY_KEY_COLLECT,
+            poll_for(&start, Some(BOUND_CARD)),
+            FencePoint::Release,
+            changed,
+        )
+        .await;
+    assert_eq!(code(&refused), "transfer_approval_invalid");
+    assert!(refused.get("context").is_none());
+    assert_eq!(rig.giving_state(), "failed");
+    assert_eq!(rig.transfer_rows().len(), 1);
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_rejects_unsigned_and_ineligible_answers_before_audit() {
+    for variant in [
+        "no signature",
+        "changed signature",
+        "missing build",
+        "simulator",
+        "other device",
+        "mixed route",
+        "signer revoked",
+    ] {
+        let rig = Rig::new().await;
+        let start = rig.body(rig.offer().await, 1);
+        let pending = rig.file_card(&start, false).await;
+        let mut answer = phone_answer(pending, TEST_WALL);
+        match variant {
+            "no signature" => {
+                let digest = super::super::approvals::sha256(
+                    &URL_SAFE_NO_PAD
+                        .decode(answer["envelope_b64url"].as_str().unwrap())
+                        .unwrap(),
+                );
+                answer["vaultRecoveryTransfer"] = json!({"envelope_sha256":digest});
+                answer.as_object_mut().unwrap().remove("signature_b64url");
+            }
+            "changed signature" => {
+                let mut bytes = URL_SAFE_NO_PAD
+                    .decode(answer["signature_b64url"].as_str().unwrap())
+                    .unwrap();
+                *bytes.last_mut().unwrap() ^= 1;
+                answer["signature_b64url"] = json!(URL_SAFE_NO_PAD.encode(bytes));
+            }
+            "missing build" => {
+                answer["answered_route"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("build");
+            }
+            "simulator" => answer["answered_route"]["build"] = json!("simulator"),
+            "other device" => answer["answered_route"]["device"] = json!("55".repeat(16)),
+            "mixed route" => answer["answered_route"]["kind"] = json!("local_desktop"),
+            "signer revoked" => {
+                let mut roster = rig.paired.clone();
+                roster["devices"][2]["direct_pairing"] = json!(false);
+                rig.answer_devices("callosum.paired_devices_read", roster);
+            }
+            _ => unreachable!(),
+        }
+        observe_answer(&rig, answer, true).await;
+        let reply = rig
+            .call(
+                CALLER,
+                OP_RECOVERY_KEY_COLLECT,
+                poll_for(&start, Some(BOUND_CARD)),
+            )
+            .await;
+        assert_eq!(reply["state"], "failed", "{variant}");
+        assert_eq!(reply["reason"], "transfer_approval_invalid", "{variant}");
+        assert!(rig.transfer_rows().is_empty(), "{variant}");
+    }
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_losing_a_signer_before_first_release_keeps_only_the_audit() {
+    let rig = Rig::new().await;
+    let (start, _) = start_with_receiving_key(&rig, rig.offer().await, 1);
+    let pending = rig.file_card(&start, false).await;
+    observe_answer(&rig, phone_answer(pending, TEST_WALL), false).await;
+    assert_eq!(rig.giving_state(), "approved");
+    assert_eq!(rig.transfer_rows().len(), 1);
+
+    let mut roster = rig.paired.clone();
+    roster["devices"][2]["pairing_id"] = json!("9d3a2f6e-9a1d-4b42-8c56-cf6c6d3d4a9e:2");
+    rig.answer_devices("callosum.paired_devices_read", roster);
+    let reply = rig
+        .call(
+            CALLER,
+            OP_RECOVERY_KEY_COLLECT,
+            poll_for(&start, Some(BOUND_CARD)),
+        )
+        .await;
+    assert_eq!(code(&reply), "transfer_approval_invalid");
+    assert_eq!(rig.giving_state(), "failed");
+    assert_eq!(rig.transfer_rows().len(), 1);
+    let ack = rig
+        .call(
+            CALLER,
+            OP_RECOVERY_KEY_REQUEST,
+            rig.sign(&control(&start, MutationAction::Ack)),
+        )
+        .await;
+    assert_eq!(code(&ack), "transfer_request_conflict");
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_never_collects_or_retries_a_failed_or_uncertain_audit() {
+    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use credentials_core::{contract, MasterKey};
+
+    for lost_result in [false, true] {
+        let rig = Rig::new().await;
+        let (start, _) = start_with_receiving_key(&rig, rig.offer().await, 1);
+        let pending = rig.file_card(&start, false).await;
+        let answer = phone_answer(pending, TEST_WALL);
+        let db = rig.db.clone();
+        if !lost_result {
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch(
+                    "CREATE TRIGGER refuse_transfer_audit AFTER INSERT ON audit_log
+                 WHEN NEW.op = 'recovery_key_transfer_approved'
+                 BEGIN SELECT RAISE(ABORT, 'injected transfer audit rollback'); END;",
+                )
+                .unwrap();
+        }
+        rig.answer_devices("consent.get", answer.clone());
+        let mut pass = rig.pass();
+        pass.lose_committed_append_result = lost_result;
+        wait_for_signal(pass.run(pass.feed())).await;
+        drop(pass);
+        if !lost_result {
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch("DROP TRIGGER refuse_transfer_audit")
+                .unwrap();
+        }
+        observe_answer(&rig, answer, false).await;
+        let refused = rig
+            .call(
+                CALLER,
+                OP_RECOVERY_KEY_COLLECT,
+                poll_for(&start, Some(BOUND_CARD)),
+            )
+            .await;
+        assert_eq!(refused["state"], "failed");
+        assert_eq!(refused["reason"], "store_error");
+        assert!(refused.get("context").is_none());
+        assert_eq!(rig.giving_state(), "failed");
+        let Rig {
+            store,
+            surface,
+            admin,
+            _root,
+            ..
+        } = rig;
+        drop((store, surface, admin));
+        let reopened = EncryptedStore::open(
+            open_sqlite(&StorageDescriptor {
+                module_id: contract::MODULE_ID.into(),
+                storage_namespace: contract::STORAGE_NAMESPACE.into(),
+                isolation: Isolation::Module,
+                backend: StorageBackend::Sqlite {
+                    path: db.to_string_lossy().into_owned(),
+                },
+            })
+            .unwrap(),
+            MasterKey::from_bytes([140; 32]),
+        )
+        .unwrap();
+        assert_eq!(reopened.verify_audit_chain().unwrap(), None);
+        assert_eq!(
+            reopened
+                .read_audit(None)
+                .unwrap()
+                .iter()
+                .filter(|row| row.op == "recovery_key_transfer_approved")
+                .count(),
+            usize::from(lost_result)
+        );
+    }
+}
+
+#[tokio::test]
+async fn recovery_peer_ingress_desktop_envelope_proof_and_audit_use_the_uncompressed_point() {
+    use crate::recovery_transfer::desktop_sign::Check;
+    use credentials_core::store::approver_key::{NewApproverKey, TransferText};
+
+    const FINGERPRINT: &str = "698bea63dc44a344663ff1429aea10842df27b6b991ef25866b2c6c02cdcc5be";
+    let rig = Rig::new().await;
+    let mut scalar = [0; 32];
+    scalar[31] = 1;
+    let held = rig
+        .store
+        .keep_approver_key(OWN_BOX, NewApproverKey::from_scalar_for_test(&scalar))
+        .unwrap();
+    assert_eq!(held.fingerprint, FINGERPRINT);
+    rusqlite::Connection::open(&rig.db)
+        .unwrap()
+        .execute(
+            "INSERT INTO fleet_desktop_key (singleton, public_key) VALUES (1, ?1)",
+            [&held.public_key],
+        )
+        .unwrap();
+    let mut roster = rig.paired.clone();
+    roster["devices"].as_array_mut().unwrap().pop();
+    rig.answer_devices("callosum.paired_devices_read", roster);
+    rig.answer_devices(
+        "consent.app_features",
+        json!({"apps":[{"kind":"desktop","lacks":[]}]}),
+    );
+
+    let (start, _) = start_with_receiving_key(&rig, rig.offer().await, 1);
+    let pending = rig.file_card(&start, true).await;
+    rig.answer_devices("consent.get", pending.clone());
+    let envelope = allow_envelope(&pending, FINGERPRINT, TEST_WALL);
+    let text = TransferText::read(
+        URL_SAFE_NO_PAD.decode(&envelope).unwrap(),
+        decode_card_statement(
+            pending["vault_recovery_transfer"]["statement_b64url"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let check = wait_for_signal(Check::begin(
+        rig.surface.recovery_transfer_peers.clone(),
+        rig.admin.home().outbound().cloned(),
+        rig.store.clone(),
+        OWN_BOX.into(),
+        text,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(check.question(), "Give the recovery key to Studio (222222222222222222222222f1130b7d) from 72cd6e8422c407fb6d098690f1130b7d?");
+    // Complete the test's local confirmation through the same fresh pending
+    // card read, registered signer and exact proof used by approver.sign.
+    let signature = wait_for_signal(check.sign(|| true)).await.unwrap();
+    let answer = settled(
+        pending,
+        json!({"kind":"local_desktop"}),
+        &envelope,
+        &signature,
+    );
+    observe_answer(&rig, answer, true).await;
+    let rows = rig.transfer_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].credential_id.as_deref(), Some(format!(
+        "recovery-transfer|{CALLER}|{PEER_BOX}|{}|{}|dHJhbnNmZXItY2FyZHxvcGFxdWU|local_desktop|{FINGERPRINT}",
+        start.recovery_key_id, start.request_id,
+    ).as_str()));
+    assert_eq!(rig.giving_state(), "approved");
+    assert_eq!(rig.store.verify_audit_chain().unwrap(), None);
+}
+
 #[tokio::test]
 async fn recovery_peer_ingress_returns_only_receipts_and_keeps_release_accounting() {
     use super::super::giving::CardReceipt;
@@ -604,8 +1302,8 @@ async fn recovery_peer_ingress_returns_only_receipts_and_keeps_release_accountin
         "transfer_request_unknown"
     );
 
-    // Install a synthetic approved state to test the peer replies. No production
-    // path in this build authorizes a request or marks a seal as released.
+    // Install receipt and accounting state without an answer. Neither the card
+    // ID nor a release marker can substitute for the verified answer bytes.
     let card_id = "test-approved-card";
     giving
         .with_giving(|state, now| {
@@ -631,16 +1329,15 @@ async fn recovery_peer_ingress_returns_only_receipts_and_keeps_release_accountin
         })
         .map_err(|error| error.code)
         .unwrap();
-    for card in [None, Some(card_id)] {
-        let reply = rig
-            .call(CALLER, OP_RECOVERY_KEY_COLLECT, poll_for(&start, card))
-            .await;
-        assert_eq!(
-            (reply["kind"].as_str(), reply["state"].as_str()),
-            (Some("receipt"), Some("approved"))
-        );
-        assert!(reply.get("context").is_none());
-    }
+    let reply = rig
+        .call(
+            CALLER,
+            OP_RECOVERY_KEY_COLLECT,
+            poll_for(&start, Some(card_id)),
+        )
+        .await;
+    assert_eq!(code(&reply), "transfer_approval_invalid");
+    assert!(reply.get("context").is_none());
     let cancel = rig
         .call(
             CALLER,

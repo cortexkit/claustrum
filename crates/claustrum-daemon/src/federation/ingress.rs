@@ -578,6 +578,26 @@ pub fn decode_removed_from_account(body: &Value) -> Option<bool> {
     }
 }
 
+/// Sign with the active fleet-record key, never with a key from history.
+pub(crate) fn sign_recovery_transfer_reply(
+    store: &credentials_core::store::EncryptedStore,
+    expected_key_id: &str,
+    reply: &mut credentials_core::recovery_transfer::SealedReply,
+) -> Result<(), credentials_core::recovery_transfer::RefusalCode> {
+    use credentials_core::{recovery_transfer::RefusalCode, signing::public_key_ed25519};
+
+    let key = super::hub_work::SigningKeyCache::default()
+        .read(store)
+        .map_err(|_| RefusalCode::StoreError)?
+        .ok_or(RefusalCode::TransferBindingChanged)?;
+    let pem = super::hub_work::pem(&key.record).map_err(|_| RefusalCode::StoreError)?;
+    let public = public_key_ed25519(pem).map_err(|_| RefusalCode::StoreError)?;
+    if public.key_id != expected_key_id {
+        return Err(RefusalCode::TransferBindingChanged);
+    }
+    reply.sign(pem).map_err(|_| RefusalCode::StoreError)
+}
+
 /// One call to Callosum's management surface (`method`, no params) within the
 /// remaining budget. A refusal is distinct from a roster or an unanswered call.
 pub async fn callosum_lookup(

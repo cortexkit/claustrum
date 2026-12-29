@@ -313,6 +313,20 @@ fn audit_record(op: AuditOp, payload_hash: String) -> AuditRecord {
 }
 
 impl EncryptedStore {
+    pub(super) fn transfer_approver_key_is_current(
+        &self,
+        tx: &Connection,
+        machine: &str,
+        expected_fingerprint: &str,
+    ) -> rusqlite::Result<bool> {
+        let Some(row) = read_row(tx, Purpose::Check)? else {
+            return Ok(false);
+        };
+        Ok(fingerprint(&row.public_key) == expected_fingerprint
+            && listed(tx, &row.public_key)?
+            && row.open(&self.key, machine).is_some())
+    }
+
     /// The key this computer can sign with, if there is one.
     pub fn approver_key(&self, machine: &str) -> Result<Option<HeldApproverKey>, StoreOpError> {
         self.store

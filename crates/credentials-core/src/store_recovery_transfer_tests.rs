@@ -418,3 +418,55 @@ fn approval_audit_rollback_or_lost_result_leaves_zero_or_one_row_and_an_intact_c
         }
     }
 }
+
+#[test]
+fn transfer_approval_audit_waits_for_the_writer_and_refuses_a_stale_generation() {
+    use crate::recovery_transfer::RefusalCode;
+
+    let (_dir, store) = rig("transfer-audit-generation", SEED);
+    store.fleet_name_current(&"01".repeat(16)).unwrap();
+    let original = store.recovery_transfer_generation().unwrap();
+    let statement = statement();
+    let append = |generation| {
+        store
+            .append_recovery_transfer_approved_while_live(
+                &statement,
+                "guarded-card",
+                RecoveryTransferApproverRoute::Phone,
+                APPROVER_KEY,
+                generation,
+                || Ok(()),
+            )
+            .unwrap()
+    };
+
+    std::thread::scope(|scope| {
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let mut append_task = None;
+        store
+            .fenced_write(|tx| {
+                append_task = Some(scope.spawn(move || {
+                    entered.send(()).unwrap();
+                    append(original)
+                }));
+                waiting.recv().unwrap();
+                crate::store::federation_store::write_setting_tx(
+                    tx,
+                    crate::store::fleet_store::CURRENT_FLEET_SETTING,
+                    &"02".repeat(16),
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            append_task.unwrap().join().unwrap().unwrap_err(),
+            RefusalCode::TransferBindingChanged
+        );
+    });
+    assert!(store
+        .read_audit(None)
+        .unwrap()
+        .iter()
+        .all(|row| row.op != "recovery_key_transfer_approved"));
+    assert!(append(store.recovery_transfer_generation().unwrap()).is_ok());
+    assert_eq!(store.verify_audit_chain().unwrap(), None);
+}

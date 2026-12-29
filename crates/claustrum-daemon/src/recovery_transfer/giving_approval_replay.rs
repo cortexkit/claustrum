@@ -35,6 +35,26 @@ pub(crate) struct HeldGiving {
     worker: tokio::task::JoinHandle<()>,
 }
 
+impl GivingService {
+    pub(crate) fn set_test_wall(&self, wall_ms: u64) {
+        self.replay_wall_ms
+            .as_ref()
+            .unwrap()
+            .store(wall_ms, Ordering::SeqCst);
+    }
+}
+
+impl crate::recovery_transfer::PeerEvidence {
+    pub(crate) fn use_test_wall(&self, wall_ms: u64) {
+        let giving = Arc::new(GivingService {
+            state: Mutex::new(Giving::new("42".repeat(16))),
+            wake: Default::default(),
+            replay_wall_ms: Some(AtomicU64::new(wall_ms)),
+        });
+        assert!(self.giving.set(Some(giving)).is_ok());
+    }
+}
+
 impl HeldGiving {
     pub(crate) async fn release(self) {
         self.release.send(()).unwrap();

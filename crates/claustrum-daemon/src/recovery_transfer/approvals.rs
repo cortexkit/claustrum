@@ -80,7 +80,7 @@ struct Phone {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Signers {
-    phones: BTreeMap<String, Phone>,
+    phones: PhoneProofs,
     desktop: Option<HeldApproverKey>,
 }
 
@@ -118,13 +118,12 @@ fn decode_phone(row: &Value) -> Option<Phone> {
     })
 }
 
-impl Signers {
-    pub(super) fn desktop_fingerprint(&self) -> Option<&str> {
-        self.desktop.as_ref().map(|key| key.fingerprint.as_str())
-    }
+#[derive(Clone, Default, Eq, PartialEq)]
+pub(super) struct PhoneProofs(BTreeMap<String, Phone>);
 
+impl PhoneProofs {
     /// Do not combine proof across rows, even if those rows name the same device.
-    pub(super) fn from_roster(body: &Value, desktop: Option<HeldApproverKey>) -> Option<Self> {
+    pub(super) fn read(body: &Value) -> Option<Self> {
         if body.get("error").is_some() || body.get("code").is_some() {
             return None;
         }
@@ -139,8 +138,28 @@ impl Signers {
                 phones.insert(id.to_owned(), phone);
             }
         }
+        Some(Self(phones))
+    }
+
+    pub(super) fn still_matches(&self, route: &AnsweredRoute, fresh: &Signers) -> bool {
+        match route {
+            AnsweredRoute::Phone { device, .. } => self
+                .0
+                .get(device)
+                .is_some_and(|phone| fresh.phones.0.get(device) == Some(phone)),
+            AnsweredRoute::LocalDesktop {} => true,
+        }
+    }
+}
+
+impl Signers {
+    pub(super) fn desktop_fingerprint(&self) -> Option<&str> {
+        self.desktop.as_ref().map(|key| key.fingerprint.as_str())
+    }
+
+    pub(super) fn from_roster(body: &Value, desktop: Option<HeldApproverKey>) -> Option<Self> {
         Some(Self {
-            phones,
+            phones: PhoneProofs::read(body)?,
             desktop: desktop.filter(|key| {
                 key.registered
                     && key.public_key.len() == P256_APPROVAL_PUBLIC_KEY_BYTES
@@ -152,12 +171,14 @@ impl Signers {
 
     pub(super) fn intersect(&self, current: &Self) -> Self {
         Self {
-            phones: self
-                .phones
-                .iter()
-                .filter(|(id, phone)| current.phones.get(*id) == Some(*phone))
-                .map(|(id, phone)| (id.clone(), phone.clone()))
-                .collect(),
+            phones: PhoneProofs(
+                self.phones
+                    .0
+                    .iter()
+                    .filter(|(id, phone)| current.phones.0.get(*id) == Some(*phone))
+                    .map(|(id, phone)| (id.clone(), phone.clone()))
+                    .collect(),
+            ),
             desktop: self
                 .desktop
                 .clone()
@@ -166,14 +187,14 @@ impl Signers {
     }
 
     pub(super) fn feature_question(&self) -> Result<Value, RefusalCode> {
-        if (self.phones.is_empty() && self.desktop.is_none())
-            || self.phones.len() > MAX_TRANSFER_PHONE_DEVICES
+        if (self.phones.0.is_empty() && self.desktop.is_none())
+            || self.phones.0.len() > MAX_TRANSFER_PHONE_DEVICES
         {
             return Err(RefusalCode::TransferNoReader);
         }
         let mut params = json!({"features": FEATURES, "local_desktop": self.desktop.is_some()});
-        if !self.phones.is_empty() {
-            params["devices"] = json!(self.phones.keys().collect::<Vec<_>>());
+        if !self.phones.0.is_empty() {
+            params["devices"] = json!(self.phones.0.keys().collect::<Vec<_>>());
         }
         Ok(params)
     }
@@ -197,7 +218,7 @@ impl Signers {
             }
             if lacks.is_empty() {
                 match app.get("kind").and_then(Value::as_str) {
-                    Some("phone") if !self.phones.is_empty() => at.phone = true,
+                    Some("phone") if !self.phones.0.is_empty() => at.phone = true,
                     Some("desktop") if self.desktop.is_some() => at.local_desktop = true,
                     _ => {}
                 }
@@ -212,8 +233,30 @@ impl Signers {
     pub(super) fn filing(&self, statement: &Statement) -> Payload {
         Payload {
             statement_b64url: URL_SAFE_NO_PAD.encode(statement.bytes()),
-            eligible_devices: self.phones.keys().cloned().collect(),
+            eligible_devices: self.phones.0.keys().cloned().collect(),
             local_desktop: self.desktop.is_some(),
+        }
+    }
+
+    fn approval_signer<'a>(
+        &'a self,
+        filed: &Payload,
+        route: &'a AnsweredRoute,
+    ) -> Result<ApprovalSigner<'a>, RefusalCode> {
+        let invalid = RefusalCode::TransferApprovalInvalid;
+        match route {
+            AnsweredRoute::Phone { device, .. } if filed.eligible_devices.contains(device) => {
+                Ok(ApprovalSigner::Phone {
+                    route_fingerprint: device,
+                    public_key: &self.phones.0.get(device).ok_or(invalid)?.key,
+                })
+            }
+            AnsweredRoute::LocalDesktop {} if filed.local_desktop => {
+                Ok(ApprovalSigner::LocalDesktop {
+                    public_key: &self.desktop.as_ref().ok_or(invalid)?.public_key,
+                })
+            }
+            _ => Err(invalid),
         }
     }
 }
@@ -359,6 +402,40 @@ pub(super) struct VerifiedAllow {
     pub(super) fingerprint: String,
 }
 
+impl VerifiedAllow {
+    pub(super) fn recheck(
+        &self,
+        statement: &Statement,
+        filed: &Payload,
+        current: &Signers,
+        proof: Option<&DesktopProof>,
+        now_ms: u64,
+    ) -> Result<(), RefusalCode> {
+        let invalid = RefusalCode::TransferApprovalInvalid;
+        let signer = current.approval_signer(filed, &self.route)?;
+        let fingerprint = verify_approval(
+            statement,
+            &self.envelope_b64url,
+            &self.signature_b64url,
+            signer,
+            now_ms,
+        )
+        .map_err(|_| invalid)?;
+        if fingerprint != self.fingerprint || !self.matches_desktop_proof(proof) {
+            return Err(invalid);
+        }
+        Ok(())
+    }
+
+    fn matches_desktop_proof(&self, proof: Option<&DesktopProof>) -> bool {
+        !matches!(self.route, AnsweredRoute::LocalDesktop {})
+            || proof.is_some_and(|proof| {
+                proof.envelope_b64url == self.envelope_b64url
+                    && proof.fingerprint == self.fingerprint
+            })
+    }
+}
+
 pub(super) enum Decision {
     Allow(VerifiedAllow),
     Decline,
@@ -384,18 +461,7 @@ impl Record<'_> {
         }
         let route =
             AnsweredRoute::deserialize(&self.value["answered_route"]).map_err(|_| invalid)?;
-        let signer = match &route {
-            AnsweredRoute::Phone { device, .. } if filed.eligible_devices.contains(device) => {
-                ApprovalSigner::Phone {
-                    route_fingerprint: device,
-                    public_key: &live.phones.get(device).ok_or(invalid)?.key,
-                }
-            }
-            AnsweredRoute::LocalDesktop {} if filed.local_desktop => ApprovalSigner::LocalDesktop {
-                public_key: &live.desktop.as_ref().ok_or(invalid)?.public_key,
-            },
-            _ => return Err(invalid),
-        };
+        let signer = live.approval_signer(filed, &route)?;
         match self.value["answered_choice_id"].as_str() {
             Some("decline")
                 if self.value.get("envelope_b64url").is_none()
@@ -408,21 +474,150 @@ impl Record<'_> {
                 let signature = self.value["signature_b64url"].as_str().ok_or(invalid)?;
                 let fingerprint = verify_approval(statement, envelope, signature, signer, now_ms)
                     .map_err(|_| invalid)?;
-                if matches!(route, AnsweredRoute::LocalDesktop {})
-                    && !proof.is_some_and(|proof| {
-                        proof.envelope_b64url == envelope && proof.fingerprint == fingerprint
-                    })
-                {
-                    return Err(invalid);
-                }
-                Ok(Some(Decision::Allow(VerifiedAllow {
+                let allow = VerifiedAllow {
                     envelope_b64url: envelope.to_owned(),
                     signature_b64url: signature.to_owned(),
                     route,
                     fingerprint,
-                })))
+                };
+                if !allow.matches_desktop_proof(proof) {
+                    return Err(invalid);
+                }
+                Ok(Some(Decision::Allow(allow)))
             }
             _ => Err(invalid),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use credentials_core::test_support::approver_texts::{jcs, recovery_transfer, NOW};
+    use p256::ecdsa::{signature::Signer, DerSignature, SigningKey};
+
+    #[test]
+    fn a_phone_needs_all_proofs_on_one_current_row_at_admission_and_release() {
+        const DEVICE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let signer = SigningKey::from_slice(&[11; 32]).unwrap();
+        let point = signer.verifying_key().to_encoded_point(false);
+        let fingerprint = sha256(point.as_bytes());
+        // Written, not recorded: this test constructs the row directly. Connected
+        // Devices must supply every proof on the same row.
+        let row = json!({
+            "class":"phone", "fingerprint":DEVICE, "pairing_id":"direct:1",
+            "approval_key_source":"self", "attested_by":"android_key", "direct_pairing":true,
+            "approval_public_key_b64url":URL_SAFE_NO_PAD.encode(point.as_bytes()),
+            "approval_key_fingerprint":fingerprint,
+        });
+        let frozen = Signers::from_roster(&json!({"devices":[row.clone()]}), None).unwrap();
+        assert!(frozen.feature_question().is_ok());
+
+        let vector = recovery_transfer(&fingerprint, "Vault receiver");
+        let statement =
+            decode_card_statement(&URL_SAFE_NO_PAD.encode(&vector.statements[0])).unwrap();
+        let card = transfer_card(&statement).unwrap();
+        let envelope = jcs(&json!({
+            "v":"ck-vault-recovery-transfer-envelope/v1", "decision":"allow",
+            "device_fingerprint":DEVICE, "issued_at_ms":NOW,
+            "request_id":card.request_id, "statement_sha256":statement.sha256(),
+        }));
+        let signature: DerSignature = signer.sign(&envelope);
+        let allow = VerifiedAllow {
+            envelope_b64url: URL_SAFE_NO_PAD.encode(envelope),
+            signature_b64url: URL_SAFE_NO_PAD.encode(signature.as_bytes()),
+            route: AnsweredRoute::Phone {
+                device: DEVICE.to_owned(),
+                build: PhoneBuild::Production,
+            },
+            fingerprint,
+        };
+        let filed = frozen.filing(&statement);
+        assert!(allow
+            .recheck(&statement, &filed, &frozen, None, NOW as u64)
+            .is_ok());
+
+        let mut refusals = Vec::new();
+        let compressed = signer.verifying_key().to_encoded_point(true);
+        for (field, value) in [
+            (
+                "approval_public_key_b64url",
+                Some(json!(URL_SAFE_NO_PAD.encode(compressed.as_bytes()))),
+            ),
+            (
+                "approval_public_key_b64url",
+                Some(json!(format!(
+                    "{}=",
+                    row["approval_public_key_b64url"].as_str().unwrap()
+                ))),
+            ),
+            ("approval_public_key_b64url", None),
+            ("approval_key_fingerprint", Some(json!("00".repeat(32)))),
+            ("approval_key_source", Some(json!("vault"))),
+            ("approval_key_source", Some(json!("tap"))),
+            ("attested_by", None),
+            ("attested_by", Some(json!("none"))),
+            ("attested_by", Some(json!("unrecognized"))),
+            ("direct_pairing", None),
+            ("direct_pairing", Some(json!(false))),
+            ("direct_pairing", Some(json!("true"))),
+            ("class", Some(json!("sim"))),
+            ("class", Some(json!("computer"))),
+        ] {
+            let mut changed = row.clone();
+            if let Some(value) = value {
+                changed[field] = value;
+            } else {
+                changed.as_object_mut().unwrap().remove(field);
+            }
+            refusals.push((field, json!({"devices":[changed]})));
+        }
+        refusals.push((
+            "reduced projection",
+            json!({"devices":[{
+                "class":"phone", "fingerprint":DEVICE, "pairing_id":"direct:1"
+            }]}),
+        ));
+        let mut attested_only = row.clone();
+        attested_only
+            .as_object_mut()
+            .unwrap()
+            .remove("direct_pairing");
+        let mut direct_only = row.clone();
+        direct_only.as_object_mut().unwrap().remove("attested_by");
+        direct_only["pairing_id"] = json!("direct:2");
+        refusals.push((
+            "split generations",
+            json!({"devices":[attested_only.clone(), direct_only.clone()]}),
+        ));
+        direct_only["fingerprint"] = json!("bb".repeat(16));
+        refusals.push((
+            "split rows",
+            json!({"devices":[attested_only, direct_only]}),
+        ));
+        for (label, roster) in refusals {
+            let current = Signers::from_roster(&roster, None).unwrap_or_default();
+            assert_eq!(
+                current.feature_question(),
+                Err(RefusalCode::TransferNoReader),
+                "{label}"
+            );
+            assert_eq!(
+                allow.recheck(
+                    &statement,
+                    &filed,
+                    &frozen.intersect(&current),
+                    None,
+                    NOW as u64
+                ),
+                Err(RefusalCode::TransferApprovalInvalid),
+                "{label}"
+            );
+        }
+        // A newly eligible signer was not among those frozen at admission.
+        assert!(Signers::default()
+            .intersect(&frozen)
+            .feature_question()
+            .is_err());
     }
 }

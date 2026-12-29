@@ -213,6 +213,50 @@ fn a_concurrent_exact_repeat_reserves_and_queues_filing_once() {
 }
 
 #[test]
+fn a_start_that_arrived_at_the_skew_limit_can_wait_for_reservation() {
+    let f = Fixture::new();
+    let start = f.start(1, 1, -120_000, 300_000);
+    let receiver = &start.body().receiver.computer;
+    let arrival = f.at(0, 0);
+    let after_lock_wait = f.at(1, 1);
+    let mut timely = Giving::new(f.process.clone());
+    reserved(timely.mutate_observed(receiver, &f.public, &start, arrival, after_lock_wait));
+
+    let mut late = Giving::new(f.process.clone());
+    assert_eq!(
+        error(late.mutate_observed(
+            receiver,
+            &f.public,
+            &start,
+            after_lock_wait,
+            after_lock_wait
+        ))
+        .code,
+        RefusalCode::TransferClock
+    );
+    assert!(late.reservations.is_empty());
+}
+
+#[test]
+fn a_start_that_expires_on_the_elapsed_clock_while_waiting_does_not_reserve() {
+    let f = Fixture::new();
+    let start = f.start(1, 1, 119_000, 60_000);
+    let receiver = &start.body().receiver.computer;
+    let arrival = f.at(0, 0);
+    let mut timely = Giving::new(f.process.clone());
+    reserved(timely.mutate_observed(receiver, &f.public, &start, arrival, f.at(0, 59_999)));
+
+    // The signed wall end is still far away. Only the original live timer
+    // reaches its end while this request waits behind the reservation lock.
+    let mut expired = Giving::new(f.process.clone());
+    assert_eq!(
+        error(expired.mutate_observed(receiver, &f.public, &start, arrival, f.at(0, 60_000))).code,
+        RefusalCode::TransferExpired
+    );
+    assert!(expired.reservations.is_empty());
+}
+
+#[test]
 fn early_cancel_reserves_without_filing_and_ack_requires_release() {
     let f = Fixture::new();
     let mut g = Giving::new(f.process.clone());

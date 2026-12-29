@@ -1,5 +1,5 @@
 //! In-process reservations and accounting for outgoing recovery transfers.
-#![allow(dead_code, reason = "release and local status are not registered yet")]
+#![allow(dead_code, reason = "local status is not registered yet")]
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -587,6 +587,27 @@ impl Giving {
         }
     }
 
+    pub(super) fn fail_open(&mut self, key: &RequestKey, code: RefusalCode, now: TimeSample) {
+        if self.entry(key).is_ok_and(|entry| entry.phase.is_live()) {
+            self.finish_open(key, FinalState::Failed(code), now);
+        }
+    }
+
+    pub(super) fn delivery_request(
+        &mut self,
+        key: &RequestKey,
+        now: TimeSample,
+    ) -> GivingResult<(&RequestBody, Duration)> {
+        self.maintain(now);
+        let entry = self.entry(key)?;
+        let clock = entry
+            .clock
+            .as_mut()
+            .filter(|_| matches!(entry.phase, Phase::Approved(_)))
+            .ok_or_else(|| refusal(RefusalCode::TransferExpired))?;
+        Ok((&entry.body, clock.remaining(now)))
+    }
+
     /// Order returning a prepared seal against cancellation. The final synchronous
     /// recheck is required on every release, even if a seal was already returned.
     pub(super) fn mark_released(
@@ -617,7 +638,14 @@ impl Giving {
                 Ok(())
             }
             Err(code) => {
-                self.finish_open(key, FinalState::Failed(code), now);
+                // A lost proof read or a seal whose own window ended does not
+                // establish that the request or the winning signer is invalid.
+                if !matches!(
+                    code,
+                    RefusalCode::TransferApprovalsUnavailable | RefusalCode::TransferExpired
+                ) {
+                    self.finish_open(key, FinalState::Failed(code), now);
+                }
                 Err(refusal(code))
             }
         }

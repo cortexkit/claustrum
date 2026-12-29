@@ -78,6 +78,30 @@ pub(in crate::recovery_transfer) struct Job {
     pub(in crate::recovery_transfer) step: Step,
 }
 
+pub(in crate::recovery_transfer) struct Authorization {
+    pub(in crate::recovery_transfer) prepared: Arc<Prepared>,
+    pub(in crate::recovery_transfer) allow: Arc<VerifiedAllow>,
+    pub(in crate::recovery_transfer) card_id: String,
+    filed: Arc<Filed>,
+    proof: Option<DesktopProof>,
+}
+
+impl Authorization {
+    pub(in crate::recovery_transfer) fn recheck(
+        &self,
+        current: &Signers,
+        now: TimeSample,
+    ) -> Result<(), RefusalCode> {
+        self.allow.recheck(
+            &self.prepared.statement,
+            &self.filed.payload,
+            &self.filed.signers.intersect(current),
+            self.proof.as_ref(),
+            now.wall_ms,
+        )
+    }
+}
+
 impl GivingService {
     #[cfg(test)]
     pub(in crate::recovery_transfer) fn admit(
@@ -548,6 +572,28 @@ impl Giving {
                             .as_ref()
                             .is_some_and(|candidate| Arc::ptr_eq(candidate, claim))
                 })
+        })
+    }
+
+    pub(in crate::recovery_transfer) fn authorization(
+        &mut self,
+        key: &RequestKey,
+        now: TimeSample,
+    ) -> Option<Authorization> {
+        self.maintain(now);
+        let entry = self.entry(key).ok()?;
+        let card = match &entry.phase {
+            Phase::Waiting(card) | Phase::Approved(card) => card,
+            _ => return None,
+        };
+        let work = entry.approval.as_ref()?;
+        work.claimed.then_some(())?;
+        Some(Authorization {
+            prepared: work.prepared.clone(),
+            allow: work.candidate.as_ref()?.clone(),
+            card_id: card.card_id.clone(),
+            filed: work.filed.as_ref()?.clone(),
+            proof: work.proof.clone(),
         })
     }
 }

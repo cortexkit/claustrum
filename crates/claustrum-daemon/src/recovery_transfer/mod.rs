@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
 
 use credentials_core::{
@@ -35,8 +35,17 @@ mod roster;
 #[cfg(test)]
 mod tests;
 
+use approvals::PhoneProofs;
 use publications::Publications;
 use roster::{Computer, Roster};
+
+type PhoneProofFence = Arc<Mutex<PhoneProofObservation>>;
+
+#[derive(Default)]
+struct PhoneProofObservation {
+    current: Option<PhoneProofs>,
+    revision: Arc<()>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum EvidenceError {
@@ -245,12 +254,15 @@ pub(crate) struct PeerEvidence {
     peer_refreshes: peer::Refreshes,
     #[cfg(test)]
     pub(crate) desktop_sign_gate: Mutex<Option<desktop_sign::TestGate>>,
+    #[cfg(test)]
+    peer_fence_gate: Mutex<Option<(peer::FencePoint, desktop_sign::TestGate)>>,
 }
 
 #[derive(Default)]
 struct State {
     box_id: Option<String>,
     watch_revision: Arc<()>,
+    phone_proofs: Weak<Mutex<PhoneProofObservation>>,
     paired: Option<Arc<VaultSharingSnapshot>>,
     pairings_committed: bool,
     paired_mark: Option<bool>,
@@ -265,6 +277,18 @@ struct State {
 }
 
 impl State {
+    fn observe_phone_proofs(&self, body: Option<&Value>) -> Option<Arc<()>> {
+        // The watch has no phone work to do unless a transfer is checking signers.
+        let active = self.phone_proofs.upgrade()?;
+        let mut observed = active.lock().ok()?;
+        let fresh = body.and_then(PhoneProofs::read);
+        if observed.current != fresh {
+            observed.current = fresh;
+            observed.revision = Arc::new(());
+        }
+        Some(observed.revision.clone())
+    }
+
     fn own_removed(&self) -> bool {
         self.read_removed
             || self.paired_mark == Some(true)
@@ -405,7 +429,17 @@ impl PeerEvidence {
         paired: Option<VaultSharingSnapshot>,
         removed: Option<bool>,
     ) {
+        self.pairing_body_observed(paired, removed, None);
+    }
+
+    pub(crate) fn pairing_body_observed(
+        &self,
+        paired: Option<VaultSharingSnapshot>,
+        removed: Option<bool>,
+        raw: Option<&Value>,
+    ) {
         let mut state = self.lock();
+        let _ = state.observe_phone_proofs(raw.filter(|_| paired.is_some() && removed.is_some()));
         state.watch_revision = Arc::new(());
         state.pairings_committed = false;
         state.paired = paired.map(Arc::new);
@@ -467,6 +501,24 @@ impl PeerEvidence {
 // A read can retire watch evidence but cannot establish committed sharing.
 impl PeerEvidence {
     fn check_pairing_read(&self, body: Option<Value>) -> bool {
+        self.check_pairing_read_at(body, None).is_some()
+    }
+
+    fn phone_proof_fence(&self) -> (PhoneProofFence, Arc<()>) {
+        let mut state = self.lock();
+        let active = state.phone_proofs.upgrade().unwrap_or_else(|| {
+            let active = Arc::new(Mutex::new(PhoneProofObservation::default()));
+            state.phone_proofs = Arc::downgrade(&active);
+            active
+        });
+        (active, state.watch_revision.clone())
+    }
+
+    fn check_pairing_read_at(
+        &self,
+        body: Option<Value>,
+        revision: Option<&Arc<()>>,
+    ) -> Option<Option<Arc<()>>> {
         let fresh = body.as_ref().and_then(|body| {
             if body.get("code").is_some() || body.get("error").is_some() {
                 return None;
@@ -474,6 +526,9 @@ impl PeerEvidence {
             Some((decode_snapshot(body)?, decode_removed_from_account(body)?))
         });
         let mut state = self.lock();
+        if revision.is_some_and(|revision| !Arc::ptr_eq(revision, &state.watch_revision)) {
+            return None;
+        }
         if let Some((_, removed)) = &fresh {
             state.read_removed = *removed;
         }
@@ -512,7 +567,8 @@ impl PeerEvidence {
             let generation = state.generation;
             state.replace_candidates(generation, BTreeMap::new());
         }
-        same && state.pairings_committed
+        let phone_revision = state.observe_phone_proofs(body.as_ref().filter(|_| same));
+        (same && state.pairings_committed).then_some(phone_revision)
     }
 
     fn check_keys_read(&self, body: Option<Value>) -> bool {
@@ -649,7 +705,12 @@ impl PeerEvidence {
         side: Side,
         frozen: &Candidate,
     ) -> Result<(), EvidenceError> {
-        frozen.check_local(store)?;
+        if let Err(error) = frozen.check_local(store) {
+            if error == EvidenceError::Changed && store.removed_from_account().unwrap_or(false) {
+                return Err(side.removed());
+            }
+            return Err(error);
+        }
         self.check_observed_current(client, side, frozen)
     }
 

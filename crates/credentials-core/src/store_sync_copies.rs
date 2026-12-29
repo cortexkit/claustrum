@@ -239,8 +239,8 @@ impl EncryptedStore {
                                 continue;
                             }
                             if elsewhere.is_none() {
-                                // Confirm that the ordinary list still shows the password.
-                                // An old address cannot establish that by itself.
+                                // The ordinary list opens sealed sync records only to decide
+                                // which passwords it can show. Keep only the list metadata.
                                 elsewhere = Some(
                                     local_program_items::elsewhere_from_snapshot(conn, &self.key)?
                                         .into_iter()

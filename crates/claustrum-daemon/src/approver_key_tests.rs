@@ -1709,6 +1709,16 @@ async fn approver_signature_makes_the_guard_apply_a_permission() {
     rig.store.fleet_name_current(FLEET).unwrap();
     let public_key = rig.create().await;
     let fp = fingerprint(&public_key);
+    let book = callosum_fleet::fixture_watch_book(
+        &rig.surface,
+        &json!({"devices": [{
+            "approval_key_fingerprint": fp,
+            "approval_public_key_b64url": URL_SAFE_NO_PAD.encode(&public_key),
+            "fleet_since_ms": 10,
+        }]}),
+        &json!({"peers": []}),
+    );
+    rig.surface.fleet_carrier.set_test_book(&rig.surface, &book);
     let now = callosum_fleet::now_ms();
     let text = texts::permission_at(&fp, texts::one_bot(), now);
     rig.add_bot();

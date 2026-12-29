@@ -2682,13 +2682,11 @@ async fn dispatch_request(
                 )
                 .await
             } else {
-                surface
-                    .fleet_carrier
-                    .after_startup_phone_read(
-                        &request.method,
-                        admin.serve_phone(&phone, &request.method, &request.params),
-                    )
-                    .await
+                Box::pin(surface.fleet_carrier.after_startup_phone_read(
+                    &request.method,
+                    admin.serve_phone(&phone, &request.method, &request.params),
+                ))
+                .await
             };
             send_phone_answer(writer, header, answer).await
         }

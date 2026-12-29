@@ -69,6 +69,15 @@ pub(super) fn dump(f: &Fixture) -> Vec<(String, Vec<String>)> {
 /// delivering here with no other computer paired, and two live heads. It holds
 /// a permanent permission for each head and one for an agent that no longer exists.
 pub(super) async fn ready() -> Fixture {
+    let f = before_catch_up().await;
+    f.rig
+        .store
+        .fleet_records_caught_up(MIGRATION_FLEET, 1)
+        .unwrap();
+    f
+}
+
+async fn before_catch_up() -> Fixture {
     let f = Fixture::on_machine(MIGRATION_MACHINE).await;
     seed_review_key(&f);
     let db = f.rig.db();
@@ -96,10 +105,6 @@ pub(super) async fn ready() -> Fixture {
         &REQUIRED_APPROVALS_CAPABILITIES,
         &[waiting_sender("aft")],
     ));
-    f.rig
-        .store
-        .fleet_records_caught_up(MIGRATION_FLEET, 1)
-        .unwrap();
     f.answer(PAIRED_DEVICES, paired_devices());
     f.answer(APP_FEATURES, apps(&[("desktop", &[])]));
     f.answer(FLEET_IDENTITY, listed_heads());
@@ -236,8 +241,18 @@ async fn dry_run_reports_the_plan_and_each_refusal_by_code_and_writes_nothing() 
 
 #[tokio::test]
 async fn start_refuses_each_failed_check_and_leaves_nothing_prepared() {
-    let f = ready().await;
+    let f = before_catch_up().await;
     let refused = |result: Result<Value, String>| result.unwrap_err();
+    let delivery_refusal = "fleet_delivery_not_ready/permanent: remedy_member=fed-computer:";
+
+    assert!(f.rig.store.fleet_guard_book_epoch().is_none());
+    let message = refused(start(&f, &all_readers()).await);
+    assert!(message.starts_with(delivery_refusal), "{message}");
+    assert!(nothing_prepared(&f));
+    f.rig
+        .store
+        .fleet_records_caught_up(MIGRATION_FLEET, 1)
+        .unwrap();
 
     let message = refused(start(&f, &all_readers()[1..]).await);
     assert_eq!(
@@ -321,23 +336,32 @@ async fn start_refuses_each_failed_check_and_leaves_nothing_prepared() {
     f.answer(APP_FEATURES, apps(&[("desktop", &[]), ("phone", &[])]));
     assert_eq!(dump(&f), before);
 
-    // No receipt for the current fleet: one for another fleet does not count.
-    let receipts = |fleet: &str| {
-        f.rig
-            .db()
-            .execute(
-                "UPDATE fleet_records_caught_up_receipts SET fleet_id = ?1",
-                [fleet],
-            )
-            .unwrap();
-    };
-    receipts(&"c".repeat(32));
-    let message = refused(start(&f, &all_readers()).await);
-    assert!(
-        message.starts_with("fleet_delivery_not_ready/permanent: remedy_member=fed-computer:"),
-        "{message}"
+    f.answer(PAIRED_DEVICES, Reply::RouteRefusal("unavailable".into()));
+    assert_eq!(
+        refused(start(&f, &all_readers()).await),
+        "fleet_delivery_not_ready/permanent"
     );
-    receipts(MIGRATION_FLEET);
+    assert!(nothing_prepared(&f));
+    f.answer(PAIRED_DEVICES, paired_devices());
+
+    // A receipt for an earlier membership in the same fleet does not qualify.
+    let mut book = crate::callosum_fleet::fixture_watch_book(
+        &f.rig.surface,
+        &json!({"devices": []}),
+        &json!({"peers": []}),
+    );
+    book["membership"] = json!("changed-membership");
+    f.rig
+        .surface
+        .fleet_carrier
+        .set_test_book(&f.rig.surface, &book);
+    let message = refused(start(&f, &all_readers()).await);
+    assert!(message.starts_with(delivery_refusal), "{message}");
+    assert!(nothing_prepared(&f));
+    f.rig
+        .store
+        .fleet_records_caught_up(MIGRATION_FLEET, 2)
+        .unwrap();
 
     f.answer(FLEET_IDENTITY, Reply::RouteRefusal("unavailable".into()));
     assert_eq!(

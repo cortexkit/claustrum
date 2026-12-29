@@ -668,7 +668,7 @@ fn peer_snapshot(pair: &Ed25519KeyPair) -> Value {
         "key_record":{"keys":{"fleet_record_ed25519":{"version":"1","pub":hex}}}}]})
 }
 
-fn fixture_watch_book(surface: &ReadSurface, devices: &Value, peers: &Value) -> Value {
+pub(crate) fn fixture_watch_book(surface: &ReadSurface, devices: &Value, peers: &Value) -> Value {
     let devices = devices["devices"]
         .as_array()
         .into_iter()

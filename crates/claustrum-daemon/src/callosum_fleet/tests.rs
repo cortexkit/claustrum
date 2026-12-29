@@ -3820,7 +3820,7 @@ async fn fleet_guard_watch_refusal_pauses_shared_use_but_loss_and_tokenless_book
     rig.book(book.clone()).await;
     assert!(rig.allowed());
 
-    rig.end_watch(refused("unknown_method")).await;
+    rig.end_watch(refused("fed_bad_request")).await;
     assert!(!rig.allowed());
     rig.check_update_notice(true).await;
     rig.cut(None, 2).await;

@@ -306,7 +306,9 @@ enum WatchEnd {
 
 impl WatchEnd {
     fn refused(code: Option<&str>) -> Self {
-        if code == Some("unknown_method") {
+        // Connected Devices answers a method that it doesn't know with `fed_bad_request`. The
+        // watch sends no parameters that it could object to instead.
+        if matches!(code, Some("unknown_method" | "fed_bad_request")) {
             Self::Unsupported
         } else {
             Self::Refused

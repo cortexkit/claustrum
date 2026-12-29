@@ -212,8 +212,23 @@ pub(super) fn cmd_bootstrap(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
-    require_linux(std::env::consts::OS)?;
+    let (data_dir, _) = crate::resolve_data_dir(globals)?;
+    let custody = crate::custody_for(&data_dir);
     let key_paths = keys_cli::named_key_files(globals);
+    let key_path = globals.optional("--key-path").map(PathBuf::from);
+    if custody.scope().is_some() && !options.has_flag(keys_cli::REPLACE_EMPTY_FLAG) {
+        custody
+            .validate_scoped_setup(key_path.as_deref())
+            .map_err(CliError::MasterKey)?;
+        require_linux(std::env::consts::OS)?;
+        return keys_cli::cmd_scoped_bootstrap(
+            &custody,
+            key_path.as_deref(),
+            options,
+            Some(&|| Input::from(options)?.new_password()),
+        );
+    }
+    require_linux(std::env::consts::OS)?;
     if let Some(empty) = keys_cli::vault_to_replace(globals, options, &key_paths)? {
         if !key_paths.is_empty() {
             return Err(key_file_or_password());
@@ -236,12 +251,9 @@ pub(super) fn cmd_bootstrap(
         print_provisioned(&key);
         return Ok(());
     }
-    let (data_dir, _) = crate::resolve_data_dir(globals)?;
-    let custody = crate::custody_for(&data_dir);
     custody
         .require_legacy(!key_paths.is_empty(), resolver::CustodyOperation::Normal)
         .map_err(CliError::MasterKey)?;
-    let key_path = globals.optional("--key-path").map(PathBuf::from);
     let source = custody
         .select_source(key_path.as_deref())
         .map_err(CliError::MasterKey)?;
@@ -291,7 +303,7 @@ fn key_file_or_password() -> CliError {
     )
 }
 
-fn print_provisioned(key: &MasterKey) {
+pub(super) fn print_provisioned(key: &MasterKey) {
     println!(
         "provisioned a new master key (key_id {})\n\
          After each restart of this computer, open the vault with `ck auth unlock`.",

@@ -374,6 +374,17 @@ pub(super) fn store_key_state(data_dir: &Path) -> Result<StoreKeyState, MasterKe
     .unwrap_or(StoreKeyState::NeverKeyed))
 }
 
+pub(super) fn scoped_store_key_state(data_dir: &Path) -> Result<StoreKeyState, MasterKeyError> {
+    let path = data_dir.join("store.db");
+    // try_exists follows links. A dangling link is not proof of an empty vault.
+    if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink())
+        && !path.try_exists().map_err(|e| inspection_error(&path, &e))?
+    {
+        return Ok(StoreKeyState::Unverified);
+    }
+    store_key_state(data_dir)
+}
+
 fn inspect_store<T>(
     data_dir: &Path,
     inspect: impl FnOnce(&Connection) -> rusqlite::Result<T>,

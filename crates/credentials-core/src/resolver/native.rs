@@ -131,7 +131,7 @@ mod windows {
 }
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(super) mod linux;
 #[cfg(target_os = "linux")]
 mod system_credential;
 #[cfg(target_os = "linux")]

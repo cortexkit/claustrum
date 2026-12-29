@@ -67,6 +67,7 @@ mod memory_stores;
 mod native;
 mod operation;
 mod password;
+mod setup;
 mod source_record;
 pub use aside::{aside_folder, finish_setting_aside, set_key_aside, set_vault_aside};
 pub use choice::{
@@ -86,6 +87,7 @@ pub use custody::{
 pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;
 pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};
+pub use setup::{ScopedSetup, ScopedSetupLease, SetupOutcome};
 use source_record::StoreKeyState;
 pub use source_record::{
     key_source, key_source_for_open_store, key_source_with_overrides, key_source_without_store,

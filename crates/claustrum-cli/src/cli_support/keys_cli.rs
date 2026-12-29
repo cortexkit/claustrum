@@ -12,7 +12,7 @@ use super::{
 };
 use base64::Engine;
 use credentials_core::signing::PublicKey;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(super) const REPLACE_EMPTY_FLAG: &str = "--replace-empty";
 
@@ -56,6 +56,9 @@ pub(super) fn cmd_bootstrap(
     let (data_dir, _) = resolve_data_dir(globals)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
     let custody = crate::custody_for(&data_dir);
+    if custody.scope().is_some() && !options.has_flag(REPLACE_EMPTY_FLAG) {
+        return cmd_scoped_bootstrap(&custody, key_path.as_deref(), options, None);
+    }
     custody
         .require_legacy(
             key_path.is_some() || non_empty_env("CK_MASTER_KEY_PATH").is_some(),
@@ -142,6 +145,86 @@ pub(super) fn cmd_bootstrap(
         }
         Err(other) => Err(CliError::MasterKey(other)),
     }
+}
+
+pub(super) fn cmd_scoped_bootstrap(
+    custody: &resolver::Custody,
+    key_path: Option<&Path>,
+    options: &ParsedOptions,
+    password: Option<&dyn Fn() -> Result<resolver::VaultPassword, CliError>>,
+) -> Result<(), CliError> {
+    let explicit_password = password.is_some();
+    let choice = custody
+        .choose_scoped_setup(key_path, explicit_password)
+        .map_err(CliError::MasterKey)?;
+    if options.has_flag("--check") {
+        return key_cli::print_choice(&choice, options.has_flag("--json"));
+    }
+    if !choice.existing && choice.source == Some(KeySource::Password) && password.is_none() {
+        return Err(CliError::PasswordNeeded);
+    }
+
+    let lease = custody
+        .acquire_setup_lease()
+        .map_err(|error| CliError::opening(error, false))?;
+    let plan = custody
+        .plan_scoped_setup(key_path, explicit_password, &lease)
+        .map_err(CliError::MasterKey)?;
+    let password = if plan.needs_password() {
+        Some(password.ok_or(CliError::PasswordNeeded)?()?)
+    } else {
+        None
+    };
+    match plan
+        .finish(password.as_ref())
+        .map_err(CliError::MasterKey)?
+    {
+        resolver::SetupOutcome::Provisioned {
+            source: KeySource::Password,
+            key,
+        } => {
+            super::password_cli::print_provisioned(&key);
+        }
+        resolver::SetupOutcome::Provisioned { source, key } => {
+            println!(
+                "provisioned a new master key (key_id {})",
+                key.key_id().to_hex()
+            );
+            if source == KeySource::SystemCredential {
+                println!("{SYSTEM_KEY_CAN_BE_LOST}");
+            }
+        }
+        resolver::SetupOutcome::Kept {
+            source,
+            key_id: Some(key_id),
+        } => {
+            println!(
+                "already provisioned (key_id {}); kept the existing key in {}",
+                key_id.to_hex(),
+                source.name()
+            );
+            if explicit_password {
+                println!("No new password was set.");
+            }
+        }
+        resolver::SetupOutcome::Kept {
+            source,
+            key_id: None,
+        } => {
+            println!(
+                "already provisioned; kept the existing key in {}\n{}",
+                source.name(),
+                resolver::LOCKED_SENTENCE
+            );
+            if explicit_password {
+                println!("No new password was set.");
+            }
+            if let Some(scope) = custody.scope() {
+                println!("If you forgot the password and this vault has never been keyed, move sealed-key-{scope}.json out of claustrum-key and run `ck auth bootstrap` again.");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Generate and store an Ed25519 signing key without creating a second copy outside

@@ -513,6 +513,28 @@ impl PasswordStore {
         Ok(key)
     }
 
+    /// The scoped source is already durable. Recheck the file under its own lock:
+    /// first setup must not replace any sealed slot, even one that does not open.
+    pub(super) fn first_scoped_key(
+        &self,
+        data_dir: &Path,
+        new: &NewPassword,
+    ) -> Result<MasterKey, MasterKeyError> {
+        self.names.check(data_dir)?;
+        let lock = FolderLock::take(data_dir)?;
+        if self
+            .read_file(data_dir)?
+            .is_some_and(|file| !file.is_empty())
+        {
+            return Err(MasterKeyError::KeyStoreUnwritable(
+                "the scoped password slots changed during setup; try again".into(),
+            ));
+        }
+        let key = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
+        self.publish(data_dir, &lock, new, [Some(&key), None], &mut |_| {})?;
+        Ok(key)
+    }
+
     /// Derive a new password and show that this computer can keep a key behind it, before
     /// anything of the vault in `data_dir` is touched. The trial seals a random value under
     /// a folder name that no vault has, and removes it whatever happens.
@@ -532,18 +554,40 @@ impl PasswordStore {
     ) -> Result<NewPassword, MasterKeyError> {
         source_record::read_key_source(data_dir)?;
         let new = NewPassword::with_cost(password, cost)?;
+        self.try_prepared_password(data_dir, &new)?;
+        Ok(new)
+    }
+
+    /// Eligibility only needs to prove that a new wrapping key can be kept and a
+    /// file sealed with it. The person's password is not needed to do that.
+    pub(super) fn try_setup(&self, data_dir: &Path) -> Result<(), MasterKeyError> {
+        let mut bytes = Zeroizing::new([0; WRAPPING_KEY_BYTES]);
+        getrandom::getrandom(bytes.as_mut()).map_err(|_| MasterKeyError::Csprng)?;
+        self.try_prepared_password(
+            data_dir,
+            &NewPassword {
+                kdf: Kdf::with_random_salt(Cost::for_this_computer())?,
+                wrapping: Secret::new(*bytes),
+            },
+        )
+    }
+
+    fn try_prepared_password(
+        &self,
+        data_dir: &Path,
+        new: &NewPassword,
+    ) -> Result<(), MasterKeyError> {
         let value = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
         let trial = super::choice::TrialVault::beside(data_dir)?;
         let name = new
             .kdf
             .memory_name(&KeychainCli::service_for(&trial.path, None)?)?;
         let tried = FolderLock::take(&trial.path).and_then(|lock| {
-            self.publish(&trial.path, &lock, &new, [Some(&value), None], &mut |_| {})
+            self.publish(&trial.path, &lock, new, [Some(&value), None], &mut |_| {})
         });
         let forgotten = self.memory.forget(&name);
         let removed = remove_sealed_copy(&trial.path);
-        tried.and(forgotten).and(removed)?;
-        Ok(new)
+        tried.and(forgotten).and(removed)
     }
 
     /// First run with a password from [`PasswordStore::try_new_password`]. It refuses if

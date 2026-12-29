@@ -390,6 +390,25 @@ impl Custody {
         &self.source
     }
 
+    /// Begin using the selected record this operation just published, not another
+    /// record that landed between the publication and the readback.
+    pub(super) fn read_setup_publication(
+        &self,
+        source: &KeySource,
+        bytes: Vec<u8>,
+    ) -> Result<Self, MasterKeyError> {
+        let now = Self::read(&self.vault_dir, &self.data_home);
+        if self.scope != now.scope
+            || now.source != SourceObject::Regular(bytes)
+            || now.state != CustodyState::Selected(source.clone())
+        {
+            return Err(MasterKeyError::KeySourceInvalid(
+                "the vault's key custody changed during the operation; try again".into(),
+            ));
+        }
+        Ok(now)
+    }
+
     /// True for a well-formed record, independent of the key-name authority.
     pub fn source_is_readable(&self) -> bool {
         self.source_readable

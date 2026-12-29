@@ -12,6 +12,7 @@ use serde_json::json;
 
 const MACHINE: &str = "0000000000000000000000000000000a";
 const FLEET: &str = "0000000000000000000000000000000f";
+const KEYBOOK_WATCH: &str = "callosum.fleet_keybook_watch";
 
 /// The stored mode and the number of automatic moves in the audit log.
 fn state(home: &Home) -> (String, i64) {
@@ -58,12 +59,39 @@ async fn a_start_of_the_daemon_moves_a_ready_vault_and_the_next_start_leaves_it(
     stand.answer(
         TARGET_MODULE,
         "callosum.paired_devices_read",
-        Reply::Ok(json!({"devices": [], "self": {"static_public_key_hex": "ab".repeat(32)}})),
+        Reply::RouteRefusal("unavailable".into()),
+    );
+    stand.answer(
+        TARGET_MODULE,
+        KEYBOOK_WATCH,
+        Reply::RouteRefusal("unavailable".into()),
     );
 
     let first = home
         .start_on(&[], false, Some(MACHINE), stand.connection_file().into())
         .await;
+    wait_until(|| stand.saw_method(KEYBOOK_WATCH)).await;
+    assert_eq!(state(&home), ("forwarded".into(), 0));
+
+    // The previous catch-up qualifies only when the watch presents its membership.
+    stand.answer(
+        TARGET_MODULE,
+        "callosum.paired_devices_read",
+        Reply::Ok(json!({"devices": [], "self": {"static_public_key_hex": "ab".repeat(32)}})),
+    );
+    stand.answer(
+        TARGET_MODULE,
+        "callosum.peer_keys_read",
+        Reply::Ok(json!({"peers": []})),
+    );
+    stand.answer(
+        TARGET_MODULE,
+        KEYBOOK_WATCH,
+        Reply::Watch(json!({
+            "box_id": MACHINE, "fleet_id": FLEET, "membership": "test",
+            "computers": [], "devices": [],
+        })),
+    );
     wait_until(|| state(&home).0 == "fleet").await;
     first.stop().await;
 

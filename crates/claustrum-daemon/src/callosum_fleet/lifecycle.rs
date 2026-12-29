@@ -410,7 +410,7 @@ impl Carrier {
     }
 
     #[cfg(test)]
-    pub(super) fn set_test_book(&self, surface: &ReadSurface, book: &Value) {
+    pub(crate) fn set_test_book(&self, surface: &ReadSurface, book: &Value) {
         let machine = surface.fleet_record_guard().unwrap().machine_id();
         let store = surface.store();
         store.start_fleet_guard().unwrap();
@@ -425,7 +425,7 @@ impl Carrier {
     }
 
     #[cfg(test)]
-    pub(super) fn test_watch(&self) -> tokio::sync::mpsc::Sender<SubscriptionEvent> {
+    pub(crate) fn test_watch(&self) -> tokio::sync::mpsc::Sender<SubscriptionEvent> {
         let (send, receive) = tokio::sync::mpsc::channel(16);
         assert!(self
             .watch_stub

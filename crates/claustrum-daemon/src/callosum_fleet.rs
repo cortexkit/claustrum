@@ -25,6 +25,8 @@ pub(crate) use lifecycle::{Callosum, Carrier, Ticket, RETRY_INTERVAL};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::fixture_watch_book;
 
 pub(crate) const RECORD_SIGN: &str = "fleet.record_sign";
 pub(crate) const CAPABILITY: &str = "fleet-record-sign/v1";

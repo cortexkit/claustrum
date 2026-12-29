@@ -41,7 +41,8 @@ async-trait = { workspace = true }
 # The daemon's own log lines. The CLI does not initialise a logger: its output is
 # the operator's terminal, not the daemon's log file.
 cortexkit-log = { workspace = true }
-cortexkit-doctor = "=0.7.6"
+cortexkit-cli-output = "=0.1.0"
+cortexkit-doctor = "=0.7.8"
 tracing = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 chrono = { workspace = true }

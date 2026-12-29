@@ -31,10 +31,15 @@ impl Home {
     }
 
     fn run(&self, exe: &str, args: &[&str]) -> Output {
+        self.run_with_stdout(exe, args, std::process::Stdio::piped())
+    }
+
+    fn run_with_stdout(&self, exe: &str, args: &[&str], stdout: std::process::Stdio) -> Output {
         let mut command = dev_command(ckdev_binary(exe));
         isolated_cli::isolate_in(&mut command, &self.0)
             .env_remove(subc_protocol::SUBC_MODULE_ID_ENV)
             .current_dir(&self.0)
+            .stdout(stdout)
             .args(args)
             .output()
             .unwrap_or_else(|e| panic!("run {exe} {args:?}: {e}"))
@@ -405,6 +410,59 @@ fn previously_ignored_arguments_are_refused_by_name() {
     ] {
         check_refusal(home.run(AUTH, args), args, token, help);
         home.assert_empty(args);
+    }
+}
+
+#[test]
+fn daemon_closed_reader_keeps_the_status_of_help_and_version() {
+    let home = Home::new();
+    for args in [
+        &["--help"][..],
+        &["-h"][..],
+        &["--version"][..],
+        &["doctor", "--help"][..],
+    ] {
+        let control = home.run(DAEMON, args);
+        assert!(control.status.success(), "{args:?}: {control:?}");
+        assert!(!control.stdout.is_empty(), "{args:?}");
+        // Close before the first byte. A small report can fit in a pipe before head exits.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = home.run_with_stdout(DAEMON, args, writer.into());
+        assert_eq!(out.status, control.status, "{args:?}: {out:?}");
+        assert!(out.stderr.is_empty(), "{args:?}: {out:?}");
+        home.assert_empty(args);
+    }
+}
+
+#[test]
+fn daemon_closed_reader_fails_required_machine_output_without_panicking() {
+    let home = Home::new();
+    for flag in ["--causes", "--manifest"] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = home.run_with_stdout(DAEMON, &[flag], writer.into());
+        assert_eq!(out.status.code(), Some(1), "{flag}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("stdout"), "{flag}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{flag}: {stderr}");
+        home.assert_empty(&[flag]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn daemon_full_output_device_is_an_error_even_for_help() {
+    let home = Home::new();
+    for flag in ["--help", "--version", "--causes", "--manifest"] {
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let out = home.run_with_stdout(DAEMON, &[flag], full.into());
+        assert_eq!(out.status.code(), Some(1), "{flag}: {out:?}");
+        assert!(!out.stderr.is_empty(), "{flag}");
+        home.assert_empty(&[flag]);
     }
 }
 

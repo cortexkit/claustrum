@@ -110,9 +110,9 @@ async-trait = { workspace = true }
 tracing = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 chrono = { workspace = true }
-cortexkit-doctor = "=0.7.6"
+cortexkit-doctor = "=0.7.8"
 cortexkit-test-support = { workspace = true }
-cortexkit-doctor-conformance = "=0.7.6"
+cortexkit-doctor-conformance = "=0.7.8"
 # Regenerates `doctor-manifest.json` from the daemon's log call sites, so a test can
 # refuse a committed manifest that no longer matches the source. Keep this pin equal
 # to the generator version named in that test's regenerate command.

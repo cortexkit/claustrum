@@ -313,8 +313,10 @@ async fn run_from_args(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError>
     // what it is without a connection file or a live supervisor. A probe next to
     // any other argument is refused below like any extra argument.
     if args.len() == 1 {
+        // The manifest and cause list are machine inputs, so a partial write must fail.
+        let failed = |e| ModuleError::Message(format!("could not write to stdout: {e}"));
         if args[0] == "--version" {
-            println!(
+            cortexkit_cli_output::outln!(
                 "ck-claustrum {} ({})",
                 program_version(),
                 credentials_core::contract::BUILD_REV
@@ -322,21 +324,19 @@ async fn run_from_args(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError>
             return Ok(());
         }
         if args[0] == "--causes" {
-            print!("{}", include_str!("../../../causes-claustrum.json"));
-            return Ok(());
+            let causes = include_bytes!("../../../causes-claustrum.json");
+            return cortexkit_cli_output::write_all(causes).map_err(failed);
         }
         if args[0] == "--manifest" {
             // The supervisor normally passes an inherited registration channel, which
             // identifies the module. Channel registration declares no nonce source.
             let manifest = manifest(&module_id_from_env(), None);
-            println!(
-                "{}",
-                serde_json::to_string(&manifest).map_err(ModuleError::Json)?
-            );
-            return Ok(());
+            let mut bytes = serde_json::to_vec(&manifest).map_err(ModuleError::Json)?;
+            bytes.push(b'\n');
+            return cortexkit_cli_output::write_all(&bytes).map_err(failed);
         }
         if args[0] == "--help" || args[0] == "-h" {
-            println!("{DAEMON_HELP}");
+            cortexkit_cli_output::outln!("{DAEMON_HELP}");
             return Ok(());
         }
     }
@@ -24896,10 +24896,10 @@ mod tests {
     /// can repair the record or update the pricing map without exposing private bytes.
     /// The sites are:
     ///
-    ///   print!    `--causes`: the embedded public cause list, before any connection exists
-    ///   println!  `--version`, before any connection exists
-    ///   println!  constant `--help` usage, before any connection exists
-    ///   println!  `--manifest`: the registration manifest JSON (module id, operation
+    ///   write_all `--causes`: the embedded public cause list, before any connection exists
+    ///   outln!    `--version`, before any connection exists
+    ///   outln!    constant `--help` usage, before any connection exists
+    ///   write_all `--manifest`: the registration manifest JSON (module id, operation
     ///             names and titles), before any connection exists; no store is read
     ///   writeln!  startup thread protection failed; reports only the OS error
     ///   writeln!  offline copy check: fixed status, reason and possible remedies only
@@ -25138,13 +25138,23 @@ mod tests {
             .map(|level| count(level))
             .sum();
         let print = count("print") - count("eprint");
-        let other = count("eprint") + count("dbg");
+        let other = count("eprint") + count("dbg") + count("out") + count("errln");
+        let reports = count("outln");
+        let required = sources
+            .iter()
+            .map(|s| {
+                s.matches(concat!("cortexkit_cli_output::write_all", "("))
+                    .count()
+            })
+            .sum::<usize>();
 
-        let observed = (println, eprintln, writeln, tracing, print, other);
+        let observed = (
+            println, eprintln, writeln, tracing, print, other, reports, required,
+        );
         assert_eq!(
             observed,
-            (3, 4, 2, 78, 1, 0),
-            "the daemon's output sites changed (println, eprintln, writeln, tracing, print, other). Before \
+            (0, 4, 2, 78, 0, 0, 2, 2),
+            "the daemon's output sites changed (println, eprintln, writeln, tracing, print, other, reports, required). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
              this test's doc comment. Log lines are durable files since fleet-logging r2."
@@ -25159,7 +25169,19 @@ mod tests {
 
         // WHAT each site logs: no argument may read a secret.
         let shapes = [
-            "println", "print", "eprintln", "writeln", "trace", "debug", "info", "warn", "error",
+            "println",
+            "print",
+            "eprintln",
+            "writeln",
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "error",
+            "outln",
+            "out",
+            "errln",
+            "cortexkit_cli_output::write_all",
         ];
         for source in mcp_sources {
             assert!(output_site_arguments(source, &shapes).is_empty());
@@ -25368,7 +25390,7 @@ mod tests {
         // passing because it read nothing. Each counted site belongs to exactly one shape.
         assert_eq!(
             sites,
-            println + print + eprintln + writeln + tracing,
+            println + print + eprintln + writeln + tracing + reports + required,
             "control: the argument reader missed output sites the count found"
         );
         // And it must flag a planted read, so a reader that never matches cannot pass.
@@ -25428,14 +25450,19 @@ mod tests {
         }
     }
 
-    /// Each `<shape>!(` call in `source` and the text of its arguments, read up to the
+    /// Each output macro or required stdout call and its arguments, read up to the
     /// matching close paren so multi-line format arguments are included. A shape is
     /// matched only at a word boundary, so `eprintln` is not also counted as `println`.
     fn output_site_arguments(source: &str, shapes: &[&str]) -> Vec<(String, String)> {
         let bytes = source.as_bytes();
         let mut found = Vec::new();
         for shape in shapes {
-            let pattern = format!("{shape}{}", "!(");
+            let suffix = if *shape == "cortexkit_cli_output::write_all" {
+                "("
+            } else {
+                "!("
+            };
+            let pattern = format!("{shape}{suffix}");
             for (at, _) in source.match_indices(&pattern) {
                 if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_') {
                     continue;

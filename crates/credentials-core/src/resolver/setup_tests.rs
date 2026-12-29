@@ -220,6 +220,14 @@ fn a_sealed_file_with_only_a_locked_next_refuses_setup_without_writes() {
             if text.contains(&file_name) && text.contains("claustrum-key") && text.contains("ck auth bootstrap")));
     };
     let selected_bytes = fs::read(&marker).unwrap();
+    let config = ResolverConfig {
+        data_dir: vault.dir.clone(),
+        source: KeySource::Password,
+    };
+    check_error(selected.resolve_for_startup(&config, None).unwrap_err());
+    let (source, open) = selected.key_status(None).unwrap().unwrap();
+    assert_eq!(source, KeySource::Password);
+    check_error(open.unwrap_err());
     check_error(selected.choose_scoped_setup(None, false).unwrap_err());
     let Err(error) = selected.plan_scoped_setup(None, true, &lease) else {
         panic!("a supplied password must not make a Next-only file eligible for setup");
@@ -244,6 +252,19 @@ fn a_sealed_file_with_only_a_locked_next_refuses_setup_without_writes() {
     assert!(fs::read(&file).unwrap() == sealed);
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
     assert!(!vault.dir.join("store.db").exists());
+
+    // A keyed store can open with Next, but a locked Next by itself is not a
+    // Current that bootstrap can report as existing.
+    drop(lease);
+    fs::write(&marker, &selected_bytes).unwrap();
+    super::super::memory_stores::seal(&vault.dir, 0x21);
+    let selected = Custody::read(&vault.dir, &vault._root);
+    assert!(matches!(
+        selected.choose_scoped_setup(None, false),
+        Err(MasterKeyError::PasswordNeeded)
+    ));
+    assert_eq!(fs::read(&marker).unwrap(), selected_bytes);
+    assert!(fs::read(&file).unwrap() == sealed);
 }
 
 #[cfg(target_os = "linux")]
@@ -422,16 +443,21 @@ fn a_delayed_setup_publication_never_replaces_a_foreign_record() {
 
 #[test]
 fn a_foreign_change_after_publication_stops_before_the_key_is_written() {
-    let vault = Vault::new("foreign-after-publish");
-    let lease = vault.custody.acquire_setup_lease().unwrap();
-    let pending = fs::read(vault.dir.join("key-source")).unwrap();
-    let result = vault
-        .plan(&lease, vault.custody.clone())
-        .finish_with(None, |marker| {
-            fs::write(marker, &pending).unwrap();
-            Ok(())
-        });
-    assert!(matches!(result, Err(MasterKeyError::KeySourceInvalid(_))));
-    assert_eq!(fs::read(vault.dir.join("key-source")).unwrap(), pending);
-    assert!(!vault.dir.with_file_name("claustrum-key").exists());
+    for (case, source) in [
+        ("pending", None),
+        ("other-source", Some(KeySource::Password)),
+    ] {
+        let vault = Vault::new(case);
+        let lease = vault.custody.acquire_setup_lease().unwrap();
+        let foreign = super::super::encode_key_source_v2(SCOPE, source.as_ref()).unwrap();
+        let result = vault
+            .plan(&lease, vault.custody.clone())
+            .finish_with(None, |marker| {
+                fs::write(marker, &foreign).unwrap();
+                Ok(())
+            });
+        assert!(matches!(result, Err(MasterKeyError::KeySourceInvalid(_))));
+        assert_eq!(fs::read(vault.dir.join("key-source")).unwrap(), foreign);
+        assert!(!vault.dir.with_file_name("claustrum-key").exists());
+    }
 }

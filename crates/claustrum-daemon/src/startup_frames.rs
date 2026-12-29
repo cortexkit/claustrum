@@ -114,7 +114,7 @@ pub(crate) fn resolver_config_from_args(
     let key_path = crate::key_path_from_args(args)?;
     let custody = Custody::read(&data_dir, data_home);
     let source = custody
-        .select_source(key_path.as_deref())
+        .select_source_for_startup(key_path.as_deref())
         .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
     Ok((ResolverConfig { data_dir, source }, custody))
 }

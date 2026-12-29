@@ -60,7 +60,7 @@ pub enum StartLook {
     /// The key is there. For the macOS keychain it means that there is an entry: only the
     /// start opens it.
     KeyFound,
-    /// Nobody has set this vault up yet, so there is no key that could be missing.
+    /// There is no selected source, and the store has not been keyed.
     NotSetUp,
     /// The vault can't open. The error is what the start would report.
     Closed(ClosedVault, MasterKeyError),
@@ -253,6 +253,11 @@ fn look_with_custody(
     custody: Option<&Custody>,
 ) -> Result<StartLook, MasterKeyError> {
     let (recorded, requested) = if let Some(custody) = custody {
+        let has_override =
+            flag_path.is_some() || env_path.is_some_and(|path| !path.as_os_str().is_empty());
+        if custody.pending_never_keyed(has_override)? {
+            return Ok(StartLook::NotSetUp);
+        }
         let requested = custody.recorded_or_requested(flag_path, env_path)?;
         let recorded = match custody.state() {
             CustodyState::Selected(source) => Some(source.clone()),
@@ -265,18 +270,21 @@ fn look_with_custody(
     let names = custody.map(Custody::names).unwrap_or_default();
     let scoped = names.scope().is_some();
     // A vault that only waits for its password is known without its store.
-    if recorded == Some(KeySource::Password)
-        && PasswordStore::named(names.clone()).is_locked(data_dir)?
-    {
-        let vault = ClosedVault {
-            state: ClosedState::PasswordNeeded,
-            source: KeySource::Password,
-            has_recovery_key: None,
-            never_used: false,
-            made_for: MadeFor::Unknown,
-            scoped,
-        };
-        return Ok(StartLook::Closed(vault, MasterKeyError::PasswordNeeded));
+    if recorded == Some(KeySource::Password) {
+        let password = PasswordStore::named(names.clone());
+        if (!scoped || super::MasterKeyStore::has_entry(&password, data_dir, KeySlot::Current)?)
+            && password.is_locked(data_dir)?
+        {
+            let vault = ClosedVault {
+                state: ClosedState::PasswordNeeded,
+                source: KeySource::Password,
+                has_recovery_key: None,
+                never_used: false,
+                made_for: MadeFor::Unknown,
+                scoped,
+            };
+            return Ok(StartLook::Closed(vault, MasterKeyError::PasswordNeeded));
+        }
     }
     let store = StoreFacts::read(data_dir)?;
     // Without a record and without a sealed store, no key was ever made for this vault.

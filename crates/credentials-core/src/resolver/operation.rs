@@ -202,21 +202,24 @@ impl Custody {
         config: &ResolverConfig,
         key_id: Option<KeyId>,
     ) -> Result<MasterKey, MasterKeyError> {
+        self.recheck(&config.data_dir)?;
+        if self.pending_never_keyed(matches!(config.source, KeySource::OperatorPath { .. }))? {
+            return Err(MasterKeyError::NotBootstrapped);
+        }
         match self.resolve(config, key_id) {
             Err(MasterKeyError::NotBootstrapped)
-                if key_id.is_none()
-                    && matches!(self.state(), CustodyState::Selected(_))
-                    && source_record::store_key_state(&config.data_dir)?
-                        == StoreKeyState::NeverKeyed =>
+                if key_id.is_none() && matches!(self.state(), CustodyState::Selected(_)) =>
             {
-                if self.scope().is_some()
-                    && self
-                        .backend(&config.source)?
-                        .has_entry(&config.data_dir, KeySlot::Next)?
-                {
-                    return Err(MasterKeyError::KeySourceInvalid(
-                        "only the Next key slot is occupied; resolve it before running `ck auth bootstrap`".into(),
-                    ));
+                let state = if self.scope().is_some() {
+                    source_record::scoped_store_key_state(&config.data_dir)?
+                } else {
+                    source_record::store_key_state(&config.data_dir)?
+                };
+                if state != StoreKeyState::NeverKeyed {
+                    return Err(MasterKeyError::NotBootstrapped);
+                }
+                if self.scope().is_some() {
+                    setup::check_scoped_next(self, &config.source)?;
                 }
                 Err(MasterKeyError::SetupIncomplete {
                     keychain: matches!(config.source, KeySource::Keychain),

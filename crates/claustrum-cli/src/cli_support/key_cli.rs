@@ -128,7 +128,8 @@ fn never_used(data_dir: &Path) -> bool {
 fn cmd_status(globals: &ParsedOptions, json: bool) -> Result<(), CliError> {
     let (data_dir, _) = resolve_data_dir(globals)?;
     let key_path = globals.optional("--key-path").map(std::path::PathBuf::from);
-    let status = crate::custody_for(&data_dir)
+    let custody = crate::custody_for(&data_dir);
+    let status = custody
         .key_status(key_path.as_deref())
         .map_err(CliError::MasterKey)?;
     if json {
@@ -143,6 +144,9 @@ fn cmd_status(globals: &ParsedOptions, json: bool) -> Result<(), CliError> {
         return requiredln!("{answer}");
     }
     match status {
+        None if custody.state() == &resolver::CustodyState::Pending => {
+            reportln!("No way to keep this vault's key has been chosen yet. Finish setup with `ck auth bootstrap`.")
+        }
         None => reportln!("This vault has no key yet. Make one with `ck auth bootstrap`."),
         Some((source, Ok(()))) => {
             reportln!("The vault's key is {}.\nIt is open now.", place(&source))

@@ -216,6 +216,59 @@ fn requested_source(
 }
 
 impl super::Custody {
+    /// Validate the records for a command that can inspect the store for its advice.
+    pub(super) fn check_lifecycle_records(&self, has_override: bool) -> Result<(), MasterKeyError> {
+        if let super::CustodyState::Invalid {
+            reason,
+            not_this_computer,
+            ..
+        } = self.state()
+        {
+            let reason = if *not_this_computer {
+                let step = match scoped_store_key_state(self.vault_dir()) {
+                    Ok(StoreKeyState::Keyed) => "run `ck auth recover`",
+                    Ok(StoreKeyState::NeverKeyed) => {
+                        "move key-source out of the vault folder and run `ck auth bootstrap`"
+                    }
+                    _ => "the store must be readable before you change the record",
+                };
+                format!("the vault's key record doesn't belong to this computer; {step}")
+            } else {
+                reason.clone()
+            };
+            return Err(MasterKeyError::KeySourceInvalid(reason));
+        }
+        self.check_scoped_override(has_override)?;
+        self.recheck(self.vault_dir())
+    }
+
+    /// A pending record has no source to open, even if a slot could still hold a key.
+    pub(super) fn pending_never_keyed(&self, has_override: bool) -> Result<bool, MasterKeyError> {
+        self.check_lifecycle_records(has_override)?;
+        if self.state() != &super::CustodyState::Pending {
+            return Ok(false);
+        }
+        let dir = self.vault_dir();
+        let state = scoped_store_key_state(dir)?;
+        self.recheck(dir)?;
+        require_never_keyed_pending(dir, state)?;
+        Ok(true)
+    }
+
+    /// Unlike commands that only need the selected source, startup distinguishes a
+    /// pending record on an empty store from a store that needs in-place recovery.
+    pub fn select_source_for_startup(
+        &self,
+        flag_path: Option<&Path>,
+    ) -> Result<KeySource, MasterKeyError> {
+        let has_override = flag_path.is_some()
+            || std::env::var_os("CK_MASTER_KEY_PATH").is_some_and(|path| !path.is_empty());
+        if self.pending_never_keyed(has_override)? {
+            return Err(MasterKeyError::NotBootstrapped);
+        }
+        self.select_source(flag_path)
+    }
+
     /// Validate custody and any operator override before a load can take a lease or prompt.
     pub fn validate_for_load(&self, flag_path: Option<&Path>) -> Result<(), MasterKeyError> {
         self.check_operation(
@@ -328,6 +381,19 @@ pub(super) enum StoreKeyState {
     NeverKeyed,
     Keyed,
     Unverified,
+}
+
+pub(super) fn require_never_keyed_pending(
+    data_dir: &Path,
+    state: StoreKeyState,
+) -> Result<(), MasterKeyError> {
+    match state {
+        StoreKeyState::NeverKeyed => Ok(()),
+        StoreKeyState::Keyed => Err(MasterKeyError::KeySourceInvalid(
+            "this folder holds a vault whose key isn't set up here; run `ck auth recover`".into(),
+        )),
+        StoreKeyState::Unverified => Err(super::choice::sealed_elsewhere(data_dir, state)),
+    }
 }
 
 /// The id of the key that the store is sealed under. It stands there in plain text.

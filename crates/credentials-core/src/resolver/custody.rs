@@ -344,12 +344,7 @@ impl Custody {
             }
         }
         if self.scope().is_some() {
-            if has_override {
-                return Err(MasterKeyError::KeySourceConflict {
-                    recorded: "a scoped vault".into(),
-                    requested: "an operator key file".into(),
-                });
-            }
+            self.check_scoped_override(has_override)?;
             if !allow_selected_scope {
                 return Err(not_supported());
             }
@@ -360,6 +355,16 @@ impl Custody {
             }
         }
         self.recheck(&self.vault_dir)
+    }
+
+    pub(super) fn check_scoped_override(&self, has_override: bool) -> Result<(), MasterKeyError> {
+        if self.scope().is_some() && has_override {
+            return Err(MasterKeyError::KeySourceConflict {
+                recorded: "a scoped vault".into(),
+                requested: "an operator key file".into(),
+            });
+        }
+        Ok(())
     }
 
     /// Validate an operation that still only implements unscoped custody.
@@ -538,8 +543,8 @@ fn read_checked_custody(
     let wrong = || {
         invalid(
             "the vault's key record doesn't belong to this computer; \
-             if the store has held vault data, run ck auth recover; \
-             if the store has never been keyed, move key-source out of the vault folder and run ck auth bootstrap".into(),
+             if the store is keyed, run `ck auth recover`; \
+             if the store has never been keyed, move key-source out of the vault folder and run `ck auth bootstrap`".into(),
             true,
             true,
         )

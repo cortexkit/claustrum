@@ -304,7 +304,15 @@ impl super::Custody {
         &self,
         flag_path: Option<&Path>,
     ) -> Result<Option<(KeySource, Result<(), MasterKeyError>)>, MasterKeyError> {
-        let source = self.recorded_or_requested_env(flag_path)?;
+        let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+        let has_override = flag_path.is_some()
+            || env_path
+                .as_ref()
+                .is_some_and(|path| !path.as_os_str().is_empty());
+        if self.pending_never_keyed(has_override)? {
+            return Ok(None);
+        }
+        let source = self.recorded_or_requested(flag_path, env_path.as_deref())?;
         let data_dir = self.vault_dir();
         let key_id = source_record::store_key_id(data_dir)?;
         let source = match (source, key_id) {
@@ -321,6 +329,17 @@ impl super::Custody {
             source,
         };
         let open = self.resolve_read_only(&config, key_id).map(drop);
+        let open = if self.scope().is_some()
+            && key_id.is_none()
+            && matches!(open, Err(MasterKeyError::NotBootstrapped))
+            && matches!(
+                source_record::scoped_store_key_state(data_dir),
+                Ok(StoreKeyState::NeverKeyed)
+            ) {
+            super::setup::check_scoped_next(self, &config.source).and(open)
+        } else {
+            open
+        };
         self.recheck(data_dir)?;
         Ok(Some((config.source, open)))
     }

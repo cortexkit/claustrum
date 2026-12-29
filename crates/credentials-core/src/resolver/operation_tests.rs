@@ -222,3 +222,203 @@ fn a_delayed_legacy_record_publication_does_not_replace_new_custody() {
     );
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
 }
+
+#[test]
+fn scoped_slot_names_are_only_available_for_the_selected_backend() {
+    let vault = Vault::new("other-backend");
+    vault.source(FIRST);
+    let custody = vault.read();
+    assert!(custody.slot_names(&vault.config.source).is_ok());
+    assert!(matches!(
+        custody.slot_names(&KeySource::Password),
+        Err(MasterKeyError::KeySourceInvalid(reason)) if reason.contains("not the selected key source")
+    ));
+    assert_eq!(fs::read_dir(&vault.config.data_dir).unwrap().count(), 1);
+}
+
+#[test]
+fn scoped_custody_guards_operator_overrides_and_pending_normal_operations() {
+    let vault = Vault::new("normal-guards");
+    vault.source(FIRST);
+    assert!(vault
+        .read()
+        .check_operation(false, CustodyOperation::Normal, true)
+        .is_ok());
+    assert!(matches!(
+        vault
+            .read()
+            .check_operation(true, CustodyOperation::Normal, true),
+        Err(MasterKeyError::KeySourceConflict { .. })
+    ));
+    fs::write(
+        vault.config.data_dir.join("key-source"),
+        encode_key_source_v2(FIRST, None).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        vault.read().check_operation(false, CustodyOperation::Normal, true),
+        Err(MasterKeyError::KeySourceInvalid(reason)) if reason.contains("finish setup")
+    ));
+}
+
+#[test]
+fn key_status_can_report_pending_without_asking_for_a_selected_backend() {
+    let vault = Vault::new("pending-status");
+    let marker = vault.config.data_dir.join("key-source");
+    let pending = encode_key_source_v2(FIRST, None).unwrap();
+    fs::write(&marker, &pending).unwrap();
+    assert!(matches!(vault.read().key_status(None), Ok(None)));
+    assert_eq!(fs::read(marker).unwrap(), pending);
+    assert!(!vault
+        .config
+        .data_dir
+        .with_file_name("claustrum-key")
+        .exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn selected_startup_does_not_treat_a_dangling_store_link_as_unfinished_setup() {
+    let mut vault = Vault::new("dangling-selected");
+    vault.config.source = KeySource::Password;
+    vault.source(FIRST);
+    let dir = &vault.config.data_dir;
+    let target = dir.join("missing-store");
+    std::os::unix::fs::symlink(&target, dir.join("store.db")).unwrap();
+    assert!(matches!(
+        vault.read().resolve_for_startup(&vault.config, None),
+        Err(MasterKeyError::NotBootstrapped)
+    ));
+    assert!(!target.exists());
+    assert!(!dir.with_file_name("claustrum-key").exists());
+}
+
+#[test]
+fn custody_cannot_be_reused_in_another_folder_with_the_same_scope_and_bytes() {
+    let first = Vault::new("recheck-first");
+    let other = Vault::new("recheck-other");
+    first.source(FIRST);
+    other.source(FIRST);
+    let custody = first.read();
+    custody.recheck(&first.config.data_dir).unwrap();
+    assert!(matches!(
+        custody.recheck(&other.config.data_dir),
+        Err(MasterKeyError::KeySourceInvalid(reason)) if reason.contains("another vault folder")
+    ));
+}
+
+#[test]
+fn source_only_slot_names_do_not_accept_a_selected_v2_record() {
+    let vault = Vault::new("source-only");
+    let dir = &vault.config.data_dir;
+    assert!(SlotNames::default().service(dir).is_ok());
+    vault.source(FIRST);
+    assert!(matches!(
+        SlotNames::default().service(dir),
+        Err(MasterKeyError::KeySourceInvalid(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_bootstrap_refuses_scoped_custody_before_touching_the_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let vault = Vault::new("legacy-bootstrap");
+    let dir = &vault.config.data_dir;
+    vault.source(FIRST);
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        vault.read().bootstrap_legacy(&vault.config),
+        Err(MasterKeyError::KeySourceInvalid(_))
+    ));
+    assert_eq!(
+        fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
+fn key_source_invalid_from_a_slot_ends_resolution_and_healing() {
+    let vault = Vault::new("slot-error");
+    vault.source(FIRST);
+    let calls = RefCell::new(Vec::new());
+    let backend = Script {
+        calls: &calls,
+        current: Box::new(|| Err(MasterKeyError::KeySourceInvalid("custody refused".into()))),
+    };
+    let id = MasterKey::from_bytes([7; 32]).key_id();
+    let resolved = resolve_db_slots(&vault.config, id, &backend, || Ok(()));
+    assert!(
+        matches!(resolved, Err(MasterKeyError::KeySourceInvalid(reason)) if reason == "custody refused")
+    );
+    assert_eq!(*calls.borrow(), [KeySlot::Current]);
+    calls.borrow_mut().clear();
+    let healed = heal_rotation_slots(&vault.config, id, &backend);
+    assert!(
+        matches!(healed, Err(MasterKeyError::KeySourceInvalid(reason)) if reason == "custody refused")
+    );
+    assert_eq!(*calls.borrow(), [KeySlot::Current]);
+}
+
+#[test]
+fn rotation_rechecks_custody_after_staging_before_publishing_a_wrap() {
+    use crate::{
+        recovery::{read_wrap_file, rotate_prepared, RecoveryKey, RecoveryRotationError, WrapRead},
+        store::EncryptedStore,
+        test_support::open_ready_sqlite,
+    };
+    let mut vault = Vault::new("after-stage");
+    vault.config.source = KeySource::OperatorPath {
+        path: vault.home.join("current.key"),
+    };
+    let dir = &vault.config.data_dir;
+    let custody = vault.read();
+    let old = custody.bootstrap_legacy(&vault.config).unwrap();
+    let old_id = old.key_id();
+    let sqlite = open_ready_sqlite(&super::super::memory_stores::descriptor(dir)).unwrap();
+    let mut store = EncryptedStore::open(sqlite, old).unwrap();
+    let next = MasterKey::from_bytes([7; 32]);
+    let next_id = next.key_id();
+    let record = dir.join("key-source");
+    let new_record = encode_key_source_v2(FIRST, None).unwrap();
+    let result = rotate_prepared(
+        &vault.config,
+        Some(&custody),
+        &mut store,
+        next,
+        Some(RecoveryKey::new([9; 32])),
+        || fs::write(&record, &new_record),
+    );
+    assert!(matches!(
+        result,
+        Err(RecoveryRotationError::Custody(
+            MasterKeyError::KeySourceInvalid(_)
+        ))
+    ));
+    assert_eq!(store.key_id(), old_id);
+    assert!(matches!(
+        read_wrap_file(dir, next_id).unwrap(),
+        WrapRead::Absent
+    ));
+    assert_eq!(fs::read(&record).unwrap(), new_record);
+    // Both slot files are still readable: the staged key was neither promoted nor cleared.
+    let backend = vault.config.source.backend();
+    fs::remove_file(record).unwrap();
+    assert_eq!(
+        backend
+            .load_slot(dir, KeySlot::Current)
+            .unwrap()
+            .unwrap()
+            .key_id(),
+        old_id
+    );
+    assert_eq!(
+        backend
+            .load_slot(dir, KeySlot::Next)
+            .unwrap()
+            .unwrap()
+            .key_id(),
+        next_id
+    );
+}

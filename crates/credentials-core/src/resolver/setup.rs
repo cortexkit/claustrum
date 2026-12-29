@@ -71,40 +71,14 @@ pub struct ScopedSetupLease {
 
 impl Custody {
     pub fn validate_scoped_setup(&self, flag_path: Option<&Path>) -> Result<(), MasterKeyError> {
-        if let CustodyState::Invalid {
-            reason,
-            not_this_computer,
-            ..
-        } = self.state()
-        {
-            let reason = if *not_this_computer {
-                let step = match scoped_store_key_state(self.vault_dir()) {
-                    Ok(StoreKeyState::Keyed) => "run `ck auth recover`",
-                    Ok(StoreKeyState::NeverKeyed) => {
-                        "move key-source out of the vault folder and run `ck auth bootstrap`"
-                    }
-                    _ => "the store must be readable before you change the record",
-                };
-                format!("the vault's key record doesn't belong to this computer; {step}")
-            } else {
-                reason.clone()
-            };
-            return Err(MasterKeyError::KeySourceInvalid(reason));
-        }
-        let dir = self.vault_dir();
-        self.recheck(dir)?;
+        self.check_lifecycle_records(
+            flag_path.is_some()
+                || std::env::var_os("CK_MASTER_KEY_PATH").is_some_and(|path| !path.is_empty()),
+        )?;
         if self.scope().is_none() {
             return Err(MasterKeyError::KeySourceInvalid(
                 "setup requires scoped custody".into(),
             ));
-        }
-        if flag_path.is_some()
-            || std::env::var_os("CK_MASTER_KEY_PATH").is_some_and(|path| !path.is_empty())
-        {
-            return Err(MasterKeyError::KeySourceConflict {
-                recorded: "a scoped vault".into(),
-                requested: "an operator key file".into(),
-            });
         }
         Ok(())
     }
@@ -177,16 +151,7 @@ fn store_state(custody: &Custody) -> Result<StoreKeyState, MasterKeyError> {
         result => result?,
     };
     if custody.state() == &CustodyState::Pending {
-        match state {
-            StoreKeyState::NeverKeyed => {}
-            StoreKeyState::Keyed => {
-                return Err(MasterKeyError::KeySourceInvalid(
-                    "this folder holds a vault whose key isn't set up here; run `ck auth recover`"
-                        .into(),
-                ))
-            }
-            StoreKeyState::Unverified => return Err(sealed_elsewhere(dir, state)),
-        }
+        super::source_record::require_never_keyed_pending(dir, state)?;
     }
     Ok(state)
 }
@@ -306,7 +271,12 @@ fn select(
                 };
                 match custody.resolve_read_only(&config, Some(expected)) {
                     Ok(key) => Some(Existing(Some(key.key_id()))),
-                    Err(MasterKeyError::PasswordNeeded) => Some(Existing(None)),
+                    Err(MasterKeyError::PasswordNeeded) if source == &KeySource::Password => {
+                        if !custody.backend(source)?.has_entry(dir, KeySlot::Current)? {
+                            return Err(MasterKeyError::PasswordNeeded);
+                        }
+                        Some(Existing(None))
+                    }
                     Err(
                         MasterKeyError::NoKeyVisible { .. }
                         | MasterKeyError::NoSlotMatchesDb { .. },
@@ -368,6 +338,17 @@ fn only_selected(
         (Slot::Occupied(entry), _) => Ok(Some(Existing::from(&entry))),
         (_, Slot::Occupied(_)) => Err(occupied_error(custody, &[(source.clone(), KeySlot::Next)])?),
         _ => Ok(None),
+    }
+}
+
+/// With no Current, a leftover Next must not look like unfinished setup.
+pub(super) fn check_scoped_next(
+    custody: &Custody,
+    source: &KeySource,
+) -> Result<(), MasterKeyError> {
+    match look(custody, source, KeySlot::Next, false)? {
+        Slot::Occupied(_) => Err(occupied_error(custody, &[(source.clone(), KeySlot::Next)])?),
+        _ => Ok(()),
     }
 }
 

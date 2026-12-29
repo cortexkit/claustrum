@@ -1,12 +1,15 @@
 # Shown secret permissions (synthetic replay)
 
-Studio has a different machine ID and pairing fingerprint. `routes.json` records
-the vault's replies for device, website sign-in, and installed-flow offers. The
-local `deploy-key` has the same name as Studio's key. Only the checked page and
-the local inventory speak for this vault; `shown_grants` contains Studio's report
-of applying these permissions, with an unknown signer here. Both applying
-states are represented. Absence of rows does not show that nobody else has access.
-The recording normalizes the randomly minted local key incarnation.
+`routes.json` records permissions that Studio reports for a CortexKit agent (Fonso),
+a website sign-in and an installed automation. Studio's machine ID differs from its pairing fingerprint.
+This vault does not recognize the signing device. It lists these reports separately in
+`shown_grants`, even when a local key has the same name as Studio's `deploy-key`.
+The recording replaces the random `incarnation` of the local key with a fixed test ID.
+That field identifies the saved entry, not the key material.
+
+Both `applied` and `applied_overridden` on Studio produce `state: "live"` in a report.
+Neither proves that access still works on Studio. Neither grants access here.
+An empty list does not prove that no other computer has access.
 
 Replay `fleet.record_shown` as local Connected Devices with the supplied
 container. Serve the matching `status` rows to `callosum.fleet_record_status` as
@@ -17,9 +20,10 @@ in `admin.op`; the sample deliberately omits nonce, MAC and vault identity.
 The operator's unavailable-evidence page omits `shown_grants`.
 
 For revocation, send the phone body to `secret.revoke_grant`; the Desktop sends
-the v2 operation body in `operator.op`. The plain grant ID examples remain
-separate. `not_found` and the transient errors mean removal did not start.
-A success means the vault started removal, not that Studio stopped serving.
+the v2 operation body in `operator.op`. A plain grant ID cannot select a reported
+permission. Use the complete `shown` object from the example request. `not_found`
+and the recorded transient errors mean this attempt started no removal.
+Success means removal has started, not that Studio has stopped allowing access.
 `record_fields` preserves the full fleet cancellation selector sent by the outbox;
 each actual submission also has a freshly minted `id` and `issued_at_ms`.
 

@@ -121,8 +121,12 @@ pub fn cmd_switch(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
                 }),
             )
             .map_err(explain_refusal)?;
-            print_report(&reply, json, render_started);
-            Ok(())
+            if json {
+                write_json(&reply)
+            } else {
+                print!("{}", render_started(&reply));
+                Ok(())
+            }
         }
     }
 }
@@ -201,24 +205,17 @@ fn write_read_only_report(
     render: fn(&Value) -> String,
 ) -> Result<(), CliError> {
     if json {
-        reportln!(
-            "{}",
-            serde_json::to_string(report).expect("JSON admin result")
-        )
+        write_json(report)
     } else {
         report::text(format_args!("{}", render(report)))
     }
 }
 
-fn print_report(report: &Value, json: bool, render: fn(&Value) -> String) {
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string(report).expect("JSON admin result")
-        );
-    } else {
-        print!("{}", render(report));
-    }
+fn write_json(report: &Value) -> Result<(), CliError> {
+    report::requiredln!(
+        "{}",
+        serde_json::to_string(report).expect("JSON admin result")
+    )
 }
 
 fn confirm() -> Result<bool, CliError> {

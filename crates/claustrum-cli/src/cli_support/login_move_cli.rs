@@ -185,7 +185,7 @@ pub fn cmd_move(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         }
     }
     if as_json {
-        println!("{}", json!({ "v": 1, "moves": answers }));
+        super::report::requiredln!("{}", json!({ "v": 1, "moves": answers }))?;
     } else if answers.is_empty() {
         println!(
             "no sign-in to {}",

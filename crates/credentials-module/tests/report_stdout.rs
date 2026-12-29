@@ -48,17 +48,25 @@ fn assert_success(output: &Output, args: &[&str]) {
     );
 }
 
+fn assert_stdout_failure(output: &Output, args: &[&str], prefix: &str) {
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+    assert!(stderr.starts_with(prefix), "{args:?}: {stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{args:?}: {stderr}");
+}
+
 #[test]
 fn closed_stdout_help_needs_no_vault() {
     let root = TestTempDir::new("closed-help-stdout");
     let home = root.join("home");
     let cases: &[&[&str]] = &[
         &[],
+        &["-h"],
         &["--help"],
         &["status", "-h"],
         &["help", "secret", "grants"],
         &["--version"],
-        &["--causes"],
+        &["-V"],
     ];
     for &args in cases {
         let output = with_closed_stdout(command(&home).args(args));
@@ -72,27 +80,48 @@ fn closed_stdout_help_needs_no_vault() {
     assert_eq!(fs::read_dir(home.join("tmp")).unwrap().count(), 0);
 }
 
+#[test]
+fn probes_require_stdout_delivery_without_accessing_the_vault() {
+    let root = TestTempDir::new("closed-probe-stdout");
+    let home = root.join("home");
+    let cases: &[(&str, &[u8])] = &[
+        ("--causes", include_bytes!("../../../causes-claustrum.json")),
+        (
+            "--ck-domain",
+            b"provider-credential vault: login, list, put, grants\n",
+        ),
+    ];
+    for &(arg, expected) in cases {
+        let open = command(&home).arg(arg).output().unwrap();
+        assert_success(&open, &[arg]);
+        assert_eq!(open.stdout, expected, "{arg}");
+        let closed = with_closed_stdout(command(&home).arg(arg));
+        assert_stdout_failure(&closed, &[arg], "error: could not write to stdout: ");
+    }
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(home.join("tmp")).unwrap().count(), 0);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn reports_diagnose_non_broken_pipe_write_failures() {
     let root = TestTempDir::new("full-report-stdout");
-    let output = command(&root.join("home"))
-        .arg("--help")
-        .stdout(
-            fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .unwrap(),
-        )
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.starts_with("error: could not write report to stdout: "),
-        "{stderr}"
-    );
-    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    for (arg, prefix) in [
+        ("--help", "error: could not write report to stdout: "),
+        ("--ck-domain", "error: could not write to stdout: "),
+    ] {
+        let output = command(&root.join("home"))
+            .arg(arg)
+            .stdout(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert_stdout_failure(&output, &[arg], prefix);
+    }
 }
 
 const TEST_ID: &str = "operator:inert";
@@ -150,12 +179,14 @@ fn closed_stdout_keeps_successful_vault_reports_successful() {
     let vault = Vault::new();
     let cases: &[(&[&str], &str)] = &[
         (&["status"], "vault: ok ("),
-        (&["status", "--json"], "\"status\":\"ok\""),
         (&["list"], TEST_ID),
-        (&["list", "--json"], TEST_ID),
         (&["grants"], "no grants"),
+        (&["bootstrap", "--check"], "in the key file"),
+        (&["key", "status"], "in the key file"),
+        (&["sync", "status"], "sync: ok"),
         (&["secret", "list"], "no Fonso secrets stored"),
         (&["secret", "grants"], "no Fonso secret grants"),
+        (&["secret", "switch", "status"], "mode: "),
     ];
     for &(args, marker) in cases {
         let open = vault.command(args).output().unwrap();
@@ -167,6 +198,31 @@ fn closed_stdout_keeps_successful_vault_reports_successful() {
         );
         let closed = with_closed_stdout(&mut vault.command(args));
         assert_success(&closed, args);
+    }
+}
+
+#[test]
+fn closed_stdout_fails_to_deliver_vault_json_reports() {
+    let vault = Vault::new();
+    let cases: &[(&[&str], &str)] = &[
+        (&["status", "--json"], "\"status\":\"ok\""),
+        (&["list", "--json"], TEST_ID),
+        (&["bootstrap", "--check", "--json"], "\"existing\":true"),
+        (&["key", "status", "--json"], "\"open\":true"),
+        (&["sync", "status", "--json"], "\"health\":\"ok\""),
+        (&["secret", "switch", "status", "--json"], "\"mode\":"),
+    ];
+    for &(args, marker) in cases {
+        let open = vault.command(args).output().unwrap();
+        assert_success(&open, args);
+        let stdout = std::str::from_utf8(&open.stdout).unwrap();
+        assert!(stdout.contains(marker), "{args:?} did not emit {marker}");
+        assert!(serde_json::from_str::<serde_json::Value>(stdout)
+            .unwrap()
+            .is_object());
+
+        let closed = with_closed_stdout(&mut vault.command(args));
+        assert_stdout_failure(&closed, args, "error: could not write to stdout: ");
     }
 }
 
@@ -188,9 +244,26 @@ fn closed_stdout_preserves_a_failure_after_a_report_line() {
 #[test]
 fn closed_stdout_does_not_make_an_undelivered_handle_a_success() {
     let vault = Vault::new();
-    let output = with_closed_stdout(&mut vault.command(&["mint-handle", "--id", TEST_ID]));
+    let args = ["mint-handle", "--id", TEST_ID];
+    let output = with_closed_stdout(&mut vault.command(&args));
     // The command reached the output step: the handle was minted in the disposable vault.
     let handles = other_live_handles_read_only(&vault.dir.join("store.db"), TEST_ID, "").unwrap();
     assert_eq!(handles.len(), 1);
-    assert!(!output.status.success());
+    assert_stdout_failure(&output, &args, "error: could not write to stdout: ");
+}
+
+#[test]
+fn closed_stdout_fails_to_deliver_machine_public_key_output() {
+    let vault = Vault::new();
+    let id = "signing:inert";
+    let mint = ["mint-signing-key", "--id", id];
+    let minted = vault.command(&mint).output().unwrap();
+    assert_success(&minted, &mint);
+
+    let args = ["public-key", "--id", id];
+    let open = vault.command(&args).output().unwrap();
+    assert_success(&open, &args);
+    assert!(open.stdout.starts_with(b"public_key_hex "));
+    let closed = with_closed_stdout(&mut vault.command(&args));
+    assert_stdout_failure(&closed, &args, "error: could not write to stdout: ");
 }

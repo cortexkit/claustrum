@@ -5,7 +5,7 @@ use super::{
     resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError, EncryptedStore,
     GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
-use crate::cli_support::report::{self, reportln};
+use crate::cli_support::report::{self, reportln, requiredln};
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck, SyncOff};
 
 pub(super) fn request_admin_status(global: &GlobalArgs) -> Result<serde_json::Value, CliError> {
@@ -767,7 +767,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         };
         let json = serde_json::to_string(&report)
             .map_err(|error| CliError::Io(format!("could not serialize status: {error}")))?;
-        reportln!("{json}")?;
+        requiredln!("{json}")?;
         print_inventory_store_behind_note(store_schema);
         return Ok(());
     }
@@ -1217,7 +1217,7 @@ pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliEr
             let (result, store_schema, _) = request_inventory_report(global, true)?;
             Ok((result, store_schema))
         })?;
-        reportln!("{}", serde_json::json!({ "v": 1, "credentials": rows }))?;
+        requiredln!("{}", serde_json::json!({ "v": 1, "credentials": rows }))?;
         print_inventory_store_behind_note(store_schema);
         return Ok(());
     }

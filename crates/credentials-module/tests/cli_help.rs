@@ -414,6 +414,34 @@ fn previously_ignored_arguments_are_refused_by_name() {
 }
 
 #[test]
+fn auth_closed_reader_distinguishes_reports_from_probes() {
+    let home = Home::new();
+    for (flag, required) in [
+        ("--help", false),
+        ("--version", false),
+        ("--causes", true),
+        ("--ck-domain", true),
+    ] {
+        let control = home.run(AUTH, &[flag]);
+        assert!(control.status.success() && !control.stdout.is_empty());
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = home.run_with_stdout(AUTH, &[flag], writer.into());
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(required)),
+            "{flag}: {out:?}"
+        );
+        if required {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("stdout"));
+        } else {
+            assert!(out.stderr.is_empty(), "{flag}: {out:?}");
+        }
+        home.assert_empty(&[flag]);
+    }
+}
+
+#[test]
 fn daemon_closed_reader_keeps_the_status_of_help_and_version() {
     let home = Home::new();
     for args in [

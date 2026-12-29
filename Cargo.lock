@@ -637,6 +637,7 @@ dependencies = [
  "chrono",
  "claustrum-outbound",
  "console",
+ "cortexkit-cli-output",
  "cortexkit-lease",
  "cortexkit-store",
  "credentials-core",

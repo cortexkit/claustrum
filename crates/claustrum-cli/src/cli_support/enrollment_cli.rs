@@ -250,7 +250,7 @@ pub(super) fn cmd_enroll(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 .ok_or_else(|| CliError::Usage("reissue returned no token".into()))?;
             // Stdout carries the token ALONE so it can be piped into a 0600 file
             // without a shell dance; everything else goes to stderr.
-            println!("{token}");
+            super::report::requiredln!("{token}")?;
             eprintln!(
                 "reissued enrolled:{name} at generation {}. The previous token stopped \
                  working the moment this one was minted.",

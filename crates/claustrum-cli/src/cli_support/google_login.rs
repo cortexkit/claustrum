@@ -235,7 +235,10 @@ pub(super) fn cmd_own_client(
     provider: OwnClientProvider,
 ) -> Result<(), CliError> {
     let json = has_flag(args, "--json");
-    let result = own_client_login(global, args, &id, provider, json);
+    let result = match own_client_login(global, args, &id, provider, json) {
+        Ok(Some(reply)) => return super::report::requiredln!("{reply}"),
+        result => result.map(|_| ()),
+    };
     if let (true, Err(error)) = (json, &result) {
         let (code, class) = match error {
             CliError::OwnClient(error) => (
@@ -272,7 +275,7 @@ pub(super) fn cmd_own_client(
             }
             _ => {}
         }
-        println!("{reply}");
+        super::report::requiredln!("{reply}")?;
     }
     // Another sign-in saved the same id while this one waited for the browser. The JSON reply
     // above keeps the code of the refusal; the sentence is for the person.
@@ -291,7 +294,7 @@ fn own_client_login(
     id: &str,
     provider: OwnClientProvider,
     json: bool,
-) -> Result<(), CliError> {
+) -> Result<Option<serde_json::Value>, CliError> {
     use super::{browser_login, login_listener, login_shared};
     use credentials_core::admin_ops::{AdminAuditOp, StoreMode};
     use credentials_core::store::{list_meta_read_only, StoreOpError};
@@ -492,7 +495,7 @@ fn own_client_login(
         if let Some(org_name) = identity.org_name {
             reply["org_name"] = serde_json::json!(org_name);
         }
-        println!("{reply}");
+        return Ok(Some(reply));
     } else {
         if let Some(email) = identity.email {
             println!("account: {email}");
@@ -503,5 +506,5 @@ fn own_client_login(
         let action = if replace { "replaced" } else { "stored" };
         println!("logged in and {action} {id}");
     }
-    Ok(())
+    Ok(None)
 }

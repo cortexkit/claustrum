@@ -18,7 +18,7 @@ pub(super) fn cmd_mint_handle(global: &GlobalArgs, args: &[String]) -> Result<()
         .as_str()
         .ok_or_else(|| CliError::Io("mint did not return a handle".into()))?;
     // Keep stdout machine-readable for consumers capturing the bearer token.
-    println!("{handle}");
+    super::report::requiredln!("{handle}")?;
     eprintln!("revoke with: ck auth revoke-handle --handle <handle>");
     eprintln!("(minted handle for {id}; store it now — it is not recoverable)");
     warn_about_predecessors(global, &id, handle);

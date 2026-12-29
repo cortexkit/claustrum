@@ -52,8 +52,8 @@ mod hour_recordings_tests;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenCard {
     pub request_id: String,
-    /// When the card stops being open: its deadline or, while the person's answer is being
-    /// checked, the end of the time in which that answer can still give the permission.
+    /// The question deadline. Older card formats may instead report how long the person's
+    /// answer can still give permission while that answer is being checked.
     pub expires_at_ms: i64,
 }
 
@@ -177,9 +177,9 @@ pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> 
 ///
 /// Returns the card the call waits for, new or already open, or `None` when none was saved:
 /// the group of computers has no name yet, or the caller's stamp is older than one already
-/// seen. A pending card for the same request is reused until it expires, also while its
-/// answer is being checked. After the deadline a held answer stays until a new card replaces
-/// it for that request. It no longer takes a place among open cards.
+/// seen. A pending card for the same request is reused while its answer can still apply.
+/// A card whose hour starts at approval always reports its question deadline, even if it stays current
+/// to check a settled grant. It no longer takes a place among open cards after that deadline.
 ///
 /// At a limit, the oldest unanswered card that nobody waits for gives way. If there is no
 /// such card, the caller gets `pending_limit`. The same refusal carries `declined` for one
@@ -281,25 +281,27 @@ pub(super) fn prepare(
             }
         }
         let prior: Option<(OpenCard, bool, bool)> = tx.query_row(
-            "SELECT request_id, COALESCE(answer_until_ms,expires_at_ms), asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7
-                                AND asking_epoch=?8 AND coverage=?9,
-                    settled_card_id IS NULL AND answer_until_ms IS NOT NULL
-               FROM secret_agent_cards WHERE active=1 AND computer_id=?1 AND secret_name=?2
+            concat!("SELECT request_id, CASE WHEN ", has_hour!("c"), " THEN expires_at_ms
+                          ELSE COALESCE(answer_until_ms,expires_at_ms) END,
+                    asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND asking_epoch=?8 AND coverage=?9,
+                    (settled_card_id IS NULL AND answer_until_ms IS NOT NULL)
+                      OR COALESCE(answer_until_ms,expires_at_ms)<=?10
+               FROM secret_agent_cards c WHERE active=1 AND computer_id=?1 AND secret_name=?2
                 AND incarnation=?3 AND head_agent_id IS ?4
-                AND (?4 IS NOT NULL OR (asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND local_program=0))",
+                 AND (?4 IS NOT NULL OR (asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND local_program=0))"),
             params![machine, call.name, incarnation, head, asking.owner, asking.scope_ref,
-                asking.kind, epoch, call.coverage],
+                asking.kind, epoch, call.coverage, now],
             |r| Ok((OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? }, r.get(2)?, r.get(3)?)),
         ).optional()?;
         match prior {
             // A card past its question deadline can still have an answer in transit or waiting
             // for verification. Replace it only once the new card is certain.
-            Some((late, _, answer_only)) if answer_only || late.expires_at_ms <= now => {
+            Some((late, _, true)) => {
                 replaced = Some(late.request_id);
             }
-            Some((open, true, _)) => return Ok(Ok(CardPreparation::Done(Some(open)))),
-            Some((other, false, _)) if probe => probe_exclusion = Some(other.request_id),
-            Some((other, false, _)) => close(tx, &other.request_id)?,
+            Some((open, true, false)) => return Ok(Ok(CardPreparation::Done(Some(open)))),
+            Some((other, false, false)) if probe => probe_exclusion = Some(other.request_id),
+            Some((other, false, false)) => close(tx, &other.request_id)?,
             None => {}
         }
     }
@@ -307,14 +309,15 @@ pub(super) fn prepare(
         return Ok(Err(SecretUseRefusal::declined()));
     }
     let open = tx
-        .prepare(
+        .prepare(concat!(
             "SELECT request_id, asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3,
                     settled_card_id IS NOT NULL
-               FROM secret_agent_cards WHERE active=1 AND COALESCE(answer_until_ms,expires_at_ms)>?4
+               FROM secret_agent_cards c WHERE active=1 AND COALESCE(answer_until_ms,expires_at_ms)>?4
+                  AND (expires_at_ms>?4 OR NOT ", has_hour!("c"), ")
                   AND (settled_card_id IS NOT NULL OR answer_until_ms IS NULL)
                  AND request_id IS NOT ?5
-               ORDER BY request_id",
-        )?
+               ORDER BY request_id"
+        ))?
         .query_map(
             params![
                 asking.owner,

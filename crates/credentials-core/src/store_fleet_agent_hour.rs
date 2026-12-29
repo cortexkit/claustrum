@@ -1,13 +1,21 @@
 //! Head cards with an hour that starts at approval, and how long their answers can arrive.
 
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
-use rusqlite::{params, Transaction};
+use cingulate_grant::{
+    hour_grant, Decision, GrantPayload, Holder, RecordFacts, SecretDestination, SecretKind,
+    SubjectKind,
+};
+use cortexkit_fleet_records::{fingerprint, Computers, Record};
+use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
 use crate::agent_secret::{SecretError, SecretScope};
 use crate::fleet_record_guard::{
     new_record_id, AgentPermissionDuration, BuiltSecretPermission, FleetRecordGuard,
-    SecretPermissionInput,
+    SecretPermissionInput, SECRET_ACTIONS,
+};
+use crate::store::{
+    fleet_records::secrets::decode_destination, fleet_store::CURRENT_FLEET_SETTING,
 };
 
 /// THRESHOLD: the most unanswered head cards kept after their question deadline.
@@ -23,6 +31,156 @@ macro_rules! has_hour {
     };
 }
 pub(super) use has_hour;
+
+struct HourSource {
+    id: String,
+    record: Vec<u8>,
+    payload: Vec<u8>,
+    destination: SecretDestination,
+    fleet: String,
+    computer: String,
+    agent: String,
+    name: String,
+    deadline: i64,
+}
+
+struct MatchedHour {
+    end: i64,
+    deliver_until_ms: i64,
+    payload_digest: String,
+}
+
+impl HourSource {
+    fn load(tx: &Transaction<'_>, request: &str, reserved: &str) -> rusqlite::Result<Option<Self>> {
+        tx.query_row(
+            "SELECT p.record_id, p.record, p.payload, p.destination, c.fleet_id, c.computer_id,
+                    c.head_agent_id, c.secret_name, c.expires_at_ms
+               FROM secret_agent_cards c
+               JOIN secret_agent_card_generations g ON g.computer_id=c.computer_id
+                AND g.agent_id=c.head_agent_id AND g.secret_name=c.secret_name AND g.incarnation=c.incarnation
+               JOIN secret_prepared_records p ON p.request_id=c.request_id AND p.generation=g.generation
+              WHERE c.request_id=?1 AND c.active=1 AND c.attempts>0 AND c.settled_card_id IS NULL
+                AND c.fleet_id=(SELECT value FROM settings WHERE name=?3)
+                AND json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id')=?2
+                AND p.record_id=json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.from')
+                AND p.active=1 AND p.flow_install_id IS NULL AND p.credential_id IS NULL
+                AND p.binding_name=c.secret_name AND p.incarnation=c.incarnation
+                AND NOT EXISTS (SELECT 1 FROM secret_prepared_cancellations WHERE record_id=p.record_id)",
+            params![request, reserved, CURRENT_FLEET_SETTING],
+            |r| Ok(Self {
+                id: r.get(0)?, record: r.get(1)?, payload: r.get(2)?,
+                destination: decode_destination(r, 3)?, fleet: r.get(4)?, computer: r.get(5)?,
+                agent: r.get(6)?, name: r.get(7)?, deadline: r.get(8)?,
+            }),
+        ).optional()
+    }
+
+    /// Validate the complete unsigned content. Authentication is the guard's job, so this
+    /// also works before the vault knows which approval keys are available.
+    fn matches(&self, reserved: &str, record: &[u8], payload: &[u8]) -> Option<MatchedHour> {
+        let Record::Grant(base) = Record::decode(&self.record).ok()? else {
+            return None;
+        };
+        let Record::Grant(delivered) = Record::decode(record).ok()? else {
+            return None;
+        };
+        let Computers::Listed(computers) = &base.computers else {
+            return None;
+        };
+        let base_issued = i64::try_from(base.issued_at_ms).ok()?;
+        let issued = i64::try_from(delivered.issued_at_ms).ok()?;
+        if base.id != self.id
+            || base.id == reserved
+            || delivered.id != reserved
+            || base.fleet_id != self.fleet
+            || base.issuer != "claustrum"
+            || computers.as_slice() != [self.computer.as_str()]
+            || issued < base_issued
+            || issued >= self.deadline
+        {
+            return None;
+        }
+        let source = GrantPayload::decode(
+            &self.payload,
+            RecordFacts {
+                id: &base.id,
+                computers,
+                payload_digest: &base.payload_digest,
+                issued_at_ms: base_issued,
+            },
+        )
+        .ok()?;
+        let [row] = source.rows() else {
+            return None;
+        };
+        let destination = row.subject().destination.as_ref()?;
+        let [action] = row.actions() else {
+            return None;
+        };
+        if source.issuer() != base.issuer
+            || source.decision() != Decision::Use
+            || source.expires_at_ms().is_some()
+            || !source.replaces().is_empty()
+            || !matches!(row.holder(), Holder::Agent { agent_id, workers: Some(false) } if agent_id == &self.agent)
+            || row.subject().kind != SubjectKind::Secret
+            || row.subject().id != self.name
+            || destination.kind != self.destination.kind
+            || destination.kind == SecretKind::LocalProgram
+            || destination.r#use != self.destination.r#use
+            || destination.machine_id != self.destination.machine_id
+            || row.resource().is_some()
+            || row.methods().is_some()
+            || !row.groups().is_empty()
+            || !(action == &SECRET_ACTIONS.only_use
+                || (destination.kind == SecretKind::SiteLogin && action == &SECRET_ACTIONS.sign_in))
+        {
+            return None;
+        }
+        let (expected, expected_payload) = hour_grant(&base, &source, reserved, issued).ok()?;
+        let hour = MatchedHour {
+            end: expected_payload.expires_at_ms()?,
+            deliver_until_ms: i64::try_from(expected.deliver_until_ms).ok()?,
+            payload_digest: expected.payload_digest.clone(),
+        };
+        (Record::Grant(expected).canonical_bytes().ok()? == record
+            && expected_payload.canonical_bytes() == payload)
+            .then_some(hour)
+    }
+}
+
+/// Copy the saved secret binding from the card's Fonso-only permanent option to the exact hour
+/// bytes, without granting use.
+/// The answer hash and deactivation of all other choices are written in this transaction.
+pub(super) fn materialize_answer(
+    tx: &Transaction<'_>,
+    request: &str,
+    reserved: &str,
+    record: &[u8],
+    payload: &[u8],
+    now: i64,
+) -> rusqlite::Result<Option<i64>> {
+    let Some(source) = HourSource::load(tx, request, reserved)? else {
+        return Ok(None);
+    };
+    let Some(hour) = source
+        .matches(reserved, record, payload)
+        .filter(|hour| now < hour.end)
+    else {
+        return Ok(None);
+    };
+    let saved = tx.execute(
+        "INSERT INTO secret_prepared_records
+             (record_id, record_digest, payload_digest, record, payload, deliver_until_ms,
+              request_id, generation, incarnation, binding_name, destination)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, request_id, generation, incarnation, binding_name, destination
+           FROM secret_prepared_records WHERE record_id=?7 AND active=1",
+        params![reserved, fingerprint(record), hour.payload_digest, record, payload, hour.deliver_until_ms, source.id],
+    )?;
+    if saved != 1 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(Some(hour.end))
+}
 
 /// Keep sent head questions available for late observation, not for new answers. A feed row
 /// or record delivery visits just its own card, so one settlement can free a place before the

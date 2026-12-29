@@ -213,7 +213,7 @@ pub(in crate::store) fn permission_mode_is_fleet(conn: &Connection) -> rusqlite:
     )
 }
 
-fn decode_destination(
+pub(in crate::store) fn decode_destination(
     row: &rusqlite::Row<'_>,
     column: usize,
 ) -> rusqlite::Result<SecretDestination> {

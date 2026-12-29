@@ -731,7 +731,7 @@ jobs:
       - name: Make the macOS app of the vault
         id: app
         if: runner.os == 'macOS'
-        uses: cortexkit/commons/.github/actions/macos-module-app@43dd56f680310f2eef22b11b272d2497ef17caf0
+        uses: cortexkit/commons/.github/actions/macos-module-app@5a820206fed9f3e3822a08bcc8823418b3e9558b
         with:
           module-id: claustrum
           program: ${{ env.RELEASE_DIR }}/ck-claustrum
@@ -743,7 +743,7 @@ jobs:
 
       - name: Check the macOS app in its finished ZIP
         if: runner.os == 'macOS'
-        uses: cortexkit/commons/.github/actions/macos-module-app@43dd56f680310f2eef22b11b272d2497ef17caf0
+        uses: cortexkit/commons/.github/actions/macos-module-app@5a820206fed9f3e3822a08bcc8823418b3e9558b
         with:
           mode: check
           module-id: claustrum

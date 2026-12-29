@@ -8226,6 +8226,7 @@ member maps the home's answer to its consumer as:
 |---|---|---|
 | `approval_required`, `released` (opened) | relayed (§15 shapes) | diagnostics only |
 | §15 refusal code | same code, this vault's own class | outcome only |
+| `invalid_params` for a well-formed `secret.use` with a sudo `start_id` | `vault_update_needed` / permanent, `remedy_member` = the home vault | outcome only |
 | `home_unavailable`, or a code this vault does not know | `home_unavailable` / transient | outcome only |
 | unreachable, deadline, partition, retry-safe or outcome-unknown callosum failure | `home_unreachable` / transient | outcome only |
 | this vault's own self id or transfer key absent | `transfer_key_missing` / permanent, `remedy_member` = this vault when its self id is known | outcome only |
@@ -8935,6 +8936,34 @@ are closed objects; sudo requires a nonempty `purpose`, both `expects` and
 ```json
 {"status":"released","kind":"local_program","use":"sudo_password","value":"example password"}
 ```
+
+#### Binding sudo approval to one start
+
+When the vault lists `sudo-start/v1` in `capabilities.provides` in `catalog.list`,
+Code Tools may put `start_id` beside `program`, `command` and `workdir` in the
+outer sudo `target` object of `secret.use`. It is exactly 32 lowercase hexadecimal
+digits, encoding 16 random bytes. Use the same ID for retries of one sudo start
+and a fresh ID for every new start, even for an identical command. No other
+target accepts this member; a wrong type or form is `invalid_params`.
+
+A pending request and its approval match only that start ID in addition to the
+existing match fields. An omitted ID matches only an omitted ID and otherwise
+keeps the existing behavior. If Touch ID satisfies the first start without a
+password release, a second start cannot use its approval. After release, the
+same start can get a fresh card, but it cannot release again without a fresh
+approval. Decline, expiry, withdrawal and the open-request limits are unchanged.
+
+This applies when the vault files the card and when Code Tools files it. The
+binding survives vault restarts, but the ID is not in the card, signed statement,
+listings, errors or audit details. A paired computer forwards the full target;
+it never strips the ID or retries without it. An older home rejects the unknown
+member. When the request is otherwise well-formed and the home answers
+`invalid_params`, the asking vault returns `vault_update_needed` and names the
+home in `remedy_member`.
+
+Recorded cases are in `crates/credentials-module/tests/fixtures/sudo-start-v1/`.
+
+#### SSH userauth
 
 SSH signs only a strict RFC 4252 publickey userauth packet for an enrolled
 Ed25519 key. The sample packet contains a public-key blob, not private material;

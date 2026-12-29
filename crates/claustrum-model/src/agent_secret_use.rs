@@ -173,6 +173,13 @@ pub enum UseTarget {
 }
 
 impl UseTarget {
+    pub fn sudo_start_id(&self) -> Option<&str> {
+        match self {
+            Self::LocalProgram(local) => local.sudo_start_id(),
+            Self::ApiKey { .. } | Self::SiteLogin { .. } => None,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ValidationError> {
         match self {
             Self::LocalProgram(_) => Ok(()),

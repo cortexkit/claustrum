@@ -108,7 +108,7 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     EncryptedStore::migrate(&db).unwrap();
     let mut expected = before;
     let unproved = Value::Text("legacy_unproved".into());
-    let [_, flow_grants, entry_grants, _, _, intents, _] = expected.as_mut_slice() else {
+    let [_, flow_grants, entry_grants, pending, _, intents, _] = expected.as_mut_slice() else {
         panic!("expected one snapshot per legacy table");
     };
     for row in flow_grants.iter_mut().chain(entry_grants.iter_mut()) {
@@ -117,6 +117,9 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     for row in entry_grants {
         // `bound_at_request`: nothing in an old row says that it was.
         row.push(Value::Integer(0));
+    }
+    for row in pending {
+        row.push(Value::Null);
     }
     intents[0].extend([
         Value::Text("local".into()),
@@ -137,6 +140,10 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
         assert_eq!(
             rows(conn, "SELECT sign_in FROM secret_grants")?,
             [vec![Value::Integer(0)]]
+        );
+        assert_eq!(
+            rows(conn, "SELECT sudo_start_id FROM secret_grants")?,
+            [vec![Value::Null]]
         );
         Ok(())
     })
@@ -209,6 +216,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             }
             if with_provenance && table == "retired_secret_grants" {
                 expected.push("sign_in");
+            }
+            if with_provenance && matches!(table, "secret_agent_cards" | "retired_secret_grants") {
+                expected.push("sudo_start_id");
             }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?

@@ -1494,6 +1494,13 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::COPILOT_USAGE_SCHEMA_VERSION,
         statements: "ALTER TABLE credentials ADD COLUMN copilot_usage_attempt_ms INTEGER;",
     },
+    Migration {
+        version: 98,
+        statements: "ALTER TABLE secret_pending_requests ADD COLUMN sudo_start_id TEXT; \
+                     ALTER TABLE secret_agent_cards ADD COLUMN sudo_start_id TEXT; \
+                     ALTER TABLE secret_grants ADD COLUMN sudo_start_id TEXT; \
+                     ALTER TABLE retired_secret_grants ADD COLUMN sudo_start_id TEXT;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

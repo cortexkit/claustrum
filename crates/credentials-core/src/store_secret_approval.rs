@@ -81,6 +81,7 @@ struct Pending {
     /// request's approval creates records the same asker.
     asking_member: String,
     local_use: Option<String>,
+    sudo_start_id: Option<String>,
 }
 
 enum ItemMode<'a, 'tx> {
@@ -961,7 +962,7 @@ impl EncryptedStore {
         now: i64,
         sync_refusal: &mut Option<SecretError>,
     ) -> rusqlite::Result<bool> {
-        let pending = conn.query_row("SELECT request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,flow_id,flow_version,flow_code_hash,flow_install_id,methods,asking_member_id,local_use FROM secret_pending_requests WHERE request_id=?1",[&item.request_id],|r| Ok(Pending {kind:r.get(0)?,name:r.get(1)?,incarnation:r.get(2)?,member:r.get(3)?,owner:r.get(4)?,scope_kind:r.get(5)?,scope_ref:r.get(6)?,epoch:super::get_sql_optional_uint(r, 7)?,coverage:r.get(8)?,agent_id:r.get(9)?,bytes:r.get(10)?,digest:r.get(11)?,expiry:r.get(12)?,consumed:r.get(13)?,flow_id:r.get(14)?,flow_version:super::get_sql_optional_uint(r, 15)?,flow_code_hash:r.get(16)?,flow_install_id:r.get(17)?,methods:r.get(18)?,asking_member:r.get(19)?,local_use:r.get(20)?})).optional()?;
+        let pending = conn.query_row("SELECT request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,flow_id,flow_version,flow_code_hash,flow_install_id,methods,asking_member_id,local_use,sudo_start_id FROM secret_pending_requests WHERE request_id=?1",[&item.request_id],|r| Ok(Pending {kind:r.get(0)?,name:r.get(1)?,incarnation:r.get(2)?,member:r.get(3)?,owner:r.get(4)?,scope_kind:r.get(5)?,scope_ref:r.get(6)?,epoch:super::get_sql_optional_uint(r, 7)?,coverage:r.get(8)?,agent_id:r.get(9)?,bytes:r.get(10)?,digest:r.get(11)?,expiry:r.get(12)?,consumed:r.get(13)?,flow_id:r.get(14)?,flow_version:super::get_sql_optional_uint(r, 15)?,flow_code_hash:r.get(16)?,flow_install_id:r.get(17)?,methods:r.get(18)?,asking_member:r.get(19)?,local_use:r.get(20)?,sudo_start_id:r.get(21)?})).optional()?;
         let Some(p) = pending else {
             return Ok(false);
         };
@@ -1434,7 +1435,7 @@ impl EncryptedStore {
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
         )?;
-        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id,local_use,provenance) VALUES (?1,?2,?3,?4,?5,?6,'scope',?7,?8,?9,?10,?11,?12,?13,?14,'card')", rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member,granted.to_string()])?;
+        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id,local_use,provenance,sudo_start_id) VALUES (?1,?2,?3,?4,?5,?6,'scope',?7,?8,?9,?10,?11,?12,?13,?14,'card',?15)", rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member,granted.to_string(),p.sudo_start_id])?;
         envelope_audit(
             tx,
             &self.audit_key,
@@ -2129,6 +2130,101 @@ mod v2_approval_tests {
             let bytes = serde_json::to_vec(&envelope).unwrap();
             let sig: p256::ecdsa::Signature = v2_signer().sign(&bytes);
             (bytes, sig.to_der().as_bytes().to_vec())
+        }
+
+        fn sudo_start(id: &str) -> agent_secret::SecretUse {
+            let mut call = sudo("apt upgrade");
+            let UseTarget::LocalProgram(local) = call.target else {
+                unreachable!()
+            };
+            call.target = UseTarget::LocalProgram(
+                local
+                    .with_sudo_start_id(agent_secret::SudoStartId::parse(id).unwrap())
+                    .unwrap(),
+            );
+            call
+        }
+
+        #[test]
+        fn sudo_start_home_keeps_unused_and_reverse_order_approvals_separate_after_restart() {
+            let (root, store) = setup("sudo-start-home");
+            let legacy = sudo("apt upgrade");
+            let first = sudo_start("11111111111111111111111111111111");
+            let second = sudo_start("22222222222222222222222222222222");
+            let third = sudo_start("33333333333333333333333333333333");
+            let request =
+                |store: &EncryptedStore, call| store.secret_use(call, || V2_NOW).unwrap().reply;
+            let approve = |reply: &Value| {
+                assert_eq!(
+                    v2_approve(&store, reply, "once")["results"][0]["outcome"],
+                    "granted"
+                );
+            };
+
+            let a = request(&store, &first);
+            assert_eq!(request(&store, &first), a);
+            let b = request(&store, &second);
+            assert_ne!(a["request_id"], b["request_id"]);
+            approve(&b);
+            approve(&a);
+            // Touch ID satisfied the first command: neither grant has been spent.
+            let c = request(&store, &third);
+            let unbound = request(&store, &legacy);
+            for pending in [&c, &unbound] {
+                assert_eq!(pending["status"], "approval_required");
+            }
+            assert_ne!(c["request_id"], unbound["request_id"]);
+            approve(&unbound);
+            assert_eq!(request(&store, &third), c);
+            assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 3);
+
+            drop(store);
+            let store = crate::store::taxonomy_tests::reopen(&root, 67);
+            assert_eq!(request(&store, &third), c);
+            assert_eq!(request(&store, &first)["status"], "released");
+            let repeats = std::thread::scope(|s| {
+                let a = s.spawn(|| request(&store, &first));
+                let b = s.spawn(|| request(&store, &first));
+                [a.join().unwrap(), b.join().unwrap()]
+            });
+            assert_eq!(repeats[0], repeats[1]);
+            assert_eq!(repeats[0]["status"], "approval_required");
+            assert_ne!(repeats[0]["request_id"], a["request_id"]);
+            assert_eq!(request(&store, &second)["status"], "released");
+            assert_eq!(request(&store, &legacy)["status"], "released");
+            assert_eq!(request(&store, &third), c);
+        }
+
+        #[test]
+        fn sudo_start_home_counts_distinct_starts_against_the_existing_quota_until_expiry() {
+            let (_root, store) = setup("sudo-start-home-quota");
+            let first = sudo_start(&format!("{:032x}", 0));
+            let pending = store.secret_use(&first, || V2_NOW).unwrap().reply;
+            for i in 1..agent_secret::MAX_SECRET_PENDING_PER_SCOPE {
+                let reply = store
+                    .secret_use(&sudo_start(&format!("{i:032x}")), || V2_NOW)
+                    .unwrap()
+                    .reply;
+                assert_eq!(reply["status"], "approval_required");
+                assert_ne!(reply["request_id"], pending["request_id"]);
+            }
+            assert_eq!(store.secret_use(&first, || V2_NOW).unwrap().reply, pending);
+            let extra = sudo_start(&format!(
+                "{:032x}",
+                agent_secret::MAX_SECRET_PENDING_PER_SCOPE
+            ));
+            let expiry = pending["expires_at_ms"].as_i64().unwrap();
+            assert_eq!(
+                store.secret_use(&extra, || expiry - 1).err().unwrap().error,
+                SecretError::PendingLimit
+            );
+            let new = store.secret_use(&first, || expiry).unwrap().reply;
+            assert_eq!(new["status"], "approval_required");
+            assert_ne!(new["request_id"], pending["request_id"]);
+            assert_eq!(
+                count(&store, "SELECT COUNT(*) FROM secret_pending_requests"),
+                1
+            );
         }
         fn submit(store: &EncryptedStore, bytes: Vec<u8>, signature: Vec<u8>) -> Value {
             store

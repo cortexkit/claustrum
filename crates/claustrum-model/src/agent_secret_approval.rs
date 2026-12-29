@@ -56,12 +56,40 @@ enum LocalUseKind {
         purpose: String,
         expects: String,
         undoable: String,
+        start_id: Option<SudoStartId>,
     },
     Ssh {
         user: String,
         host: String,
         port: u16,
     },
+}
+
+/// A request-only match key, never a member of the reviewed command or signed statement.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SudoStartId(Box<[u8; 32]>);
+
+impl SudoStartId {
+    pub fn parse(value: &str) -> Result<Self, SecretError> {
+        let hex: [u8; 32] = value
+            .as_bytes()
+            .try_into()
+            .map_err(|_| SecretError::InvalidParams)?;
+        if !hex.iter().all(|&b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(SecretError::InvalidParams);
+        }
+        Ok(Self(Box::new(hex)))
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(self.0.as_ref()).expect("sudo start IDs contain only ASCII hex")
+    }
+}
+
+impl std::fmt::Debug for SudoStartId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SudoStartId")
+    }
 }
 
 /// Validated request members. Construction never normalizes text or destinations.
@@ -112,6 +140,7 @@ impl LocalUse {
                     purpose,
                     expects,
                     undoable: undoable.into(),
+                    start_id: None,
                 }
             }
             ("ssh", "ssh_sign") => {
@@ -147,6 +176,21 @@ impl LocalUse {
             command,
             workdir,
         })
+    }
+
+    pub fn with_sudo_start_id(mut self, id: SudoStartId) -> Result<Self, SecretError> {
+        let LocalUseKind::Sudo { start_id, .. } = &mut self.kind else {
+            return Err(SecretError::InvalidParams);
+        };
+        *start_id = Some(id);
+        Ok(self)
+    }
+
+    pub fn sudo_start_id(&self) -> Option<&str> {
+        match &self.kind {
+            LocalUseKind::Sudo { start_id, .. } => start_id.as_ref().map(SudoStartId::as_str),
+            LocalUseKind::Ssh { .. } => None,
+        }
     }
 
     pub fn is_ssh(&self) -> bool {

@@ -271,6 +271,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | SshKeyAgentDeny { .. }
         | SecretDelete { .. }
         | ModuleSecretDelete { .. }
+        // A shown revoke also only removes access. It does not need a widening approval.
         | SecretRevokeGrant { .. }
         | RemoteRemove { .. }
         | MemberRevoke { .. }

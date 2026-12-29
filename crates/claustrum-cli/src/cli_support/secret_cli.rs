@@ -19,7 +19,8 @@ use crate::{
 use base64::Engine;
 use claustrum_outbound::admin_refusal::AdminRefusal;
 use credentials_core::admin_ops::{
-    AdminOpBody, SecretHomeTarget, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
+    AdminOpBody, SecretHomeTarget, SecretRevokeGrantRequest, ADMIN_OP_SCHEMA_V1,
+    ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::agent_secret::{self, UnusableKeyReason, ValidationError};
 
@@ -1456,7 +1457,9 @@ fn revoke(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         global,
         AdminOpBody::SecretRevokeGrant {
             v: ADMIN_OP_SCHEMA_V2,
-            grant_id: grant_id.clone(),
+            request: SecretRevokeGrantRequest::Plain {
+                grant_id: grant_id.clone(),
+            },
         },
     )?;
     match reply["outcome"].as_str() {

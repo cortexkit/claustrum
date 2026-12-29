@@ -5,12 +5,12 @@ use super::{
     secret_grant_states::{supports_relay, wait_limit, GrantStateAsker},
     shown_grant_states::{paired_statuses, read_batch},
 };
-use crate::{secret_phone::REVOKE_OP, ReadRequest};
+use crate::{secret_phone::REVOKE_OP, ReadRequest, OP_OPERATOR_OP};
 use credentials_core::store::{
     fleet_records::ShownGroup, EncryptedStore, ShownRevokeEvidence, ShownRevokeReply,
     ShownRevokeRequest,
 };
-use serde::Deserialize;
+use serde::{de::IgnoredAny, Deserialize};
 use std::sync::Arc;
 use tokio::time::{timeout_at, Instant};
 
@@ -27,13 +27,52 @@ struct ShownFrame {
     params: ShownParams,
 }
 
+#[derive(Deserialize)]
+struct OperatorFrame {
+    #[serde(rename = "params")]
+    _params: OperatorFields,
+}
+
+// Read field names, not values. The operator handler decodes the operation after
+// checking its bind and request size.
+#[derive(Deserialize)]
+struct OperatorFields {
+    #[serde(rename = "op")]
+    _op: IgnoredAny,
+    #[serde(rename = "v")]
+    _v: IgnoredAny,
+    #[serde(rename = "grant_id")]
+    _grant_id: Option<IgnoredAny>,
+    #[serde(rename = "shown")]
+    _shown: Option<ReferenceFields>,
+}
+
+#[derive(Deserialize)]
+struct ReferenceFields {
+    #[serde(rename = "grant_id")]
+    _grant_id: IgnoredAny,
+    #[serde(rename = "computer")]
+    _computer: IgnoredAny,
+    #[serde(rename = "record_digest")]
+    _record_digest: IgnoredAny,
+}
+
 /// The request envelope rejects duplicate `params`, but the JSON map for its contents
-/// does not. Check shown requests against the original bytes before dispatch.
+/// does not. Detect duplicate revoke fields by inspecting the original bytes.
 pub(crate) fn check_raw_params(body: &mut Result<ReadRequest, serde_json::Error>, raw: &[u8]) {
     let Ok(request) = body else { return };
     if request.method == REVOKE_OP
         && request.params.get("shown").is_some()
         && !serde_json::from_slice::<ShownFrame>(raw).is_ok_and(|r| r.params.shown.is_valid())
+    {
+        request.params = serde_json::Value::Null;
+    }
+    if request.method == OP_OPERATOR_OP
+        && request.params.get("op").and_then(serde_json::Value::as_str)
+            == Some("admin.secret_revoke_grant")
+        // Leave enrollment tokens visible so the bind check can reject bearer requests.
+        && request.params.get("enrollment_token").is_none()
+        && serde_json::from_slice::<OperatorFrame>(raw).is_err()
     {
         request.params = serde_json::Value::Null;
     }

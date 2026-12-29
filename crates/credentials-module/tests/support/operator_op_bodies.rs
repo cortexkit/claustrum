@@ -223,5 +223,13 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         .collect();
     assert_eq!(tested, variants);
     assert_eq!(tested.len(), cases.len());
+    // Both request shapes share the same operation discriminator and version gate.
+    let mut cases = cases;
+    cases.push((
+        json!({"op":"admin.secret_revoke_grant","v":99,"shown":{
+            "grant_id":"a".repeat(32),"computer":member,"record_digest":"b".repeat(64)
+        }}),
+        true,
+    ));
     cases
 }

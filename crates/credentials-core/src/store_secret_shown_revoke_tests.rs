@@ -92,7 +92,7 @@ fn apply_at(
     now: i64,
 ) -> Result<Value, SecretError> {
     store
-        .fenced_write(|tx| store.revoke_shown_grant_tx(tx, r, machine, Some(evidence), ACTOR, now))
+        .secret_operator_revoke_shown(r, machine, evidence, ACTOR, || now)
         .map_err(|_| SecretError::StoreError)?
 }
 

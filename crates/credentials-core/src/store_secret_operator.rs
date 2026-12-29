@@ -600,6 +600,20 @@ impl EncryptedStore {
             Err(_) => Err(StoreOpError::Store("secret grant revoke refused".into())),
         }
     }
+
+    /// Apply the daemon's request-scoped evidence only under the vault write lease.
+    pub fn secret_operator_revoke_shown(
+        &self,
+        request: &super::ShownRevokeRequest,
+        machine: Option<&str>,
+        evidence: &super::ShownRevokeEvidence,
+        actor: &str,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Result<serde_json::Value, SecretError>, StoreOpError> {
+        Ok(self.fenced_write_or_rollback(|tx| {
+            self.revoke_shown_grant_tx(tx, request, machine, Some(evidence), actor, clock())
+        })?)
+    }
 }
 
 /// Grammar and limit refusals at the operator door reuse the store's existing

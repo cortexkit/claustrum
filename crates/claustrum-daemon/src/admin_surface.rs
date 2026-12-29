@@ -33,8 +33,9 @@ use credentials_core::admin_approval::{ApprovalContext, ApprovalGuard};
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN, VAULT_ID_LEN};
 #[cfg(test)]
 use credentials_core::admin_ops::ADMIN_OP_SCHEMA_V1;
-use credentials_core::admin_ops::{AdminOpBody, SecretHomeTarget};
+use credentials_core::admin_ops::{AdminOpBody, SecretHomeTarget, SecretRevokeGrantRequest};
 use credentials_core::admin_widening::{WideningClass, WideningEffects, WideningPlan};
+use credentials_core::agent_secret::SecretError;
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::engine::RefreshEngine;
 use credentials_core::federation::{
@@ -46,7 +47,7 @@ use credentials_core::secret::Secret;
 use credentials_core::settings::TerminalWidening;
 use credentials_core::store::{
     flow_entries::FlowPinCarryPlan, parse_declared_grants, DeclaredGrantSet, EncryptedStore,
-    IncarnationFence, SettingsRefSet, StoreOpError,
+    IncarnationFence, SettingsRefSet, ShownRevokeRequest, StoreOpError,
 };
 use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
@@ -117,6 +118,7 @@ pub enum AdminApplyError {
         version: u32,
         supported: &'static str,
     },
+    ShownRevokeUnavailable,
     Store(StoreOpError),
 }
 
@@ -128,6 +130,7 @@ impl std::fmt::Debug for AdminApplyError {
                 .field("version", version)
                 .field("supported", supported)
                 .finish(),
+            Self::ShownRevokeUnavailable => f.write_str("ShownRevokeUnavailable"),
             Self::Store(_) => f.write_str("Store(..)"),
         }
     }
@@ -205,6 +208,9 @@ impl AdminDispatch {
             Self::LoginMove(Err(refusal)) => login_move::admin_refusal(refusal),
             Self::Local(Ok(result)) => AdminOutcome::Ok(result),
             Self::Local(Err(AdminApplyError::Store(error))) => store_err(error),
+            Self::Local(Err(AdminApplyError::ShownRevokeUnavailable)) => {
+                refused("callosum_unavailable", "transient", None)
+            }
             Self::Local(Err(AdminApplyError::UnsupportedSchemaVersion { version, supported })) => {
                 AdminOutcome::Refused(format!(
                     "unsupported admin op schema version/variant pairing {version} ({supported})"
@@ -286,6 +292,27 @@ pub(crate) enum AdminAdmission<'a> {
     /// except for a plan or charge label, which never asks on the phone.
     #[allow(dead_code)] // Only the daemon binary's `manage.*` layer builds it.
     Phone(PhoneApproval<'a>),
+}
+
+enum ShownRevokeRoute<'a> {
+    Direct { channel: u16, epoch: u32 },
+    Desktop(&'a OperatorBind, &'a RouteEpochMap),
+}
+
+impl ShownRevokeRoute<'_> {
+    fn while_live<T>(&self, admin: &AdminSurface, start: impl FnOnce() -> T) -> Option<T> {
+        match *self {
+            Self::Direct { channel, epoch } => admin.while_direct(channel, epoch, start),
+            Self::Desktop(bind, epochs) => bind.while_live(epochs, start),
+        }
+    }
+
+    fn closed(&self) -> AdminDispatch {
+        match self {
+            Self::Direct { .. } => AdminDispatch::Daemon(approval_unavailable("route_closed")),
+            Self::Desktop(..) => AdminDispatch::BindChanged,
+        }
+    }
 }
 
 /// What the `manage.*` layer authorized before handing a paired device's change over: the
@@ -470,6 +497,9 @@ pub struct AdminSurface {
     fleet_machine: Option<String>,
     /// The other computers' latest grant-state reports for the Secrets page's copies.
     grant_states: Arc<crate::federation::secret_grant_states::GrantStateCache>,
+    #[cfg(test)]
+    grant_state_test_asker:
+        OnceLock<Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>>,
 }
 
 /// The actor recorded in the audit trail for a route-driven admin write.
@@ -778,11 +808,23 @@ impl AdminSurface {
     fn grant_state_asker(
         &self,
     ) -> Option<Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>> {
+        #[cfg(test)]
+        if let Some(asker) = self.grant_state_test_asker.get() {
+            return Some(Arc::clone(asker));
+        }
         self.home.outbound().map(|client| {
             Arc::new(crate::federation::secret_grant_states::OutboundAsker(
                 client.clone(),
             )) as Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_grant_state_test_asker(
+        &self,
+        asker: Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>,
+    ) {
+        assert!(self.grant_state_test_asker.set(asker).is_ok());
     }
 
     /// The grant-state reports this surface keeps. Tests and recorded samples seed it.
@@ -816,6 +858,8 @@ impl AdminSurface {
             sync_outgoing: Arc::default(),
             fleet_machine: None,
             grant_states: Arc::default(),
+            #[cfg(test)]
+            grant_state_test_asker: OnceLock::new(),
             engine,
             mac_key,
             vault_id,
@@ -1819,6 +1863,29 @@ impl AdminSurface {
         if let Err(error) = validate_op(&op) {
             return AdminDispatch::Local(Err(error));
         }
+        if let AdminOpBody::SecretRevokeGrant {
+            request: SecretRevokeGrantRequest::Shown { shown },
+            ..
+        } = op
+        {
+            let route = match admission {
+                AdminAdmission::Direct(approval) => ShownRevokeRoute::Direct {
+                    channel: approval.channel,
+                    epoch: approval.epoch,
+                },
+                AdminAdmission::Exempt(Some((bind, epochs))) => {
+                    ShownRevokeRoute::Desktop(bind, epochs)
+                }
+                _ => {
+                    return AdminDispatch::Daemon(refused(
+                        "operator_op_not_allowed",
+                        "permanent",
+                        None,
+                    ))
+                }
+            };
+            return self.dispatch_shown_revoke(shown, actor, route).await;
+        }
         if op.saves_port_or_address() {
             crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
         }
@@ -2161,6 +2228,61 @@ impl AdminSurface {
                 tracing::warn!(target: "ck_claustrum::admin_surface", "declared grants could not be read completely");
             }
         }
+        AdminDispatch::Local(result)
+    }
+
+    async fn dispatch_shown_revoke(
+        &self,
+        shown: ShownRevokeRequest,
+        actor: &str,
+        route: ShownRevokeRoute<'_>,
+    ) -> AdminDispatch {
+        if route.while_live(self, || ()).is_none() {
+            return route.closed();
+        }
+        if !shown.is_valid() {
+            return AdminDispatch::Local(Err(AdminApplyError::Store(StoreOpError::Encode(
+                "invalid_params: invalid shown grant reference".into(),
+            ))));
+        }
+        // The submitted reference is the operator's choice from the list, not proof
+        // that the list is still current. Only evidence from this request can be used.
+        let store = Arc::clone(self.engine.store());
+        let machine = self.fleet_machine.clone();
+        let clock = crate::secret_phone::approval_clock();
+        let asker = self.grant_state_asker();
+        let evidence = crate::federation::shown_revoke::collect(
+            Arc::clone(&store),
+            &shown,
+            machine.as_deref(),
+            clock(),
+            asker.as_deref(),
+        )
+        .await;
+        let actor = actor.to_owned();
+        let Some(worker) = route.while_live(self, || {
+            tokio::task::spawn_blocking(move || {
+                store.secret_operator_revoke_shown(
+                    &shown,
+                    machine.as_deref(),
+                    &evidence,
+                    &actor,
+                    clock,
+                )
+            })
+        }) else {
+            return route.closed();
+        };
+        let result = match worker.await {
+            Ok(Ok(Ok(reply))) => Ok(reply),
+            Ok(Ok(Err(SecretError::PairingUnavailable))) => {
+                Err(AdminApplyError::ShownRevokeUnavailable)
+            }
+            Ok(Err(error)) => Err(AdminApplyError::Store(error)),
+            _ => Err(AdminApplyError::Store(StoreOpError::Store(
+                "secret grant revoke failed".into(),
+            ))),
+        };
         AdminDispatch::Local(result)
     }
 }

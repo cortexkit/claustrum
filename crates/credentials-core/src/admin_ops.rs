@@ -24,11 +24,11 @@ use crate::charge_basis::{ChargeAllowance, ChargeBasis};
 use crate::federation::{MemberGrantOperation, MemberGrantSelector};
 use crate::record::{CredentialKind, RecordIdentity, VaultRecord};
 use crate::store::module_secrets::{validate_module_secret_name, ModuleSecretOwner};
-use crate::store::IncarnationFence;
 use crate::store::{
     mint_handle, EncryptedStore, GrantOperation, ReadGrant, RecordMeta, SelectorKind,
     SetCategoryMode, SetProvidersMode, StoreOpError,
 };
+use crate::store::{IncarnationFence, ShownRevokeRequest};
 
 /// The admin-op schema version. Bumped only on a breaking op-body change; the
 /// module refuses any other version rather than best-effort parsing it.
@@ -121,6 +121,65 @@ where
         recovery_key_id,
     } = Fields::deserialize(deserializer)?;
     Ok((v, request_id, recovery_key_id))
+}
+
+/// A plain ID and an exact remote reference are different requests, not fallbacks.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum SecretRevokeGrantRequest {
+    Plain { grant_id: String },
+    Shown { shown: ShownRevokeRequest },
+}
+
+fn secret_revoke_grant_fields<'de, D>(de: D) -> Result<(u32, SecretRevokeGrantRequest), D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{value::MapAccessDeserializer, Error, MapAccess, Visitor};
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        v: u32,
+        #[serde(default, deserialize_with = "present_string")]
+        grant_id: Option<String>,
+        #[serde(default, deserialize_with = "present_shown")]
+        shown: Option<ShownRevokeRequest>,
+    }
+
+    fn present_shown<'de, D: serde::Deserializer<'de>>(
+        de: D,
+    ) -> Result<Option<ShownRevokeRequest>, D::Error> {
+        ShownRevokeRequest::deserialize(de).map(Some)
+    }
+
+    struct Object;
+    impl<'de> Visitor<'de> for Object {
+        type Value = (u32, SecretRevokeGrantRequest);
+
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("a grant revoke object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            let Fields { v, grant_id, shown } =
+                Fields::deserialize(MapAccessDeserializer::new(map))?;
+            let request = match (grant_id, shown) {
+                (Some(grant_id), None) => SecretRevokeGrantRequest::Plain { grant_id },
+                (None, Some(shown)) if shown.is_valid() => {
+                    SecretRevokeGrantRequest::Shown { shown }
+                }
+                (None, Some(_)) => return Err(A::Error::custom("invalid shown grant reference")),
+                _ => {
+                    return Err(A::Error::custom(
+                        "expected exactly one of grant_id and shown",
+                    ))
+                }
+            };
+            Ok((v, request))
+        }
+    }
+    de.deserialize_map(Object)
 }
 
 /// The body of `admin.secret_switch_dry_run` and `admin.secret_switch_start`.
@@ -781,7 +840,12 @@ pub enum AdminOpBody {
     ModuleSecretMove { v: u32, from: String, to: String },
     /// `ck auth secret revoke`: remove one grant by id, keeping the secret itself.
     #[serde(rename = "admin.secret_revoke_grant")]
-    SecretRevokeGrant { v: u32, grant_id: String },
+    #[serde(deserialize_with = "secret_revoke_grant_fields")]
+    SecretRevokeGrant {
+        v: u32,
+        #[serde(flatten)]
+        request: SecretRevokeGrantRequest,
+    },
     /// `ck auth secret home set <member-id>|self` and `ck auth secret home unset`: name
     /// the vault that holds this account's agent secrets (`secrets.home_member`).
     ///
@@ -1449,11 +1513,17 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("name", name)
                 .field("computer", computer)
                 .finish(),
-            AdminOpBody::SecretRevokeGrant { v, grant_id } => f
-                .debug_struct("SecretRevokeGrant")
-                .field("v", v)
-                .field("grant_id", grant_id)
-                .finish(),
+            AdminOpBody::SecretRevokeGrant { v, request } => {
+                let mut debug = f.debug_struct("SecretRevokeGrant");
+                debug.field("v", v);
+                match request {
+                    SecretRevokeGrantRequest::Plain { grant_id } => {
+                        debug.field("grant_id", grant_id)
+                    }
+                    SecretRevokeGrantRequest::Shown { .. } => debug.field("shown", &"<reference>"),
+                }
+                .finish()
+            }
             AdminOpBody::SecretHomeSet { v, home } => f
                 .debug_struct("SecretHomeSet")
                 .field("v", v)
@@ -2189,7 +2259,6 @@ impl AdminOpBody {
             | AdminOpBody::ModuleSecretList { .. }
             | AdminOpBody::ModuleSecretDelete { .. }
             | AdminOpBody::ModuleSecretMove { .. }
-            | AdminOpBody::SecretRevokeGrant { .. }
             // Setting the secret home to this vault, or clearing it, is a local write.
             | AdminOpBody::SecretHomeSet {
                 home: SecretHomeTarget::ThisVault | SecretHomeTarget::Unset,
@@ -2204,6 +2273,9 @@ impl AdminOpBody {
             | AdminOpBody::MemberRevoke { .. }
             | AdminOpBody::SigningPublicKey { .. }
             | AdminOpBody::MemberList { .. } => false,
+            AdminOpBody::SecretRevokeGrant { request, .. } => {
+                matches!(request, SecretRevokeGrantRequest::Shown { .. })
+            }
             // The self id is checked against the member id callosum computes for this
             // computer; a send and an accept look up a peer's announced key, a send and
             // a resume deliver, a remote add fetches from the home, and a member grant
@@ -3629,9 +3701,14 @@ fn apply_op(
             )?;
             Ok(serde_json::json!({"moved": moved}))
         }
-        AdminOpBody::SecretRevokeGrant { grant_id, .. } => {
-            store.secret_operator_revoke_audited(&grant_id, actor)
-        }
+        AdminOpBody::SecretRevokeGrant {
+            request: SecretRevokeGrantRequest::Plain { grant_id },
+            ..
+        } => store.secret_operator_revoke_audited(&grant_id, actor),
+        op @ AdminOpBody::SecretRevokeGrant {
+            request: SecretRevokeGrantRequest::Shown { .. },
+            ..
+        } => Err(requires_daemon_refusal(&op)),
         AdminOpBody::SecretHomeSet {
             home: home @ (SecretHomeTarget::ThisVault | SecretHomeTarget::Unset),
             ..
@@ -4295,6 +4372,46 @@ pub enum StoreMode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secret_revoke_grant_wire_keeps_plain_bytes_and_requires_daemon_for_shown() {
+        use super::*;
+
+        let plain =
+            r#"{"op":"admin.secret_revoke_grant","v":2,"grant_id":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}"#;
+        let plain_op = serde_json::from_str::<AdminOpBody>(plain).unwrap();
+        assert_eq!(serde_json::to_string(&plain_op).unwrap(), plain);
+        assert!(!plain_op.requires_daemon());
+
+        let shown_op = AdminOpBody::SecretRevokeGrant {
+            v: ADMIN_OP_SCHEMA_V2,
+            request: SecretRevokeGrantRequest::Shown {
+                shown: ShownRevokeRequest {
+                    grant_id: "ab".repeat(16),
+                    computer: format!("fed-computer:{}", "cd".repeat(16)),
+                    record_digest: "ef".repeat(32),
+                },
+            },
+        };
+        let body = serde_json::to_string(&shown_op).unwrap();
+        let decoded = serde_json::from_str::<AdminOpBody>(&body).unwrap();
+        assert!(decoded.has_valid_schema_version());
+        assert!(decoded.requires_daemon());
+        assert_eq!(decoded.widening_class(), WideningClass::Never);
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), body);
+
+        // The old decoder required an outer ID. It could not turn the shown form
+        // into a plain revoke, even though it ignored unknown fields.
+        #[derive(Deserialize)]
+        #[serde(tag = "op")]
+        enum Legacy {
+            #[serde(rename = "admin.secret_revoke_grant")]
+            Revoke { v: u32, grant_id: String },
+        }
+        let Legacy::Revoke { v, grant_id } = serde_json::from_str(plain).unwrap();
+        assert_eq!((v, grant_id.as_str()), (2, "01ARZ3NDEKTSV4RRFFQ69G5FAV"));
+        assert!(serde_json::from_str::<Legacy>(&body).is_err());
+    }
+
     use super::*;
     use crate::record::CredentialKind;
 
@@ -5292,7 +5409,9 @@ mod admin_schema_v2_tests {
                 "SecretRevokeGrant",
                 AdminOpBody::SecretRevokeGrant {
                     v: v2,
-                    grant_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+                    request: SecretRevokeGrantRequest::Plain {
+                        grant_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+                    },
                 },
                 v2,
                 None,

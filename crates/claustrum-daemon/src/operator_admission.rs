@@ -219,6 +219,7 @@ pub(crate) fn apply_refusal(error: &AdminApplyError) -> Value {
         AdminApplyError::UnsupportedSchemaVersion { .. } => {
             refusal("op_version_unsupported", "permanent")
         }
+        AdminApplyError::ShownRevokeUnavailable => refusal("callosum_unavailable", "transient"),
         AdminApplyError::Store(error) => store_refusal(error),
     }
 }

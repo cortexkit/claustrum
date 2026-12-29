@@ -16,8 +16,8 @@ use claustrum_daemon::test_access::federation::ingress::{OP_REMOTE_TOKEN, OP_TRA
 use claustrum_daemon::test_access::federation::{HomeAnswer, RemoteReader};
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts};
 use credentials_core::admin_ops::{
-    AdminAuditOp, AdminOpBody, SecretHomeTarget, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
-    FEDERATION_REQUIRES_DAEMON,
+    AdminAuditOp, AdminOpBody, SecretHomeTarget, SecretRevokeGrantRequest, StoreMode,
+    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, FEDERATION_REQUIRES_DAEMON,
 };
 use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut, SecretScope};
 use credentials_core::audit::{AuditCtx, AuditOp};
@@ -958,7 +958,9 @@ async fn a_remote_role_vault_refuses_puts_and_deposits_but_allows_cleanup() {
     let revoked = ok(a
         .run(&AdminOpBody::SecretRevokeGrant {
             v: ADMIN_OP_SCHEMA_V2,
-            grant_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+            request: SecretRevokeGrantRequest::Plain {
+                grant_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+            },
         })
         .await);
     assert!(revoked.get("outcome").is_some(), "{revoked}");
@@ -1791,6 +1793,16 @@ async fn offline_runs_of_the_outbound_admin_ops_answer_federation_requires_daemo
             member: member.clone(),
             operation: MemberGrantOperation::TransferDeliver,
             selector: MemberGrantSelector::None,
+        },
+        AdminOpBody::SecretRevokeGrant {
+            v,
+            request: SecretRevokeGrantRequest::Shown {
+                shown: credentials_core::store::ShownRevokeRequest {
+                    grant_id: "abcdef0123456789abcdef0123456789".into(),
+                    computer: member.clone(),
+                    record_digest: "ab".repeat(32),
+                },
+            },
         },
         AdminOpBody::SecretHomeSet {
             v,

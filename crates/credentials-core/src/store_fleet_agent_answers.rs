@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
 
 use super::super::approval::requested_at_ms;
-use super::hour::{has_hour, materialize_answer};
+use super::hour::{has_hour, materialize_answer, HourContainer};
 use super::OpenCard;
 
 #[path = "store_fleet_agent_claims.rs"]
@@ -158,7 +158,7 @@ pub(super) fn commit(
 /// request inactive and consumes the request (trigger `secret_agent_card_closed`), so a
 /// head's next call files the next generation and a local-only, worker or sudo caller's
 /// next call files a fresh request, neither after a pause.
-fn reject(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<()> {
+pub(super) fn reject(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE secret_agent_cards SET active = 0 WHERE request_id = ?1 AND active = 1",
         [request_id],
@@ -277,13 +277,6 @@ pub(super) fn declined_just_now(
 struct Container<'a> {
     #[serde(borrow)]
     record: &'a RawValue,
-}
-
-#[derive(Deserialize)]
-struct HourContainer<'a> {
-    #[serde(borrow)]
-    record: &'a RawValue,
-    payload: String,
 }
 
 pub(super) fn answered_at_ms(record: &Value) -> Option<i64> {

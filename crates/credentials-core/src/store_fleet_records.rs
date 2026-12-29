@@ -666,7 +666,11 @@ impl FleetRecordTransaction<'_, '_> {
         hash: &str,
         answer: &RecordAnswer,
     ) -> rusqlite::Result<bool> {
-        self.settle(key, hash, "final", answer)
+        let changed = self.settle(key, hash, "final", answer)?;
+        if changed {
+            self.void_pinned_card_answer(key, None)?;
+        }
+        Ok(changed)
     }
 
     fn settle(

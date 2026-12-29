@@ -279,7 +279,18 @@ pub(super) fn settle_held(
     let arrived_at = delivered.map(|delivered| (delivered.hash, delivered.arrived_at));
     let delivered = delivered.map(|delivered| delivered.hash);
     let containers = tx.containers(key)?;
+    let pinned = tx.pinned_card_answer(key)?;
+    // Until the saved answer itself reaches the guard, another signature can be held, but
+    // cannot apply. Once the pinned container is here, its verification decides the record.
+    let pinned_here = pinned.as_ref().and_then(|(hash, _)| {
+        containers
+            .iter()
+            .any(|c| &c.hash == hash)
+            .then_some(hash.as_str())
+    });
+    let mut pinned_invalid = false;
     for container in &containers {
+        let selected = pinned_here.is_none_or(|hash| hash == container.hash);
         let record =
             Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let payload = match record.stage_one(env) {
@@ -349,9 +360,10 @@ pub(super) fn settle_held(
                     if is_secret {
                         secret.verified.insert(container.hash.as_str());
                     }
-                    if verified_candidate
-                        .as_ref()
-                        .is_none_or(|before| before.late && !late)
+                    if selected
+                        && verified_candidate
+                            .as_ref()
+                            .is_none_or(|before| before.late && !late)
                     {
                         verified_candidate = Some(VerifiedContainer {
                             hash: container.hash.as_str(),
@@ -368,6 +380,7 @@ pub(super) fn settle_held(
                 Err(Refusal::SignatureInvalid) => {
                     tx.drop_invalid_signature(key, &container.hash)?;
                     bad_delivery |= delivered == Some(container.hash.as_str());
+                    pinned_invalid |= pinned_here == Some(container.hash.as_str());
                     if is_secret {
                         secret.rejected.insert(container.hash.as_str());
                     }
@@ -386,7 +399,10 @@ pub(super) fn settle_held(
                     if is_secret {
                         secret.rejected.insert(container.hash.as_str());
                     }
-                    final_candidate.get_or_insert((container.hash.as_str(), answer(error.code())));
+                    if selected {
+                        final_candidate
+                            .get_or_insert((container.hash.as_str(), answer(error.code())));
+                    }
                     continue;
                 }
                 Err(_) => return Err(rusqlite::Error::InvalidQuery),
@@ -394,6 +410,9 @@ pub(super) fn settle_held(
         } else {
             "keybook_unavailable"
         };
+        if !selected {
+            continue;
+        }
         timely_waits |= !late && waiting != "signer_removed";
         let over = late || ended;
         if is_secret
@@ -410,6 +429,17 @@ pub(super) fn settle_held(
     if secret.any {
         for hash in &secret.rejected {
             tx.invalidate_rejected_secret_answer(key, hash)?;
+        }
+        // The rejected pin ends the card, not the record. Return a signature error only
+        // for the container being delivered, and do not apply another container in this pass.
+        if pinned_invalid {
+            return Ok(if bad_delivery {
+                Some(answer("signature_invalid"))
+            } else if secret.removed_delivery {
+                Some(answer("signer_removed"))
+            } else {
+                tx.held(key)?.map(|row| row.answer)
+            });
         }
         let current = if let Some(VerifiedContainer {
             hash,

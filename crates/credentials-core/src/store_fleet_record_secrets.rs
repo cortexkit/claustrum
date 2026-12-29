@@ -914,6 +914,7 @@ impl FleetRecordTransaction<'_, '_> {
         key: &RecordKey,
         hash: &str,
     ) -> rusqlite::Result<()> {
+        self.void_pinned_card_answer(key, Some(hash))?;
         self.tx.execute(
             "UPDATE secret_prepared_records SET active = 0
              WHERE record_id = ?1 AND record_digest = ?2 AND active = 1 AND flow_install_id IS NULL

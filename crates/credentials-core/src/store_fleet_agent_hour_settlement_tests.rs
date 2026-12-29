@@ -11,6 +11,9 @@ use cortexkit_fleet_records::{Computers, Grant, Record};
 use rusqlite::params;
 use std::future::ready;
 
+#[path = "store_fleet_agent_hour_acceptance_tests.rs"]
+mod hour_acceptance_tests;
+
 const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 const DELIVERY_END: i64 = NOW + 7 * DAY;

@@ -6,8 +6,9 @@ use cingulate_grant::{
     SubjectKind,
 };
 use cortexkit_fleet_records::{fingerprint, Computers, Record};
-use rusqlite::{params, OptionalExtension, Transaction};
-use serde_json::{json, Value};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::Deserialize;
+use serde_json::{json, value::RawValue, Value};
 
 use crate::agent_secret::{SecretError, SecretScope};
 use crate::fleet_record_guard::{
@@ -30,7 +31,7 @@ macro_rules! has_hour {
         )
     };
 }
-pub(super) use has_hour;
+pub(in crate::store) use has_hour;
 
 struct HourSource {
     id: String,
@@ -50,8 +51,15 @@ struct MatchedHour {
     payload_digest: String,
 }
 
+#[derive(Deserialize)]
+pub(super) struct HourContainer<'a> {
+    #[serde(borrow)]
+    pub record: &'a RawValue,
+    pub payload: String,
+}
+
 impl HourSource {
-    fn load(tx: &Transaction<'_>, request: &str, reserved: &str) -> rusqlite::Result<Option<Self>> {
+    fn load(tx: &Connection, request: &str, reserved: &str) -> rusqlite::Result<Option<Self>> {
         tx.query_row(
             "SELECT p.record_id, p.record, p.payload, p.destination, c.fleet_id, c.computer_id,
                     c.head_agent_id, c.secret_name, c.expires_at_ms
@@ -146,6 +154,83 @@ impl HourSource {
             && expected_payload.canonical_bytes() == payload)
             .then_some(hour)
     }
+}
+
+/// A delivery can wait for an outstanding card, but it does not prepare a record or pick
+/// a choice. Deadline observation must run first: if there are too many overdue cards,
+/// the oldest one closes and may be the card this delivery concerns.
+pub(super) fn outstanding_delivery(
+    tx: &Transaction<'_>,
+    reserved: &str,
+    record: &[u8],
+    payload: &[u8],
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let request: Option<String> = tx
+        .query_row(
+            "SELECT request_id FROM secret_agent_cards c WHERE active=1 AND attempts>0
+           AND settled_card_id IS NULL AND COALESCE(answer_until_ms, expires_at_ms)>?2
+           AND json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id')=?1",
+            params![reserved, now],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(request) = request else {
+        return Ok(false);
+    };
+    Ok(HourSource::load(tx, &request, reserved)?
+        .and_then(|source| source.matches(reserved, record, payload))
+        .is_some_and(|hour| now < hour.end))
+}
+
+/// Does the guard already hold an answer to this active card with `grant.hour`? This lookup does
+/// not authenticate a signature: even an answer still waiting for keys must prevent a resend.
+pub(in crate::store) fn guard_has_answer(tx: &Connection, request: &str) -> rusqlite::Result<bool> {
+    let reserved: Option<String> = tx
+        .query_row(
+            "SELECT json_extract(CAST(request_body AS TEXT), '$.grant.hour.grant_id')
+           FROM secret_agent_cards WHERE request_id=?1 AND active=1 AND attempts>0",
+            [request],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(reserved) = reserved else {
+        return Ok(false);
+    };
+    let matched: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM fleet_accepted_grants g WHERE g.grant_id=?2 OR EXISTS (
+                     SELECT 1 FROM secret_prepared_records p WHERE p.request_id=?1 AND p.record_id=g.grant_id))
+             OR EXISTS (SELECT 1 FROM secret_prepared_records p JOIN fleet_held_records h
+                         ON h.record_id=p.record_id AND h.record_digest=p.record_digest
+                         WHERE p.request_id=?1 AND p.record_id!=?2 AND h.phase='held')",
+        params![request, reserved],
+        |r| r.get(0),
+    )?;
+    if matched {
+        return Ok(true);
+    }
+    let Some(source) = HourSource::load(tx, request, &reserved)? else {
+        return Ok(false);
+    };
+    let mut held = tx.prepare(
+        "SELECT c.container FROM fleet_held_records h JOIN fleet_record_containers c
+            USING(record_id, record_digest) WHERE h.record_id=?1 AND h.phase='held'",
+    )?;
+    for container in held.query_map([&reserved], |r| r.get::<_, Vec<u8>>(0))? {
+        let container = container?;
+        if let Ok(wire) = serde_json::from_slice::<HourContainer<'_>>(&container) {
+            if let Ok(payload) = BASE64_URL_SAFE_NO_PAD.decode(wire.payload) {
+                if source
+                    .matches(&reserved, wire.record.get().as_bytes(), &payload)
+                    .is_some()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Copy the saved secret binding from the card's Fonso-only permanent option to the exact hour

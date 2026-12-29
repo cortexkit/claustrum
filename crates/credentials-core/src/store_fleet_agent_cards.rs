@@ -35,9 +35,10 @@ mod cleanup;
 pub(in crate::store) use cleanup::NEVER_CLEANED;
 #[path = "store_fleet_agent_hour.rs"]
 mod hour;
+pub(in crate::store) use hour::{guard_has_answer, has_hour};
 #[path = "store_fleet_agent_card_sign_in.rs"]
 mod sign_in;
-use hour::{has_hour, HeadAsks, HourChoice};
+use hour::{HeadAsks, HourChoice};
 
 #[cfg(test)]
 #[path = "store_fleet_ssh_card_tests.rs"]
@@ -508,6 +509,69 @@ pub(in crate::store) const CARDS: CardTable = CardTable {
 };
 
 impl FleetRecordTransaction<'_, '_> {
+    /// The exact container pinned by a new-format card for this record and digest.
+    /// The boolean says whether the choice was the reserved hour rather than a permanent grant.
+    pub(crate) fn pinned_card_answer(
+        &self,
+        key: &RecordKey,
+    ) -> rusqlite::Result<Option<(String, bool)>> {
+        Ok(self
+            .new_format_answer(key)?
+            .map(|(_, hash, hour)| (hash, hour)))
+    }
+
+    /// A bad signature concerns one container; a final record refusal concerns every
+    /// signature on these record bytes. Neither is evidence against another digest.
+    pub(crate) fn void_pinned_card_answer(
+        &self,
+        key: &RecordKey,
+        rejected_hash: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        if let Some((request, hash, _)) = self.new_format_answer(key)? {
+            if rejected_hash.is_none_or(|rejected| rejected == hash) {
+                answers::reject(self.transaction(), &request)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn new_format_answer(
+        &self,
+        key: &RecordKey,
+    ) -> rusqlite::Result<Option<(String, String, bool)>> {
+        let tx = self.transaction();
+        if !secret_permission_schema_present(tx)? {
+            return Ok(None);
+        }
+        tx.query_row(
+            concat!(
+                "SELECT a.request_id, a.container_hash,
+                        p.record_id IS json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id')
+                   FROM secret_prepared_records p JOIN secret_agent_cards c USING(request_id)
+                   JOIN secret_pending_answers a USING(request_id)
+                  WHERE p.record_id=?1 AND p.record_digest=?2 AND c.active=1
+                    AND a.answered_choice_id='grant:' || p.record_id AND a.container_hash IS NOT NULL AND ",
+                has_hour!("c")
+            ),
+            params![key.id, key.digest],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()
+    }
+
+    pub(crate) fn matches_outstanding_hour(
+        &self,
+        key: &RecordKey,
+        record: &[u8],
+        payload: &[u8],
+        now: u64,
+    ) -> rusqlite::Result<bool> {
+        let tx = self.transaction();
+        if !secret_permission_schema_present(tx)? {
+            return Ok(false);
+        }
+        hour::outstanding_delivery(tx, &key.id, record, payload, sql_i64(now)?)
+    }
+
     /// Visit the card this record concerns before the guard holds or evaluates the record.
     /// The hour's grant ID in the request body can find an outstanding card, but it does not
     /// prove a grant was prepared.
@@ -648,6 +712,9 @@ impl EncryptedStore {
             // `recovery_attempted` is one that Approvals has lost. This attempt clears the
             // mark, because from now on Approvals may have the card again.
             let removed = computer_was_removed(tx)?;
+            if guard_has_answer(tx, id)? {
+                return Ok(None);
+            }
             let claimed = tx.query_row(
                 "UPDATE secret_agent_cards
                     SET attempts=attempts+1, recovery_attempted=(active=0)

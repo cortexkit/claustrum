@@ -1,6 +1,8 @@
 //! Local secret use against the guard's Applied records, under the vault writer fence.
 
-use super::super::fleet_agent_cards::{ssh_destination, ssh_local_use, CardSubject, OpenCard};
+use super::super::fleet_agent_cards::{
+    self, ssh_destination, ssh_local_use, CardPreparation, CardSubject, FleetCardMode, OpenCard,
+};
 use super::*;
 use crate::fleet_record_guard::{
     fleet_flow_holder_matches, FleetRecordGuard, FleetSecretUse, VerifiedAgentStamp,
@@ -19,6 +21,27 @@ pub enum FleetAgentUse {
         /// The card the call waits for, or `None` when no card was saved.
         card: Option<OpenCard>,
     },
+}
+
+/// A fleet use attempt either finishes the call or asks for the mode of a new head card.
+pub enum FleetAgentUseAttempt {
+    Done(FleetAgentUse),
+    NeedsCardMode,
+}
+
+impl FleetAgentUseAttempt {
+    fn done(self) -> Result<FleetAgentUse, SecretUseRefusal> {
+        match self {
+            Self::Done(outcome) => Ok(outcome),
+            Self::NeedsCardMode => Err(SecretError::StoreError.into()),
+        }
+    }
+}
+
+struct CardRequest<'a> {
+    asking: &'a AskingScope,
+    fresh: bool,
+    mode: FleetCardMode,
 }
 
 /// What a fleet vault holds for one SSH signature.
@@ -42,10 +65,10 @@ impl EncryptedStore {
             machine,
             stamp,
             None,
-            false,
             |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
             clock,
-        )
+        )?
+        .done()
     }
 
     pub fn fleet_agent_use_for_card(
@@ -56,14 +79,16 @@ impl EncryptedStore {
         call: &SecretUse,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUse, SecretUseRefusal> {
-        self.fleet_agent_use_inner(
-            Some(machine),
+        self.fleet_agent_use_with_card_mode(
+            machine,
             stamp,
-            Some(asking_scope),
+            asking_scope,
+            call,
             false,
-            |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
+            FleetCardMode::Old,
             clock,
-        )
+        )?
+        .done()
     }
 
     pub fn fleet_agent_use_by_target(
@@ -73,7 +98,8 @@ impl EncryptedStore {
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUse, SecretUseRefusal> {
-        self.fleet_agent_use_by_target_inner(machine, stamp, None, false, call, clock)
+        self.fleet_agent_use_by_target_inner(machine, stamp, None, call, clock)?
+            .done()
     }
 
     pub fn fleet_agent_use_by_target_for_card(
@@ -84,14 +110,16 @@ impl EncryptedStore {
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUse, SecretUseRefusal> {
-        self.fleet_agent_use_by_target_inner(
-            Some(machine),
+        self.fleet_agent_use_by_target_with_card_mode(
+            machine,
             stamp,
-            Some(asking_scope),
-            false,
+            asking_scope,
             call,
+            false,
+            FleetCardMode::Old,
             clock,
-        )
+        )?
+        .done()
     }
 
     pub fn fleet_agent_use_fresh_card(
@@ -102,14 +130,16 @@ impl EncryptedStore {
         call: &SecretUse,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUse, SecretUseRefusal> {
-        self.fleet_agent_use_inner(
-            Some(machine),
+        self.fleet_agent_use_with_card_mode(
+            machine,
             stamp,
-            Some(asking_scope),
+            asking_scope,
+            call,
             true,
-            |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
+            FleetCardMode::Old,
             clock,
-        )
+        )?
+        .done()
     }
 
     pub fn fleet_agent_use_by_target_fresh_card(
@@ -120,11 +150,64 @@ impl EncryptedStore {
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUse, SecretUseRefusal> {
+        self.fleet_agent_use_by_target_with_card_mode(
+            machine,
+            stamp,
+            asking_scope,
+            call,
+            true,
+            FleetCardMode::Old,
+            clock,
+        )?
+        .done()
+    }
+
+    /// Ask for readiness only if use would otherwise save a new head card. Retry the whole
+    /// use decision with a known mode; the first attempt reserves neither room nor a card ID.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fleet_agent_use_with_card_mode(
+        &self,
+        machine: &str,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: &AskingScope,
+        call: &SecretUse,
+        fresh_card: bool,
+        mode: FleetCardMode,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUseAttempt, SecretUseRefusal> {
+        self.fleet_agent_use_inner(
+            Some(machine),
+            stamp,
+            Some(CardRequest {
+                asking: asking_scope,
+                fresh: fresh_card,
+                mode,
+            }),
+            |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
+            clock,
+        )
+    }
+
+    /// The same mode negotiation for an eligible target-only key use.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fleet_agent_use_by_target_with_card_mode(
+        &self,
+        machine: &str,
+        stamp: VerifiedAgentStamp<'_>,
+        asking_scope: &AskingScope,
+        call: &SecretUseByTarget,
+        fresh_card: bool,
+        mode: FleetCardMode,
+        clock: impl Fn() -> i64,
+    ) -> Result<FleetAgentUseAttempt, SecretUseRefusal> {
         self.fleet_agent_use_by_target_inner(
             Some(machine),
             stamp,
-            Some(asking_scope),
-            true,
+            Some(CardRequest {
+                asking: asking_scope,
+                fresh: fresh_card,
+                mode,
+            }),
             call,
             clock,
         )
@@ -134,17 +217,15 @@ impl EncryptedStore {
         &self,
         machine: Option<&str>,
         stamp: VerifiedAgentStamp<'_>,
-        asking_scope: Option<&AskingScope>,
-        fresh_card: bool,
+        card_request: Option<CardRequest<'_>>,
         call: &SecretUseByTarget,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretUseRefusal> {
+    ) -> Result<FleetAgentUseAttempt, SecretUseRefusal> {
         let mut unknown = false;
         let result = self.fleet_agent_use_inner(
             machine,
             stamp,
-            asking_scope,
-            fresh_card,
+            card_request,
             |store, tx| {
                 let selected = store.select_basic_auth(tx, call)?;
                 unknown = matches!(selected, Err(SecretError::NotFound));
@@ -163,17 +244,18 @@ impl EncryptedStore {
         &self,
         machine: Option<&str>,
         stamp: VerifiedAgentStamp<'_>,
-        asking_scope: Option<&AskingScope>,
-        fresh_card: bool,
+        card_request: Option<CardRequest<'_>>,
         resolve: impl FnOnce(
             &Self,
             &Transaction<'_>,
         ) -> rusqlite::Result<Result<ResolvedAgentUse<'a>, SecretError>>,
         clock: impl Fn() -> i64,
-    ) -> Result<FleetAgentUse, SecretUseRefusal> {
+    ) -> Result<FleetAgentUseAttempt, SecretUseRefusal> {
         if !self.secret_release_mode_is_fleet()? {
-            return Ok(FleetAgentUse::ForwardedMode);
+            return Ok(FleetAgentUseAttempt::Done(FleetAgentUse::ForwardedMode));
         }
+        let asking_scope = card_request.as_ref().map(|request| request.asking);
+        let fresh_card = card_request.as_ref().is_some_and(|request| request.fresh);
         let mut refused = None;
         let answer = self
             .fenced_write(|raw| {
@@ -259,7 +341,9 @@ impl EncryptedStore {
                                 raw, call, asking, &record, wanted, now,
                             )?;
                             if let Ok(Some(outcome)) = local {
-                                return Ok(Ok(FleetAgentUse::Released(outcome)));
+                                return Ok(Ok(FleetAgentUseAttempt::Done(
+                                    FleetAgentUse::Released(outcome),
+                                )));
                             }
                         }
                         let reply = release_with_sign_in(&record, state.signs_in(), now)
@@ -272,19 +356,21 @@ impl EncryptedStore {
                             ReleaseBy::Agent(call.sender),
                             now,
                         )?;
-                        return Ok(Ok(FleetAgentUse::Released(SecretUseOutcome {
-                            reply,
-                            last_use: None,
-                        })));
+                        return Ok(Ok(FleetAgentUseAttempt::Done(FleetAgentUse::Released(
+                            SecretUseOutcome {
+                                reply,
+                                last_use: None,
+                            },
+                        ))));
                     }
-                    if let Some(asking_scope) = asking_scope {
+                    if let Some(request) = &card_request {
                         let local = if fresh_card {
                             Ok(None)
                         } else {
                             self.release_fleet_local_grant(
                                 raw,
                                 call,
-                                asking_scope,
+                                request.asking,
                                 &record,
                                 LocalGrants::Any,
                                 now,
@@ -295,7 +381,9 @@ impl EncryptedStore {
                                 for state in mismatched {
                                     state.hold(&records)?;
                                 }
-                                return Ok(Ok(FleetAgentUse::Released(outcome)));
+                                return Ok(Ok(FleetAgentUseAttempt::Done(
+                                    FleetAgentUse::Released(outcome),
+                                )));
                             }
                             Err(error) => return Ok(Err(error.into())),
                             Ok(None) => {}
@@ -311,19 +399,23 @@ impl EncryptedStore {
                         if self.port_rule_unsupported(raw, &record.scope)? {
                             return Ok(Err(SecretError::SecretPortUnsupported.into()));
                         }
-                        match super::super::fleet_agent_cards::prepare(
+                        match fleet_agent_cards::prepare(
                             raw,
                             &records,
                             &guard,
                             Some(stamp),
-                            asking_scope,
+                            request.asking,
                             call,
                             CardSubject::Secret(&record),
                             now,
+                            request.mode,
                         )? {
-                            Ok(open) => {
+                            Ok(CardPreparation::Done(open)) => {
                                 self.note_agent_card_ask(open.as_ref(), now);
                                 card = open;
+                            }
+                            Ok(CardPreparation::NeedsCardMode) => {
+                                return Ok(Ok(FleetAgentUseAttempt::NeedsCardMode));
                             }
                             // Without a reason of its own, `not_found` means that the call names no
                             // agent to ask for.
@@ -352,11 +444,13 @@ impl EncryptedStore {
                         UseRefusalReason::ComputerRemoved,
                     )));
                 }
-                Ok(Ok(FleetAgentUse::ApprovalRequired {
-                    name: call.name.clone(),
-                    incarnation: record.incarnation,
-                    card,
-                }))
+                Ok(Ok(FleetAgentUseAttempt::Done(
+                    FleetAgentUse::ApprovalRequired {
+                        name: call.name.clone(),
+                        incarnation: record.incarnation,
+                        card,
+                    },
+                )))
             })
             .map_err(|_| SecretError::StoreError)?;
         if let Some((resolved, refusal)) = refused {
@@ -420,7 +514,7 @@ impl EncryptedStore {
         }
         let records = FleetRecordTransaction::for_read(tx, self);
         let guard = FleetRecordGuard::new(machine.into());
-        let filed = super::super::fleet_agent_cards::prepare(
+        let filed = fleet_agent_cards::prepare(
             tx,
             &records,
             &guard,
@@ -432,11 +526,15 @@ impl EncryptedStore {
                 fingerprint: &key.fingerprint,
             },
             now,
+            FleetCardMode::Old,
         )?;
         Ok(filed
-            .map(|open| {
-                self.note_agent_card_ask(open.as_ref(), now);
-                FleetSsh::Asked(open)
+            .and_then(|prepared| match prepared {
+                CardPreparation::Done(open) => {
+                    self.note_agent_card_ask(open.as_ref(), now);
+                    Ok(FleetSsh::Asked(open))
+                }
+                CardPreparation::NeedsCardMode => Err(SecretError::StoreError.into()),
             })
             // The callers of SSH signing get every `not_found` without a reason.
             .map_err(|refusal| match refusal.error {

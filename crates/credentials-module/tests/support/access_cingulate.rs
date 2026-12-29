@@ -62,6 +62,8 @@ mod automatic_switch;
 mod card_answers;
 #[path = "access_cingulate_fleet_ssh.rs"]
 mod fleet_ssh;
+#[path = "access_cingulate_hour_sending.rs"]
+mod hour_sending;
 #[path = "access_cingulate_lost_cards.rs"]
 mod lost_cards;
 #[path = "access_cingulate_secret_switch.rs"]

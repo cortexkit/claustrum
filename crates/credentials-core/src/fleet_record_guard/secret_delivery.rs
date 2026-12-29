@@ -184,6 +184,9 @@ pub(super) fn settle_verified(
         accepted_before,
     )?
     else {
+        if tx.matches_outstanding_hour(key, record_bytes, &payload_bytes, env.now)? {
+            return wait(tx, key, "answer_pending");
+        }
         return finalize(tx, key, hash, "not_prepared");
     };
     if let Some(signed) = &row.subject().destination {
@@ -246,6 +249,12 @@ pub(super) fn settle_verified(
     } else {
         hash.to_owned()
     };
+    if !accepted_before
+        && env.now < grant.issued_at_ms
+        && tx.pinned_card_answer(key)?.is_some_and(|(_, hour)| hour)
+    {
+        return wait(tx, key, "answer_pending");
+    }
     let accepted = accepted_grant(header, grant, &payload, env)?;
     let result = applied();
     if !tx.accept_secret_grant(&accepted, &payload, &hash, &result, accepted_before)? {

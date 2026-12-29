@@ -458,10 +458,18 @@ pub(super) fn flow_of(holder: &Holder) -> Option<FlowIdentity> {
     })
 }
 
-pub(super) fn serves_on(grant: &AcceptedGrant, machine: &str, now: u64) -> bool {
+pub(super) fn matches_machine(grant: &AcceptedGrant, machine: &str) -> bool {
     !grant.display_mismatch
-        && !grant.out_of_time(now)
         && matches!(&grant.computers, Computers::Listed(ids) if matches!(ids.as_slice(), [box_id] if box_id == machine))
+}
+
+pub(super) fn serves_on(
+    tx: &FleetRecordTransaction<'_, '_>,
+    grant: &AcceptedGrant,
+    machine: &str,
+    now: u64,
+) -> rusqlite::Result<bool> {
+    Ok(matches_machine(grant, machine) && !grant.out_of_time(tx, now)?)
 }
 
 /// Whether an accepted row lets its holder use its secret. Both published actions do.

@@ -60,14 +60,22 @@ pub(in crate::store) struct CardTable {
 
 impl CardTable {
     /// Holds for a card that still waits for the person.
-    fn unanswered(&self) -> String {
+    fn unanswered(&self, secret: bool) -> String {
         let open = self.open;
         match self.records {
             None => open.to_owned(),
-            Some(records) => format!(
-                "{open} AND NOT EXISTS(SELECT 1 FROM fleet_accepted_grants WHERE grant_id IN ({records}))
-                   AND NOT EXISTS(SELECT 1 FROM fleet_held_records WHERE record_id IN ({records}))"
-            ),
+            Some(records) => {
+                let old = format!(
+                    "NOT EXISTS(SELECT 1 FROM fleet_accepted_grants WHERE grant_id IN ({records}))
+                     AND NOT EXISTS(SELECT 1 FROM fleet_held_records WHERE record_id IN ({records}))"
+                );
+                if secret {
+                    let new = fleet_agent_cards::has_hour!("secret_agent_cards");
+                    format!("{open} AND (({new}) OR ({old}))")
+                } else {
+                    format!("{open} AND {old}")
+                }
+            }
         }
     }
 }
@@ -95,35 +103,38 @@ impl FiledCardKind {
 impl EncryptedStore {
     /// Every card that waits for the person at Approvals, as far as the vault knows.
     pub fn filed_cards(&self, now: i64) -> Result<Vec<FiledCard>, StoreOpError> {
-        self.store
-            .with_conn(|conn| {
-                let mut cards = Vec::new();
-                for kind in FiledCardKind::ALL {
-                    let cards_of_kind = kind.table();
-                    let CardTable {
-                        table,
-                        request,
-                        card_id,
-                        ..
-                    } = cards_of_kind;
-                    let open = cards_of_kind.unanswered();
-                    let mut rows = conn.prepare(&format!(
-                        "SELECT {request}, {card_id} FROM {table}
+        self.with_fleet_record_read(|tx| {
+            let conn = tx.transaction();
+            let mut cards = Vec::new();
+            for kind in FiledCardKind::ALL {
+                let cards_of_kind = kind.table();
+                let CardTable {
+                    table,
+                    request,
+                    card_id,
+                    ..
+                } = cards_of_kind;
+                let secret = kind == FiledCardKind::Secret;
+                let open = cards_of_kind.unanswered(secret);
+                let mut rows = conn.prepare(&format!(
+                    "SELECT {request}, {card_id} FROM {table}
                           WHERE {card_id} IS NOT NULL AND {open} ORDER BY {request}"
-                    ))?;
-                    for card in rows.query_map([now], |row| {
-                        Ok(FiledCard {
-                            kind,
-                            request: row.get(0)?,
-                            card_id: row.get(1)?,
-                        })
-                    })? {
-                        cards.push(card?);
+                ))?;
+                for card in rows.query_map([now], |row| {
+                    Ok(FiledCard {
+                        kind,
+                        request: row.get(0)?,
+                        card_id: row.get(1)?,
+                    })
+                })? {
+                    let card = card?;
+                    if !secret || !fleet_agent_cards::guard_has_answer(conn, &card.request)? {
+                        cards.push(card);
                     }
                 }
-                Ok(cards)
-            })
-            .map_err(Into::into)
+            }
+            Ok(cards)
+        })
     }
 
     /// Forget the id of a card that Approvals doesn't have, so that the filing step sends the
@@ -138,11 +149,15 @@ impl EncryptedStore {
             set_unsent,
             ..
         } = cards;
-        let open = cards.unanswered();
+        let secret = card.kind == FiledCardKind::Secret;
+        let open = cards.unanswered(secret);
         let forgotten = self.fenced_write(|tx| {
             // The filing step of the other kinds refuses a card on a computer that was
             // removed from the person's account, or doesn't depend on the account.
             if card.kind == FiledCardKind::Bot && computer_was_removed(tx)? {
+                return Ok(false);
+            }
+            if secret && fleet_agent_cards::guard_has_answer(tx, &card.request)? {
                 return Ok(false);
             }
             let changed = tx.execute(
@@ -171,8 +186,12 @@ impl EncryptedStore {
             end,
             ..
         } = cards;
-        let open = cards.unanswered();
+        let secret = card.kind == FiledCardKind::Secret;
+        let open = cards.unanswered(secret);
         self.fenced_write(|tx| {
+            if secret && fleet_agent_cards::guard_has_answer(tx, &card.request)? {
+                return Ok(false);
+            }
             let is_open: bool = tx.query_row(
                 &format!(
                     "SELECT EXISTS(SELECT 1 FROM {table}

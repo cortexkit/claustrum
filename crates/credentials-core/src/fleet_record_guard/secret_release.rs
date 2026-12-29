@@ -38,7 +38,7 @@ impl FleetRecordGuard {
         effect::subtract_local_removals(tx, fleet, &mut actions)?;
         let mut candidates = Vec::new();
         for grant in &grants {
-            if !serves_on(grant, self.machine_id(), now)
+            if !serves_on(tx, grant, self.machine_id(), now)?
                 || replacements.contains_key(grant.key.id.as_str())
             {
                 continue;

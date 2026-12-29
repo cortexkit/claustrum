@@ -45,6 +45,7 @@ impl CardItem {
             .is_some_and(|durations| durations.iter().any(|d| d == envelope.duration.as_str()));
         let accepted = card.active
             && !card.settled
+            && !card.answer_only
             && present
             && local_use(&card, &statement).is_some()
             && sha256_hex_of_bytes(&card.statement) == card.statement_sha256

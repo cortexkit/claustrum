@@ -4190,8 +4190,10 @@ record digest, no pair repeated and no other member. Anything else answers
 `invalid_params`. Reply `{states: [{grant_id, record_digest, state, sync?, local?}]}`, one
 entry per requested record in request order. `state` is `live` when the answering vault
 has an accepted grant with exactly that id and digest that lists only its own computer
-and serves, `held` when it holds such a grant without serving it (the secret changed
-incarnation or destination, or a removal started there), and `absent` otherwise. A
+and serves, `held` when it holds such a grant without serving it, and `absent` otherwise.
+For example, the vault holds a grant if a different secret now has the same name
+(its `incarnation` differs), the destination changed, a removal started there, or
+the clock went back before the start of an hour signed at approval. A
 `live` or `held` entry also carries the answering vault's `sync` member for the grant's
 secret name (the `secret.list` shape) when the name is synced there, or `local: true`
 when it is that vault's own unsynced secret. Nothing is written.
@@ -6846,7 +6848,9 @@ flow-grant methods, `local_use` a local-program grant's `{program, use, target}`
 button](#signing-in-with-a-saved-login); it is absent on every other grant, never `false`.
 
 On this computer's own grants `state` is `live` (it serves), `held` (accepted but
-waiting: the secret changed incarnation or destination, the fleet is
+waiting: the clock went back before the start of an hour signed at approval,
+a different secret now has the same name (its `incarnation` differs),
+the destination changed, the fleet is
 [paused](#pause-after-recovery-and-adoption), or this computer was
 [removed from the account](#a-computer-that-was-removed-from-the-account)) or `removed` (removal started
 here and the signed revoke hasn't come back). A `removed` grant for an earlier secret of the
@@ -7415,7 +7419,7 @@ program such as `sudo`.
   record of each lasting choice when it files the card, and "For an hour" is one of them. Its
   hour begins at the filing, so an hour later the card would offer a choice that gives nothing.
   "Once" and "For a day" have no prepared record: the device signs their time with the yes. These
-  cards can wait for a day when "For an hour" works in the same way. That isn't built yet.
+  cards can wait for a day when the device signs the hour at approval instead.
 - *`secret-card-day/v1`.* In forwarded mode the calling module files the card. A module declares
   the capability in `capabilities.provides` when that card stays open after the call has ended.
   An older module withdraws its card then. Approvals knows the withdrawn card by the request's
@@ -7434,6 +7438,27 @@ program such as `sudo`.
 
 The [recorded card and its late answers](../crates/credentials-module/tests/fixtures/secret-card-day-v1/README.md)
 are for the apps.
+
+**Filing a card with `grant.hour`.** The vault does not yet create these cards in normal
+use. Before the first send it checks that Approvals provides `grant-hour/v1` as well as
+the usual card capabilities. It also checks that at least one app is active and every
+active app supports the card, including `grant-hour`. Sign-in support is independent.
+The vault checks again after any intervening filing or answer read.
+
+A running Approvals entry that declares the capability counts even on older services.
+Only a complete catalog (`catalog_complete: true`) with a running Approvals entry can
+confirm that the capability is missing. A restart, a missing entry or an unreadable
+reply leaves that check undecided. A negative result from either check ends the unsent
+request without a decline. Otherwise, if a check is undecided or a baseline capability
+is missing, the vault waits and tries again until the deadline.
+
+After the first attempt, retries require support from Approvals but do not ask the apps
+again or change the original choices or deadline. A lost reply does not mean the card
+was lost. If Approvals confirms it lost an open, unanswered card and no longer supports
+the hour, the vault ends the request. A definitive retry failure alone cannot close an
+open card: the vault first reads and acknowledges the entire answer feed for that retry
+and rechecks the attempt and answer in the store. A partial read cannot close the card,
+even if a later read completes.
 
 Repeating a call while its card is open files no second card and names the same
 `request_id`. For an SSH signature or `sudo`, that means the same use: the same program,

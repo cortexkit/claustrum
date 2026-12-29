@@ -30,10 +30,9 @@ pub(crate) enum SecretRemoval {
     AlreadyStarted,
 }
 
-/// This computer's accepted secret grants that still allow use, each with the row keys
-/// that still do: not replaced, not expired, not cancelled by a signed revoke and not
-/// narrowed by an earlier local removal. `permissions.list` lists exactly these rows, so a
-/// listed fleet secret row is always one a removal can find.
+/// This computer's accepted secret grants that can still be removed: not replaced, expired,
+/// cancelled by a signed revoke or narrowed by an earlier local removal. Keep grants whose
+/// start is ahead of the clock here so a removal can stop them before they start serving.
 pub(super) fn live_own_grants(
     tx: &FleetRecordTransaction<'_, '_>,
     fleet: &str,

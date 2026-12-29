@@ -32,11 +32,32 @@ pub struct AcceptedGrant {
 pub(crate) const TIMED_START_GRACE_MS: i64 = 10 * 60 * 1_000;
 
 impl AcceptedGrant {
-    /// Whether this permission serves nothing at `now` because of its time.
-    pub(crate) fn out_of_time(&self, now: u64) -> bool {
+    pub(crate) fn outside_clock_window(&self, now: u64) -> bool {
         self.expires_at_ms.is_some_and(|end| {
             now >= end || self.issued_at_ms > now.saturating_add(TIMED_START_GRACE_MS as u64)
         })
+    }
+
+    /// Whether this permission serves nothing at `now` because of its time.
+    pub(crate) fn out_of_time(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        now: u64,
+    ) -> rusqlite::Result<bool> {
+        Ok(self.outside_clock_window(now) || self.before_strict_start(tx, now)?)
+    }
+
+    /// A press-timed hour isn't live before its signed start, even if it is already accepted.
+    /// This does not affect whether the accepted record can be revoked.
+    pub(crate) fn before_strict_start(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        now: u64,
+    ) -> rusqlite::Result<bool> {
+        if self.expires_at_ms.is_none() || now >= self.issued_at_ms {
+            return Ok(false);
+        }
+        tx.has_strict_secret_grant_start(&self.key)
     }
 }
 

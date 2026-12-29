@@ -7,8 +7,9 @@
 //!
 //! The same times decide which open card gives way when there are too many of them.
 
-use super::{observe_feed_record, store_error, EncryptedStore, OpenCard};
+use super::{has_hour, observe_record, store_error, AnswerSource, EncryptedStore, OpenCard};
 use crate::agent_secret::{SecretError, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL};
+use rusqlite::params;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -59,24 +60,19 @@ impl Asks {
     /// open card nothing had to happen since the last look, so a pause says nothing.
     fn look(&mut self, now_ms: i64) {
         let now = Instant::now();
+        self.running_since = self.running_since_after_look(now, now_ms);
+        self.looked = (now, now_ms);
+    }
+
+    fn running_since_after_look(&self, now: Instant, now_ms: i64) -> Instant {
         let (last, last_ms) = self.looked;
         let on_wall_clock =
             Duration::from_millis(u64::try_from(now_ms.saturating_sub(last_ms)).unwrap_or(0));
         if !self.cards.is_empty() && now.duration_since(last).max(on_wall_clock) > LOOK_GAP_LIMIT {
-            self.running_since = now;
+            now
+        } else {
+            self.running_since
         }
-        self.looked = (now, now_ms);
-    }
-
-    /// Whether a call may still be waiting for this card. One that no call has asked for in
-    /// this process was last asked for before the start.
-    fn may_be_waited_for(&self, request_id: &str) -> bool {
-        let now = Instant::now();
-        now < self.running_since + RUNNING_MIN_BEFORE_GIVING_WAY
-            || self
-                .cards
-                .get(request_id)
-                .is_some_and(|ask| now < ask.last + CARD_WAIT_LIMIT)
     }
 }
 
@@ -122,17 +118,35 @@ impl CardAsks {
     /// filing. At a limit, the oldest one that no call has asked for during [`CARD_WAIT_LIMIT`]
     /// gives way: the caller ends the one that is returned. If every one may still be waited
     /// for, the new one is refused.
-    pub fn room(&self, open: &[CountedCard], now_ms: i64) -> Result<Option<String>, SecretError> {
+    /// A check before reading the card mode uses the same limits without changing the last look.
+    pub fn room(
+        &self,
+        open: &[CountedCard],
+        now_ms: i64,
+        probe: bool,
+    ) -> Result<Option<String>, SecretError> {
         let mut asks = self.lock();
-        asks.look(now_ms);
+        let now = Instant::now();
+        let running_since = asks.running_since_after_look(now, now_ms);
+        if !probe {
+            asks.running_since = running_since;
+            asks.looked = (now, now_ms);
+        }
         let in_scope = open.iter().filter(|card| card.same_scope).count();
         let scope_full = in_scope >= MAX_SECRET_PENDING_PER_SCOPE;
         if !scope_full && open.len() < MAX_SECRET_PENDING_TOTAL {
             return Ok(None);
         }
+        if now < running_since + RUNNING_MIN_BEFORE_GIVING_WAY {
+            return Err(SecretError::PendingLimit);
+        }
         open.iter()
             .filter(|card| (card.same_scope || !scope_full) && !card.answered)
-            .find(|card| !asks.may_be_waited_for(&card.request_id))
+            .find(|card| {
+                asks.cards
+                    .get(&card.request_id)
+                    .is_none_or(|ask| now >= ask.last + CARD_WAIT_LIMIT)
+            })
             .map(|card| Some(card.request_id.clone()))
             .ok_or(SecretError::PendingLimit)
     }
@@ -143,6 +157,7 @@ impl CardAsks {
 pub struct UnaskedAgentCard {
     pub request_id: String,
     pub card_id: String,
+    grant_hour: bool,
 }
 
 impl EncryptedStore {
@@ -162,15 +177,18 @@ impl EncryptedStore {
     /// that Approvals has not been told about. Cards that this process has not seen before
     /// start their time now, and cards that are no longer open are forgotten.
     pub fn unasked_agent_cards(&self, now: i64) -> Result<Vec<UnaskedAgentCard>, SecretError> {
-        let open: HashMap<String, Option<String>> = self
+        let open: HashMap<String, (Option<String>, bool)> = self
             .store
             .with_conn(|conn| {
-                let mut rows = conn.prepare(
-                    "SELECT request_id, card_id FROM secret_agent_cards
-                      WHERE active = 1 AND settled_card_id IS NULL AND expires_at_ms > ?1",
-                )?;
+                let mut rows = conn.prepare(concat!(
+                    "SELECT request_id, card_id, ",
+                    has_hour!("c"),
+                    " FROM secret_agent_cards c
+                      WHERE active = 1 AND settled_card_id IS NULL AND answer_until_ms IS NULL
+                        AND expires_at_ms > ?1"
+                ))?;
                 let open = rows
-                    .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .query_map([now], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
                     .collect();
                 open
             })
@@ -180,7 +198,7 @@ impl EncryptedStore {
         asks.cards.retain(|id, _| open.contains_key(id));
         let now = Instant::now();
         let mut unasked = Vec::new();
-        for (request_id, card_id) in open {
+        for (request_id, (card_id, grant_hour)) in open {
             let ask = asks
                 .cards
                 .entry(request_id.clone())
@@ -189,6 +207,7 @@ impl EncryptedStore {
                 unasked.push(UnaskedAgentCard {
                     request_id,
                     card_id,
+                    grant_hour,
                 });
             }
         }
@@ -203,6 +222,29 @@ impl EncryptedStore {
             .cards
             .get(request_id)
             .is_some_and(|ask| ask.unasked(Instant::now()))
+    }
+
+    /// Recheck a card selected for detach after any intervening catalog or filing I/O.
+    pub fn agent_card_may_detach(
+        &self,
+        card: &UnaskedAgentCard,
+        now: i64,
+    ) -> Result<bool, SecretError> {
+        if card.grant_hour {
+            let open: bool = self.store.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM secret_agent_cards WHERE request_id=?1 AND card_id=?2
+                       AND active=1 AND settled_card_id IS NULL AND answer_until_ms IS NULL
+                       AND expires_at_ms>?3)",
+                    params![card.request_id, card.card_id, now],
+                    |r| r.get(0),
+                )
+            }).map_err(store_error)?;
+            if !open {
+                return Ok(false);
+            }
+        }
+        Ok(self.agent_card_is_unasked(&card.request_id))
     }
 
     /// Never offer this card for detaching again.
@@ -231,10 +273,10 @@ impl EncryptedStore {
             .min()
     }
 
-    /// Apply the record of one agent card that Approvals returned outside the answer feed.
-    /// The feed brings the same record too, and whichever comes second changes nothing.
+    /// Apply the record Approvals returned to a detach. A permanent answer on a card with
+    /// `grant.hour` that is missing its press time has to wait for the feed.
     pub fn apply_agent_card_record(&self, record: &Value, now: i64) -> Result<(), SecretError> {
-        self.fenced_write(|tx| observe_feed_record(tx, record, now))
+        self.fenced_write(|tx| observe_record(tx, record, now, AnswerSource::Detach))
             .map_err(store_error)
     }
 }

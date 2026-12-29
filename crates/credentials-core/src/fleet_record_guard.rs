@@ -9,7 +9,7 @@ use std::{
 
 use cortexkit_fleet_records::{
     result::{ResultRecord, State},
-    EffectiveSet, KeyBook, MAX_CONTAINER_BYTES,
+    EffectiveSet, KeyBook, Kind, MAX_CONTAINER_BYTES,
 };
 
 use crate::agent_policy::github_vocabulary::{
@@ -26,6 +26,7 @@ mod delivery;
 mod dispatch;
 mod effect;
 mod fixed_ids;
+pub(crate) use fixed_ids::record_id as new_record_id;
 mod flow_bindings;
 mod inventory;
 mod join_keep;
@@ -241,6 +242,9 @@ impl FleetRecordGuard {
                         tx.forget_unheld_arrival(key, &container_hash)?;
                     }
                     return Ok(step);
+                }
+                if incoming.header.kind == Kind::Grant && incoming.header.fleet_id == env.fleet {
+                    tx.observe_agent_card_delivery(key, env.fleet, env.now)?;
                 }
                 let arrived_at = match received_at {
                     Some(at) => at,
@@ -522,6 +526,7 @@ impl FleetRecordGuard {
                 }
             };
             let mut awaiting_switch = false;
+            let mut held_grants = false;
             for row in tx
                 .held_records()?
                 .into_iter()
@@ -533,8 +538,13 @@ impl FleetRecordGuard {
                 );
                 awaiting_switch |= row.answer.reason.as_deref() == Some("awaiting_switch");
                 if let Some(end) = row.header.deliver_until_ms {
+                    held_grants = true;
                     deadline(end.saturating_add(1));
                 }
+            }
+            // With no held grant, skip the query for hour boundaries in saved approval cards.
+            if held_grants {
+                tx.held_hour_deadlines(now_ms, &mut deadline)?;
             }
             work.retry |= awaiting_switch && catch_up == SecretCatchUpStatus::Complete;
             for grant in tx.accepted_grants(&fleet)? {

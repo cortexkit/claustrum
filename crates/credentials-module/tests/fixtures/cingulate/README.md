@@ -13,6 +13,7 @@ including the set's own `README.md`, so don't edit anything inside a folder.
 | `vault-late-answers-v1` | `test-vectors/vault-late-answers-v1`, tag `vault-late-answers-v1` | `fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead` |
 | `consent-app-features-v1` | `test-vectors/consent-app-features-v1`, tag `consent-app-features-v1.1` | `5e32e93fc7b34903858a9ac30141066c8e92c6ad2c4378b0fce4e9b7fdc43393` |
 | `secret-sign-in-v1` | `test-vectors/secret-sign-in-v1`, tag `secret-sign-in-v1` | `fcb22081a009aaf963c64827fd0d39547a103b49dec90cbee9a6de5eb7e51eea` |
+| `grant-hour-v1` | `test-vectors/grant-hour-v1`, tag `v0.92.0` | `ed236949b7c948897ce0ec26c871ddacc173a178188320494b480265e9ada983` |
 
 `grant-card-batch-v2` and `flow-install-grants-v2` show a card that a device answered
 with one signature for all its permissions. The vault delivers their record containers in

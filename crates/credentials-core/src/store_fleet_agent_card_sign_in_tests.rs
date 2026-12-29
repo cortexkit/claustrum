@@ -59,6 +59,14 @@ struct Vault {
 }
 
 impl Vault {
+    fn unsent_login(&self, now: i64) -> bool {
+        self.store
+            .agent_card_filing_plan(now)
+            .unwrap()
+            .iter()
+            .any(|card| card.unsent_login)
+    }
+
     /// A vault with fleet permissions and the login of the recorded cards.
     fn new(tag: &str, asks: Asks) -> Self {
         let (root, store) = setup(tag, SSH_MACHINE);
@@ -389,7 +397,7 @@ fn a_card_for_an_api_key_never_asks_to_sign_in() {
             b"fixture-service-key".to_vec(),
         )),
     );
-    assert!(!vault.store.unsent_login_card(NOW).unwrap());
+    assert!(!vault.unsent_login(NOW));
     let scope = asking();
     let stamp = VerifiedAgentStamp::Head {
         scope: &scope,
@@ -398,7 +406,7 @@ fn a_card_for_an_api_key_never_asks_to_sign_in() {
     let call = agent_call(asking(), api_target("/v1/models"));
     file_agent_card(&vault.store, stamp, &scope, &call);
     // Nobody has to be asked about the apps for this card.
-    assert!(!vault.store.unsent_login_card(NOW).unwrap());
+    assert!(!vault.unsent_login(NOW));
     let body = vault.send("card", true);
     assert_eq!(asked_for(&body), (vec!["use".into(), "use".into()], None));
 }
@@ -407,11 +415,11 @@ fn a_card_for_an_api_key_never_asks_to_sign_in() {
 #[test]
 fn a_login_card_waits_for_the_check_until_it_is_sent() {
     let vault = Vault::new("sign-in-waits", Asks::Head);
-    assert!(!vault.store.unsent_login_card(NOW).unwrap());
+    assert!(!vault.unsent_login(NOW));
     assert_eq!(vault.ask(NOW, false), None);
-    assert!(vault.store.unsent_login_card(NOW).unwrap());
+    assert!(vault.unsent_login(NOW));
     vault.send("card", false);
-    assert!(!vault.store.unsent_login_card(NOW).unwrap());
+    assert!(!vault.unsent_login(NOW));
 }
 
 /// The first attempt decides. A later one repeats its bytes, whatever the check says then
@@ -547,7 +555,7 @@ async fn an_older_permission_never_grows_into_signing_in() {
         assert!(reply.get("sign_in").is_none(), "{reply}");
         let cards = count(&vault.store, "SELECT COUNT(*) FROM secret_agent_cards");
         assert_eq!(cards, 1);
-        assert!(!vault.store.unsent_login_card(NOW + 1).unwrap());
+        assert!(!vault.unsent_login(NOW + 1));
         let listed = vault.listed();
         assert_eq!(listed.len(), 1);
         assert!(listed[0].get("sign_in").is_none(), "{listed:?}");

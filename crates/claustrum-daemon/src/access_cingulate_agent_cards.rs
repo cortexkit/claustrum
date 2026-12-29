@@ -1,12 +1,13 @@
 //! File fleet secret cards using the daemon's single consent feed worker.
 
 use super::{
-    approval_clock, read_feed, store_call, Cingulate, EncryptedStore, GrantFilingReply,
-    OutboundError, PhoneRequests, CALL_TIMEOUT,
+    approval_clock, card_filing_reply, read_feed, store_call, Cingulate, EncryptedStore,
+    GrantFilingReply, OutboundError, PhoneRequests, CALL_TIMEOUT,
 };
 use crate::{
-    secret_call_route::browser_reads_sign_in, secret_switch_preflight::CARD_FEATURES,
-    supervisor_catalog::declares,
+    secret_call_route::browser_reads_sign_in,
+    secret_switch_preflight::CARD_FEATURES,
+    supervisor_catalog::{declares, module_id, modules, provides},
 };
 use serde_json::{json, Value};
 use std::{future::Future, sync::Arc, time::Duration};
@@ -16,6 +17,8 @@ use std::{future::Future, sync::Arc, time::Duration};
 const SIGN_IN_CAPABILITY: &str = "secret-sign-in/v1";
 /// What an app names when it can show and answer such a card.
 const SIGN_IN_FEATURE: &str = "secret-sign-in";
+const HOUR_CAPABILITY: &str = "grant-hour/v1";
+const HOUR_FEATURE: &str = "grant-hour";
 /// THRESHOLD: how long a card waits for Approvals to say whether the person's apps can show
 /// that a yes also covers signing in. Without an answer the card asks only for the use of the
 /// secret, and the browser asks again before it presses the button.
@@ -59,6 +62,19 @@ impl Cingulate<'_> {
         let features: Vec<&str> = CARD_FEATURES.into_iter().chain([SIGN_IN_FEATURE]).collect();
         sign_in_is_shown(self.call_raw("consent.app_features", json!({"features": features}))).await
     }
+
+    pub(super) async fn apps_show_hour(&self, budget: Duration) -> HourReadiness {
+        let features: Vec<&str> = CARD_FEATURES.into_iter().chain([HOUR_FEATURE]).collect();
+        match tokio::time::timeout(
+            budget,
+            self.call_raw("consent.app_features", json!({"features": features})),
+        )
+        .await
+        {
+            Ok(Ok(reply)) => hour_app_readiness(&reply),
+            Ok(Err(_)) | Err(_) => HourReadiness::Unknown,
+        }
+    }
 }
 
 fn advertised(catalog: &Value) -> bool {
@@ -71,6 +87,110 @@ fn advertised(catalog: &Value) -> bool {
             "secret-use-statement-fleet/v1",
         ],
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HourReadiness {
+    Ready,
+    NotReady,
+    Unknown,
+}
+
+fn hour_app_readiness(reply: &Value) -> HourReadiness {
+    let Some(apps) = reply.get("apps").and_then(Value::as_array) else {
+        return HourReadiness::Unknown;
+    };
+    if reply.get("error").is_some() {
+        return HourReadiness::Unknown;
+    }
+    if !apps.is_empty()
+        && apps
+            .iter()
+            .all(|app| app["lacks"].as_array().is_some_and(Vec::is_empty))
+    {
+        HourReadiness::Ready
+    } else {
+        HourReadiness::NotReady
+    }
+}
+
+pub(super) fn hour_catalog_readiness(catalog: Option<&Value>) -> HourReadiness {
+    let Some(catalog) = catalog.filter(|catalog| catalog.get("error").is_none()) else {
+        return HourReadiness::Unknown;
+    };
+    let Some(entries) = modules(catalog) else {
+        return HourReadiness::Unknown;
+    };
+    let mut approvals = entries.iter().filter(|e| module_id(e) == Some("cingulate"));
+    let Some(entry) = approvals.next() else {
+        return HourReadiness::Unknown;
+    };
+    // During a restart, Approvals temporarily loses its list of capabilities. Only a
+    // running provider can confirm that the hour option is missing and end an unsent card.
+    if approvals.next().is_some() || entry["state"] != "running" {
+        return HourReadiness::Unknown;
+    }
+    let capabilities = &entry["capabilities"];
+    if !capabilities.is_null() && !capabilities.is_object() {
+        return HourReadiness::Unknown;
+    }
+    if capabilities.get("provides").is_some() {
+        let Some(caps) = provides(entry).filter(|caps| caps.iter().all(Value::is_string)) else {
+            return HourReadiness::Unknown;
+        };
+        if caps.iter().any(|cap| cap == HOUR_CAPABILITY) {
+            return HourReadiness::Ready;
+        }
+    }
+    match catalog["catalog_complete"].as_bool() {
+        Some(true) => HourReadiness::NotReady,
+        _ => HourReadiness::Unknown,
+    }
+}
+
+struct FilingReadiness {
+    advertised: bool,
+    catalog_hour: HourReadiness,
+    app_hour: HourReadiness,
+    sign_in: bool,
+}
+
+impl FilingReadiness {
+    async fn read(
+        cingulate: &Cingulate<'_>,
+        store: &Arc<EncryptedStore>,
+        for_hour: bool,
+        for_login: bool,
+    ) -> Self {
+        let request = json!({"op":"catalog.list"});
+        let (catalog, app_hour, apps_show_sign_in) = tokio::join!(
+            async {
+                cingulate
+                    .0
+                    .control_request(&request, CALL_TIMEOUT)
+                    .await
+                    .ok()
+            },
+            async {
+                if for_hour {
+                    cingulate.apps_show_hour(APP_FEATURES_WAIT_LIMIT).await
+                } else {
+                    HourReadiness::Unknown
+                }
+            },
+            async { for_login && cingulate.apps_show_sign_in().await }
+        );
+        if let Some(catalog) = &catalog {
+            // Approvals may have been replaced by an older version since the last look.
+            crate::secret_ports::note_catalog(store, Some(catalog));
+        }
+        Self {
+            advertised: catalog.as_ref().is_some_and(advertised),
+            catalog_hour: hour_catalog_readiness(catalog.as_ref()),
+            app_hour,
+            sign_in: apps_show_sign_in && catalog.as_ref().is_some_and(takes_sign_in),
+        }
+    }
 }
 
 /// Refusals of `consent.detach` that the same call would only get again. Approvals gives
@@ -133,8 +253,14 @@ async fn detach_unasked_cards(cingulate: &Cingulate<'_>, store: &Arc<EncryptedSt
         return;
     }
     for card in cards {
-        // A call may have asked again while an earlier card was handled.
-        if !store.agent_card_is_unasked(&card.request_id) {
+        let selected = card.clone();
+        let clock = approval_clock();
+        if !matches!(
+            store_call(store, move |store| store
+                .agent_card_may_detach(&selected, clock()))
+            .await,
+            Ok(true)
+        ) {
             continue;
         }
         let reply = cingulate
@@ -175,39 +301,57 @@ pub(super) async fn run_pass(
         return;
     }
     let clock = approval_clock();
-    let Ok((candidates, for_login)) = store_call(store, move |store| {
-        let now = clock();
-        Ok((
-            store.agent_card_filing_candidates(now)?,
-            store.unsent_login_card(now)?,
-        ))
-    })
-    .await
+    let Ok(candidates) =
+        store_call(store, move |store| store.agent_card_filing_plan(clock())).await
     else {
         return;
     };
-    let (catalog, apps_show_sign_in) = if candidates.is_empty() {
-        (None, false)
-    } else {
-        let request = json!({"op":"catalog.list"});
-        // Both at once, so that a card for a saved login doesn't wait for a second answer.
-        tokio::join!(
-            async {
-                let catalog = cingulate.0.control_request(&request, CALL_TIMEOUT);
-                catalog.await.ok()
-            },
-            async { for_login && cingulate.apps_show_sign_in().await }
+    if !candidates.is_empty() {
+        let initial = FilingReadiness::read(
+            cingulate,
+            store,
+            candidates
+                .iter()
+                .any(|card| card.has_hour && card.attempts == 0),
+            candidates.iter().any(|card| card.unsent_login),
         )
-    };
-    let sign_in = apps_show_sign_in && catalog.as_ref().is_some_and(takes_sign_in);
-    if let Some(catalog) = &catalog {
-        // Approvals may have been replaced by an older version since the last look.
-        crate::secret_ports::note_catalog(store, Some(catalog));
-    }
-    if catalog.as_ref().is_some_and(advertised) {
-        for id in candidates {
+        .await;
+        let mut filed_in_pass = false;
+        for card in candidates {
+            let id = card.request_id;
+            let unsent = card.attempts == 0;
+            // A request (and the feed read after a retry) may have taken long enough for an
+            // app or Approvals to change. Cards without an hour grant keep the original snapshot.
+            let current;
+            let readiness = if card.has_hour && filed_in_pass {
+                current = FilingReadiness::read(cingulate, store, unsent, card.unsent_login).await;
+                &current
+            } else {
+                &initial
+            };
+            if card.has_hour {
+                if readiness.catalog_hour == HourReadiness::NotReady
+                    || (unsent && readiness.app_hour == HourReadiness::NotReady)
+                {
+                    let clock = approval_clock();
+                    let _ = store_call(store, move |store| {
+                        store.end_unsupported_hour_filing(&id, clock(), card.attempts)
+                    })
+                    .await;
+                    continue;
+                }
+                if readiness.catalog_hour != HourReadiness::Ready
+                    || (unsent && readiness.app_hour != HourReadiness::Ready)
+                {
+                    continue;
+                }
+            }
+            if !readiness.advertised {
+                continue;
+            }
             let claim_id = id.clone();
             let clock = approval_clock();
+            let sign_in = readiness.sign_in;
             let Ok(Some(attempt)) = store_call(store, move |store| {
                 store.claim_agent_card_filing(&claim_id, clock(), feed_read, sign_in)
             })
@@ -215,42 +359,37 @@ pub(super) async fn run_pass(
             else {
                 continue;
             };
-            let result = cingulate.call_raw("consent.request", attempt.body).await;
-            let reply = match result {
-                Ok(body)
-                    if body.pointer("/error/class").and_then(Value::as_str)
-                        == Some("transient") =>
-                {
-                    GrantFilingReply::Unknown
-                }
-                Err(OutboundError::ModuleRefused { refusal, .. })
-                    if refusal
-                        .as_ref()
-                        .is_some_and(|body| body["class"] == "transient") =>
-                {
-                    GrantFilingReply::Unknown
-                }
-                Err(OutboundError::Refused { .. }) => GrantFilingReply::Unknown,
-                result => GrantFilingReply::from_result(result),
-            };
+            filed_in_pass = true;
+            let reply =
+                card_filing_reply(cingulate.call_raw("consent.request", attempt.body).await);
             let retry = attempt.retry;
+            let failed_hour_retry =
+                card.has_hour && retry && matches!(reply, GrantFilingReply::Failed);
+            let recorded_id = id.clone();
             let recorded = store_call(store, move |store| {
                 let (card_id, failed) = match &reply {
                     GrantFilingReply::Filed(id) => (Some(id.as_str()), false),
                     GrantFilingReply::Unknown => (None, false),
-                    GrantFilingReply::Failed => (None, true),
+                    GrantFilingReply::Failed => (None, !failed_hour_retry),
                 };
-                store.record_agent_card_filing(&id, card_id, retry, failed)
+                store.record_agent_card_filing(&recorded_id, card_id, retry, failed)
             })
             .await;
             if recorded.is_err() {
                 return;
             }
             if retry {
+                // A failed retry tells us nothing about the original card until this read
+                // commits and acknowledges the last page. Do not retain an incomplete read's
+                // failure for a later pass to act on.
                 feed_read = read_feed(cingulate, store, phone, acknowledged).await == Some(true);
                 let clock = approval_clock();
                 let _ = store_call(store, move |store| {
-                    store.sweep_agent_card_filings(clock(), feed_read)
+                    let now = clock();
+                    if failed_hour_retry && feed_read {
+                        store.end_failed_hour_retry(&id, now, attempt.attempts)?;
+                    }
+                    store.sweep_agent_card_filings(now, feed_read)
                 })
                 .await;
             }

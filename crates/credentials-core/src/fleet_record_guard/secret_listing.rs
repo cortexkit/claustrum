@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::{
     effect,
     secret_permission::secret_destination,
-    secret_preparation::{action_survives, is_checked_use, serves_on, signs_in},
+    secret_preparation::{action_survives, is_checked_use, matches_machine, signs_in},
 };
 use crate::store::fleet_records::{secrets::SecretPin, FleetRecordTransaction, RecordKey};
 
@@ -17,9 +17,9 @@ use crate::store::fleet_records::{secrets::SecretPin, FleetRecordTransaction, Re
 pub(crate) enum OwnGrantState {
     /// The row serves a matching call here.
     Live,
-    /// The row is accepted but waits: its secret changed incarnation, the secret's
-    /// destination no longer matches the one the grant signs, the fleet is paused, or this
-    /// computer was removed from the person's account.
+    /// The row is accepted but waits: the hour specified in its signed grant has not
+    /// started, its secret changed incarnation or destination, the fleet is paused,
+    /// or this computer was removed from the person's account.
     Held,
     /// A removal started on this computer and its signed revoke has not come back yet.
     Removed,
@@ -77,7 +77,13 @@ pub(crate) fn own_secret_grants(
     let waits = tx.fleet_is_paused(&fleet)? || tx.computer_was_removed()?;
     let mut listed = Vec::new();
     for grant in &grants {
-        if !serves_on(grant, machine, now) || replacements.contains_key(grant.key.id.as_str()) {
+        if !matches_machine(grant, machine) || replacements.contains_key(grant.key.id.as_str()) {
+            continue;
+        }
+        // A clock rollback can pause an accepted hour. Reporting it absent would let a
+        // paired computer mistake that pause for confirmation of a pending removal.
+        let before_start = grant.before_strict_start(tx, now)?;
+        if !before_start && grant.outside_clock_window(now) {
             continue;
         }
         for row in &grant.rows {
@@ -96,7 +102,8 @@ pub(crate) fn own_secret_grants(
             }
             let state = if !in_set(&serving) {
                 OwnGrantState::Removed
-            } else if waits
+            } else if before_start
+                || waits
                 || usage.destination_changed
                 || !matches_current_secret(tx, &usage.binding_name, incarnation, &usage)?
             {

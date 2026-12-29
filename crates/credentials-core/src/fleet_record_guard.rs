@@ -517,6 +517,7 @@ impl FleetRecordGuard {
                 }
             };
             let mut awaiting_switch = false;
+            let mut held_grants = false;
             for row in tx
                 .held_records()?
                 .into_iter()
@@ -528,10 +529,14 @@ impl FleetRecordGuard {
                 );
                 awaiting_switch |= row.answer.reason.as_deref() == Some("awaiting_switch");
                 if let Some(end) = row.header.deliver_until_ms {
+                    held_grants = true;
                     deadline(end.saturating_add(1));
                 }
             }
-            tx.held_hour_deadlines(now_ms, &mut deadline)?;
+            // With no held grant, skip the query for hour boundaries in saved approval cards.
+            if held_grants {
+                tx.held_hour_deadlines(now_ms, &mut deadline)?;
+            }
             work.retry |= awaiting_switch && catch_up == SecretCatchUpStatus::Complete;
             for grant in tx.accepted_grants(&fleet)? {
                 if let Some(expiry) = grant.expires_at_ms {

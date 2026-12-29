@@ -7,7 +7,7 @@ use crate::{
 };
 
 const INCOMPLETE: &str = "This list may be incomplete. Check other computers too.";
-const NO_NAMES: &str = "CortexKit can't tell which keys or passwords were on this computer.";
+const NO_NAMES: &str = "CortexKit can't tell which keys or passwords were on that computer.";
 
 pub(super) fn run(global: &GlobalArgs, verb: &str, args: &[String]) -> Result<(), CliError> {
     let (op, flag, field) = if verb == "copies-check" {
@@ -95,7 +95,7 @@ mod tests {
     fn copies_checklist_names_the_computer_and_never_promises_an_all_clear() {
         assert_eq!(
             render(&json!({"items": [], "more":false})).unwrap(),
-            "CortexKit can't tell which keys or passwords were on this computer."
+            "CortexKit can't tell which keys or passwords were on that computer."
         );
         let body = json!({"items": [{"domain":"secret","name":"sudo","kind":"local_program","computer":"Studio"}], "more":false});
         assert_eq!(render(&body).unwrap(), "Keys and passwords to check\n  sudo (on Studio)\nThis list may be incomplete. Check other computers too.");

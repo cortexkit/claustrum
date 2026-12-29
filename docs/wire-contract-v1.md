@@ -6970,7 +6970,7 @@ logins only lent to a computer are not included. Neither query writes the vault,
 or sync state. These names are a precaution, not proof of use, of a copy of the current
 value, or that removing this computer erased a copy. With names, show “This list may be
 incomplete. Check other computers too.” Without names, show “CortexKit can't tell which
-keys or passwords were on this computer.”
+keys or passwords were on that computer.”
 
 ##### `secret.list` after the switch to fleet permissions
 

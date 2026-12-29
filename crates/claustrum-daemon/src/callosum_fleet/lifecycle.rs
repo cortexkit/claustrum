@@ -1015,3 +1015,7 @@ fn report_accepted(reply: &Value) -> bool {
         && reply.get("error").is_none()
         && reply.get("code").is_none()
 }
+
+#[cfg(test)]
+#[path = "hold_ack_tests.rs"]
+mod hold_ack_tests;

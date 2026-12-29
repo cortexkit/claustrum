@@ -34,9 +34,9 @@ mod shown_tests;
 
 const MACHINE: &str = "0000000000000000000000000000000a";
 const PEER: &str = "0000000000000000000000000000000b";
-const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-fn callosum_unavailable() -> crate::federation::OutboundError {
+pub(super) fn callosum_unavailable() -> crate::federation::OutboundError {
     crate::federation::OutboundError::Unavailable("no reply".into())
 }
 
@@ -564,7 +564,7 @@ fn fingerprint(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn revoke(index: u64, issuer: &str) -> (RecordKey, Value) {
+pub(super) fn revoke(index: u64, issuer: &str) -> (RecordKey, Value) {
     let id = format!("{index:032x}");
     let record = json!({"cancels":[{"grant_id":"11".repeat(16)}], "computers":"fleet",
         "fleet_id":FLEET, "id":id, "issued_at_ms":100, "issuer":issuer, "kind":"fleet-revoke/v1"});
@@ -796,7 +796,7 @@ fn carrier_timer(
     (quiescent, crate::AbortOnDrop(task))
 }
 
-fn ready_surface(surface: Arc<ReadSurface>) -> Arc<ReadSurface> {
+pub(super) fn ready_surface(surface: Arc<ReadSurface>) -> Arc<ReadSurface> {
     Arc::new(
         Arc::try_unwrap(surface)
             .ok()
@@ -3405,7 +3405,7 @@ impl HeldKeybook {
     }
 }
 
-async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
+pub(super) async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
     std::future::poll_fn(|cx| {
         assert!(future.as_mut().poll(cx).is_pending());
         std::task::Poll::Ready(())
@@ -3542,7 +3542,7 @@ impl ResyncRig {
     }
 }
 
-fn resync_book(fleet: Option<Value>, token: &str, hold: Option<&str>) -> Value {
+pub(super) fn resync_book(fleet: Option<Value>, token: &str, hold: Option<&str>) -> Value {
     let mut book = json!({"box_id": MACHINE, "membership": token, "hold": hold,
         "devices": [], "computers": []});
     if let Some(fleet) = fleet {

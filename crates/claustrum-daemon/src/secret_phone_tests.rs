@@ -84,6 +84,8 @@ async fn phone_shown_revoke_grammar_rejects_malformed_and_duplicate_fields_befor
         json!({}),
         json!({"shown":null}),
         json!({"shown":[]}),
+        // A struct decoder can also accept all its fields in a positional array.
+        json!({"shown":[id,computer,digest]}),
         json!({"grant_id":id,"shown":shown}),
         json!({"extra":true,"shown":shown}),
     ];

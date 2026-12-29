@@ -13,12 +13,41 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ShownRevokeRequest {
     pub grant_id: String,
     pub computer: String,
     pub record_digest: String,
+}
+
+// Both phone and operator requests require named fields. A derived struct decoder
+// alone also accepts positional arrays; a JSON Value would discard duplicates.
+impl<'de> Deserialize<'de> for ShownRevokeRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+
+        #[derive(Deserialize)]
+        #[serde(remote = "ShownRevokeRequest", deny_unknown_fields)]
+        struct Fields {
+            grant_id: String,
+            computer: String,
+            record_digest: String,
+        }
+
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = ShownRevokeRequest;
+
+            fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                fmt.write_str("a shown grant reference object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                Fields::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        de.deserialize_map(Object)
+    }
 }
 
 impl ShownRevokeRequest {

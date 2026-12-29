@@ -65,6 +65,10 @@ pub enum AuditOp {
     FleetComputerRemoved,
     /// Connected Devices no longer says so.
     FleetComputerReturned,
+    /// Connected Devices reported that this computer was replaced.
+    ComputerReplaced,
+    /// Connected Devices reported that this computer was kept as a new computer.
+    ComputerKept,
     ApproverKeyCreate,
     ApproverKeySign,
     ApproverKeyDelete,
@@ -146,6 +150,8 @@ pub enum AuditOp {
     Put,
     /// An import of a credential from a source format.
     Import,
+    /// A portable item was created from another vault's backup.
+    RestoreItem,
     /// A vault-native first-party OAuth login: the operator minted an INDEPENDENT
     /// grant directly into the vault (distinct from `Import`, which ingests a token
     /// another custodian minted). Kept separate so forensics can tell a native mint
@@ -356,6 +362,8 @@ impl AuditOp {
             AuditOp::FleetDesktopKeyRemove => "fleet_desktop_key_remove",
             AuditOp::FleetComputerRemoved => "fleet_computer_removed",
             AuditOp::FleetComputerReturned => "fleet_computer_returned",
+            AuditOp::ComputerReplaced => "computer_replaced",
+            AuditOp::ComputerKept => "computer_kept",
             AuditOp::ApproverKeyCreate => "approver_key_create",
             AuditOp::ApproverKeySign => "approver_key_sign",
             AuditOp::ApproverKeyDelete => "approver_key_delete",
@@ -422,6 +430,7 @@ impl AuditOp {
             AuditOp::ModuleSecretMove => "module_secret_move",
             AuditOp::Put => "put",
             AuditOp::Import => "import",
+            AuditOp::RestoreItem => "restore_item",
             AuditOp::Login => "login",
             AuditOp::Overwrite => "overwrite",
             AuditOp::SetIdentity => "set_identity",
@@ -1041,6 +1050,8 @@ mod vocabulary_documentation_tests {
                 AuditOp::FleetDesktopKeyRemove => AuditOp::FleetDesktopKeyRemove.as_str(),
                 AuditOp::FleetComputerRemoved => AuditOp::FleetComputerRemoved.as_str(),
                 AuditOp::FleetComputerReturned => AuditOp::FleetComputerReturned.as_str(),
+                AuditOp::ComputerReplaced => AuditOp::ComputerReplaced.as_str(),
+                AuditOp::ComputerKept => AuditOp::ComputerKept.as_str(),
                 AuditOp::ApproverKeyCreate => AuditOp::ApproverKeyCreate.as_str(),
                 AuditOp::ApproverKeySign => AuditOp::ApproverKeySign.as_str(),
                 AuditOp::ApproverKeyDelete => AuditOp::ApproverKeyDelete.as_str(),
@@ -1114,6 +1125,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::ModuleSecretMove => AuditOp::ModuleSecretMove.as_str(),
                 AuditOp::Put => AuditOp::Put.as_str(),
                 AuditOp::Import => AuditOp::Import.as_str(),
+                AuditOp::RestoreItem => AuditOp::RestoreItem.as_str(),
                 AuditOp::Login => AuditOp::Login.as_str(),
                 AuditOp::Overwrite => AuditOp::Overwrite.as_str(),
                 AuditOp::SetIdentity => AuditOp::SetIdentity.as_str(),
@@ -1209,6 +1221,8 @@ mod vocabulary_documentation_tests {
             AuditOp::FleetDesktopKeyRemove,
             AuditOp::FleetComputerRemoved,
             AuditOp::FleetComputerReturned,
+            AuditOp::ComputerReplaced,
+            AuditOp::ComputerKept,
             AuditOp::ApproverKeyCreate,
             AuditOp::ApproverKeySign,
             AuditOp::ApproverKeyDelete,
@@ -1234,6 +1248,7 @@ mod vocabulary_documentation_tests {
             assert_documented(section, "audit_log.op", value(op));
         }
         assert_documented(section, "audit_log.op", value(AuditOp::Import));
+        assert_documented(section, "audit_log.op", value(AuditOp::RestoreItem));
         assert_documented(section, "audit_log.op", value(AuditOp::Login));
         assert_documented(section, "audit_log.op", value(AuditOp::Overwrite));
         assert_documented(section, "audit_log.op", value(AuditOp::SetIdentity));

@@ -286,6 +286,10 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "grant_revoke_confirmations",
                 "grant_revoke_narrowed_pairs",
                 "login_moves",
+                "replacement_ledger",
+                "replacement_sign_in_fence",
+                "replacement_token_fence",
+                "restore_receipts",
                 "terminal_history_outbox",
             ]
             .map(str::to_owned),

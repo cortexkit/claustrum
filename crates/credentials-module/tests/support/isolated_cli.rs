@@ -12,8 +12,13 @@
 //! different location (for example, discovery tests) sets the variables again after
 //! calling [`isolate`]; the later value wins.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
+
+#[path = "isolated_home.rs"]
+mod isolated_home;
+pub use isolated_home::isolate_in;
+pub const SYSTEMD_CREDS: &str = isolated_home::SYSTEMD_CREDS;
 
 /// The scratch home every isolated command uses. It never holds a vault unless a test
 /// puts one there itself.
@@ -30,49 +35,14 @@ pub fn scratch_home() -> PathBuf {
 /// their keyring. Pointing the variable at a missing socket makes the Secret Service
 /// unreachable for every isolated command.
 pub fn unreachable_session_bus() -> String {
-    session_bus_in(&scratch_home())
+    isolated_home::session_bus_in(&scratch_home())
 }
-
-fn session_bus_in(home: &Path) -> String {
-    format!("unix:path={}", home.join("no-session-bus").display())
-}
-
-/// Names the program that a test build of `ck-auth` runs for `systemd-creds`.
-pub const SYSTEMD_CREDS: &str = "CK_TEST_SYSTEMD_CREDS";
 
 /// Point every location `ck-auth` discovers on its own at the scratch home, and drop
 /// the variables that would select a real master key, a real daemon connection or the
 /// user's keyring.
 pub fn isolate(command: &mut Command) -> &mut Command {
     isolate_in(command, &scratch_home())
-}
-
-/// Use a test-private home when asserting that a command didn't create anything.
-pub fn isolate_in<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
-    let tmp = home.join("tmp");
-    std::fs::create_dir_all(&tmp).expect("create the isolated test home");
-    command
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("XDG_DATA_HOME", home.join("share"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env("APPDATA", home.join("appdata"))
-        .env("LOCALAPPDATA", home.join("localappdata"))
-        .env("TMPDIR", &tmp)
-        .env("TMP", &tmp)
-        .env("TEMP", &tmp)
-        .env_remove("XDG_RUNTIME_DIR")
-        .env("DBUS_SESSION_BUS_ADDRESS", session_bus_in(home))
-        .env_remove("DBUS_SESSION_BUS_PID")
-        // No systemd either, so that a test finds the same ways of keeping a key on every
-        // Linux. A test that needs this one puts a stand-in at the path afterwards.
-        .env(SYSTEMD_CREDS, home.join("no-systemd-creds"))
-        .env_remove("CK_MASTER_KEY_PATH")
-        .env_remove("SUBC_CONNECTION_FILE")
-        .env_remove("CK_AUTH_TEST_LOGIN_WALL_MS")
-        .env_remove("CK_AUTH_TEST_LOGIN_REPLIES")
 }
 
 /// Assert that `command` would not see the real home. Each suite runs this against its
@@ -84,7 +54,11 @@ pub fn assert_isolated(command: &Command) {
         .and_then(|(_, value)| value.map(PathBuf::from))
         .expect("the ck-auth test command must set HOME");
     assert_eq!(home, scratch_home(), "ck-auth test command is not isolated");
-    for (name, dir) in [("APPDATA", "appdata"), ("LOCALAPPDATA", "localappdata")] {
+    for (name, dir) in [
+        ("APPDATA", "appdata"),
+        ("LOCALAPPDATA", "localappdata"),
+        (SYSTEMD_CREDS, "no-systemd-creds"),
+    ] {
         let expected = home.join(dir);
         assert!(
             command

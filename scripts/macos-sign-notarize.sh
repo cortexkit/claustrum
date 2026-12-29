@@ -129,9 +129,7 @@ esac
   exit 1
 }
 
-programs=()
-for binary in "$@"; do programs+=("$source_dir/$binary"); done
-bash "$(dirname "$0")/check-release-macos.sh" "$target" "${programs[@]}"
+bash "$(dirname "$0")/check-release-macos.sh" "$target" "${@/#/$source_dir/}"
 
 # An Apple Development identity can sign but cannot be notarized. Require one
 # unambiguous Developer ID Application identity before changing either program.

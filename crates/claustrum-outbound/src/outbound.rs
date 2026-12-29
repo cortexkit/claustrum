@@ -2225,6 +2225,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invalidating_an_old_subscription_preserves_a_new_binding_and_ignores_late_data() {
+        let mut daemon = FakeDaemon::start("old-subscription").await;
+        let client = OutboundClient::new(&daemon.path, None);
+        let conn = first_route(&mut daemon, &client).await;
+        let old = client
+            .subscribe("route", test_call(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let (_, old_request) = daemon.next().await;
+        assert_eq!(old_request.header.channel, 12);
+
+        let failed = spawn_call(&client);
+        let (_, failed_request) = daemon.next().await;
+        daemon.send(
+            conn,
+            FrameType::Error,
+            0,
+            failed_request.header.corr,
+            json!({"code": "route_refused", "message": "test"}),
+        );
+        assert!(failed.await.unwrap().is_err());
+        let newer = spawn_call(&client);
+        daemon.open_route(13).await;
+        let (_, newer_request) = daemon.next().await;
+        daemon.send(
+            conn,
+            FrameType::Response,
+            13,
+            newer_request.header.corr,
+            json!({"ok": true}),
+        );
+        assert!(newer.await.unwrap().is_ok());
+
+        client.invalidate_subscription("route", &old);
+        assert_eq!(cached_channel(&client), Some(13));
+        drop(old);
+        let (_, cancel) = daemon.next().await;
+        assert_eq!(cancel.header.ty, FrameType::Cancel);
+        assert_eq!(cancel.header.corr, old_request.header.corr);
+        let mut new = client
+            .subscribe("route", test_call(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        let (_, request) = daemon.next().await;
+        assert_eq!(request.header.channel, 13);
+        daemon.send(
+            conn,
+            FrameType::StreamData,
+            12,
+            old_request.header.corr,
+            json!({"obsolete": true}),
+        );
+        daemon.send(
+            conn,
+            FrameType::StreamData,
+            13,
+            request.header.corr,
+            json!({"current": true}),
+        );
+        assert_eq!(new.next().await.unwrap(), Some(json!({"current": true})));
+    }
+
+    #[tokio::test]
     async fn a_subscription_opened_as_its_connection_closes_fails_and_the_next_dials_fresh() {
         let mut daemon = FakeDaemon::start("subscribe-close").await;
         let client = OutboundClient::new(&daemon.path, None);

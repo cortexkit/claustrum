@@ -33,6 +33,7 @@ pub mod ingress;
 pub mod login_move;
 pub mod login_sharing;
 pub mod remote_read;
+pub(crate) mod replacement_watch;
 pub mod secret_grant_states;
 pub mod sharing;
 mod shown_grant_states;

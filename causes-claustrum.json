@@ -98,6 +98,11 @@
       "about": "This computer’s password store is locked or isn’t responding. Unlock the password store. The vault opens by itself when it can read the key."
     },
     {
+      "code": "needs_recovery_key",
+      "group": "vault_locked",
+      "about": "The vault needs the recovery key for this backup. Enter the key that was in use when the backup was made."
+    },
+    {
       "code": "needs_sign_in",
       "group": "sign_in",
       "about": "A saved key or sign-in needs your attention. Check which key to replace or which account to sign in to again."
@@ -143,6 +148,11 @@
       "about": "The vault can’t read its saved recovery key. Check the recovery key before relying on it."
     },
     {
+      "code": "recovery_key_wrong",
+      "group": "input",
+      "about": "This recovery key doesn’t open the backup. Check that the key belongs to the selected backup."
+    },
+    {
       "code": "recovery_write_failed",
       "group": "disk",
       "about": "The vault couldn’t finish checking or saving its recovery data. Check disk space and folder permissions, then restart the vault."
@@ -161,6 +171,50 @@
       "code": "renewal_interrupted",
       "group": "sign_in",
       "about": "The vault stopped during a sign-in renewal. Sign in again. The service may already have replaced the old sign-in."
+    },
+    {
+      "code": "restore_chat_key_conflict",
+      "group": "other",
+      "about": "The vault kept the keys already on this computer when chat keys from the backup had the same name but could not be matched. The count is keys, not chats.",
+      "values": [
+        {
+          "name": "count",
+          "type": "count"
+        }
+      ]
+    },
+    {
+      "code": "restore_not_accepted",
+      "group": "other",
+      "about": "Portable items the new vault could not accept under its current rules.",
+      "values": [
+        {
+          "name": "count",
+          "type": "count"
+        }
+      ]
+    },
+    {
+      "code": "restore_sign_in_again",
+      "group": "sign_in",
+      "about": "These sign-ins could have ended or changed since the backup.",
+      "values": [
+        {
+          "name": "count",
+          "type": "count"
+        }
+      ]
+    },
+    {
+      "code": "restore_unreadable",
+      "group": "disk",
+      "about": "Individual unreadable items, not the entire backup.",
+      "values": [
+        {
+          "name": "count",
+          "type": "count"
+        }
+      ]
     },
     {
       "code": "saved_account_unknown",

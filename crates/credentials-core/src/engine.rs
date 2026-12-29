@@ -67,7 +67,7 @@ use std::future::{poll_fn, Future};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use crate::audit::{AlarmReason, AuditCtx, AuditOp, AuthEventKind};
+use crate::audit::{AuditCtx, AuditOp, AuthEventKind};
 use crate::granted_scopes::ReportedScope;
 use crate::oauth::OAuthCredential;
 use crate::record::{ClaudeOrgIdentity, VaultRecord};
@@ -76,7 +76,7 @@ use crate::refresh_adapters::{
 };
 use crate::store::{
     refresh_token_hash, AuthObservation, ClaudeProfileProbe, EncryptedStore, RefreshIntent,
-    StoreOpError,
+    ReplacementReconciliation, StartupIntentAction, StoreOpError,
 };
 
 #[path = "engine_renewals.rs"]
@@ -165,12 +165,11 @@ pub enum Reconciliation {
         reason: ReauthReason,
     },
     /// A non-mutating check existed but could not be RUN (transient network); the
-    /// record was marked `needs_reauth` to fail closed now, but the intent was
-    /// RETAINED so a later retry can re-check and restore it. Dormant in v1 (no
-    /// adapter has a check).
+    /// intent still blocks serving the record. A later startup can retry a probe
+    /// that failed, or read replacement state that was unavailable.
     Retained { credential_id: String },
-    /// The intent referenced a credential that no longer exists (or was already
-    /// resolved); the orphan intent was cleared, nothing else to do.
+    /// The intent no longer belongs to an eligible record. The orphan intent
+    /// was cleared or was already gone; no credential state changed.
     OrphanCleared { credential_id: String },
 }
 
@@ -188,6 +187,8 @@ pub enum ReauthReason {
     /// The stored refresh token's hash did not match the intent's — a write
     /// occurred without clearing the intent (rogue / corruption guard).
     HashMismatch,
+    /// A computer replacement barred the sign-in from being restored.
+    ComputerReplaced,
 }
 
 impl ReauthReason {
@@ -200,8 +201,28 @@ impl ReauthReason {
             ReauthReason::NoValidityCheck => "no_validity_check",
             ReauthReason::CheckInvalid => "check_invalid",
             ReauthReason::HashMismatch => "hash_mismatch",
+            ReauthReason::ComputerReplaced => "computer_replaced",
         }
     }
+}
+
+fn replacement_reconciliation(
+    id: &str,
+    outcome: ReplacementReconciliation,
+) -> Option<Reconciliation> {
+    Some(match outcome {
+        ReplacementReconciliation::Unaffected => return None,
+        ReplacementReconciliation::Parked => Reconciliation::NeedsReauth {
+            credential_id: id.to_owned(),
+            reason: ReauthReason::ComputerReplaced,
+        },
+        ReplacementReconciliation::Retained => Reconciliation::Retained {
+            credential_id: id.to_owned(),
+        },
+        ReplacementReconciliation::Orphan => Reconciliation::OrphanCleared {
+            credential_id: id.to_owned(),
+        },
+    })
 }
 
 /// A refresh-on-read failure surfaced to the read surface.
@@ -325,6 +346,8 @@ pub struct RefreshEngine {
     pre_commit: Arc<Mutex<Option<PreCommitHook>>>,
     #[cfg(test)]
     after_snapshot: Arc<Mutex<Option<AfterSnapshotHook>>>,
+    #[cfg(test)]
+    before_open_intent: Arc<Mutex<Option<BeforeOpenIntentHook>>>,
     #[cfg(any(test, feature = "test-support"))]
     before_flight_wait: Arc<Mutex<Option<BeforeFlightWaitHook>>>,
     #[cfg(test)]
@@ -337,6 +360,8 @@ pub struct RefreshEngine {
 type PreCommitHook = Box<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 type AfterSnapshotHook = Box<dyn FnOnce() + Send>;
+#[cfg(test)]
+type BeforeOpenIntentHook = Box<dyn FnOnce(&EncryptedStore) + Send>;
 #[cfg(any(test, feature = "test-support"))]
 type BeforeFlightWaitHook = Box<dyn FnOnce() + Send>;
 
@@ -418,6 +443,8 @@ impl RefreshEngine {
             pre_commit: Arc::default(),
             #[cfg(test)]
             after_snapshot: Arc::default(),
+            #[cfg(test)]
+            before_open_intent: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_flight_wait: Arc::default(),
             #[cfg(test)]
@@ -437,6 +464,14 @@ impl RefreshEngine {
     #[cfg(test)]
     pub(crate) fn set_after_snapshot_hook(&self, hook: impl FnOnce() + Send + 'static) {
         *self.after_snapshot.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_open_intent_hook(
+        &self,
+        hook: impl FnOnce(&EncryptedStore) + Send + 'static,
+    ) {
+        *self.before_open_intent.lock().unwrap() = Some(Box::new(hook));
     }
 
     #[cfg(test)]
@@ -1007,9 +1042,7 @@ impl RefreshEngine {
             return Err(RetryableRefusal::Status(429).into_error());
         }
 
-        let result = self
-            .do_refresh(credential_id, &incarnation, &served.record, renew, profile)
-            .await;
+        let result = self.do_refresh(credential_id, served, renew, profile).await;
         self.finish_refresh(credential_id, &incarnation, locked_version, &result);
         let (record, stored_digest_hex) = result?;
         let unmapped_plan = UnmappedPlanObservation::committed(credential_id, &record);
@@ -1135,31 +1168,24 @@ impl RefreshEngine {
         self.expiry_clock_ms().saturating_add(min_ttl) >= expires_at_ms
     }
 
-    /// Record a retryable failure without letting diagnostics mask the provider error.
-    async fn record_transient_refresh_failure(
+    /// Return the provider's error unless the store refuses the failed flight.
+    async fn record_refresh_failure(
         &self,
-        credential_id: &str,
-        incarnation: &str,
-        version: u64,
-        error: &RefreshError,
-    ) -> Result<(), EngineError> {
-        let id = credential_id.to_owned();
-        let admitted = incarnation.to_owned();
+        snapshot: Arc<crate::store::StoredRead>,
+        intent: RefreshIntent,
+        error: RefreshError,
+    ) -> Result<EngineError, StoreOpError> {
+        let id = intent.credential_id.clone();
         let error_kind = error.variant_name();
-        let status = error.provider_status();
         let now = (self.clock)();
-        let onset = self
+        let (error, onset) = self
             .blocking_store(move |store| {
-                store.clear_intent(&id)?;
-                Ok(store
-                    .record_transient_refresh_failure(
-                        &id, &admitted, version, error_kind, status, now,
-                    )
-                    .unwrap_or(false))
+                let onset = store.record_refresh_failure(&snapshot, &intent, &error, now)?;
+                Ok((error, onset))
             })
             .await?;
-        log_refresh_failure_onset(credential_id, error_kind, onset);
-        Ok(())
+        log_refresh_failure_onset(&id, error_kind, onset);
+        Ok(EngineError::RefreshFailed(error))
     }
 
     /// Run ONE refresh (the leader path): txn1 intent → adapter call → txn2 commit.
@@ -1167,11 +1193,13 @@ impl RefreshEngine {
     async fn do_refresh(
         &self,
         credential_id: &str,
-        incarnation: &str,
-        record: &VaultRecord,
+        snapshot: crate::store::StoredRead,
         renew: RenewWhen,
         profile: ProfileAfterRefresh,
     ) -> Result<(VaultRecord, String), EngineError> {
+        let snapshot = Arc::new(snapshot);
+        let incarnation = snapshot.incarnation.as_str();
+        let record = &snapshot.record;
         let oauth = record
             .oauth
             .as_ref()
@@ -1200,7 +1228,17 @@ impl RefreshEngine {
         let old_hash = refresh_token_hash(oauth.refresh_token.expose());
         let id = credential_id.to_owned();
         let version = record.record_version;
-        self.blocking_store(move |store| store.open_intent(&id, version, &old_hash))
+        let admission = Arc::clone(&snapshot);
+        #[cfg(test)]
+        let before_open_intent = Arc::clone(&self.before_open_intent);
+        let intent = self
+            .blocking_store(move |store| {
+                #[cfg(test)]
+                if let Some(hook) = before_open_intent.lock().unwrap().take() {
+                    hook(store);
+                }
+                store.open_intent_for_snapshot(&id, &admission, &old_hash)
+            })
             .await?;
 
         // The provider call (rotating). Tokens are staged in memory only.
@@ -1213,16 +1251,15 @@ impl RefreshEngine {
                 &http,
             )
             .await
-        {
-            Ok((tokens, _)) if tokens.access_token.expose().is_empty() => {
-                // A successful provider response with no access token is not a valid
-                // rotation. Clear the intent while preserving the old record and version; otherwise
-                // the sealed record would later decrypt to a successful zero-byte read.
-                let error = RefreshError::Decode("provider returned an empty access token".into());
-                self.record_transient_refresh_failure(credential_id, incarnation, version, &error)
-                    .await?;
-                Err(EngineError::RefreshFailed(error))
-            }
+            .and_then(|result| {
+                // A rotation without an access token cannot replace the stored record.
+                if result.0.access_token.expose().is_empty() {
+                    return Err(RefreshError::Decode(
+                        "provider returned an empty access token".into(),
+                    ));
+                }
+                Ok(result)
+            }) {
             Ok((tokens, github_app)) => {
                 // Only GitHub App mints return this vendor-specific diagnostic. Keep the
                 // field out of every other refresh path even if an adapter is miswired.
@@ -1236,8 +1273,8 @@ impl RefreshEngine {
                 let first_try = tokio::time::Instant::now();
                 let (new_record, digest, recovered) = loop {
                     let id = credential_id.to_owned();
-                    let admitted = incarnation.to_owned();
-                    let previous = record.clone();
+                    let snapshot = Arc::clone(&snapshot);
+                    let intent = intent.clone();
                     let new_record = new_record.clone();
                     let github_app = github_app.clone();
                     #[cfg(feature = "kill9-test-seam")]
@@ -1249,7 +1286,12 @@ impl RefreshEngine {
                                 // Profiles survive a restart in a side table, but still ride the
                                 // next token commit: a separate sealed write would invalidate a
                                 // consumer's report_auth_failure version for the just-served token.
-                                match store.held_claude_profile(&id, &previous) {
+                                match store.held_claude_profile(
+                                    &id,
+                                    &snapshot.incarnation,
+                                    &snapshot.sign_in_id,
+                                    &snapshot.record,
+                                ) {
                                     Ok(Some(held)) => {
                                         // The stored binding is checked when reading the held
                                         // profile; check the person again before changing identity.
@@ -1282,10 +1324,8 @@ impl RefreshEngine {
 
                             // A failed fence or version check discards the staged tokens and leaves the current row alone.
                             store.commit_refresh_with_previous(
-                                &id,
-                                version,
-                                &admitted,
-                                Some(&previous),
+                                &snapshot,
+                                &intent,
                                 new_record,
                                 github_app.as_ref().filter(|_| is_github_app),
                             )
@@ -1379,32 +1419,8 @@ impl RefreshEngine {
                 }
                 Ok((new_record, digest))
             }
-            // The provider's verdict applies only to the version and incarnation it
-            // saw. The admin lock prevents route admin writes during an exchange;
-            // the store guard also protects replacements made without that lock.
-            Err(e @ (RefreshError::InvalidGrant(_) | RefreshError::SubscriptionRequired)) => {
-                let id = credential_id.to_owned();
-                let admitted = incarnation.to_owned();
-                let error_kind = e.variant_name();
-                let now = (self.clock)();
-                let onset = self
-                    .blocking_store(move |store| {
-                        store.invalidate_after_refresh_failure(
-                            &id, version, &admitted, error_kind, now,
-                        )
-                    })
-                    .await?;
-                log_refresh_failure_onset(credential_id, error_kind, onset);
-                Err(EngineError::RefreshFailed(e))
-            }
-            // A transient/ambiguous failure (transport, decode, unexpected status):
-            // No usable tokens were received. Clear the intent so a later exchange
-            // can recover if the provider did not consume the stored token. If the
-            // provider rotated it and the reply was lost, the stored token is dead.
-            // Even if reuse revokes the whole token family, its only live member is
-            // the new refresh token the vault never received.
-            Err(other) => {
-                if matches!(other, RefreshError::Status(429, _)) {
+            Err(error) => {
+                if matches!(error, RefreshError::Status(429, _)) {
                     self.rate_limits.pause(
                         credential_id,
                         RenewedRow {
@@ -1415,9 +1431,7 @@ impl RefreshEngine {
                         http.retry_after_ms(),
                     );
                 }
-                self.record_transient_refresh_failure(credential_id, incarnation, version, &other)
-                    .await?;
-                Err(EngineError::RefreshFailed(other))
+                Err(self.record_refresh_failure(snapshot, intent, error).await?)
             }
         }
     }
@@ -1440,7 +1454,7 @@ impl RefreshEngine {
         // A pending intent on the same needs_reauth version means an earlier
         // validity check did not complete. It remains eligible for reconciliation.
         let candidate = intent.clone();
-        let (record, incarnation) = match self
+        let (record, incarnation, sign_in_id) = match self
             .blocking_store(move |store| store.get_for_reconciliation(&candidate))
             .await
         {
@@ -1450,8 +1464,8 @@ impl RefreshEngine {
             | Err(StoreOpError::Quarantined)
             | Err(StoreOpError::Decrypt(_))
             | Err(StoreOpError::Corrupt(_)) => {
-                let orphan = id.to_owned();
-                self.blocking_store(move |store| store.clear_intent(&orphan))
+                let orphan = intent.clone();
+                self.blocking_store(move |store| store.clear_reconciliation_intent(&orphan))
                     .await?;
                 return Ok(Reconciliation::OrphanCleared {
                     credential_id: id.to_string(),
@@ -1467,29 +1481,51 @@ impl RefreshEngine {
         if let Some(oauth) = record.oauth.as_ref() {
             let stored_hash = refresh_token_hash(oauth.refresh_token.expose());
             if stored_hash != intent.old_refresh_hash {
-                // A write landed without clearing the intent — the rogue-write /
-                // interrupted-rotation corruption guard. Invalidate AND record a loud,
-                // durable alarm entry (ReconcileHashMismatch) atomically, so this tamper
-                // signal survives in the audit chain rather than reading as a silent
-                // generic invalidate.
-                let damaged = id.to_owned();
-                self.blocking_store(move |store| {
-                    store.invalidate_audited(
-                        &damaged,
-                        AuditCtx {
-                            op: AuditOp::Invalidate,
-                            actor: "vault-reconcile",
-                            alarm: Some(AlarmReason::ReconcileHashMismatch),
-                        },
-                    )
-                })
-                .await?;
-                return Ok(Reconciliation::NeedsReauth {
-                    credential_id: id.to_string(),
-                    reason: ReauthReason::HashMismatch,
+                let damaged = intent.clone();
+                let marked = self
+                    .blocking_store(move |store| {
+                        store.reconcile_refresh_hash_mismatch(
+                            &damaged,
+                            &incarnation,
+                            &sign_in_id,
+                            record.record_version,
+                        )
+                    })
+                    .await?;
+                return Ok(if marked {
+                    Reconciliation::NeedsReauth {
+                        credential_id: id.to_owned(),
+                        reason: ReauthReason::HashMismatch,
+                    }
+                } else {
+                    Reconciliation::OrphanCleared {
+                        credential_id: id.to_owned(),
+                    }
                 });
             }
         }
+
+        let (record, incarnation, sign_in_id) = if crate::store::check_movable(&record).is_ok() {
+            let candidate = intent.clone();
+            let (outcome, snapshot) = self
+                .blocking_store(move |store| {
+                    let outcome = store.reconcile_startup_intent(
+                        &candidate,
+                        &incarnation,
+                        &sign_in_id,
+                        &record,
+                        StartupIntentAction::CheckReplacement,
+                    )?;
+                    Ok((outcome, (record, incarnation, sign_in_id)))
+                })
+                .await?;
+            if let Some(outcome) = replacement_reconciliation(id, outcome) {
+                return Ok(outcome);
+            }
+            snapshot
+        } else {
+            (record, incarnation, sign_in_id)
+        };
 
         // The resolution NEVER calls the rotating refresh endpoint — recovery has
         // access only to the adapter's optional non-mutating check. A login that can't
@@ -1508,44 +1544,65 @@ impl RefreshEngine {
         let intent = intent.clone();
         self.blocking_store(move |store| {
             let id = intent.credential_id.as_str();
-            match check {
-                // Without a non-mutating check, treat the result as indeterminate and fail safe.
-                None => {
-                    store.invalidate(id)?;
-                    Ok(Reconciliation::NeedsReauth {
-                        credential_id: id.to_string(),
-                        reason: ReauthReason::NoValidityCheck,
-                    })
-                }
+            let (action, ordinary) = match check {
                 // The check proved the stored grant still valid, including if an
                 // earlier check left it in needs_reauth.
                 Some(Ok(ValidityOutcome::Valid)) => {
-                    store.confirm_refresh_intent_valid(
+                    return match store.confirm_refresh_intent_valid(
                         &intent,
                         &incarnation,
                         record.record_version,
-                    )?;
-                    Ok(Reconciliation::ClearedValid {
-                        credential_id: id.to_string(),
-                    })
+                    ) {
+                        Ok(()) => Ok(Reconciliation::ClearedValid {
+                            credential_id: id.to_owned(),
+                        }),
+                        Err(StoreOpError::CasMismatch) => Ok(Reconciliation::OrphanCleared {
+                            credential_id: id.to_owned(),
+                        }),
+                        Err(error @ (StoreOpError::NeedsReauth | StoreOpError::Store(_))) => {
+                            // The replacement decision may have changed during the probe.
+                            let outcome = store.reconcile_startup_intent(
+                                &intent,
+                                &incarnation,
+                                &sign_in_id,
+                                &record,
+                                StartupIntentAction::CheckReplacement,
+                            )?;
+                            replacement_reconciliation(id, outcome).ok_or(error)
+                        }
+                        Err(error) => Err(error),
+                    };
                 }
-                // The check proved it invalid: needs_reauth.
-                Some(Ok(ValidityOutcome::Invalid)) => {
-                    store.invalidate(id)?;
-                    Ok(Reconciliation::NeedsReauth {
-                        credential_id: id.to_string(),
+                None => (
+                    StartupIntentAction::Invalidate,
+                    Reconciliation::NeedsReauth {
+                        credential_id: id.to_owned(),
+                        reason: ReauthReason::NoValidityCheck,
+                    },
+                ),
+                Some(Ok(ValidityOutcome::Invalid)) => (
+                    StartupIntentAction::Invalidate,
+                    Reconciliation::NeedsReauth {
+                        credential_id: id.to_owned(),
                         reason: ReauthReason::CheckInvalid,
-                    })
-                }
-                // The check could not run (transient): mark needs_reauth to fail closed
-                // NOW, but RETAIN the intent so a later retry can re-check and restore.
-                Some(Err(_transient)) => {
-                    store.mark_needs_reauth_retaining_intent(id)?;
-                    Ok(Reconciliation::Retained {
-                        credential_id: id.to_string(),
-                    })
-                }
-            }
+                    },
+                ),
+                // Retain the intent on a transient probe failure so a later start can retry.
+                Some(Err(_transient)) => (
+                    StartupIntentAction::Retain,
+                    Reconciliation::Retained {
+                        credential_id: id.to_owned(),
+                    },
+                ),
+            };
+            let outcome = store.reconcile_startup_intent(
+                &intent,
+                &incarnation,
+                &sign_in_id,
+                &record,
+                action,
+            )?;
+            Ok(replacement_reconciliation(id, outcome).unwrap_or(ordinary))
         })
         .await
         .map_err(EngineError::from)

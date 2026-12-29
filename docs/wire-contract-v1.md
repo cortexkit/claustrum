@@ -61,7 +61,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `seal_rate_limited` | transient | this connection has reached the scoped refusal threshold `credential.open` and `credential.seal` share |
 | `corrupt` | permanent | the record failed to decrypt or parse and has been quarantined |
 | `refresh_unsupported` | permanent | an operation that requires a refresh cannot run for this record |
-| `needs_reauth` | auth_required | the provider refused the stored login for good (for example `invalid_grant`, or a GitHub App that is no longer installed) and it stays refused until a new login, the credential was deliberately retired, it has an unresolved refresh intent, or it can't be renewed and its known end has passed by the clock of the vault's computer (nothing is stored then, so a corrected clock ends the refusal) |
+| `needs_reauth` | auth_required | the provider refused the stored login for good (for example `invalid_grant`, or a GitHub App that is no longer installed) and it stays refused until a new login, the credential was deliberately retired, it has an unresolved refresh intent, it can't be renewed and its known end has passed by the clock of the vault's computer (nothing is stored then, so a corrected clock ends the refusal), or the [computer replacement hold or fence](#computer-replacement-hold) blocks a provider sign-in |
 | `refresh_failed` | transient | the provider refused or the exchange failed |
 | `credential_moving` | transient | the sign-in is on its way to another of the person's computers and its access token has ended, or is shorter than asked for; try again shortly |
 | `vault_locked` | transient | the master key could not be resolved, or the vault is closed and waits for its password or its key (§ 6) |
@@ -3696,6 +3696,58 @@ retain the applied value. The vault declares `config.review` and opts into
 `config.gate` when offered; consumer wire operations and replies are unchanged.
 The separate `secrets_sync` setting does not affect login sharing.
 
+### Computer replacement hold
+
+Connected Devices is the only authority for replacement. Before each subscription attempt,
+the vault checks `capabilities.provides` for `replacement/v1` on the local `callosum`
+module in the `catalog.list` control reply. When advertised, the vault subscribes to
+`callosum.replacement_watch` with params `{}`, even with login sharing off. Startup and reads
+do not wait for it. There is no public vault operation to set or clear the hold.
+
+The first snapshot and every subsequent `StreamData` notice have one of these bodies:
+
+```json
+{"replacement": null}
+```
+
+```json
+{"replacement": {"id": "0123456789abcdef0123456789abcdef", "by": "Studio", "at_ms": 1798286400000, "state": "replaced"}}
+```
+
+A notice is malformed if `replacement` is missing, or if a non-null `replacement` lacks a
+valid `id` (32 lowercase hex digits), `state` (`replaced` or `kept`), or `at_ms` (a positive
+JSON integer that fits in a signed 64-bit integer). Unknown members are ignored. The sole
+reserved top-level name is `result`: the outbound client unwraps it before decoding the
+notice. Any value of `by`, including null, or its absence is accepted; the vault neither
+compares, stores nor logs it.
+
+The vault orders notices only by Connected Devices' `at_ms`, not by its own clock or `by`.
+It ignores an older notice, a different id at the effective `at_ms`, or a known id with a
+changed `at_ms`. For the same id and time, only `replaced` to `kept` changes state. A new id
+with a strictly later time (or the first observed id) takes effect even if first seen as
+`kept`. The effective state `replaced` holds the vault; `kept` ends the hold but does not
+lift the fence. A null or malformed notice, an unavailable watch, a restart, or a new account
+or computer identity does not clear a committed hold. If there is no persisted hold and no
+valid notice has arrived, behavior is unchanged.
+
+A transition parks local provider sign-ins, including ones that cannot renew. The vault
+keeps a fence on the old sign-ins by identity or matching token even after keep. While
+held or while a transition is pending, the vault also refuses new provider sign-ins. Static
+entries, account-machine keys and GitHub App mints are unaffected.
+
+After normal admission, reads, renewals, provider sign-ins, imports, pastes, reactivation
+and [moves](#moving-a-login-to-another-computer-federationlogin_move_) blocked by the hold or
+fence use the existing `needs_reauth` / `auth_required` refusal, not a locked-vault or
+invalid-body error. Where the reply supports a message for this vault's refusal:
+
+| Condition | Message |
+|---|---|
+| Held or pending | This computer was replaced. Keep it as a new computer before signing in again. |
+| Old sign-in blocked after keep | Sign in again on this computer. |
+
+Do not retry automatically while held. No reply member is added. Only Connected Devices
+notifies the person that the computer was replaced.
+
 ### Channel identity and harness mapping
 
 The canonical member id is `fed-computer:<fp>`, where `<fp>` is 32 lowercase hex characters
@@ -4311,7 +4363,8 @@ rest of this section, "may renew" says nothing about such a login.
 | 5 | In one transaction, replaces its login by a copy whose home is the new one. | Publishes its new [login list](#hub-login-lists). |
 
 Without an answer the old home asks again, after pauses that grow from 1 to 60 seconds,
-also after a restart. It never decides alone that a delivery didn't arrive. Of the
+also after a restart, unless the [replacement hold or fence](#computer-replacement-hold)
+blocks the sign-in. It never decides alone that a delivery didn't arrive. Of the
 refusals of Connected Devices, only `fed_busy`, `fed_not_exposed`, `fed_not_ready`,
 `fed_unknown_module` and `fed_target_unavailable` prove that a call didn't run. After any
 other one it may have run.
@@ -4354,8 +4407,16 @@ may replace its key meanwhile.
 home answers `taken`, or records the id as cancelled and refuses a later `take` of it with
 `login_move_cancelled`. Without an answer the move stays open.
 
-**While a login is on its way** the old home serves the access token it has until that ends,
-to its own programs and to other computers. Then it answers `credential_moving/transient`.
+**Replacement.** The old home refuses to start or send a blocked move with
+`needs_reauth` / `auth_required`. An already open move stays open without sending again.
+It can be cancelled or settled by the answer to an earlier delivery, but a delivered move
+cannot be recalled. The new home refuses a new `login_move_ready` or `login_move_take`
+while held or pending, and after keep refuses a new take of a fenced sign-in. These refusals
+write nothing. The original answer for a known move id comes before the hold check.
+
+**While a login is on its way**, unless replacement blocks it, the old home serves its access
+token to its own programs and to other computers until the token ends. Then it answers
+`credential_moving/transient`.
 A token that can't be renewed is served as at home, also for a forced read or a
 `min_ttl_ms` that it can't fulfil, until it is over.
 Replacing, removing, logging out, reactivating and relabelling the login, and minting a
@@ -4384,6 +4445,7 @@ move that starts during such a renewal waits for its end.
 | `remote_seal_invalid` | permanent | The delivery doesn't open, or names other vaults or another key. The old home seals anew for the next attempt. |
 | `login_move_body_invalid` | permanent | The opened login can't be used. |
 | `login_move_cancelled` | permanent | This move was cancelled earlier. |
+| `needs_reauth` | auth_required | A replacement hold or fence blocks the new move. |
 | `callosum_unavailable`, `store_error` | transient | A lookup or the store failed. |
 
 A vault from before these methods never sees them: Connected Devices answers
@@ -13033,7 +13095,7 @@ goes on with the open move. The result is `{move_id, credential_id, to, state, c
 | `state` | Meaning |
 |---|---|
 | `moved` | The other computer holds the login. This is also the answer to a cancel that came too late. |
-| `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself. |
+| `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself, except that a vault that was replaced doesn't send the login again. A cancel, or the answer to an earlier delivery, ends that move. |
 | `cancelled` | It stays here. |
 | `replaced` | A new sign-in took its place meanwhile, which stays here. |
 
@@ -13049,13 +13111,25 @@ send, no answer means `moving` with `code: "home_unreachable"`, not a confirmed 
 | `vault_update_needed` | permanent | The other vault is too old. |
 | `home_unreachable`, `callosum_unavailable` | transient | The other computer, or Connected Devices, didn't answer. |
 | `login_not_movable` | permanent | Not a sign-in that can move: a saved key or a GitHub App. |
-| `needs_reauth` | auth_required | The sign-in is over, or the result of its last renewal is unknown. Sign in again first. |
+| `needs_reauth` | auth_required | The sign-in is over, the result of its last renewal is unknown, or the [replacement hold or fence](#computer-replacement-hold) blocks the move. |
 | `manage_home_elsewhere` | permanent | Another computer holds it already. |
 | `credential_moving` | transient | It is on its way to a different computer. |
 | `login_move_handles_exist` | permanent | Program handles read it. `drop_handles: true` ends them with the move. |
 | `login_move_not_found` | permanent | Nothing to cancel. |
 
 The other refusals of `login_move_ready` are passed on unchanged.
+
+When a `needs_reauth` refusal ends the call, the sender's own ordinary ended login uses
+“Sign in again before you move this sign-in.” Its own hold or fence uses the
+[replacement refusal text](#computer-replacement-hold). A refusal by the other computer uses
+“The other computer can't take this sign-in now.”
+
+An open move with `code: "needs_reauth"` carries no refusal message or origin. The CLI's
+move reply starts with “`<id>`: the move to `<computer>` isn't finished.” and still says
+how to stop it. If the CLI can see a committed hold or fence covering the sign-in on this
+computer, it shows the local refusal text followed by “This computer won't send it again.”
+Otherwise it says “One of the two computers can't move this sign-in now.” It does not say
+“This computer keeps trying.” for this code.
 
 Allowed bodies operate vault-wide as on `admin.op`, without an ownership filter.
 An operation keeps its normal credential-kind checks. `admin.status` returns the full inventory. Success is
@@ -13177,7 +13251,7 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `statement_outdated` | This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again. |
 | `fenced` | Another process took over the vault. |
 | `corrupt` | The vault could not read the credential. |
-| `needs_reauth` | Sign in again to use this credential. |
+| `needs_reauth` | Sign in again to use this credential. For a replacement hold or fence, see the [replacement refusal text](#computer-replacement-hold). |
 | `store_error` | The vault could not complete the operation. |
 | `invalid_plan_tier` | The plan tier is invalid. |
 | `charge_basis_override_not_allowed` | Only saved API keys and gateways can have a charge basis override. |
@@ -13710,6 +13784,12 @@ The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
 result refusal `use_key_create`, whether `replace` is true, false or absent.
 This refusal does not look up the record.
 
+**Computer replacement.** If a [replacement hold](#computer-replacement-hold) is in
+effect or pending, `login.start` refuses browser and device sign-ins before provider
+I/O or opening a local port, but does not block key mode. The final write checks the
+hold and fence again, including for a session that started before the hold. A write
+blocked there ends with `{"event":"failed","reason":"needs_reauth"}`, not `store_error`.
+
 **Another account.** A browser or device sign-in with `replace: true` can end with
 another account than the saved one. The session then ends with
 `{event:"failed",reason:"account_changed",message,detail}` and nothing is saved. `message` is a
@@ -13866,7 +13946,7 @@ they do not store a credential or change the prior one on replacement:
 
 | Reason | Class | Meaning |
 |---|---|---|
-| `refresh_token_missing` | permanent | The first sign-in did not return a refresh token. A re-consent without one keeps the existing refresh token. |
+| `refresh_token_missing` | permanent | The first sign-in did not return a refresh token. A re-consent without one can keep the existing refresh token only if that sign-in is not fenced. If the fence blocks reuse, the write instead fails with `needs_reauth`. |
 | `identity_missing` | permanent | Google's OIDC userinfo did not return a usable `sub`. |
 | `scope_not_granted` | permanent | Google did not grant the full requested set. The event also includes the sorted `missing_scopes` array. For comparison, Google's `userinfo.email` and `userinfo.profile` scope URIs are equivalent to `email` and `profile`, respectively. Listings keep the granted spelling. |
 | `client_mismatch` | permanent | The OAuth client differs from the one already bound to this id. |
@@ -14233,6 +14313,7 @@ that lives on another computer:
 | `exists` | A credential appeared before a create-only deposit. |
 | `kind_mismatch` | A replacement would change the credential kind. |
 | `provider_error` | The provider request, reply or post-token step failed; this includes three consecutive failed device polls. |
+| `needs_reauth` | A [replacement hold or fence](#computer-replacement-hold) refused the deposit. Nothing was saved. |
 | `store_error` | Provider-id resolution or the deposit failed. |
 
 #### Errors
@@ -14247,6 +14328,7 @@ are listed separately in § 20. A refused `login.watch` does not open a stream.
 | `connect_ref_bound` | `permanent` | This connection already has a key. |
 | `exists` | `permanent` | A credential already exists for this id. |
 | `credential_id_is_remote` | `permanent` | Not fixed: it names the computer that holds the login and the way on. `error.detail` names the computer for the app. |
+| `needs_reauth` | `auth_required` | See the [replacement refusal text](#computer-replacement-hold). |
 | `login_provider_unknown` | `permanent` | The login provider is unknown. |
 | `login_provider_unsupported` | `permanent` | The provider does not support desktop login. |
 | `provider_required` | `permanent` | The vault cannot tell which provider signs in to this id; name the provider. |

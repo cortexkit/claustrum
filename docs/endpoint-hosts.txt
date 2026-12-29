@@ -1476,6 +1476,7 @@ crates/credentials-core/src/store_login_moves_tests.rs INLINE_001 t.test
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_001 a.test\
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_002 b.test\
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_003 x.test
+crates/credentials-core/src/store_restore_sign_ins_tests.rs INLINE_001 api.openai.com
 crates/credentials-core/src/store_secret_basic_auth_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_conformance_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_conformance_tests.rs INLINE_002 y.test

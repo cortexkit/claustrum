@@ -75,11 +75,20 @@ mod health_summary;
 mod hub_nats;
 #[path = "federation/hub_tasks.rs"]
 mod hub_tasks;
+mod launch_args;
 mod limiter;
 mod login_daemon;
 mod login_end_notice;
 mod long_lived_plan;
 mod manage_phone;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "managed restore is not dispatched until it is integrated"
+    )
+)]
+mod managed_restore;
 mod manifest;
 mod manifest_identity;
 mod manifest_propose;
@@ -149,11 +158,12 @@ use credentials_core::enrollment::{EnrollmentDisposition, EnrollmentError, Enrol
 use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
 use credentials_core::recovery::RecoveryChangeActor;
 use credentials_core::refresh_adapters::registered_refresh_adapters;
-use credentials_core::resolver::{self, ResolverConfig};
+use credentials_core::resolver;
 use credentials_core::store::EncryptedStore;
 #[cfg(test)]
 use credentials_core::store::SelectorKind;
 use hub_tasks::AbortOnDrop;
+use launch_args::{key_path_from_args, parse_launch_args, resolver_config_from_env};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subc_client_rs::{registration, ModuleStream};
@@ -1167,7 +1177,7 @@ where
         .account_finish
         .clone()
         .map(|place| AbortOnDrop(tokio::spawn(account_finish::run(place))));
-    let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
+    let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound.clone()));
     // `remote add` fetches through this same reader, so it validates a home reply
     // against exactly the adapter set and reply type a consumer read uses.
     admin.attach_remote_reader(Arc::clone(surface.remote()));
@@ -1241,7 +1251,16 @@ where
     // their worker. They never occupy this reader while awaiting a reply, so probes
     // remain responsive and the supervisor still detects a silent half-open link.
     let _plan_reader_guard = AbortOnDrop(plan_reader.spawn(started_at));
-    frame_loop::serve_until_closed(startup).await
+    let (stop_replacement, replacement_stop) = tokio::sync::oneshot::channel();
+    let replacement_watch = tokio::spawn(federation::replacement_watch::run(
+        Arc::clone(surface.store()),
+        outbound,
+        replacement_stop,
+    ));
+    let result = frame_loop::serve_until_closed(startup).await;
+    let _ = stop_replacement.send(());
+    let _ = replacement_watch.await;
+    result
 }
 
 /// Route this process's log lines into the fleet's dated segments (fleet-logging r2):
@@ -1495,7 +1514,8 @@ async fn build_surface(
     let engine = Arc::new(RefreshEngine::new(store, adapters, http.clone()));
     let plan_reader = long_lived_plan::PlanReader::new(Arc::clone(&engine), http);
 
-    // THE BOOT GATE: resolve every dangling intent before serving any read.
+    // Reconcile dangling intents before serving reads. An intent that cannot be
+    // resolved still blocks the affected credential without blocking startup.
     //
     // Each outcome names WHY a credential was forced to needs_reauth, and that reason
     // is otherwise unrecoverable: the store's audit entry for these is a generic
@@ -1505,10 +1525,9 @@ async fn build_surface(
     // credential needed re-login after a crash gets no answer unless the reason is
     // recorded here.
     //
-    // Written to `auth_events` rather than the chain: the chain already holds the
-    // authoritative invalidate, and this is the explanation, which is exactly the
-    // split that table exists for. Best-effort -- a diagnostics write must never fail
-    // the boot gate, whose job is to resolve intents before serving reads.
+    // Record the reason in `auth_events`: the audit chain records state changes,
+    // including the replacement that may already have parked the credential.
+    // Diagnostics are best-effort and must not prevent startup.
     let outcomes = engine
         .reconcile()
         .await
@@ -4122,51 +4141,6 @@ fn sqlite_data_dir(descriptor: &StorageDescriptor) -> Result<PathBuf, ModuleErro
     }
 }
 
-/// Read the master-key backend recorded in `key-source`; file overrides from the
-/// flag and environment must agree with it, using the same resolver as `ck auth`.
-fn resolver_config_from_env(data_dir: PathBuf) -> Result<ResolverConfig, ModuleError> {
-    resolver_config_from_args(data_dir, std::env::args_os().skip(1))
-}
-
-fn resolver_config_from_args(
-    data_dir: PathBuf,
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<ResolverConfig, ModuleError> {
-    let key_path = key_path_from_args(args)?;
-    let source = resolver::key_source(&data_dir, key_path.as_deref())
-        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
-    Ok(ResolverConfig { data_dir, source })
-}
-
-/// The key file that `--key-path` names.
-fn key_path_from_args(
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<Option<PathBuf>, ModuleError> {
-    let mut args = args.into_iter();
-    let mut key_path = None;
-    while let Some(arg) = args.next() {
-        let value = if arg == "--key-path" {
-            Some(
-                args.next()
-                    .ok_or_else(|| ModuleError::Message("--key-path requires a value".into()))?,
-            )
-        } else {
-            arg.to_str()
-                .and_then(|s| s.strip_prefix("--key-path="))
-                .map(Into::into)
-        };
-        if let Some(value) = value {
-            if value.is_empty() || key_path.is_some() {
-                return Err(ModuleError::Message(
-                    "--key-path requires one non-empty value".into(),
-                ));
-            }
-            key_path = Some(PathBuf::from(value));
-        }
-    }
-    Ok(key_path)
-}
-
 /// The module's capability manifest: a ManagementSurface exposing its read
 /// and authenticated operator operations. Storage is `owns_schema: true` (the vault owns its schema). The
 /// `reserved: true` binding lives in the daemon's subc.jsonc config, not here; the
@@ -4909,62 +4883,6 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         .build()
 }
 
-fn parse_launch_args(args: &[std::ffi::OsString]) -> PathBuf {
-    if args.is_empty() {
-        refuse_launch("--subc <connection-file> is required");
-    }
-    let mut first: Option<PathBuf> = None;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if arg == "--version"
-            || arg == "--manifest"
-            || arg == "--causes"
-            || arg == "--help"
-            || arg == "-h"
-        {
-            refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
-        } else if arg == "--subc" {
-            let value: &std::ffi::OsString = match args.get(index + 1) {
-                Some(value) => value,
-                None => refuse_launch("--subc requires a value"),
-            };
-            if value.is_empty() || value.to_string_lossy().trim().is_empty() {
-                refuse_launch("--subc requires a value");
-            }
-            if value.to_string_lossy().starts_with('-') {
-                refuse_launch(&format!(
-                    "unexpected argument '{}'",
-                    value.to_string_lossy()
-                ));
-            }
-            if first.is_none() {
-                first = Some(PathBuf::from(value));
-            }
-            index += 2;
-            continue;
-        } else if let Some(raw) = arg.to_str().and_then(|a| a.strip_prefix("--subc=")) {
-            if raw.is_empty() {
-                refuse_launch("--subc= requires a value");
-            }
-            if raw.starts_with('-') {
-                refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
-            }
-            if first.is_none() {
-                first = Some(PathBuf::from(raw));
-            }
-            index += 1;
-            continue;
-        } else {
-            refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
-        }
-    }
-    match first {
-        Some(path) => path,
-        None => refuse_launch("--subc <connection-file> is required"),
-    }
-}
-
 #[derive(Debug)]
 enum ModuleError {
     Message(String),
@@ -5180,11 +5098,11 @@ mod tests {
         )
         .unwrap();
         let args = vec!["--key-path".into(), key_path.clone().into_os_string()];
-        let daemon = super::resolver_config_from_args(data_dir.clone(), args).unwrap();
+        let daemon = super::launch_args::resolver_config_from_args(data_dir.clone(), args).unwrap();
         let shared = credentials_core::resolver::key_source(&data_dir, Some(&key_path)).unwrap();
         assert_eq!(daemon.source, shared);
         assert_eq!(daemon.source, KeySource::OperatorPath { path: key_path });
-        assert!(super::resolver_config_from_args(
+        assert!(super::launch_args::resolver_config_from_args(
             data_dir,
             vec!["--key-path".into(), root.join("other.key").into_os_string()]
         )
@@ -11647,6 +11565,146 @@ mod tests {
             }
             assert_eq!(conn.query_row("SELECT count(*) FROM audit_log WHERE op = 'secret_deposit_key_create' AND actor = 'vault' AND credential_id = 'kem:secret-deposit:1'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
             drop((conn, surface, admin, poll));
+        }
+    }
+
+    fn held_startup_fixture(
+        label: &str,
+        with_login: bool,
+    ) -> (TestTempDir, PathBuf, ModuleHelloAckBody) {
+        let root = TestTempDir::new(format!("held-startup-{label}-{}", std::process::id()));
+        let data_dir = root.join("vault");
+        let key =
+            credentials_core::resolver::bootstrap(&credentials_core::resolver::ResolverConfig {
+                data_dir: data_dir.clone(),
+                source: credentials_core::resolver::KeySource::OperatorPath {
+                    path: root.join("master.key"),
+                },
+            })
+            .unwrap();
+        let db_path = data_dir.join("store.db");
+        let descriptor = StorageDescriptor {
+            module_id: credentials_core::MODULE_ID.into(),
+            storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: db_path.to_string_lossy().into_owned(),
+            },
+        };
+        let sql_store = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
+        EncryptedStore::migrate_with_key(&sql_store, &key).unwrap();
+        let store = EncryptedStore::open(sql_store, key).unwrap();
+        if with_login {
+            store
+                .create("oauth:interrupted", &held_startup_login())
+                .unwrap();
+            let hash = credentials_core::store::refresh_token_hash("fixture-refresh");
+            store.open_intent("oauth:interrupted", 1, &hash).unwrap();
+            store
+                .mark_needs_reauth_retaining_intent("oauth:interrupted")
+                .unwrap();
+        }
+        drop(store);
+        // Seed the durable state directly: this startup fixture has no Connected Devices.
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute("INSERT INTO replacement_ledger (id, at_ms, original_state, state) VALUES (?1, 10, 'replaced', 'replaced')", ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]).unwrap();
+        let ack = serde_json::from_value(json!({
+            "negotiated_ver": PROTOCOL_VERSION, "subc_ops": [], "subc_capabilities": [],
+            "storage": serde_json::to_value(descriptor).unwrap(),
+        }))
+        .unwrap();
+        (root, db_path, ack)
+    }
+
+    fn held_startup_login() -> VaultRecord {
+        VaultRecord::new_oauth(
+            "test",
+            "stub",
+            OAuthCredential {
+                access_token: "fixture-access".to_owned().into(),
+                refresh_token: "fixture-refresh".to_owned().into(),
+                expires_at_ms: Some(0),
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                service_resource: None,
+                scopes: Vec::new(),
+            },
+            b"fixture-access".to_vec(),
+        )
+    }
+
+    #[tokio::test]
+    async fn held_startup_records_the_reconciliation_reason_once_across_reopens() {
+        let (root, _, ack) = held_startup_fixture("reason", true);
+        for _ in 0..2 {
+            let (surface, _, _, _) = build_surface(&ack, root.join("claustrum.jsonc"))
+                .await
+                .unwrap();
+            let store = surface.store();
+            assert_eq!(
+                store.meta("oauth:interrupted").unwrap().state,
+                RecordState::NeedsReauth
+            );
+            assert!(store.read_intent("oauth:interrupted").unwrap().is_none());
+            let events = store.recent_auth_events(10).unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].credential_id, "oauth:interrupted");
+            assert_eq!(events[0].kind, "reconcile_needs_reauth");
+            assert_eq!(events[0].detail.as_deref(), Some("computer_replaced"));
+        }
+    }
+
+    #[tokio::test]
+    async fn held_startup_bootstraps_the_builtin_row_even_if_the_ledger_cannot_be_read() {
+        use credentials_core::store::{
+            ReplacementLoginBlock, StoreOpError, CORTEXKIT_GITHUB_RECORD_ID,
+        };
+
+        for (label, unreadable) in [("readable", false), ("unreadable", true)] {
+            let (root, db_path, ack) = held_startup_fixture(label, false);
+            let conn = rusqlite::Connection::open(db_path).unwrap();
+            assert_eq!(
+                conn.query_row("SELECT count(*) FROM credentials", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            if unreadable {
+                conn.execute_batch("ALTER TABLE replacement_ledger RENAME TO unreadable_ledger")
+                    .unwrap();
+            }
+            let (surface, _, _, _) = build_surface(&ack, root.join("claustrum.jsonc"))
+                .await
+                .unwrap();
+            let store = surface.store();
+            assert_eq!(
+                store.get(CORTEXKIT_GITHUB_RECORD_ID).unwrap().kind,
+                CredentialKind::Opaque
+            );
+            assert!(store.list_intents().unwrap().is_empty());
+            if unreadable {
+                assert!(matches!(
+                    store.create("oauth:first", &held_startup_login()),
+                    Err(StoreOpError::Store(_))
+                ));
+                assert!(matches!(
+                    store.meta("oauth:first"),
+                    Err(StoreOpError::NotFound)
+                ));
+                conn.execute_batch("ALTER TABLE unreadable_ledger RENAME TO replacement_ledger")
+                    .unwrap();
+            }
+            assert!(matches!(
+                store.create("oauth:first", &held_startup_login()),
+                Err(StoreOpError::ReplacementLoginBlocked(
+                    ReplacementLoginBlock::Held
+                ))
+            ));
+            assert!(matches!(
+                store.meta("oauth:first"),
+                Err(StoreOpError::NotFound)
+            ));
         }
     }
 

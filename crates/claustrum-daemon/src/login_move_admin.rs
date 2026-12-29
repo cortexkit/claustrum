@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::federation::login_move::{
-    stop, LoginMovePlan, LoginMoveProgress, LoginMoveStop, LoginMoves,
+    stop, LoginMovePlan, LoginMoveProgress, LoginMoveRefusalOrigin, LoginMoveStop, LoginMoves,
 };
 use crate::manage_phone::{ComputerNames, Fill, Sentence};
 use credentials_core::federation::valid_member_id;
@@ -78,7 +78,7 @@ pub(super) fn admin_refusal(refusal: LoginMoveStop) -> AdminOutcome {
         LoginMoveStop::Store(error) => {
             // Some of these have a code and no text of their own yet.
             match error.wire_code().zip(error.wire_class()) {
-                Some((code, class)) => with_message(code, class, None),
+                Some((code, class)) => with_message(code, class, None, login_move_message(code)),
                 None => store_err(error),
             }
         }
@@ -86,13 +86,34 @@ pub(super) fn admin_refusal(refusal: LoginMoveStop) -> AdminOutcome {
             code,
             class,
             remedy_member,
-        } => with_message(&code, class, remedy_member.as_deref()),
+            origin,
+        } => with_message(
+            &code,
+            class,
+            remedy_member.as_deref(),
+            move_message(&code, &origin),
+        ),
     }
 }
 
-fn with_message(code: &str, class: &str, remedy_member: Option<&str>) -> AdminOutcome {
+fn move_message(code: &str, origin: &LoginMoveRefusalOrigin) -> Option<&'static str> {
+    match (code, origin) {
+        ("needs_reauth", LoginMoveRefusalOrigin::Replacement(block)) => Some(block.message()),
+        ("needs_reauth", LoginMoveRefusalOrigin::Remote) => {
+            Some("The other computer can't take this sign-in now.")
+        }
+        _ => login_move_message(code),
+    }
+}
+
+fn with_message(
+    code: &str,
+    class: &str,
+    remedy_member: Option<&str>,
+    message: Option<&str>,
+) -> AdminOutcome {
     let outcome = refused(code, class, remedy_member);
-    match login_move_message(code) {
+    match message {
         Some(message) => outcome.with_detail(message),
         None => outcome,
     }
@@ -109,6 +130,7 @@ pub(crate) fn operator_refusal(refusal: &LoginMoveStop) -> Value {
     };
     let message = match refusal {
         LoginMoveStop::Store(StoreOpError::LoginMove(refusal)) => refusal.message(),
+        LoginMoveStop::Refused { origin, .. } => move_message(code, origin),
         _ => login_move_message(code),
     };
     match message {
@@ -203,10 +225,14 @@ impl AdminSurface {
                     drop_handles: *drop_handles,
                 };
                 // The lock that a renewal holds, so a running one ends first.
-                let begin = self.engine.with_admin_lock(credential_id, |store| {
-                    approval
-                        .write(|guard| store.begin_login_move_audited_approved(&new, actor, guard))
-                });
+                let begin = async {
+                    let _lock = self.engine.acquire_admin_lock(credential_id).await;
+                    approval.write(|guard| {
+                        self.engine
+                            .store()
+                            .begin_login_move_with_cause(&new, actor, guard)
+                    })
+                };
                 let row = tokio::time::timeout_at(budget, begin)
                     .await
                     .map_err(|_| stop("admin_lock_busy", "transient"))??;

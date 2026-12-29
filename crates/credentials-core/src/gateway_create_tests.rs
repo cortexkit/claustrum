@@ -789,6 +789,10 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "module_secrets",
             "refresh_outages",
             "remote_record_conditions",
+            "replacement_ledger",
+            "replacement_sign_in_fence",
+            "replacement_token_fence",
+            "restore_receipts",
             "settings_ref_sets",
             "stored_tokens",
             "terminal_history_outbox"
@@ -797,6 +801,14 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
     assert!(rows(&store, "credential_gateway_settings").is_empty());
     assert!(rows(&store, "credential_orgs").is_empty());
     assert!(rows(&store, "declared_grant_sets").is_empty());
+    for table in [
+        "replacement_ledger",
+        "replacement_sign_in_fence",
+        "replacement_token_fence",
+    ] {
+        assert!(rows(&store, table).is_empty(), "{table}");
+    }
+    assert!(rows(&store, "restore_receipts").is_empty());
     assert!(rows(&store, "terminal_history_outbox").is_empty());
     for ((table, mut after), (_, before)) in
         snapshot(&store, &tables_before).into_iter().zip(&before)

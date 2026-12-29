@@ -52,7 +52,7 @@ cortexkit-test-support = "0.1.0"
 cortexkit-role-llm-runner = "=0.10.48"
 subc-protocol = "0.40.19"
 subc-transport = "0.20.0"
-subc-os = { version = ">=0.1.82", features = ["tokio"] }
+subc-os = { version = ">=0.1.95", features = ["tokio"] }
 subc-config = "0.2.12"
 # The control-plane request bodies (`route.open` carries the consumer identity).
 # Pinned to the release line subc-client-rs requires alongside subc-protocol.

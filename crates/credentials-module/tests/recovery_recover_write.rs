@@ -386,7 +386,15 @@ fn recover_without_a_folder_changes_nothing_in_a_vault_that_opens() {
 #[test]
 fn recover_without_a_folder_recovers_a_vault_whose_key_is_gone() {
     // A lost key file, and records that name no key at all.
-    for record in [None, Some(""), Some("version:1\nunknown\n")] {
+    for (record, invalid) in [
+        (None, None),
+        (Some(""), Some("unknown version")),
+        (Some("version:1\nunknown\n"), Some("unknown backend")),
+        (
+            Some("version:1\nfile:relative.key\n"),
+            Some("must be absolute"),
+        ),
+    ] {
         let vault = Vault::usual("default-lost").provision();
         let (_, words) = vault.create(false);
         let master_id = vault.current().unwrap().key_id();
@@ -398,9 +406,20 @@ fn recover_without_a_folder_recovers_a_vault_whose_key_is_gone() {
             (true, "counting".into())
         );
         fs::remove_file(&vault.key_path).unwrap();
+        let marker = vault.data.join("key-source");
         match record {
-            Some(record) => fs::write(vault.data.join("key-source"), record).unwrap(),
-            None => vault.assert_source(),
+            Some(record) => fs::write(&marker, record).unwrap(),
+            None => fs::remove_file(&marker).unwrap(),
+        }
+        if let Some(detail) = invalid {
+            let setup = vault.command(&["bootstrap"]).output().unwrap();
+            assert_eq!(setup.status.code(), Some(4));
+            assert!(String::from_utf8_lossy(&setup.stderr).contains(detail));
+            assert_eq!(
+                fs::read_to_string(&marker).unwrap().as_str(),
+                record.unwrap()
+            );
+            assert!(vault.current().is_none());
         }
         vault
             .recover_with(with_systemd(vault.plain_recover(), &vault), &words, None)
@@ -421,6 +440,46 @@ fn recover_without_a_folder_recovers_a_vault_whose_key_is_gone() {
             .success("already_recovered", master_id);
         assert!(vault.everything() == before);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recovery_write_refuses_unrepairable_versions_before_the_lease_or_slots() {
+    let vault = Vault::usual("unrepairable-record").provision();
+    let marker = vault.data.join("key-source");
+    vault
+        .source()
+        .backend()
+        .store_slot(
+            &vault.data,
+            KeySlot::Next,
+            &MasterKey::from_bytes([0x45; 32]),
+        )
+        .unwrap();
+    let slots = [&vault.key_path, &vault.root.join("master.key.next")];
+    let before_slots = slots.map(|path| Secret::new(fs::read(path).unwrap()));
+    let lease = cortexkit_store::acquire_store_lease(&vault.descriptor()).unwrap();
+    for (bytes, detail) in [
+        ("version:9\nkeychain\n", "unknown version"),
+        ("version:2\nscope:bad\npending\n", "malformed version:2"),
+        ("version:1 \nunknown\n", "unknown version"),
+    ] {
+        fs::write(&marker, bytes).unwrap();
+        let before = vault.everything();
+        let output = with_systemd(vault.plain_recover(), &vault)
+            .arg("--words-stdin")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(4));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(detail));
+        assert!(vault.everything() == before);
+        for (path, before) in slots.into_iter().zip(&before_slots) {
+            assert!(fs::read(path).unwrap() == *before.expose());
+        }
+        assert!(!vault.root.join("arguments").exists());
+    }
+    drop(lease);
 }
 
 /// A stand-in for `systemd-creds`, so that this computer keeps a key by itself.

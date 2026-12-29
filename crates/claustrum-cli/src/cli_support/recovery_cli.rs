@@ -570,11 +570,12 @@ pub(super) fn cmd_recover(
         globals,
         options,
         prompt_recovery_input,
-        |data_dir, key_path, key_id| {
-            crate::guard_custody(data_dir, key_path, resolver::CustodyOperation::Recovery)
-                .map_err(|_| RecoveryCustodyError::Unavailable)?;
+        |data_dir, key_path, key_id, records| {
             if own_vault && key_path.is_none() {
-                if let Some(custody) = resolver::recorded_custody(data_dir, key_id) {
+                if let Some(custody) = records
+                    .recorded_custody(key_id)
+                    .map_err(|_| RecoveryCustodyError::CustodyChanged)?
+                {
                     return Ok(custody);
                 }
             }
@@ -601,7 +602,7 @@ pub(super) fn recover_with_held_key(
         records,
         Entered::Words,
         move || Ok(held_key),
-        |data_dir, key_path, key_id| custody_with_room(data_dir, key_path, key_id, false),
+        |data_dir, key_path, key_id, _| custody_with_room(data_dir, key_path, key_id, false),
         // The key store was looked at before the download, so this key is a new one.
         || RecoveryRefusal::KeyStoreOccupied.into(),
     )?;
@@ -779,6 +780,7 @@ fn preflight_recover(
         &Path,
         Option<&Path>,
         credentials_core::KeyId,
+        &Custody,
     ) -> Result<RecoveryCustody, RecoveryCustodyError>,
 ) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
     let named_dir = globals.optional("--data-dir").map(PathBuf::from);
@@ -922,6 +924,7 @@ fn preflight_recover_at(
         &Path,
         Option<&Path>,
         credentials_core::KeyId,
+        &Custody,
     ) -> Result<RecoveryCustody, RecoveryCustodyError>,
     occupied: impl FnOnce() -> CliError,
 ) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
@@ -952,7 +955,7 @@ fn preflight_recover_at(
         }
         return Ok((verified, custody));
     }
-    let mut custody = match inspect_custody(data_dir, key_path, verified.key_id()) {
+    let mut custody = match inspect_custody(data_dir, key_path, verified.key_id(), &records) {
         // This Linux computer has no store for the key, so only a person's password is left.
         Err(RecoveryCustodyError::Unavailable)
             if cfg!(target_os = "linux") && key_path.is_none() && io::stdin().is_terminal() =>
@@ -2046,9 +2049,10 @@ mod tests {
             .values
             .insert("--data-dir".into(), data_dir.to_str().unwrap().into());
         let mut options = ParsedOptions::default();
-        let no_slot_reads = |_: &std::path::Path, _: Option<&std::path::Path>, _| {
-            panic!("recover inspected custody before authenticating the wrap and audit key")
-        };
+        let no_slot_reads =
+            |_: &std::path::Path, _: Option<&std::path::Path>, _, _: &super::Custody| {
+                panic!("recover inspected custody before authenticating the wrap and audit key")
+            };
 
         let fault = recovery::inject_wrap_file_fault(&data_dir, WrapFileFault::Read);
         let outcome = preflight_recover(
@@ -2205,7 +2209,7 @@ mod tests {
             &globals,
             &ParsedOptions::default(),
             |_| Ok(key),
-            resolver::preflight_recovery_custody,
+            |dir, path, id, _| resolver::preflight_recovery_custody(dir, path, id),
         )
         .unwrap();
         assert!(!custody.current_matches);
@@ -2283,7 +2287,7 @@ mod tests {
                 &globals,
                 &ParsedOptions::default(),
                 |_| Ok(recovery_key()),
-                resolver::preflight_recovery_custody,
+                |dir, path, id, _| resolver::preflight_recovery_custody(dir, path, id),
             )
             .unwrap()
         };

@@ -442,22 +442,34 @@ impl Drop for TrialVault {
     }
 }
 
-/// The key as the vault's own `key-source` record names it, if it is there and is the one
-/// with this id: such a vault needs no recovery. `None` for any other reason too, because a
-/// record or key that can't be read is what a recovery is for. This only reads.
-pub fn recorded_custody(data_dir: &Path, key_id: KeyId) -> Option<RecoveryCustody> {
-    let config = ResolverConfig {
-        data_dir: data_dir.to_owned(),
-        source: source_record::read_key_source(data_dir).ok()??,
-    };
-    super::resolve_for_db_read_only(&config, key_id).ok()?;
-    Some(RecoveryCustody {
-        config,
-        current_matches: true,
-        new_password: None,
-        custody: None,
-        needs_password: false,
-    })
+impl super::Custody {
+    /// Leave an ordinary unscoped vault alone when its recorded key still opens it.
+    /// A slot error can mean recovery is needed; a custody change ends the operation.
+    pub fn recorded_custody(
+        &self,
+        key_id: KeyId,
+    ) -> Result<Option<RecoveryCustody>, MasterKeyError> {
+        use super::CustodyState::Selected;
+
+        let (None, Selected(source)) = (self.scope(), self.state()) else {
+            return Ok(None);
+        };
+        let config = ResolverConfig {
+            data_dir: self.vault_dir().to_owned(),
+            source: source.clone(),
+        };
+        match self.resolve_read_only(&config, Some(key_id)) {
+            Ok(_) => Ok(Some(RecoveryCustody {
+                config,
+                current_matches: true,
+                new_password: None,
+                custody: Some(self.clone()),
+                needs_password: false,
+            })),
+            Err(error @ MasterKeyError::KeySourceInvalid(_)) => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
 }
 
 /// Where a recovered key goes, after checking that no other key is there. The caller must

@@ -73,7 +73,7 @@ mod source_record;
 pub use aside::{aside_folder, finish_setting_aside, set_key_aside, set_vault_aside};
 pub use choice::{
     choose_key_source, key_status, look_at_recovery_custody, preflight_recovery_custody,
-    recorded_custody, try_key_file, KeyChoice, RefusedSource,
+    try_key_file, KeyChoice, RefusedSource,
 };
 pub use closed::{
     look_before_start, store_in_use, vault_has_recovery_key, ClosedState, ClosedVault, StartLook,

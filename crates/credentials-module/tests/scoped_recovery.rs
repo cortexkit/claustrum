@@ -12,16 +12,23 @@ use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     contract::{keychain_service_for, MODULE_ID, STORAGE_NAMESPACE},
     recovery::{self, RecoveryChange, RecoveryChangeActor, RecoveryKey},
-    resolver::{encode_key_source_v2, KeyScope, KeySource},
+    resolver::{encode_key_source_v2, KeyScope, KeySlot, KeySource},
     secret::Secret,
     store::{read_audit_read_only, EncryptedStore},
     test_support::{open_ready_sqlite, TestTempDir},
     MasterKey,
 };
 use std::{
+    ffi::CString,
     fs,
-    io::{self, Write},
-    os::unix::fs::{symlink, PermissionsExt},
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{symlink, PermissionsExt},
+        },
+    },
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     time::SystemTime,
@@ -188,7 +195,7 @@ impl Vault {
             .count()
     }
 
-    fn assert_opens(&self, source: KeySource) {
+    fn assert_key_opens(&self, source: KeySource) {
         assert_eq!(
             fs::read(self.marker()).unwrap(),
             encode_key_source_v2(SCOPE, Some(&source)).unwrap()
@@ -198,6 +205,10 @@ impl Vault {
         assert!(output.status.success());
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["open"], true);
+    }
+
+    fn assert_opens(&self, source: KeySource) {
+        self.assert_key_opens(source);
         assert!(self
             .command(&["verify-audit", "--store"])
             .output()
@@ -259,10 +270,9 @@ fn scoped_words_stdin_installs_into_pending_absent_and_repairable_custody() {
             "selected",
             Some(encode_key_source_v2(SCOPE, Some(&NATIVE)).unwrap()),
         ),
-        (
-            "wrong-v1",
-            Some(b"version:1\nfile:/must-not-open\n".to_vec()),
-        ),
+        ("wrong-v1", Some(b"version:1\npassword\n".to_vec())),
+        ("empty", Some(Vec::new())),
+        ("malformed-v1", Some(b"version:1\nunknown\n".to_vec())),
         (
             "wrong-v2",
             Some(b"version:2\nscope:wrong\nkeychain\n".to_vec()),
@@ -288,6 +298,97 @@ fn scoped_words_stdin_installs_into_pending_absent_and_repairable_custody() {
         assert_eq!(vault.used_count(), 1);
         assert_recovered(vault.recover(), "already_recovered");
         assert_eq!(vault.used_count(), 1);
+    }
+}
+
+#[test]
+fn scoped_recovery_repairs_a_record_that_names_a_working_operator_file() {
+    let vault = Vault::new("wrong-operator-file");
+    vault.seal();
+    let path = vault.home.join("operator-key");
+    KeySource::OperatorPath { path: path.clone() }
+        .backend()
+        .store_slot(&vault.dir, KeySlot::Current, &master())
+        .unwrap();
+    fs::write(
+        vault.marker(),
+        format!("version:1\nfile:{}\n", path.display()),
+    )
+    .unwrap();
+    let before = snapshot(&path);
+    let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: inotify_init1 takes only flags and returns a fresh descriptor on success.
+    let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(fd >= 0, "could not monitor operator file opens");
+    // SAFETY: the successful call above transferred the descriptor to this test.
+    let mut opens = unsafe { fs::File::from_raw_fd(fd) };
+    // SAFETY: opens owns the live inotify descriptor and c_path is NUL terminated.
+    assert!(
+        unsafe { libc::inotify_add_watch(opens.as_raw_fd(), c_path.as_ptr(), libc::IN_OPEN) } >= 0
+    );
+
+    assert_recovered(vault.recover(), "recovered");
+    vault.assert_opens(NATIVE);
+    let mut event = [0; 512];
+    assert_eq!(
+        opens.read(&mut event).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(snapshot(&path) == before);
+    assert!(
+        opens.read(&mut event).unwrap() > 0,
+        "the monitor missed a known open"
+    );
+    assert_eq!(vault.used_count(), 1);
+}
+
+#[test]
+fn scoped_recovery_keeps_unknown_and_nonregular_key_source_records() {
+    for (label, detail) in [
+        ("unknown", "unknown version"),
+        ("directory", "must be a regular file"),
+        ("link", "must not be a link"),
+    ] {
+        let vault = Vault::new(label);
+        vault.seal();
+        vault.put_credential(false, &master());
+        vault.put_credential(true, &MasterKey::from_bytes([0x63; 32]));
+        let marker = vault.marker();
+        let target = vault.home.join("outside-record");
+        match label {
+            "unknown" => fs::write(&marker, b"version:9\nkeychain\n").unwrap(),
+            "directory" => fs::create_dir(&marker).unwrap(),
+            _ => {
+                fs::write(&target, b"version:1\npassword\n").unwrap();
+                symlink(&target, &marker).unwrap();
+            }
+        }
+        let tracked = [
+            vault.dir.with_file_name("vault-key-name"),
+            vault.db(),
+            vault.credential_file(false).1,
+            vault.credential_file(true).1,
+        ];
+        let before = tracked.each_ref().map(|p| snapshot(p));
+        let marker_before = fs::symlink_metadata(&marker).unwrap();
+        assert_refusal(vault.recover(), 4, detail);
+        assert!(tracked.each_ref().map(|p| snapshot(p)) == before);
+        assert_eq!(vault.used_count(), 0);
+        assert!(!vault.home.join("arguments").exists());
+        let marker_after = fs::symlink_metadata(&marker).unwrap();
+        assert_eq!(marker_after.file_type(), marker_before.file_type());
+        assert_eq!(
+            marker_after.modified().unwrap(),
+            marker_before.modified().unwrap()
+        );
+        match label {
+            "unknown" => assert_eq!(fs::read(marker).unwrap(), b"version:9\nkeychain\n"),
+            "directory" => assert!(fs::read_dir(marker).unwrap().next().is_none()),
+            _ => {
+                assert_eq!(fs::read_link(marker).unwrap(), target);
+                assert_eq!(fs::read(target).unwrap(), b"version:1\npassword\n");
+            }
+        }
     }
 }
 
@@ -406,6 +507,80 @@ fn scoped_never_keyed_uncertain_and_operator_override_refuse_before_input() {
     assert!(snapshot(&operator) == operator_before);
     assert!(snapshot(&vault.marker()) == before);
     assert!(!vault.home.join("arguments").exists());
+}
+
+#[test]
+fn scoped_wrong_record_names_the_setup_step_only_when_never_keyed() {
+    let vault = Vault::new("wrong-record-store-state");
+    let marker = vault.marker();
+    fs::write(&marker, b"version:1\npassword\n").unwrap();
+    let before = snapshot(&marker);
+    let authority = vault.dir.with_file_name("vault-key-name");
+    let authority_before = snapshot(&authority);
+    let legacy = vault.legacy_files().map(|p| snapshot(&p));
+    let check = || vault.command(&["bootstrap", "--check"]).output().unwrap();
+
+    assert_refusal(
+        vault.recover(),
+        18,
+        "put the backup's files into this folder",
+    );
+    assert_refusal(check(), 4, "move key-source out of the vault folder");
+
+    fs::write(vault.db(), b"not SQLite").unwrap();
+    let uncertain = vault.recover();
+    assert!(!String::from_utf8_lossy(&uncertain.stderr).contains("move key-source"));
+    assert_refusal(uncertain, 18, "recovery_store_unreadable");
+    let uncertain = check();
+    assert!(!String::from_utf8_lossy(&uncertain.stderr).contains("move key-source"));
+    assert_refusal(uncertain, 4, "the store must be readable");
+    assert!(snapshot(&marker) == before);
+    assert!(!vault.home.join("arguments").exists());
+
+    fs::remove_file(vault.db()).unwrap();
+    let moved = vault.home.join("saved-key-source");
+    fs::rename(&marker, &moved).unwrap();
+    assert!(vault
+        .command(&["bootstrap"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    vault.assert_key_opens(NATIVE);
+    assert!(vault.credential_file(false).1.is_file());
+    assert!(!vault.credential_file(true).1.exists());
+    assert!(snapshot(&moved) == before);
+    assert!(snapshot(&authority) == authority_before);
+    assert!(vault.legacy_files().map(|p| snapshot(&p)) == legacy);
+}
+
+#[test]
+fn scoped_recovery_needs_a_selected_record_to_ignore_unsafe_key_name() {
+    let vault = Vault::new("unsafe-key-name");
+    vault.seal();
+    vault.put_credential(false, &master());
+    let name = vault.dir.with_file_name("vault-key-name");
+    fs::set_permissions(&name, fs::Permissions::from_mode(0o644)).unwrap();
+    let name_before = snapshot(&name);
+    let slot = vault.credential_file(false).1;
+    let current_before = snapshot(&slot);
+
+    assert_refusal(vault.recover(), 4, "vault-key-name");
+    assert!(!vault.marker().exists());
+    vault.source(None);
+    let pending = snapshot(&vault.marker());
+    assert_refusal(vault.recover(), 4, "vault-key-name");
+    assert!(snapshot(&vault.marker()) == pending);
+    assert!(!vault.home.join("arguments").exists());
+
+    vault.source(Some(&NATIVE));
+    let selected = snapshot(&vault.marker());
+    assert_recovered(vault.recover(), "already_recovered");
+    vault.assert_opens(NATIVE);
+    assert!(snapshot(&vault.marker()) == selected);
+    assert!(snapshot(&name) == name_before);
+    assert!(snapshot(&slot) == current_before);
+    assert_eq!(vault.used_count(), 0);
 }
 
 #[test]

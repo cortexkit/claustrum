@@ -30,12 +30,13 @@ the route-open and established-route error decoders, record/error types,
 `subc-client-rs`, `subc-transport`, `subc-os`, or Tokio. `subc-protocol` remains a dependency;
 no socket or authentication code is built in this mode.
 
-### Claim-bound modules
+### Modules with Settings protection
 
-A module registered through the daemon's registration channel must reuse its SDK
-consumer, which authenticates consumer connections with the module's claim. It
-must not open a raw connection with a module ID and launch nonce. Use the
-`consumer` feature (enabled by default):
+Use `with_consumer` with the module's registered SDK consumer. This applies to
+every module registered through the service's registration channel. With Settings
+protection on, the service does not give the module a launch nonce. `new` still
+constructs a resolver, but its first vault call fails with `AuthRequired`. Retrying
+cannot supply the missing identity. The `consumer` feature is enabled by default:
 
 ```rust,no_run
 use std::sync::Arc;
@@ -64,7 +65,9 @@ Reply decoding, refusal classes, retry policy, and `WatchTracker` are shared wit
 the raw path; `seal` and scoped reads still make one unary attempt.
 The client neither acquires grants nor enrolls a consumer.
 
-For processes still using launch-nonce registration, construct
+### Processes that receive a launch nonce
+
+Only for processes still using launch-nonce registration, construct
 `ClaustrumCredentialResolver::new(connection_file_path, consumer_module_id)`
 (or the existing `with_live_consumer_identity` constructor). Import the
 `CredentialResolver` trait to call it. Bind

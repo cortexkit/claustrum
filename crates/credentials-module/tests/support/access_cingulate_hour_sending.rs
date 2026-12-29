@@ -19,6 +19,30 @@ const FEATURE_QUERY: [&str; 5] = [
 const ORIGIN: &str = "https://x.test";
 
 #[test]
+fn only_a_registered_approvals_can_confirm_a_missing_hour_option() {
+    use agent_cards::{hour_catalog_readiness, HourReadiness};
+    let running = json!({"module_id": "cingulate", "state": "running", "ready": false});
+    let provided = catalog(true, true, false)[0].clone();
+    let read =
+        |rows| hour_catalog_readiness(Some(&json!({"catalog_complete":true,"modules":rows})));
+    assert!(read(vec![running.clone()]) == HourReadiness::NotReady);
+    for missing in [json!(null), json!({}), json!({"provides":[]})] {
+        let mut row = running.clone();
+        row["capabilities"] = missing;
+        assert!(read(vec![row]) == HourReadiness::NotReady);
+    }
+    assert!(read(vec![provided.clone()]) == HourReadiness::Ready);
+    let older = json!({"modules":[provided]});
+    assert!(hour_catalog_readiness(Some(&older)) == HourReadiness::Ready);
+    assert!(read(vec![running.clone(), provided]) == HourReadiness::Unknown);
+    for bad in [json!(false), json!({"provides":1}), json!({"provides":[1]})] {
+        let mut row = running.clone();
+        row["capabilities"] = bad;
+        assert!(read(vec![row]) == HourReadiness::Unknown);
+    }
+}
+
+#[test]
 fn unreadable_hour_catalog_is_not_evidence_of_a_downgrade() {
     use agent_cards::{hour_catalog_readiness, HourReadiness};
     for reply in [
@@ -42,6 +66,7 @@ fn catalog(hour: bool, baseline: bool, sign_in: bool) -> Vec<Value> {
     caps.extend(hour.then_some(HOUR_CAP));
     caps.extend(sign_in.then_some("secret-sign-in/v1"));
     let mut modules = fleet_agent_catalog(&caps);
+    modules[0]["state"] = json!("running");
     modules.push(
         json!({"module_id":"cerebellum", "capabilities":{"provides":["saved-login-sign-in/v1"]}}),
     );
@@ -58,6 +83,7 @@ impl Sending {
     async fn new() -> Self {
         let fixture = Fixture::new().await;
         fleet_agent_card_seed(&fixture);
+        fixture.stand.set_catalog_complete(Some(true));
         fixture
             .stand
             .set_catalog_modules(catalog(true, true, false));
@@ -200,6 +226,34 @@ impl Sending {
         ))
         .await;
     }
+}
+
+#[tokio::test]
+async fn restarting_approvals_does_not_cancel_an_unsent_hour() {
+    let t = Sending::new().await;
+    let card = t.hour("first", NOW);
+    for (state, complete) in [
+        ("restarting", Some(true)),
+        ("starting", Some(true)),
+        ("stopped", Some(true)),
+        ("running", Some(false)),
+        ("running", None),
+    ] {
+        t.fixture.stand.set_catalog_complete(complete);
+        t.fixture
+            .stand
+            .set_catalog_modules(vec![json!({"module_id":"cingulate", "state":state})]);
+        t.pass(NOW + 1).await;
+        assert_eq!(t.state(&card), (true, 0, None, None, false), "{state}");
+        assert!(t.fixture.requests(FILINGS).is_empty());
+    }
+    t.fixture.stand.set_catalog_complete(Some(true));
+    t.fixture
+        .stand
+        .set_catalog_modules(catalog(true, true, false));
+    t.pass(NOW + 2).await;
+    assert_eq!(t.state(&card).2.as_deref(), Some("hour-card"));
+    assert_eq!(t.fixture.requests(FILINGS).len(), 1);
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use super::{
 use crate::{
     secret_call_route::browser_reads_sign_in,
     secret_switch_preflight::CARD_FEATURES,
-    supervisor_catalog::{declares, module_id, modules},
+    supervisor_catalog::{declares, module_id, modules, provides},
 };
 use serde_json::{json, Value};
 use std::{future::Future, sync::Arc, time::Duration};
@@ -118,16 +118,33 @@ pub(super) fn hour_catalog_readiness(catalog: Option<&Value>) -> HourReadiness {
     let Some(catalog) = catalog.filter(|catalog| catalog.get("error").is_none()) else {
         return HourReadiness::Unknown;
     };
-    if declares(catalog, "cingulate", &[HOUR_CAPABILITY]) {
-        HourReadiness::Ready
-    } else if modules(catalog).is_some_and(|entries| {
-        entries
-            .iter()
-            .any(|entry| module_id(entry) == Some("cingulate"))
-    }) {
-        HourReadiness::NotReady
-    } else {
-        HourReadiness::Unknown
+    let Some(entries) = modules(catalog) else {
+        return HourReadiness::Unknown;
+    };
+    let mut approvals = entries.iter().filter(|e| module_id(e) == Some("cingulate"));
+    let Some(entry) = approvals.next() else {
+        return HourReadiness::Unknown;
+    };
+    // During a restart, Approvals temporarily loses its list of capabilities. Only a
+    // running provider can confirm that the hour option is missing and end an unsent card.
+    if approvals.next().is_some() || entry["state"] != "running" {
+        return HourReadiness::Unknown;
+    }
+    let capabilities = &entry["capabilities"];
+    if !capabilities.is_null() && !capabilities.is_object() {
+        return HourReadiness::Unknown;
+    }
+    if capabilities.get("provides").is_some() {
+        let Some(caps) = provides(entry).filter(|caps| caps.iter().all(Value::is_string)) else {
+            return HourReadiness::Unknown;
+        };
+        if caps.iter().any(|cap| cap == HOUR_CAPABILITY) {
+            return HourReadiness::Ready;
+        }
+    }
+    match catalog["catalog_complete"].as_bool() {
+        Some(true) => HourReadiness::NotReady,
+        _ => HourReadiness::Unknown,
     }
 }
 

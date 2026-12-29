@@ -1354,6 +1354,7 @@ mod connectors_contract {
                 | crate::recovery_file_route::PASSWORD_FILE_CREATE
                 | crate::recovery_import_route::IMPORT
                 | crate::transfer_local::CANCEL
+                | crate::transfer_local::START
                 | crate::recovery_status_route::DISCARD => {
                     assert!(matches!(op.kind, ManagementOperationKind::Mutate));
                     None

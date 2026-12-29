@@ -22,6 +22,70 @@ use super::{
 const WALL: u64 = 1_800_000_000_000;
 const BOOT: &str = "00000000000000000000000000000009";
 
+#[test]
+fn start_ids_keep_256_entries_and_never_evict_early() {
+    let mut ids = StartTimes::default();
+    let at = |ms| TimeSample {
+        wall_ms: WALL + ms,
+        elapsed: Instant::now(),
+    };
+    let first = at(0);
+    for i in 0..256 {
+        assert!(ids.present(&format!("{i:032x}"), first).is_ok());
+    }
+    let full = format!("{:032x}", 256);
+    let oldest = format!("{:032x}", 0);
+    let before = TimeSample {
+        wall_ms: WALL + 3_600_001,
+        elapsed: first.elapsed + Duration::from_millis(3_599_999),
+    };
+    assert!(matches!(ids.present(&full, before), Err(Failure::Busy)));
+    assert_eq!(ids.observation(&oldest, before), Some((true, None)));
+    assert!(matches!(
+        ids.present(&oldest, before),
+        Err(Failure::InvalidStart)
+    ));
+    assert_eq!(ids.observation(&oldest, before), None);
+    ids.finish_question(&oldest, first, StartTiming::Handoff(before));
+    assert_eq!(ids.observation(&oldest, before), None);
+    let end = TimeSample {
+        elapsed: before.elapsed + Duration::from_millis(1),
+        ..before
+    };
+    assert_eq!(ids.observation(&format!("{:032x}", 1), end), None);
+    assert!(ids.present(&full, end).is_ok());
+}
+
+#[test]
+fn start_timing_uses_elapsed_age_after_the_wall_clock_goes_back() {
+    let mut ids = StartTimes::default();
+    let accepted = TimeSample {
+        wall_ms: WALL,
+        elapsed: Instant::now(),
+    };
+    assert!(ids.present(BOOT, accepted).is_ok());
+    let handoff = TimeSample {
+        wall_ms: WALL + 500,
+        elapsed: accepted.elapsed + Duration::from_millis(9),
+    };
+    ids.finish_question(BOOT, accepted, StartTiming::Handoff(handoff));
+    let after = TimeSample {
+        wall_ms: WALL - 1,
+        elapsed: accepted.elapsed + Duration::from_millis(12),
+    };
+    assert_eq!(ids.observation(BOOT, after), Some((false, Some(3))));
+    assert_eq!(
+        ids.observation(
+            BOOT,
+            TimeSample {
+                wall_ms: WALL + 521,
+                ..after
+            }
+        ),
+        Some((false, Some(21)))
+    );
+}
+
 struct Fixture {
     now: TimeSample,
     peer: ReceivingPeer,

@@ -3389,19 +3389,25 @@ impl ReadSurface {
             .recovery_health_details
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let no_key =
-            no_key.then(
-                || match self.fleet_recovery.get().and_then(|fleet| fleet.status().0) {
-                    Some(id) => (
-                        "recovery_key_elsewhere",
-                        Cow::Owned(credentials_core::recovery::use_fleet_key(&id)),
-                    ),
-                    None => (
-                        "recovery_key_absent",
-                        Cow::Borrowed(crate::recovery_create_route::NO_KEY_DETAIL),
-                    ),
-                },
-            );
+        let (fleet_id, conflict) = self
+            .fleet_recovery
+            .get()
+            .map(|fleet| fleet.status())
+            .unwrap_or_default();
+        let different_key = !conflict && fleet_id.as_ref().is_some_and(|fleet_id| {
+            matches!(self.store().confirmed_recovery_key_state(),
+                Ok(credentials_core::recovery::ConfirmedRecoveryKeyState::Readable(id)) if &id != fleet_id)
+        });
+        let no_key = no_key.then(|| match fleet_id {
+            Some(id) => (
+                "recovery_key_elsewhere",
+                Cow::Owned(credentials_core::recovery::use_fleet_key(&id)),
+            ),
+            None => (
+                "recovery_key_absent",
+                Cow::Borrowed(crate::recovery_create_route::NO_KEY_DETAIL),
+            ),
+        });
         let earlier = self
             .earlier_recovery_key
             .lock()
@@ -3418,6 +3424,12 @@ impl ReadSurface {
             }),
             no_key,
             earlier.map(|text| ("earlier_recovery_key", Cow::Owned(text))),
+            different_key.then_some((
+                "recovery_key_differs_from_fleet",
+                Cow::Borrowed(
+                    "your other computers keep a different recovery key: see ck auth status",
+                ),
+            )),
         ]
         .into_iter()
         .flatten()

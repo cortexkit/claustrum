@@ -1800,12 +1800,22 @@ async fn offline_runs_of_the_outbound_admin_ops_answer_federation_requires_daemo
             credentials_core::admin_ops::RecoveryTransferStatusArgs {
                 v,
                 request_id: None,
+                start_id: None,
             },
         ),
         AdminOpBody::RecoveryTransferCancel(
             credentials_core::admin_ops::RecoveryTransferCancelArgs {
                 v,
                 request_id: "00112233445566778899aabbccddeeff".into(),
+            },
+        ),
+        AdminOpBody::RecoveryTransferStart(
+            credentials_core::admin_ops::RecoveryTransferStartArgs {
+                v,
+                from: "fed-computer:00112233445566778899aabbccddeeff".into(),
+                expect_id: "ffeeddccbbaa99887766554433221100".into(),
+                replace: false,
+                start_id: "00112233445566778899aabbccddeeff".into(),
             },
         ),
     ];

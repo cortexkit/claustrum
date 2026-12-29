@@ -301,6 +301,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | RecoveryKeyCreateConfirm { .. }
         | RecoveryTransferStatus(_)
         | RecoveryTransferCancel(_)
+        | RecoveryTransferStart(_)
         | GrantCreate { .. }
         | GrantRevoke { .. } => Never,
         SetThisComputerOnly {
@@ -609,6 +610,7 @@ impl AdminOpBody {
             | RecoveryKeyCreateConfirm { .. }
             | RecoveryTransferStatus(_)
             | RecoveryTransferCancel(_)
+            | RecoveryTransferStart(_)
             | GitHubAppRelayRetry { .. }
             | GitHubAppWebhookRotate { .. }
             | GrantCreate { .. }

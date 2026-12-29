@@ -200,7 +200,10 @@ pub(crate) async fn serve_admin(
             .await
         }
         RecoveryAdminOp::Transfer(op) => {
-            return crate::recovery_transfer::local::serve_admin(op, surface, admin, header).await;
+            return crate::recovery_transfer::local::serve_admin(
+                op, surface, routes, admin, header,
+            )
+            .await;
         }
     };
     match result {

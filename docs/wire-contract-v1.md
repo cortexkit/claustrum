@@ -12760,12 +12760,13 @@ changed candidate id or version, is `not_found` permanent.
 Acknowledgment clears the current hand-over condition but keeps its counter
 and does not clear an unreadable retained list.
 
-## 19i. Local recovery transfers (`recovery.transfer_status`, `recovery.transfer_cancel`)
+## 19i. Local recovery transfers (`recovery-key-transfer/v1`)
 
 Use the daemon-stamped, unscoped `operator_app:alfonso-desktop` route. These
 methods are also authenticated direct `admin.op` operations with `v:2`: sign
 the exact operation body with `op` and `v` beside the method's parameters.
-Neither method has an offline form. Neither changes `recovery.status`.
+None of the methods has an offline form or changes `recovery.status`. The
+capability also covers the transfer text accepted by `approver.sign`.
 
 **Status.** Send `{}` to read `{boot_id,offers,offers_reason,known,conflict,transfer,giving,progress}`.
 Each offer is `{sender,receiver,recovery_key_id}` and offers are ordered by the
@@ -12783,6 +12784,17 @@ only `{boot_id,transfer}` for that live or retained receiving attempt. IDs
 are 32 lowercase hex characters. An unknown ID returns `request_unknown`.
 Every successful status reply includes the vault process's `boot_id`; no
 refusal includes it.
+
+Send `{start_id}` instead of `{request_id}` to read only
+`{boot_id,question,handoff_age_ms}` for an outstanding or handed-off start call.
+`question` is true from acceptance until the local question is answered or the
+call ends without one. `handoff_age_ms` is null before handoff and thereafter
+the larger of the elapsed time and the nonnegative wall-clock difference.
+This status names no attempt and never substitutes for the reply to the start.
+A call without a handoff, once ended, returns `request_unknown`. The vault
+remembers up to 256 start IDs per process for an hour. Reusing an ID refuses
+the new start and makes timing unavailable for that ID, and an expired ID or
+one from an earlier process returns `request_unknown`.
 
 A receiving attempt is `{request_id,recovery_key_id,sender,receiver,expires_at_ms,state,reason,answer_at,retry_at_ms}`.
 Its state is `requesting`, `waiting`, `approved`, `committing`, `imported`,
@@ -12811,6 +12823,19 @@ The recorded deadline may still be the signed end if the vault stopped after
 accepting a statement but before its next progress write. Status cannot resume,
 authorize or acknowledge a transfer.
 
+**Start.** `recovery.transfer_start {from,expect_id,replace,start_id}` takes the
+full sender `computer` ID, exact recovery key ID, an explicit replacement
+boolean, and a fresh random 32-lowercase-hex call ID. The vault checks the local
+key and obtains an authenticated offer before asking the person on this
+computer. The question uses the giver's offered names. An accepted local
+question hands the attempt over to the vault: `{result:"started",transfer}`
+does not wait for the remote person or promise the card has been filed.
+The same sender, key and replacement intent joins a live attempt without
+another question; different intent is `recovery_busy`. An equal readable key
+returns `{result:"already_kept",recovery_key_id}` without contacting the sender.
+A full start-ID table returns `recovery_busy`; a reused ID returns
+`invalid_params` before any peer work or prompt.
+
 **Cancel.** Send `{request_id}` from the same carrier class that started the
 receiving attempt. An unknown request or another carrier's request returns
 `request_unknown`. Success is `{result,transfer}`. The result is `cancelled`
@@ -12821,8 +12846,11 @@ with `reason:"cancel_unconfirmed"`. A cancellation accepted locally stops
 delivery and import regardless of whether the giver confirms it.
 
 **Refusals.** An authenticated admin call's typed refusal is a normal
-`Response` containing the same `{result:{error:{code,class}}}` as on the
-desktop carrier. For an admin call, failed authentication, a locked vault or
+`Response` containing the same refusal as on the desktop carrier. Status and
+cancel errors contain `code` and `class`. Start errors also contain `origin`
+(`local` or `sender`) and `prompt_shown`, and include `retry_at_ms` only for
+`transfer_receiver_busy`. A refusal before local confirmation does not change
+the receiving attempt or progress record. Failed authentication, a locked vault or
 an operation that cannot be decoded still uses an `Error` frame.
 [Pinned refusal frame bodies](../crates/credentials-module/tests/fixtures/recovery-transfer-v1/local-refusal-frames.jsonl)
 are listed one body per line, without the frame header or line terminator.

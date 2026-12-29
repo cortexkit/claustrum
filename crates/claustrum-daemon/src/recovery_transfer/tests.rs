@@ -592,3 +592,69 @@ async fn passive_publications_reject_a_late_catch_up_after_a_changed_and_returne
     drop(next);
     assert_eq!(evidence.published_keys_for_test(), None);
 }
+
+#[test]
+fn one_eligible_sender_does_not_hide_a_conflict_with_an_unshared_computer() {
+    use publications::{OffersReason, PassiveOffers};
+    let evidence = ready();
+    let mut names = roster();
+    assert!(names["computers"][1].get("name").is_none());
+    names["computers"][1]["name"] = json!("Third Desk");
+    evidence.names_observed(Some(Roster::decode(&names).unwrap()));
+    let two_computers = || {
+        let mut pairing = paired(PEER_FP, PAIRING, true);
+        pairing.devices.push((THIRD_FP.into(), NEW_PAIRING.into()));
+        pairing
+            .computers
+            .push((THIRD_FP.into(), NEW_PAIRING.into()));
+        pairing
+    };
+    evidence.pairing_observed(Some(two_computers()), Some(false));
+    evidence.pairing_committed();
+    let mut keys = (*peers(PEER_FP, PEER_BOX, PAIRING, "1")).clone();
+    keys["peers"]
+        .as_array_mut()
+        .unwrap()
+        .push(peers(THIRD_FP, THIRD_BOX, NEW_PAIRING, "2")["peers"][0].clone());
+    evidence.peers_observed(Some(Arc::new(keys)));
+    let joined = publication_bindings(&evidence);
+    let (connection, receiver) = tokio::sync::watch::channel(0);
+    let watch = evidence.publication_watch(OWN_BOX, Some(&joined), receiver, None);
+    let conflict = (None, true, true);
+    let report = || PassiveOffers::from_read(&evidence.lock(), Ok(()), conflict.clone());
+    watch.publish(
+        &BTreeMap::from([
+            (PEER_BOX.into(), Some(KEY.into())),
+            (THIRD_BOX.into(), Some(PROCESS.into())),
+        ]),
+        conflict.clone(),
+    );
+    let one = report();
+    assert!(one.known && one.conflict);
+    assert_eq!(one.offers.len(), 1);
+    assert_eq!(one.offers[0].sender.computer, member(PEER_FP));
+    assert_eq!(one.offers[0].recovery_key_id, KEY);
+
+    let mut pairing = two_computers();
+    pairing
+        .members
+        .push(credentials_core::federation::VaultSharingMember {
+            member_id: member(THIRD_FP),
+            pairing_id: NEW_PAIRING.into(),
+        });
+    evidence.pairing_observed(Some(pairing), Some(false));
+    evidence.pairing_committed();
+    let both = report();
+    assert_eq!(both.offers.len(), 2);
+    assert_eq!(both.offers[0].sender.computer, member(THIRD_FP));
+    assert_eq!(both.offers[0].recovery_key_id, PROCESS);
+    assert_eq!(both.offers[1].sender.computer, member(PEER_FP));
+    evidence.names_observed(Some(Roster::decode(&roster()).unwrap()));
+    let unnamed = report();
+    assert!(unnamed.known && unnamed.conflict);
+    assert_eq!(unnamed.offers.len(), 1);
+    assert_eq!(unnamed.offers[0].sender.computer, member(PEER_FP));
+    connection.send_replace(1);
+    assert_eq!(report().offers_reason, Some(OffersReason::Unknown));
+    assert!(report().offers.is_empty());
+}

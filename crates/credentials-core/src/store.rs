@@ -162,6 +162,7 @@ const RESTORE_RECEIPTS_SCHEMA_VERSION: u32 = 100;
 const REPLACEMENT_SCHEMA_VERSION: u32 = 101;
 /// Revocations of shown grants that the other computer has not confirmed yet.
 const PENDING_SHOWN_REVOKES_SCHEMA_VERSION: u32 = 102;
+const SECRET_PROGRAM_PLACES_SCHEMA_VERSION: u32 = 103;
 
 #[path = "store_replacement.rs"]
 mod replacement;
@@ -2285,6 +2286,8 @@ mod access_switches;
 mod unused;
 pub(crate) use unused::never_held_anything;
 pub use unused::vault_never_held_anything;
+#[path = "store_secret_program_places.rs"]
+pub mod secret_program_places;
 #[path = "store_agent_secrets.rs"]
 mod store_agent_secrets;
 #[path = "sync_key.rs"]

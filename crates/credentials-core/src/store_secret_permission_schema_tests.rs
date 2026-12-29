@@ -196,7 +196,7 @@ fn release_0_8_2_can_read_the_snapshot_not_the_upgraded_store() {
     }).unwrap();
     EncryptedStore::migrate(&db).unwrap();
     let upgraded = db.with_conn(read_schema_version).unwrap();
-    assert_eq!(upgraded, super::PENDING_SHOWN_REVOKES_SCHEMA_VERSION);
+    assert_eq!(upgraded, super::tests::EXPECTED_LATEST_SCHEMA);
     assert!(super::refuse_store_ahead_of_binary(upgraded, release_schema).is_err());
 
     let restore = dir.join("restored.db");
@@ -335,6 +335,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "replacement_sign_in_fence",
                 "replacement_token_fence",
                 "restore_receipts",
+                "secret_program_places",
                 "terminal_history_outbox",
             ]
             .map(str::to_owned),
@@ -345,6 +346,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
         assert_eq!(read_schema_version(conn)?, newest_migration_version());
         let names = rows(conn, "SELECT name FROM pragma_table_info('fleet_pending_shown_revokes') ORDER BY cid")?;
         let expected = "fleet_id grant_id target_computer_id pairing_fingerprint grant_digest display_json expires_at_ms pressed_at_ms revoke_id revoke_digest confirmed_at_ms";
+        assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
+        let names = rows(conn, "SELECT name FROM pragma_table_info('secret_program_places') ORDER BY cid")?;
+        let expected = "place_id incarnation machine_id path confirmed_file confirmed_size confirmed_sha256 confirmed_at_ms confirmation_id";
         assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
         check_shapes(conn, true)
     })

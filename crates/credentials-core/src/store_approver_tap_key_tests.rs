@@ -446,6 +446,7 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
         "replacement_sign_in_fence",
         "replacement_token_fence",
         "restore_receipts",
+        "secret_program_places",
         "terminal_history_outbox",
     ] {
         assert_eq!(after.remove(table), Some(vec![]));

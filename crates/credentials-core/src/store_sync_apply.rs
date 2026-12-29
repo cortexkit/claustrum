@@ -2604,6 +2604,68 @@ mod tests {
     }
 
     #[test]
+    fn sync_secret_replacement_and_disappearance_clear_program_places() {
+        use crate::store::secret_program_places::{SecretProgramFile, SecretProgramPlaceOwner};
+
+        let (root, store) = rig("sync-secret-program-places", 65);
+        let incarnation = || {
+            text(
+                &store,
+                "SELECT incarnation FROM agent_secrets WHERE name='demo'",
+            )
+        };
+        let sync =
+            |version, items: &[Value]| receive(&store, A, version, &list(version, items, &[]));
+        let add_place = |incarnation| {
+            store
+                .add_secret_program_place(
+                    SecretProgramPlaceOwner {
+                        machine_id: Some(HERE),
+                        name: "demo",
+                        incarnation,
+                    },
+                    root.join("chosen").to_str().unwrap(),
+                    &SecretProgramFile {
+                        file: root.join("resolved").to_str().unwrap().into(),
+                        size: 37,
+                        sha256: "1a".repeat(32),
+                    },
+                    1,
+                )
+                .unwrap();
+        };
+
+        assert_eq!(
+            sync(1, &[secret(A, 1, "/first", b"first")]),
+            SyncApplyOutcome::Applied
+        );
+        let original = incarnation();
+        add_place(&original);
+        assert_eq!(count(&store, "secret_program_places"), 1);
+
+        assert_eq!(
+            sync(2, &[secret(A, 2, "/first", b"first")]),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(incarnation(), original);
+        assert_eq!(count(&store, "secret_program_places"), 1);
+
+        assert_eq!(
+            sync(3, &[secret(A, 3, "/second", b"second")]),
+            SyncApplyOutcome::Applied
+        );
+        let replacement = incarnation();
+        assert_ne!(replacement, original);
+        assert_eq!(count(&store, "secret_program_places"), 0);
+
+        add_place(&replacement);
+        assert_eq!(count(&store, "secret_program_places"), 1);
+        assert_eq!(sync(4, &[]), SyncApplyOutcome::Applied);
+        assert_eq!(count(&store, "agent_secrets"), 0);
+        assert_eq!(count(&store, "secret_program_places"), 0);
+    }
+
+    #[test]
     fn sync_secret_scope_revert_does_not_restore_fleet_local_grants() {
         let (_root, store) = rig("sync-fleet-local-grants", 65);
         let sync = |version, prefix| {

@@ -443,6 +443,7 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
         "fleet_guard_state",
         "fleet_record_arrivals",
         "fleet_retained_signed_returns",
+        "fleet_waiting_containers",
         "login_moves",
     ] {
         assert_eq!(after.remove(table), Some(vec![]));

@@ -1,5 +1,4 @@
 use std::{
-    future::ready,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -9,18 +8,20 @@ use std::{
 
 use credentials_core::{
     fleet_record_guard::{
-        note_early_arrival, FleetKeyBook, FleetReport, Recheck, ReportSink, ResultState,
+        note_early_arrival, FleetReport, Recheck, ReportSink, ResultState, WatchedKeyRows,
     },
+    store::fleet_guard_state::{BookEpoch, GuardBook},
     store::fleet_records::{DesktopKeyChange, LocalRevokeSubmission, PendingLocalRevoke},
     EncryptedStore, StoreOpError,
 };
 use serde_json::{json, Value};
 use tokio::{
     sync::{oneshot, watch, Notify, OwnedMutexGuard},
-    time::{sleep_until, Instant},
+    time::{sleep, sleep_until, timeout, Instant},
 };
 
 use crate::{
+    federation::outbound::{Subscription, SubscriptionEvent},
     federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     wall_deadline::reached,
     ReadSurface,
@@ -31,6 +32,7 @@ use super::{keybook, now_ms, CALL_BUDGET};
 pub(crate) const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 pub(super) const REPORT: &str = "callosum.fleet_result_report";
 pub(super) const REVOKE_SIGN: &str = "callosum.fleet_revoke_sign";
+const STARTUP_WAIT_LIMIT: Duration = Duration::from_secs(5);
 
 async fn revoke_store_work<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, StoreOpError> + Send + 'static,
@@ -45,14 +47,19 @@ pub(crate) struct Carrier {
     tail: Mutex<Option<oneshot::Receiver<()>>>,
     pub(crate) serial: Arc<tokio::sync::Mutex<()>>,
     wake: Notify,
+    bookkeeping: Notify,
     pub(crate) revoke_wake: Arc<Notify>,
     adoption_pending: AtomicBool,
-    /// Set by `start` until a re-evaluation has succeeded with a KeyBook read since then.
+    /// Set at startup until a readable watch book drives a successful recheck.
     startup_read_pending: AtomicBool,
-    /// True from `start` until its first KeyBook attempt has ended, successfully or not.
+    /// True until the first bounded roster read has ended, successfully or not.
     first_attempt_pending: watch::Sender<bool>,
+    watched_keys: Mutex<Option<Arc<WatchedKeyRows>>>,
     #[cfg(test)]
     pub(crate) stub: std::sync::OnceLock<Stub>,
+    #[cfg(test)]
+    watch_stub:
+        std::sync::OnceLock<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<SubscriptionEvent>>>,
     #[cfg(test)]
     pub(super) revoke_pass_completed: Notify,
 }
@@ -71,6 +78,22 @@ pub(crate) struct Callosum {
 }
 
 impl Callosum {
+    async fn subscribe_keys(&self) -> Result<Subscription, OutboundError> {
+        self.client
+            .as_ref()
+            .ok_or_else(|| OutboundError::Unavailable("no outbound client".into()))?
+            .subscribe(
+                "callosum",
+                RouteCall {
+                    target: management_surface("callosum"),
+                    prelude: None,
+                    request: json!({"method": keybook::WATCH, "params": {}}),
+                },
+                STARTUP_WAIT_LIMIT,
+            )
+            .await
+    }
+
     pub(super) async fn call(&self, method: &str, params: Value) -> Option<Value> {
         self.request(method, params).await.ok()
     }
@@ -146,7 +169,7 @@ impl Ticket {
     }
 }
 
-/// Held from before the first served request until the first KeyBook attempt has ended.
+/// Held from before the first served request until the first roster attempt has ended.
 /// Dropping it also releases the waiting requests if the carrier task is cancelled.
 struct StartupHold {
     surface: Arc<ReadSurface>,
@@ -177,7 +200,7 @@ impl Carrier {
     /// Re-evaluate the fleet records with the local store alone, then return the
     /// carrier's task. `None` means that the store failed.
     ///
-    /// A KeyBook read can need replies that only the daemon's main loop hands over, so it
+    /// The first roster read can need replies that only the daemon's main loop hands over, so it
     /// happens in the returned task, which must be spawned and never awaited before that
     /// loop runs. Until the first read attempt has ended, the task keeps `serial`: record
     /// signing, deliveries and fleet changes then see its result, as they would if the
@@ -193,7 +216,7 @@ impl Carrier {
         let hold = StartupHold::acquire(surface).await;
         let callosum = carrier.callosum(client.as_ref());
         let checked = carrier
-            .recheck_with_keys(surface, &callosum, Recheck::Startup, ready(None))
+            .recheck_with_keys(surface, &callosum, Recheck::Startup)
             .await;
         if matches!(checked, Err(error) if !error.is_fleet_guard_mark_unpublished()) {
             return None;
@@ -202,26 +225,190 @@ impl Carrier {
         let surface = Arc::clone(surface);
         Some(async move {
             let rechecked_at = now_ms();
-            // A successful read turns this into a `Startup` re-evaluation. A failed one must
-            // not send every report again: the pass above has just queued them all.
-            surface
-                .fleet_carrier
-                .recheck(&surface, client.as_ref(), Recheck::Retry)
-                .await;
+            let _ = timeout(
+                STARTUP_WAIT_LIMIT,
+                keybook::reconcile_bookkeeping(&callosum, surface.store()),
+            )
+            .await;
             drop(hold);
-            Self::run(surface, client, retry_interval, writes, rechecked_at).await;
+            tokio::select! {
+                _ = Self::run_watch(&surface, &callosum, retry_interval) => {},
+                _ = Self::run(Arc::clone(&surface), client, retry_interval, writes, rechecked_at) => {},
+            }
         })
     }
 
-    /// Wait until the first KeyBook attempt after the start has ended. Returns at once when
+    /// Wait until the first roster attempt after the start has ended. Returns at once when
     /// it already has, and after a failed attempt too.
-    pub(crate) async fn first_attempt_ended(&self) {
-        // The sender lives in `self`, so the wait cannot fail.
+    pub(crate) async fn first_attempt_ended(&self) -> bool {
+        let mut pending = self.first_attempt_pending.subscribe();
+        let ended = timeout(STARTUP_WAIT_LIMIT, pending.wait_for(|pending| !pending)).await;
+        ended.is_ok_and(|result| result.is_ok())
+    }
+
+    /// A phone approval uses stored approval keys, which the first bookkeeping read may
+    /// retire. A timeout does not allow the approval to proceed with the stale keys.
+    pub(crate) async fn after_startup_phone_read(
+        &self,
+        method: &str,
+        serve: impl std::future::Future<Output = crate::secret_phone::PhoneAnswer>,
+    ) -> crate::secret_phone::PhoneAnswer {
+        if method == "secret.approve" && !self.first_attempt_ended().await {
+            crate::secret_phone::PhoneAnswer::Reply(transient("keybook_unavailable"))
+        } else {
+            serve.await
+        }
+    }
+
+    fn rows(&self) -> Option<Arc<WatchedKeyRows>> {
+        self.watched_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn replace_rows(&self, rows: Option<WatchedKeyRows>) {
+        *self.watched_keys.lock().unwrap_or_else(|e| e.into_inner()) = rows.map(Arc::new);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_book(&self, surface: &ReadSurface, book: &Value) {
+        let machine = surface.fleet_record_guard().unwrap().machine_id();
+        let store = surface.store();
+        store.start_fleet_guard().unwrap();
+        store
+            .submit_fleet_guard_book(&GuardBook::decode(book, machine).unwrap(), || {
+                store.retry_fleet_guard_mark()
+            })
+            .unwrap();
+        let rows = WatchedKeyRows::decode(book, machine).unwrap();
+        rows.record_left_out(store).unwrap();
+        self.replace_rows(Some(rows));
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_watch(&self) -> tokio::sync::mpsc::Sender<SubscriptionEvent> {
+        let (send, receive) = tokio::sync::mpsc::channel(16);
+        assert!(self
+            .watch_stub
+            .set(tokio::sync::Mutex::new(receive))
+            .is_ok());
+        send
+    }
+
+    fn watched<'a>(
+        surface: &ReadSurface,
+        rows: &'a Option<Arc<WatchedKeyRows>>,
+    ) -> Option<(BookEpoch, &'a WatchedKeyRows)> {
+        surface
+            .store()
+            .fleet_guard_book_epoch()
+            .zip(rows.as_deref())
+    }
+
+    async fn run_watch(surface: &Arc<ReadSurface>, callosum: &Callosum, retry_interval: Duration) {
+        let carrier = &surface.fleet_carrier;
+        loop {
+            let refused = carrier.watch_once(surface, callosum, retry_interval).await;
+            {
+                let _serial = carrier.serial.lock().await;
+                carrier.replace_rows(None);
+                surface.store().fleet_guard_watch_ended(refused);
+            }
+            sleep(retry_interval).await;
+            carrier.bookkeeping.notify_one();
+        }
+    }
+
+    // Return true for a carrier refusal, rather than a stream that was simply lost.
+    async fn watch_once(
+        &self,
+        surface: &Arc<ReadSurface>,
+        callosum: &Callosum,
+        retry_interval: Duration,
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(stub) = self.watch_stub.get() {
+            let mut receiver = stub.lock().await;
+            while let Some(event) = receiver.recv().await {
+                match event {
+                    SubscriptionEvent::Data(book) => {
+                        self.observe_book(surface, callosum, &book, retry_interval)
+                            .await
+                    }
+                    SubscriptionEvent::End => return false,
+                    SubscriptionEvent::Error { .. } | SubscriptionEvent::Response(_) => {
+                        return true
+                    }
+                }
+            }
+            return false;
+        }
+        let mut stream = match callosum.subscribe_keys().await {
+            Ok(stream) => stream,
+            Err(error) => return !matches!(error, OutboundError::Unavailable(_)),
+        };
+        loop {
+            match stream.next_event().await {
+                Ok(SubscriptionEvent::Data(book)) => {
+                    self.observe_book(surface, callosum, &book, retry_interval)
+                        .await
+                }
+                Ok(SubscriptionEvent::End) | Err(OutboundError::Unavailable(_)) => return false,
+                Ok(SubscriptionEvent::Error { .. } | SubscriptionEvent::Response(_)) | Err(_) => {
+                    return true
+                }
+            }
+        }
+    }
+
+    async fn observe_book(
+        &self,
+        surface: &Arc<ReadSurface>,
+        callosum: &Callosum,
+        value: &Value,
+        retry_interval: Duration,
+    ) {
+        let Some(guard) = surface.fleet_record_guard() else {
+            return;
+        };
+        let store = surface.store();
+        let mut serial = self.serial.lock().await;
+        self.replace_rows(None);
+        store.fleet_guard_book_unreadable();
+        let Some(book) = GuardBook::decode(value, guard.machine_id()) else {
+            return;
+        };
+        let Some(rows) = WatchedKeyRows::decode(value, guard.machine_id()) else {
+            return;
+        };
+        // Do not advance to another frame while a transition still needs its write or mark.
+        let mut published = false;
+        loop {
+            if !published {
+                published = store.start_fleet_guard().is_ok()
+                    && match store.retry_fleet_guard_transition(|| store.retry_fleet_guard_mark()) {
+                        Ok(Some(_)) => true,
+                        Ok(None) => store
+                            .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
+                            .is_ok(),
+                        Err(_) => false,
+                    };
+            }
+            if published && rows.record_left_out(store).is_ok() {
+                break;
+            }
+            drop(serial);
+            sleep(retry_interval).await;
+            serial = self.serial.lock().await;
+        }
+        self.replace_rows(Some(rows));
         let _ = self
-            .first_attempt_pending
-            .subscribe()
-            .wait_for(|pending| !pending)
+            .recheck_with_keys(surface, callosum, Recheck::Retry)
             .await;
+        self.settle_card_answers(surface, callosum.client.as_ref())
+            .await;
+        self.bookkeeping.notify_one();
     }
 
     pub(crate) fn callosum(&self, client: Option<&OutboundClient>) -> Callosum {
@@ -261,14 +448,9 @@ impl Carrier {
             callosum: self.callosum(client),
             surface,
         };
+        let rows = self.rows();
         match guard
-            .deliver(
-                store,
-                bytes,
-                now_ms,
-                keybook::read(&sink.callosum, guard, store),
-                &sink,
-            )
+            .deliver_watched(store, bytes, now_ms, Self::watched(surface, &rows), &sink)
             .await
         {
             Ok(answer) => {
@@ -291,28 +473,24 @@ impl Carrier {
     }
 
     /// Once the daemon is serving routes, callers hold `serial` so signing
-    /// cannot get ahead of adoption's report handoff. Recheck waits for the
-    /// KeyBook reads, but only queues the outbound result reports.
+    /// cannot get ahead of adoption's report handoff. Roster reads update bookkeeping;
+    /// only the current watch book supplies record keys. Result reports are queued.
     pub(crate) async fn recheck(
         &self,
         surface: &Arc<ReadSurface>,
         client: Option<&OutboundClient>,
         trigger: Recheck,
     ) -> bool {
-        let Some(guard) = surface.fleet_record_guard() else {
+        if surface.fleet_record_guard().is_none() {
             return true;
-        };
+        }
         // Even when every held record is already accepted, the read updates
         // removal history and resolves key state brought back by a vault restore.
         let callosum = self.callosum(client);
-        self.recheck_with_keys(
-            surface,
-            &callosum,
-            trigger,
-            keybook::read(&callosum, guard, surface.store()),
-        )
-        .await
-        .is_ok()
+        keybook::reconcile_bookkeeping(&callosum, surface.store()).await;
+        self.recheck_with_keys(surface, &callosum, trigger)
+            .await
+            .is_ok()
     }
 
     pub(crate) async fn change_desktop_key(
@@ -335,13 +513,11 @@ impl Carrier {
             return transient("keybook_unavailable");
         };
         let registered = matches!(change, DesktopKeyChange::Register(_));
-        let Ok((proved, keys)) =
-            snapshot.change_desktop_key(store, surface.fleet_record_guard(), change, now_ms)
-        else {
+        let Ok(proved) = snapshot.change_desktop_key_bookkeeping(store, change, now_ms) else {
             return transient("store_error");
         };
         let _ = self
-            .recheck_with_keys(surface, &callosum, Recheck::LocalChange, ready(Some(keys)))
+            .recheck_with_keys(surface, &callosum, Recheck::LocalChange)
             .await;
         if !proved {
             return json!({"error":{"code":"key_not_proven","class":"permanent"}});
@@ -354,7 +530,6 @@ impl Carrier {
         surface: &Arc<ReadSurface>,
         callosum: &Callosum,
         trigger: Recheck,
-        keys: impl std::future::Future<Output = Option<FleetKeyBook>>,
     ) -> Result<(), StoreOpError> {
         let Some(guard) = surface.fleet_record_guard() else {
             return Ok(());
@@ -367,7 +542,8 @@ impl Carrier {
             callosum: callosum.clone(),
             surface,
         };
-        let keys = keys.await;
+        let rows = self.rows();
+        let keys = Self::watched(surface, &rows);
         let have_keys = keys.is_some();
         let trigger = if self.adoption_pending() {
             Recheck::Adopted
@@ -377,7 +553,7 @@ impl Carrier {
             trigger
         };
         if let Err(error) = guard
-            .recheck(surface.store(), now_ms, trigger, ready(keys), &sink)
+            .recheck_watched(surface.store(), now_ms, trigger, keys, &sink)
             .await
         {
             if !error.is_fleet_guard_mark_unpublished() {
@@ -388,6 +564,9 @@ impl Carrier {
         self.adoption_pending.store(false, Ordering::Relaxed);
         if have_keys {
             self.startup_read_pending.store(false, Ordering::Relaxed);
+        }
+        if let Some((epoch, _)) = keys {
+            surface.store().fleet_guard_rechecked(epoch)?;
         }
         Ok(())
     }
@@ -507,6 +686,7 @@ impl Carrier {
             };
             let trigger = tokio::select! {
                 _ = carrier.wake.notified() => continue,
+                _ = carrier.bookkeeping.notified() => Recheck::LocalChange,
                 _ = sleep_until(retry), if needs_retry => {
                     retry_at = None;
                     Recheck::Retry
@@ -528,17 +708,22 @@ impl Carrier {
             if guard.is_none() {
                 continue;
             }
+            let callosum = carrier.callosum(client.as_ref());
+            keybook::reconcile_bookkeeping(&callosum, surface.store()).await;
             let _serial = carrier.serial.lock().await;
             last_rechecked = now_ms();
             // A committed card answer changes the store, which wakes this loop.
             answers_waiting = carrier.settle_card_answers(&surface, client.as_ref()).await;
-            recheck_failed = !carrier.recheck(&surface, client.as_ref(), trigger).await;
+            recheck_failed = carrier
+                .recheck_with_keys(&surface, &callosum, trigger)
+                .await
+                .is_err();
         }
     }
 
     /// Give the guard the exact container of each record-backed card answer, then check
-    /// each waiting local answer against a fresh key book read. Returns whether some answer
-    /// still waits because the key book or the store could not be read. Callers hold `serial`.
+    /// each waiting local answer against the current watch book. Returns whether an answer
+    /// still needs retry, including when the roster has not counted its key. Callers hold `serial`.
     pub(crate) async fn settle_card_answers(
         &self,
         surface: &Arc<ReadSurface>,
@@ -564,16 +749,12 @@ impl Carrier {
             callosum: callosum.clone(),
             surface,
         };
+        let rows = self.rows();
+        let keys = Self::watched(surface, &rows);
         let mut retry = false;
         for container in containers {
             let delivered = guard
-                .deliver(
-                    store,
-                    &container,
-                    now_ms,
-                    keybook::read(&callosum, guard, store),
-                    &sink,
-                )
+                .deliver_watched(store, &container, now_ms, keys, &sink)
                 .await;
             // Only a delivery the guard finished can show that it refused the container.
             if delivered.is_err() || store.finish_fleet_card_answer_delivery(&container).is_err() {
@@ -585,19 +766,21 @@ impl Carrier {
             return retry;
         }
         // An unreadable key book is not a refusal: the answer waits until its deadline.
-        let Some(keys) = keybook::read(&callosum, guard, store).await else {
+        let Some((_, rows)) = keys else {
             return true;
         };
-        if store
-            .settle_fleet_card_answers_with_clock(&keys, now, || {
-                i64::try_from(now_ms()).unwrap_or(i64::MAX)
-            })
-            .is_err()
-        {
-            tracing::warn!(target: "ck_claustrum::callosum_fleet::lifecycle", "fleet card answers could not be verified");
+        let Ok(keys) = rows.verification_keys(store, guard.machine_id()) else {
             return true;
+        };
+        match store.settle_watched_card_answers_with_clock(&keys, now, || {
+            i64::try_from(now_ms()).unwrap_or(i64::MAX)
+        }) {
+            Ok(needs_bookkeeping) => retry || needs_bookkeeping,
+            Err(_) => {
+                tracing::warn!(target: "ck_claustrum::callosum_fleet::lifecycle", "fleet card answers could not be verified");
+                true
+            }
         }
-        retry
     }
 }
 

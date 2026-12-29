@@ -800,6 +800,54 @@ fn an_answer_from_the_feed_by_a_first_time_key_settles_a_card_filed_before_it() 
 }
 
 #[test]
+fn watched_card_waits_for_first_counting_but_rejects_a_newer_registration() {
+    use crate::fleet_record_guard::WatchedKeyRows;
+    for reregistered in [false, true] {
+        let (_root, store) = setup("fleet-ssh-watch-counting", SSH_MACHINE);
+        assert_eq!(sign(&store), approval_required());
+        let (id, statement) = open_card(&store);
+        file_with_approvals(&store, &id, "card-1");
+        let second = second_device();
+        let public = second.verifying_key().to_encoded_point(false);
+        let fingerprint = cortexkit_fleet_records::fingerprint(public.as_bytes());
+        let answer = envelope(&id, &statement, "once", &fingerprint);
+        feed(&store, allow_record_by(&second, "card-1", &answer));
+        let watched = |since: u64| {
+            WatchedKeyRows::decode(
+                &json!({"computers":[], "devices":[{
+            "fingerprint":fingerprint,"public_key_b64url":URL_SAFE_NO_PAD.encode(public.as_bytes()),
+            "registered_at_ms":since}]}),
+                SSH_MACHINE,
+            )
+            .unwrap()
+            .verification_keys(&store, SSH_MACHINE)
+            .unwrap()
+        };
+
+        assert!(store
+            .settle_watched_card_answers_with_clock(&watched(21), NOW, || NOW)
+            .unwrap());
+        assert_eq!(once_grants(&store), 0);
+        assert_eq!(open_cards(&store), 1);
+        assert!(store.fleet_card_answers_unverified(NOW).unwrap());
+
+        keys_with_second(&store, SSH_MACHINE, Some(21), 22);
+        let since = if reregistered {
+            keys_with_second(&store, SSH_MACHINE, None, 23);
+            keys_with_second(&store, SSH_MACHINE, Some(30), 31);
+            30
+        } else {
+            21
+        };
+        assert!(!store
+            .settle_watched_card_answers_with_clock(&watched(since), NOW, || NOW)
+            .unwrap());
+        assert_eq!(once_grants(&store), usize::from(!reregistered) as i64);
+        assert_eq!(open_cards(&store), 0);
+    }
+}
+
+#[test]
 fn an_answer_from_the_feed_by_a_returned_key_is_void_for_a_card_filed_while_it_was_gone() {
     let (_root, store) = setup("fleet-ssh-returned", SSH_MACHINE);
     keys_with_second(&store, SSH_MACHINE, Some(21), 22);

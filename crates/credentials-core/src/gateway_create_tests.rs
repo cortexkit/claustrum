@@ -776,6 +776,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "fleet_removal_receipts",
             "fleet_removals",
             "fleet_retained_signed_returns",
+            "fleet_waiting_containers",
             "flow_connect_bindings",
             "flow_entry_grants",
             "flow_entry_requests",

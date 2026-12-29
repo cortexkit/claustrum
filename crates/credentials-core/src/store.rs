@@ -154,6 +154,7 @@ const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
 const COPILOT_USAGE_SCHEMA_VERSION: u32 = 97;
 /// Durable holds, catch-up eligibility and signed returns for this vault's removals.
 const FLEET_GUARD_STATE_SCHEMA_VERSION: u32 = 98;
+const FLEET_WAITING_CONTAINERS_SCHEMA_VERSION: u32 = 99;
 #[path = "store_copilot_usage.rs"]
 mod copilot_usage;
 pub use copilot_usage::CopilotUsageTarget;

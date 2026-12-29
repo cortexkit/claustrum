@@ -99,6 +99,10 @@ fn stub_callosum(
     phone: &SigningKey,
 ) -> mpsc::UnboundedReceiver<RouteCall> {
     let devices = json!({"devices":[phone_row(db, 1, phone)]});
+    routes.surface.fleet_carrier.set_test_book(
+        &routes.surface,
+        &fixture_watch_book(&routes.surface, &devices, &json!({"peers":[]})),
+    );
     let (out, calls) = mpsc::unbounded_channel();
     assert!(routes
         .surface
@@ -152,6 +156,10 @@ async fn fleet_revoke_producer_samples_are_pinned() {
     install_signing_key(&store);
     let phone = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
     let mut calls = stub_callosum(&routes, &db, &phone);
+    let request = store.test_fleet_catch_up_question(FLEET).unwrap();
+    store
+        .record_fleet_caught_up(Some(FLEET), 1, Some(&request))
+        .unwrap();
 
     let (original, container) = fixtures::device_grant(
         fixtures::grant_input(format!("{:032x}", 1), MACHINE),
@@ -431,6 +439,17 @@ async fn capture_recovery(
         )
         .await;
     assert_eq!(reply, wrap_result(json!({})));
+    assert!(paused());
+    let request = store.test_fleet_catch_up_question(FLEET).unwrap();
+    let (frame, correlated) = routes
+        .dispatch(
+            CALLOSUM,
+            CAUGHT_UP,
+            json!({"through":43,"fleet_id":FLEET,"request":request}),
+        )
+        .await;
+    assert_eq!(frame, FrameType::Response);
+    assert_eq!(correlated, wrap_result(json!({})));
     assert!(!paused());
     assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), Some(43));
 }

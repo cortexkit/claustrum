@@ -1498,6 +1498,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::FLEET_GUARD_STATE_SCHEMA_VERSION,
         statements: include_str!("fleet_guard_state.sql"),
     },
+    Migration {
+        version: super::FLEET_WAITING_CONTAINERS_SCHEMA_VERSION,
+        statements: include_str!("fleet_waiting_containers.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

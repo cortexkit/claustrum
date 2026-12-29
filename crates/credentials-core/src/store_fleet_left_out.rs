@@ -35,7 +35,7 @@ impl LeftOut {
         named(&self.approval_keys, fingerprint)
     }
 
-    fn may_have_signed(&self, signer: &Signer) -> bool {
+    pub(crate) fn may_have_signed(&self, signer: &Signer) -> bool {
         match signer {
             Signer::Device { fingerprint } => self.may_hold_key(fingerprint),
             Signer::Computer { box_id } => named(&self.computers, box_id),
@@ -86,7 +86,7 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     /// Write only a change, so that repeated reads wake nobody.
-    pub(super) fn set_left_out(&self, left_out: &LeftOut) -> rusqlite::Result<()> {
+    pub(crate) fn set_left_out(&self, left_out: &LeftOut) -> rusqlite::Result<()> {
         if self
             .stored::<LeftOut>(LEFT_OUT_SETTING)?
             .unwrap_or_default()

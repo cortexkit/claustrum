@@ -472,6 +472,16 @@ impl EncryptedStore {
         (live.readable && live.pending.is_none()).then_some(BookEpoch(live.book_epoch))
     }
 
+    /// Signature verification uses the book of this epoch only for the fleet it names.
+    /// The caller reads the vault fleet inside the transaction that will apply the record.
+    pub(crate) fn fleet_guard_book_checks_fleet(&self, book: BookEpoch, fleet: &str) -> bool {
+        let live = self.fleet_guard_gate.live();
+        live.readable
+            && live.pending.is_none()
+            && book.0 == live.book_epoch
+            && live.accepted.fleet.named() == Some(fleet)
+    }
+
     /// The generation of the active question history, unless a book transition blocks it.
     pub fn fleet_guard_question_epoch(&self) -> Option<QuestionEpoch> {
         let live = self.fleet_guard_gate.live();

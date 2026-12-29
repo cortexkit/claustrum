@@ -175,6 +175,79 @@ fn a_locked_next_never_counts_as_current_and_an_unclear_way_wins_before_trials()
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_sealed_file_with_only_a_locked_next_refuses_setup_without_writes() {
+    use super::super::{encode_key_source_v2, MasterKeyStore, NewPassword};
+    use crate::secret::Secret;
+
+    let vault = Vault::new("sealed-next");
+    let marker = vault.dir.join("key-source");
+    let lease = vault.custody.acquire_setup_lease().unwrap();
+    let selected =
+        publish_selection(&vault.custody, &KeySource::Password, fsync_record_parent).unwrap();
+    let store = selected.password_store().unwrap();
+    let password =
+        VaultPassword::new(&Secret::new("synthetic next slot passphrase".into())).unwrap();
+    let derived = NewPassword::derive(&password).unwrap();
+    store.first_scoped_key(&vault.dir, &derived).unwrap();
+    let next = MasterKey::from_bytes([0x21; 32]);
+    store.store_slot(&vault.dir, KeySlot::Next, &next).unwrap();
+    store.clear_slot(&vault.dir, KeySlot::Current).unwrap();
+    assert_eq!(
+        store
+            .load_slot(&vault.dir, KeySlot::Next)
+            .unwrap()
+            .unwrap()
+            .key_id(),
+        next.key_id()
+    );
+    store.restart_computer_for_test(&vault.dir);
+    assert!(store.is_locked(&vault.dir).unwrap());
+    assert!(store
+        .load_slot(&vault.dir, KeySlot::Current)
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        store.load_slot(&vault.dir, KeySlot::Next),
+        Err(MasterKeyError::PasswordNeeded)
+    ));
+
+    let file_name = format!("sealed-key-{SCOPE}.json");
+    let file = vault.dir.with_file_name("claustrum-key").join(&file_name);
+    let sealed = fs::read(&file).unwrap();
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    let check_error = |error| {
+        assert!(matches!(error, MasterKeyError::KeySourceInvalid(text)
+            if text.contains(&file_name) && text.contains("claustrum-key") && text.contains("ck auth bootstrap")));
+    };
+    let selected_bytes = fs::read(&marker).unwrap();
+    check_error(selected.choose_scoped_setup(None, false).unwrap_err());
+    let Err(error) = selected.plan_scoped_setup(None, true, &lease) else {
+        panic!("a supplied password must not make a Next-only file eligible for setup");
+    };
+    check_error(error);
+    assert_eq!(fs::read(&marker).unwrap(), selected_bytes);
+
+    let pending_bytes = encode_key_source_v2(SCOPE, None).unwrap();
+    fs::write(&marker, &pending_bytes).unwrap();
+    let pending = Custody::read(&vault.dir, &vault._root);
+    let Err(error) = select_pending(
+        &pending,
+        vec![KeySource::Password],
+        true,
+        |source, slot| look(&pending, source, slot, true),
+        |_| panic!("the Next is already enough to refuse before a trial"),
+    ) else {
+        panic!("pending selection must also refuse a Next-only file");
+    };
+    check_error(error);
+    assert_eq!(fs::read(&marker).unwrap(), pending_bytes);
+    assert!(fs::read(&file).unwrap() == sealed);
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
+    assert!(!vault.dir.join("store.db").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn only_collection_lock_or_silence_is_excused_by_a_pending_marker() {
     use super::super::native::linux::{LookupError, LookupFailure};
     for (failure, reason) in [
@@ -263,6 +336,66 @@ fn a_visible_but_unflushed_selection_writes_no_key_even_on_retry() {
         .read_setup_publication(&KeySource::SystemCredential, selected_bytes.clone())
         .unwrap();
     check(vault.plan(&lease, selected).finish_with(None, fail_flush));
+}
+
+#[test]
+fn a_locked_password_adoption_retries_the_record_flush_before_success() {
+    let vault = Vault::new("unflushed-password-adoption");
+    let lease = vault.custody.acquire_setup_lease().unwrap();
+    let marker = vault.dir.join("key-source");
+    let bytes = super::super::encode_key_source_v2(SCOPE, Some(&KeySource::Password)).unwrap();
+    let plan = |custody| ScopedSetup {
+        custody,
+        choice: SetupChoice {
+            source: KeySource::Password,
+            existing: Some(Existing(None)),
+            refused: vec![],
+        },
+        _lease: &lease,
+    };
+    let fail_flush = |path: &Path| {
+        assert_eq!(path, marker);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        Err(MasterKeyError::Io(std::io::Error::other(
+            "injected parent flush failure",
+        )))
+    };
+    assert!(matches!(
+        plan(vault.custody.clone()).finish_with(None, fail_flush),
+        Err(MasterKeyError::Io(error)) if error.to_string() == "injected parent flush failure"
+    ));
+
+    let selected = vault
+        .custody
+        .read_setup_publication(&KeySource::Password, bytes.clone())
+        .unwrap();
+    assert!(
+        matches!(
+            plan(selected.clone()).finish_with(None, fail_flush),
+            Err(MasterKeyError::Io(error)) if error.to_string() == "injected parent flush failure"
+        ),
+        "a visible password record is not proof that adoption was durable"
+    );
+    let flushed = std::cell::Cell::new(false);
+    let kept = plan(selected)
+        .finish_with(None, |path| {
+            assert_eq!(path, marker);
+            fsync_record_parent(path)?;
+            flushed.set(true);
+            Ok(())
+        })
+        .unwrap();
+    assert!(flushed.get());
+    assert!(matches!(
+        kept,
+        SetupOutcome::Kept {
+            source: KeySource::Password,
+            key_id: None
+        }
+    ));
+    assert_eq!(fs::read(marker).unwrap(), bytes);
+    assert!(!vault.dir.with_file_name("claustrum-key").exists());
+    assert!(!vault.dir.join("store.db").exists());
 }
 
 #[test]

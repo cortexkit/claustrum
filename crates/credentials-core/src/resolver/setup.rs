@@ -245,6 +245,8 @@ fn look(
     match custody.named_backend(source).load_slot(dir, slot) {
         Ok(key) => Ok(slot_entry(key)),
         Err(MasterKeyError::PasswordNeeded) if source == &KeySource::Password => {
+            // An empty slot returns None before the backend tries to retrieve the key
+            // that the computer remembers after unlock.
             Ok(Slot::Occupied(Entry::Locked))
         }
         Err(error) => Err(named_error(source, error)),
@@ -529,9 +531,12 @@ impl ScopedSetup<'_> {
         let selected = if pending {
             publish_selection(&custody, &source, &flush)?
         } else {
-            if existing.is_none() {
-                // A failed publication may already be visible. Don't let a retry
-                // provision a key until the directory entry has been flushed again.
+            let adopting_locked_password = source == KeySource::Password
+                && matches!(existing, Some(Existing(None)))
+                && store_state(&custody)? == StoreKeyState::NeverKeyed;
+            if existing.is_none() || adopting_locked_password {
+                // The selected key-source can be visible even if flushing its parent
+                // failed. Flush again before provisioning a key or reporting adoption.
                 custody.recheck(dir)?;
                 flush(&dir.join("key-source"))?;
             }

@@ -33,6 +33,7 @@ pub(crate) const DENY_CAPABILITY: &str = "fleet-deny-sign/v1";
 pub(crate) const ROLE: &str = "fleet-guard/v1";
 pub(crate) const DELIVER: &str = "fleet.record_deliver";
 pub(crate) const SHOWN: &str = "fleet.record_shown";
+pub(crate) const SHOWN_CAPABILITY: &str = "fleet-guard-shown/v1";
 pub(crate) const HELD: &str = "fleet.records_held";
 pub(crate) const CAUGHT_UP: &str = "fleet.records_caught_up";
 

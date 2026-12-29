@@ -11449,8 +11449,8 @@ delivery does not hold a record; a display mismatch learned for an already held
 record can change its held answer and be reported. The vault logs rejected
 deliveries without the container.
 
-**Display-only offers (`fleet-guard-shown/v1`).** The capability is not advertised
-until the vault can list and revoke these offers. Only the local Connected Devices
+**Display-only offers (`fleet-guard-shown/v1`).** The vault advertises this capability
+when it supports listing and starting revocation of these offers. Only the local Connected Devices
 route may offer them, with the same admission and ingress order as ordinary delivery.
 Connected Devices offers a grant from its record bucket only for an unknown signer
 and no verified revoke, after checking the canonical record, group and issuer and
@@ -11477,6 +11477,10 @@ not write a record, provide first-arrival evidence, enter `fleet.records_held`, 
 catch-up, or send a result or other call to Connected Devices. Ordinary delivery of
 the matching record drops the offer and evaluates the delivery normally. A restart
 starts with no offers.
+
+See the [synthetic replay examples](../crates/credentials-module/tests/fixtures/shown-grants-v1/README.md).
+Older clients can ignore `shown_grants`. A client that shows these rows must distinguish
+them from permissions it can verify locally.
 
 The vault sends `callosum.fleet_result_report` to Connected Devices locally with
 `{record_id, record_digest, state, reason?, superseded_by?, seq}`. Connected

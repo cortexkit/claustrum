@@ -44,6 +44,9 @@ mod fleet;
 #[path = "federation/two_vault_lifecycle.rs"]
 mod two_vault_lifecycle;
 
+#[path = "federation/shown_grants.rs"]
+mod shown_grants;
+
 #[path = "fixtures/federation_producer.rs"]
 mod federation_producer;
 

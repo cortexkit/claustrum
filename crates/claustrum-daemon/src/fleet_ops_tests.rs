@@ -48,7 +48,7 @@ fn fleet_guard_manifest_declares_grant_and_revoke() {
 }
 
 #[test]
-fn fleet_guard_manifest_declares_shown_operation_without_advertising_the_capability() {
+fn fleet_guard_manifest_declares_shown_operation_and_advertises_the_capability() {
     let m = manifest("claustrum", None);
     let operations: Vec<_> = m
         .provides
@@ -62,7 +62,15 @@ fn fleet_guard_manifest_declares_shown_operation_without_advertising_the_capabil
         .collect();
     assert_eq!(operations.len(), 1);
     assert_eq!(operations[0].kind, ManagementOperationKind::Mutate);
-    assert!(!m.capabilities.unwrap().provides.iter().any(|name| name == "fleet-guard-shown/v1"));
+    assert_eq!(
+        m.capabilities
+            .unwrap()
+            .provides
+            .iter()
+            .filter(|name| *name == "fleet-guard-shown/v1")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

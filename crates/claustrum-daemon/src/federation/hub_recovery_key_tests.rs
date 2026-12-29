@@ -26,7 +26,7 @@ use crate::{
     },
     hub_tasks::AbortOnDrop,
 };
-use federation_support::wait_for_signal;
+use federation_support::{wait_for_signal, wait_until};
 
 #[path = "../../../credentials-module/tests/federation/support.rs"]
 #[allow(
@@ -573,6 +573,105 @@ async fn fleet_recovery_becomes_unknown_on_disconnect_or_a_new_unbound_pairing()
     // No hub write occurs: a pairing snapshot alone invalidates coverage.
     bindings.send_replace(joined(&peers, &[(FP_TWO, "computer")]));
     wait_for_fleet(&fleet, Some(FIRST_ID), false, false).await;
+}
+
+#[tokio::test]
+async fn passive_publications_change_even_when_the_legacy_aggregate_does_not() {
+    use crate::recovery_transfer::PeerEvidence;
+
+    let hub = StandIn::new();
+    let pem_one = signing_pem(20);
+    let pem_two = signing_pem(21);
+    let keys = |version| {
+        Arc::new(json!({"peers":[
+            {"fingerprint":FP_ONE,"class":"computer","pairing_id":"pair:1","machine_id":PEER_ONE,
+             "key_record":{"keys":{"fleet_record_ed25519":{"pub":public_key_ed25519(&pem_one).unwrap().public_key_hex,"version":version}}}},
+            {"fingerprint":FP_TWO,"class":"computer","pairing_id":"pair:1","machine_id":PEER_TWO,
+             "key_record":{"keys":{"fleet_record_ed25519":{"pub":public_key_ed25519(&pem_two).unwrap().public_key_hex,"version":"1"}}}}
+        ]}))
+    };
+    let pairing = || {
+        decode_snapshot(&json!({"self":{"static_public_key_hex":"00".repeat(32)},"devices":[
+        {"class":"computer","pairing_id":"pair:1","fingerprint":FP_ONE,"shares":[{"share":"vault","enabled":true}]},
+        {"class":"computer","pairing_id":"pair:1","fingerprint":FP_TWO,"shares":[]}
+    ]})).unwrap()
+    };
+    let evidence = Arc::new(PeerEvidence::default());
+    evidence.set_box(OWN);
+    evidence.pairing_observed(Some(pairing()), Some(false));
+    evidence.pairing_committed();
+    evidence.peers_observed(Some(keys("1")));
+    let joined = HubBindings::join(OWN, &pairing(), &keys("1"));
+    let (_bindings, bound) = watch::channel(joined);
+    let (mut client, _calls) = observe_hub(&hub, false);
+    let (connection, connection_rx) = watch::channel(ConnectionState::Connected);
+    client.state = Some(connection_rx);
+    let fleet = Arc::new(FleetRecovery::default());
+    let (resets, _reset_rx) = watch::channel(());
+    let task = {
+        let evidence = Arc::clone(&evidence);
+        let fleet = Arc::clone(&fleet);
+        tokio::spawn(async move {
+            collect_observing(Arc::new(client), bound, fleet, resets, Some(&evidence)).await;
+        })
+    };
+
+    hub.tamper(
+        RECOVERY_KEY,
+        PEER_ONE,
+        &signed(PEER_ONE, Some(FIRST_ID), &pem_one),
+    )
+    .unwrap();
+    hub.tamper(
+        RECOVERY_KEY,
+        PEER_TWO,
+        &signed(PEER_TWO, Some(FIRST_ID), &pem_two),
+    )
+    .unwrap();
+    let both = BTreeMap::from([
+        (PEER_ONE.into(), Some(FIRST_ID.into())),
+        (PEER_TWO.into(), Some(FIRST_ID.into())),
+    ]);
+    wait_until(|| evidence.published_keys_for_test().as_ref() == Some(&both)).await;
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, true).await;
+    let aggregate = fleet.0.subscribe();
+    hub.tamper(RECOVERY_KEY, PEER_TWO, &signed(PEER_TWO, None, &pem_two))
+        .unwrap();
+    let one = BTreeMap::from([
+        (PEER_ONE.into(), Some(FIRST_ID.into())),
+        (PEER_TWO.into(), None),
+    ]);
+    wait_until(|| evidence.published_keys_for_test().as_ref() == Some(&one)).await;
+    assert!(!aggregate.has_changed().unwrap());
+
+    // Sharing off for PEER_TWO must not hide a different verified ID.
+    hub.tamper(
+        RECOVERY_KEY,
+        PEER_TWO,
+        &signed(PEER_TWO, Some(OTHER_ID), &pem_two),
+    )
+    .unwrap();
+    wait_for_fleet(&fleet, None, true, true).await;
+    let opens = hub.watch_opens(RECOVERY_KEY);
+    evidence.peers_observed(Some(keys("1")));
+    assert!(evidence.published_keys_for_test().is_some());
+
+    // Both notices arrive before the collector runs; the final peer keys match the bound keys.
+    evidence.peers_observed(Some(keys("2")));
+    evidence.peers_observed(Some(keys("1")));
+    assert_eq!(evidence.published_keys_for_test(), None);
+    wait_until(|| evidence.published_keys_for_test().is_some()).await;
+    assert_eq!(hub.watch_opens(RECOVERY_KEY), opens + 1);
+
+    connection.send_replace(ConnectionState::Reconnecting { since_unix_ms: 0 });
+    connection.send_replace(ConnectionState::Connected);
+    assert_eq!(evidence.published_keys_for_test(), None);
+    wait_until(|| evidence.published_keys_for_test().is_some()).await;
+    assert_eq!(hub.watch_opens(RECOVERY_KEY), opens + 2);
+
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(evidence.published_keys_for_test(), None);
 }
 
 #[test]

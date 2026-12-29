@@ -480,3 +480,115 @@ fn a_giver_candidate_requires_the_live_receivers_signed_start() {
         Err(EvidenceError::Changed)
     );
 }
+
+fn publication_bindings(evidence: &PeerEvidence) -> HubBindings {
+    let state = evidence.lock();
+    HubBindings::join(
+        OWN_BOX,
+        state.paired.as_ref().unwrap(),
+        state.peers.as_ref().unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn passive_offers_distinguish_verified_empty_unknown_and_ineligible() {
+    use publications::{OffersReason, PassiveOffers};
+    let evidence = ready();
+    let bindings = publication_bindings(&evidence);
+    let (_connected, connection) = tokio::sync::watch::channel(0);
+    let collecting = evidence.publication_watch(OWN_BOX, Some(&bindings), connection, None);
+    let status = (Some(KEY.to_owned()), false, true);
+    let report = |names| PassiveOffers::from_read(&evidence.lock(), names, status.clone());
+    assert_eq!(report(Ok(())).offers_reason, Some(OffersReason::Unknown));
+
+    collecting.publish(
+        &BTreeMap::from([(PEER_BOX.into(), Some(KEY.into()))]),
+        status.clone(),
+    );
+    let suggested = report(Ok(()));
+    assert_eq!(suggested.offers_reason, None);
+    assert_eq!(suggested.offers.len(), 1);
+    assert!(suggested.offers[0].sender == *selected(&evidence, Side::Receiver).unwrap().peer());
+    assert_eq!(suggested.offers[0].recovery_key_id, KEY);
+
+    // Sharing is eligibility, not verification of the signed publication.
+    evidence.pairing_observed(Some(paired(PEER_FP, PAIRING, false)), Some(false));
+    evidence.pairing_committed();
+    let hidden = report(Ok(()));
+    assert!(hidden.offers.is_empty());
+    assert!(hidden.known);
+    assert_eq!(hidden.offers_reason, Some(OffersReason::Unusable));
+    assert_eq!(
+        report(Err(EvidenceError::Unavailable)).offers_reason,
+        Some(OffersReason::Unknown)
+    );
+
+    evidence.pairing_observed(Some(paired(PEER_FP, PAIRING, true)), Some(false));
+    evidence.pairing_committed();
+    let mut missing_name = roster();
+    missing_name["computers"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("name");
+    evidence.names_observed(Some(Roster::decode(&missing_name).unwrap()));
+    assert_eq!(report(Ok(())).offers_reason, Some(OffersReason::Unusable));
+    evidence.names_observed(Some(Roster::decode(&roster()).unwrap()));
+
+    evidence.local_observed(Some(local("", false)));
+    assert_eq!(report(Ok(())).offers_reason, Some(OffersReason::Unusable));
+    evidence.local_observed(Some(local(FLEET, true)));
+    assert_eq!(
+        report(Ok(())).offers_reason,
+        Some(OffersReason::ComputerRemoved)
+    );
+    evidence.local_observed(Some(local(FLEET, false)));
+
+    collecting.publish(
+        &BTreeMap::from([(PEER_BOX.into(), None)]),
+        (None, false, true),
+    );
+    assert_eq!(report(Ok(())).offers_reason, Some(OffersReason::NoKey));
+    assert!(report(Ok(())).offers.is_empty());
+    collecting.publish(&BTreeMap::new(), (None, false, false));
+    assert_eq!(report(Ok(())).offers_reason, Some(OffersReason::Unknown));
+
+    let mut empty = paired(PEER_FP, PAIRING, false);
+    empty.devices.clear();
+    empty.computers.clear();
+    evidence.pairing_observed(Some(empty), Some(false));
+    evidence.pairing_committed();
+    assert_eq!(report(Ok(())).offers_reason, Some(OffersReason::NoComputer));
+    assert_eq!(
+        report(Err(EvidenceError::Unavailable)).offers_reason,
+        Some(OffersReason::Unknown)
+    );
+}
+
+#[tokio::test]
+async fn passive_publications_reject_a_late_catch_up_after_a_changed_and_returned_key_version() {
+    let evidence = ready();
+    let bindings = publication_bindings(&evidence);
+    let (_connected, connection) = tokio::sync::watch::channel(0);
+    let collecting = evidence.publication_watch(OWN_BOX, Some(&bindings), connection.clone(), None);
+    let verified = BTreeMap::from([(PEER_BOX.into(), Some(KEY.into()))]);
+    let status = (Some(KEY.into()), false, true);
+    collecting.publish(&verified, status.clone());
+    assert_eq!(evidence.published_keys_for_test(), Some(verified.clone()));
+
+    evidence.peers_observed(Some(peers(PEER_FP, PEER_BOX, PAIRING, "2")));
+    assert_eq!(evidence.published_keys_for_test(), None);
+    evidence.peers_observed(Some(peers(PEER_FP, PEER_BOX, PAIRING, "1")));
+    assert_eq!(publication_bindings(&evidence), bindings);
+    crate::tests::federation_fixture_support::wait_for_signal(collecting.changed(Some(&bindings)))
+        .await;
+    collecting.publish(&verified, status.clone());
+    assert_eq!(evidence.published_keys_for_test(), None);
+    drop(collecting);
+
+    let next = evidence.publication_watch(OWN_BOX, Some(&bindings), connection, None);
+    next.publish(&verified, status);
+    assert_eq!(evidence.published_keys_for_test(), Some(verified));
+    drop(next);
+    assert_eq!(evidence.published_keys_for_test(), None);
+}

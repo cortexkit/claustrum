@@ -184,11 +184,12 @@ pub(crate) fn start_observing(
                 pairings_rx.clone(),
             ),
             hub_recovery_key::publish(Arc::clone(&store), Arc::clone(&hub), recovery_reset_rx),
-            hub_recovery_key::collect(
+            hub_recovery_key::collect_observing(
                 Arc::clone(&hub),
                 joined_rx.clone(),
                 fleet_recovery,
                 recovery_resets,
+                transfer.as_deref(),
             ),
         );
     });

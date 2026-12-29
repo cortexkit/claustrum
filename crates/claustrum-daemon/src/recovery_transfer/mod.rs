@@ -22,10 +22,12 @@ use crate::federation::{
     OutboundClient,
 };
 
+mod publications;
 mod roster;
 #[cfg(test)]
 mod tests;
 
+use publications::Publications;
 use roster::{Computer, Roster};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -198,6 +200,7 @@ impl Candidate {
 pub(crate) struct PeerEvidence {
     state: Mutex<State>,
     pub(super) reads: tokio::sync::Mutex<()>,
+    publication_changed: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -214,6 +217,7 @@ struct State {
     generation: u64,
     exhausted: bool,
     candidates: BTreeMap<String, Candidate>,
+    publications: Publications,
 }
 
 impl State {
@@ -342,6 +346,7 @@ impl PeerEvidence {
         state.watch_revision = Arc::new(());
         state.box_id = Some(own_box.into());
         state.observe();
+        self.observe_publication_bindings(&mut state);
     }
 
     /// Record the change at receipt, but don't use it as committed sharing evidence.
@@ -356,10 +361,15 @@ impl PeerEvidence {
         state.paired = paired.map(Arc::new);
         state.paired_mark = removed;
         state.observe();
+        self.observe_publication_bindings(&mut state);
     }
 
     pub(crate) fn pairing_committed(&self) {
-        self.lock().pairings_committed = true;
+        let mut state = self.lock();
+        if !state.pairings_committed {
+            state.pairings_committed = true;
+            self.publication_changed.notify_one();
+        }
     }
 
     pub(crate) fn peers_observed(&self, peers: Option<Arc<Value>>) {
@@ -367,6 +377,7 @@ impl PeerEvidence {
         state.watch_revision = Arc::new(());
         state.peers = peers;
         state.observe();
+        self.observe_publication_bindings(&mut state);
     }
 
     fn names_observed(&self, names: Option<Roster>) {
@@ -427,8 +438,13 @@ impl PeerEvidence {
                     let mut read_computers = read.computers.clone();
                     watched_computers.sort_unstable();
                     read_computers.sort_unstable();
+                    let mut watched_unrecognised = watched.unrecognised.clone();
+                    let mut read_unrecognised = read.unrecognised.clone();
+                    watched_unrecognised.sort_unstable();
+                    read_unrecognised.sort_unstable();
                     watched.own_fingerprint == read.own_fingerprint
                         && watched_computers == read_computers
+                        && watched_unrecognised == read_unrecognised
                         && watched.members.len() == read.members.len()
                         && watched.members.iter().all(|member| {
                             read.members.iter().any(|r| {
@@ -443,6 +459,7 @@ impl PeerEvidence {
                         && state.paired_mark == Some(*mark)
                 });
         if !same {
+            self.lose_publication_bindings(&mut state);
             let generation = state.generation;
             state.replace_candidates(generation, BTreeMap::new());
         }
@@ -464,6 +481,7 @@ impl PeerEvidence {
             )
         })() == Some(true);
         if !same {
+            self.lose_publication_bindings(&mut state);
             let generation = state.generation;
             state.replace_candidates(generation, BTreeMap::new());
         }
@@ -489,12 +507,25 @@ impl PeerEvidence {
         member: &str,
         deadline: Instant,
     ) -> Result<Candidate, EvidenceError> {
+        self.read_current(store, client, side, deadline, |state, names| {
+            names?;
+            Self::candidate(state, side, member)
+        })
+        .await
+    }
+
+    async fn read_current<T>(
+        &self,
+        store: Arc<EncryptedStore>,
+        client: &OutboundClient,
+        side: Side,
+        deadline: Instant,
+        finish: impl FnOnce(&State, Result<(), EvidenceError>) -> Result<T, EvidenceError>,
+    ) -> Result<T, EvidenceError> {
         let _read = tokio::time::timeout_at(deadline, self.reads.lock())
             .await
             .map_err(|_| EvidenceError::Unavailable)?;
-        let opening = client
-            .route_opening("callosum")
-            .ok_or(EvidenceError::Unavailable)?;
+        let opening = client.route_opening("callosum");
         let revision = Arc::clone(&self.lock().watch_revision);
         let names = async {
             let reply = callosum_lookup(Some(client), "callosum.computers_read", deadline)
@@ -519,7 +550,11 @@ impl PeerEvidence {
                     .ok(),
             )
         };
-        let (names, paired, keys) = tokio::join!(names, paired, keys);
+        let (names, paired, keys) = if opening.is_some() {
+            tokio::join!(names, paired, keys)
+        } else {
+            (Err(EvidenceError::Unavailable), false, false)
+        };
         let local = tokio::time::timeout_at(
             deadline,
             tokio::task::spawn_blocking(move || transfer_local_facts(&store)),
@@ -529,21 +564,22 @@ impl PeerEvidence {
         .and_then(Result::ok)
         .and_then(Result::ok);
         self.local_observed(local);
-        let state = self.lock();
+        let mut state = self.lock();
         if state.own_removed() {
             return Err(side.removed());
         }
-        names?;
         if !paired
             || !keys
+            || state.local.is_none()
             || !Arc::ptr_eq(&revision, &state.watch_revision)
             || Instant::now() >= deadline
-            || client.route_opening("callosum").as_ref() != Some(&opening)
+            || client.route_opening("callosum") != opening
             || !Self::live(&state, client)
         {
             return Err(EvidenceError::Unavailable);
         }
-        Self::candidate(&state, side, member)
+        self.observe_publication_bindings(&mut state);
+        finish(&state, names)
     }
 
     /// Run on the blocking thread under the recovery-change lock, before staging

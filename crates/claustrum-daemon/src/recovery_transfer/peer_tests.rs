@@ -25,7 +25,8 @@ use crate::{
     },
     tests::{
         federation_fixture_support::{
-            poll_once, wait_for_signal, Held, Reply, SharedCallosumStandIn, TARGET_MODULE,
+            poll_once, wait_for_signal, wait_until, Held, Reply, Responder, SharedCallosumStandIn,
+            TARGET_MODULE,
         },
         scoped_rig_with_db,
     },
@@ -1449,4 +1450,242 @@ async fn recovery_peer_ingress_stalled_roster_read_has_bounded_fair_waiters() {
     held.release(Reply::Ok(rig.computers.clone()));
     let next = wait_for_signal(rig.call(OTHER, OP_RECOVERY_KEY_COLLECT, rig.offer_params())).await;
     assert_eq!(next["kind"], "offer", "{next}");
+}
+
+#[tokio::test]
+async fn recovery_receiver_uses_real_carrier_and_stops_before_local_commit() {
+    use super::super::{
+        clock::TimeSample,
+        receiving::{Carrier, Failure, Phase, Prepared, ReceivingPeer},
+        Side,
+    };
+    use crate::federation::remote_read::fed_provider_module;
+    use credentials_core::recovery_transfer::CardBinding;
+
+    let rig = Rig::new().await;
+    let source = fed_provider_module(CALLER);
+    let evidence = &rig.surface.recovery_transfer_peers;
+    let outbound = rig.admin.home().outbound().unwrap();
+    let peer = ReceivingPeer::new(evidence, rig.store.clone(), outbound.clone());
+    let service = evidence.receiving().unwrap();
+    assert_eq!(
+        service.boot_id(),
+        evidence.giving().unwrap().boot_id().unwrap()
+    );
+
+    rig.stand.answer(
+        TARGET_MODULE,
+        OP_RECOVERY_KEY_COLLECT,
+        Reply::Permanent("fed_not_exposed".to_owned()),
+    );
+    assert!(matches!(
+        wait_for_signal(peer.offer(CALLER, &rig.key_id)).await,
+        Err(Failure::UpdateNeeded)
+    ));
+    rig.stand.answer(
+        TARGET_MODULE,
+        OP_RECOVERY_KEY_COLLECT,
+        Reply::RetrySafe("fed_peer_offline".to_owned()),
+    );
+    assert!(matches!(
+        wait_for_signal(peer.offer(CALLER, &rig.key_id)).await,
+        Err(Failure::SenderUnavailable)
+    ));
+    rig.stand.answer(
+        TARGET_MODULE,
+        OP_RECOVERY_KEY_COLLECT,
+        Reply::RouteRefusal("not_found".to_owned()),
+    );
+    assert!(matches!(
+        wait_for_signal(peer.offer(CALLER, &rig.key_id)).await,
+        Err(Failure::Peer(RefusalBody {
+            code: RefusalCode::NotFound,
+            ..
+        }))
+    ));
+
+    let selected = wait_for_signal(evidence.refresh(
+        rig.store.clone(),
+        outbound,
+        Side::Receiver,
+        CALLER,
+        Instant::now() + HOME_OP_DEADLINE,
+    ))
+    .await
+    .unwrap();
+    let other_boot = "b".repeat(32);
+    let offer = Offer {
+        process_id: other_boot.clone(),
+        sender_binding_sha256: "f".repeat(64),
+        sender: credentials_core::recovery_transfer::Endpoint {
+            name: "Studio over there".into(),
+            ..selected.peer().clone()
+        },
+        receiver: credentials_core::recovery_transfer::Endpoint {
+            name: "Home over there".into(),
+            ..selected.own().clone()
+        },
+        fleet_id: selected.fleet().to_owned(),
+        recovery_key_id: rig.key_id.clone(),
+        issued_at_ms: TimeSample::now().unwrap().wall_ms,
+    };
+    let approved_offer = json!(ReplyKind::Offer(offer));
+    rig.stand.answer(
+        TARGET_MODULE,
+        OP_RECOVERY_KEY_COLLECT,
+        Reply::Ok(approved_offer.clone()),
+    );
+    let verified = wait_for_signal(peer.offer(CALLER, &rig.key_id))
+        .await
+        .ok()
+        .unwrap();
+    assert!(!verified.names_match_here());
+    let prepared = wait_for_signal(Prepared::after_confirmation(&peer, verified))
+        .await
+        .ok()
+        .unwrap();
+    assert!(matches!(
+        service.install_and_drive(peer.clone(), prepared, Carrier::Admin, |_| Err(
+            Failure::Store
+        )),
+        Err(Failure::Store)
+    ));
+    assert!(service.report(None).ok().flatten().is_none());
+    assert!(!rig
+        .stand
+        .methods(&source)
+        .contains(&OP_RECOVERY_KEY_REQUEST.to_owned()));
+
+    // The test responder holds only public request material; its selected key is
+    // an isolated fixture. It first returns a card, then seals for that exact poll.
+    let request = Arc::new(Mutex::new(None));
+    let bound = request.clone();
+    rig.stand.answer(
+        TARGET_MODULE,
+        OP_RECOVERY_KEY_REQUEST,
+        Reply::Handler(Responder(Arc::new(move |params| {
+            let bound = bound.clone();
+            Box::pin(async move {
+                let mutation =
+                    SignedMutation::decode(&serde_json::to_vec(&params).unwrap()).unwrap();
+                let start = mutation.body().clone();
+                assert!(start.action == MutationAction::Start);
+                assert_eq!(start.sender.name, "Studio over there");
+                assert_eq!(start.receiver.name, "Home over there");
+                let digest = mutation.start_sha256().unwrap();
+                let public = start.receive_key().unwrap();
+                let statement = CardBinding {
+                    request_id: &start.request_id,
+                    sender: &start.sender,
+                    receiver: &start.receiver,
+                    fleet_id: &start.fleet_id,
+                    recovery_key_id: &start.recovery_key_id,
+                    receive_key_sha256: &super::super::approvals::sha256(
+                        &[public.ml_kem_768.as_slice(), public.x25519.as_slice()].concat(),
+                    ),
+                    request_sha256: &digest,
+                }
+                .build(start.issued_at_ms - 1, start.expires_at_ms - 1)
+                .unwrap();
+                let receipt = json!(ReplyKind::Receipt(Receipt {
+                    process_id: start.process_id.clone(),
+                    request_id: start.request_id.clone(),
+                    request_sha256: digest.clone(),
+                    state: ReceiptState::Approved,
+                    nonce: None,
+                    card_id: Some(BOUND_CARD.to_owned()),
+                    statement_b64url: Some(URL_SAFE_NO_PAD.encode(statement.bytes())),
+                    answer_at: Some(credentials_core::recovery_transfer::AnswerAt {
+                        phone: false,
+                        local_desktop: true
+                    }),
+                    reason: None,
+                }));
+                *bound.lock().unwrap() = Some((start, digest, statement.sha256().to_string()));
+                Reply::Ok(receipt)
+            })
+        }))),
+    );
+
+    let signer = rig.signer.clone();
+    let poller = Reply::Handler(Responder(Arc::new(move |params| {
+        if params["action"] == "offer" {
+            let offer = approved_offer.clone();
+            return Box::pin(async move { Reply::Ok(offer) });
+        }
+        let (start, digest, statement_sha256) = request.lock().unwrap().clone().unwrap();
+        let signer = signer.clone();
+        Box::pin(async move {
+            assert_eq!(params["process_id"], start.process_id);
+            assert_eq!(params["request_sha256"], digest);
+            assert_eq!(params["card_id"], BOUND_CARD);
+            let issued_at_ms = TimeSample::now().unwrap().wall_ms;
+            let context = DeliveryContext {
+                v: DeliveryContext::VERSION.to_owned(),
+                process_id: start.process_id.clone(),
+                request_id: start.request_id.clone(),
+                request_sha256: digest,
+                statement_sha256,
+                card_id: BOUND_CARD.to_owned(),
+                sender: start.sender.clone(),
+                receiver: start.receiver.clone(),
+                fleet_id: start.fleet_id.clone(),
+                recovery_key_id: start.recovery_key_id.clone(),
+                nonce: params["nonce"].as_str().unwrap().to_owned(),
+                issued_at_ms,
+                expires_at_ms: issued_at_ms + 10_000,
+            };
+            let key = RecoveryKey::new([9; 32]);
+            let sealed = sync_seal::seal(
+                &start.receive_key().unwrap(),
+                key.expose(),
+                &context.aad().unwrap(),
+            )
+            .unwrap();
+            let mut reply = SealedReply {
+                context,
+                encapsulation_b64url: URL_SAFE_NO_PAD.encode(sealed.encapsulation),
+                ciphertext_b64url: URL_SAFE_NO_PAD.encode(sealed.ciphertext),
+                signature_b64url: String::new(),
+            };
+            reply.sign(&signer).unwrap();
+            Reply::Ok(json!(ReplyKind::Sealed(reply)))
+        })
+    })));
+    rig.stand
+        .answer(TARGET_MODULE, OP_RECOVERY_KEY_COLLECT, poller);
+    let verified = wait_for_signal(peer.offer(CALLER, &rig.key_id))
+        .await
+        .ok()
+        .unwrap();
+    assert_eq!(verified.offered().process_id, other_boot);
+    let prepared = wait_for_signal(Prepared::after_confirmation(&peer, verified))
+        .await
+        .ok()
+        .unwrap();
+    let started = service
+        .install_and_drive(peer, prepared, Carrier::Admin, |report| {
+            assert!(report.phase == Phase::Requesting);
+            assert!(report.answer_at.is_none());
+            assert!(!rig
+                .stand
+                .methods(&source)
+                .contains(&OP_RECOVERY_KEY_REQUEST.to_owned()));
+            Ok(())
+        })
+        .ok()
+        .unwrap();
+    wait_until(|| service.verified_candidate(&started.request_id).is_ok()).await;
+
+    // A changed pairing observed after verification still retires the held result.
+    rig.observe_pairing_notice(&rig.repaired_receiver());
+    assert!(matches!(
+        service.take_for_commit(&started.request_id, |_| panic!("lost binding")),
+        Err(Failure::SenderChanged)
+    ));
+    assert!(matches!(
+        service.report(None).ok().flatten().unwrap().failure,
+        Some(Failure::SenderChanged)
+    ));
+    assert!(rig.transfer_rows().is_empty());
 }

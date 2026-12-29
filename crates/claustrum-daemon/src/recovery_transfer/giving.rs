@@ -64,6 +64,10 @@ impl GivingService {
         })
     }
 
+    pub(super) fn boot_id(&self) -> Option<String> {
+        self.state.lock().ok().map(|state| state.process_id.clone())
+    }
+
     /// Sample after acquiring the lock so consecutive observations cannot be reordered.
     /// The callback does only synchronous local work; gather fresh remote evidence first.
     pub(super) fn with_giving<T>(

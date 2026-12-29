@@ -47,6 +47,29 @@ pub(crate) mod sync_resolve;
 pub(crate) mod sync_status;
 pub mod transfer;
 
+/// Sign the canonical request with the active key only. The caller also fences its
+/// frozen local generation before and after signing.
+pub(crate) fn sign_recovery_transfer_request(
+    store: &credentials_core::store::EncryptedStore,
+    body: &credentials_core::recovery_transfer::RequestBody,
+) -> Result<
+    credentials_core::recovery_transfer::SignedMutation,
+    crate::recovery_transfer::EvidenceError,
+> {
+    use crate::recovery_transfer::EvidenceError;
+    use credentials_core::recovery_transfer::ContractError;
+
+    let key = hub_work::SigningKeyCache::default()
+        .read(store)
+        .map_err(|_| EvidenceError::Unavailable)?
+        .ok_or(EvidenceError::Changed)?;
+    let pem = hub_work::pem(&key.record).map_err(|_| EvidenceError::Unavailable)?;
+    body.sign(pem).map_err(|error| match error {
+        ContractError::Signature => EvidenceError::Changed,
+        _ => EvidenceError::Unavailable,
+    })
+}
+
 pub use claustrum_outbound::outbound;
 pub use ingress::{
     callosum_lookup, carries_bearer, decode_paired_devices, decode_removed_from_account,

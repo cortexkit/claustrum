@@ -31,6 +31,8 @@ mod giving;
 pub(crate) use giving::approval_replay;
 pub(crate) mod peer;
 mod publications;
+pub(crate) mod receiving;
+mod receiving_peer;
 mod roster;
 #[cfg(test)]
 mod tests;
@@ -55,6 +57,7 @@ pub(crate) enum EvidenceError {
     KeyUnavailable,
     ComputerRemoved,
     Changed,
+    #[allow(dead_code, reason = "local receiving routes are not registered yet")]
     ReplyInvalid,
 }
 
@@ -131,7 +134,7 @@ impl Candidate {
         self.material.local.generation
     }
 
-    #[allow(dead_code, reason = "the receiving route does not query offers yet")]
+    #[allow(dead_code, reason = "local receiving routes are not registered yet")]
     pub(crate) fn check_offer(
         &self,
         offer: &Offer,
@@ -251,6 +254,7 @@ pub(crate) struct PeerEvidence {
     pub(super) reads: tokio::sync::Mutex<()>,
     publication_changed: tokio::sync::Notify,
     giving: OnceLock<Option<Arc<giving::GivingService>>>,
+    receiving: OnceLock<Option<Arc<receiving::ReceivingService>>>,
     peer_refreshes: peer::Refreshes,
     #[cfg(test)]
     pub(crate) desktop_sign_gate: Mutex<Option<desktop_sign::TestGate>>,
@@ -406,6 +410,17 @@ impl PeerEvidence {
     pub(crate) fn giving(&self) -> Option<Arc<giving::GivingService>> {
         self.giving
             .get_or_init(|| giving::GivingService::new().ok().map(Arc::new))
+            .clone()
+    }
+
+    #[allow(dead_code, reason = "local receiving routes are not registered yet")]
+    pub(crate) fn receiving(&self) -> Option<Arc<receiving::ReceivingService>> {
+        // Share the boot ID with the giver role of this same daemon process.
+        self.receiving
+            .get_or_init(|| {
+                let id = self.giving()?.boot_id()?;
+                Some(Arc::new(receiving::ReceivingService::new(id)))
+            })
             .clone()
     }
 

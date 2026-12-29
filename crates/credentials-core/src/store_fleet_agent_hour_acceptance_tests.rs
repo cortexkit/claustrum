@@ -3,6 +3,9 @@ use crate::store::fleet_records::RecordAnswer;
 use crate::test_support::fleet_records::sign_as_list;
 use cortexkit_fleet_records::{fingerprint, DeviceKey, KeyBook};
 
+#[path = "store_fleet_agent_hour_use_tests.rs"]
+mod hour_use_tests;
+
 struct Book(Vec<DeviceKey>);
 
 impl KeyBook for Book {

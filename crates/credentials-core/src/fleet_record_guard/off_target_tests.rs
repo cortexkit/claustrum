@@ -167,6 +167,69 @@ async fn multi_target_secret_and_fleet_scoped_grants_are_never_staged() {
     assert!(listed(&store).is_empty());
 }
 
+#[test]
+fn a_store_without_secret_permission_tables_keeps_timed_bot_grant_grace_and_removal() {
+    use crate::store::fleet_records::{RecordHeader, StoredAction};
+    use cortexkit_fleet_records::Kind;
+
+    // Schema 76 is the last one before the secret permission tables. Seed the row an
+    // older vault already accepted rather than applying a new record on its old schema.
+    let (_dir, _, store) = rig_at_schema(Some(76));
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let grace = crate::store::fleet_records::TIMED_START_GRACE_MS as u64;
+    let start = grace + 10;
+    let mut input = grant_input(8);
+    input.expires_at_ms = Some((start + 3_600_000) as i64);
+    let (record, payload) = grant(input, start, start + 3_600_000);
+    let key = record_key(&record);
+    let rows = super::super::suppression_tests::row_keys(&record, &payload);
+    let payload: Value = serde_json::from_slice(&payload).unwrap();
+    let row = &payload["rows"][0];
+    let action = &row["actions"][0];
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let actions = serde_json::to_string(&[StoredAction {
+        id: text(&action["id"]),
+        definition_digest: text(&action["definition_digest"]),
+        label: text(&action["label"]),
+        effect: text(&action["effect"]),
+        checked: true,
+    }])
+    .unwrap();
+    store.with_fleet_record_transaction(|tx| {
+        assert!(!tx.test_query("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='secret_agent_cards')", [], |r| r.get::<_, bool>(0))?);
+        tx.test_execute(
+            "INSERT INTO fleet_accepted_grants (grant_id, record_digest, issuer, fleet_id, computers,
+                  issued_at_ms, deliver_until_ms, expires_at_ms, replaces, accepted_at_ms)
+             VALUES (?1, ?2, 'claustrum', ?3, json_array(?4), ?5, ?6, ?6, '[]', ?5)",
+            params![key.id, key.digest, FLEET, MACHINE, start as i64, (start + 3_600_000) as i64],
+        )?;
+        tx.test_execute(
+            "INSERT INTO fleet_grant_rows (grant_id, row_key, holder, subject, resource, actions, groups)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '[]')",
+            params![key.id, rows[0], row["holder"].to_string(), row["subject"].to_string(), row["resource"].to_string(), actions],
+        )?;
+        assert_eq!(tx.accepted_grants(FLEET)?[0].key, key);
+        assert!(fleet_inventory(tx, start - grace - 1)?.is_empty());
+        assert_eq!(fleet_inventory(tx, start - grace)?[0].key, key);
+        assert_eq!(fleet_inventory(tx, start - 1)?[0].key, key);
+
+        let removal = remote_revoke(9, FLEET, &[MACHINE], vec![cancel(8)]);
+        let revoke_key = record_key(&removal);
+        let signer = super::key(52);
+        let signer_id = device(&signer);
+        let container = signed(&removal, None, &signer_id, &signer);
+        let header = RecordHeader {key: revoke_key.clone(), kind: Kind::Revoke, fleet_id: FLEET.into(), deliver_until_ms: None};
+        let crate::store::fleet_records::HoldOutcome::Held {container_hash} = tx.hold(&header, &container, &answer("signer_unknown"))? else {
+            panic!("expected a held revoke");
+        };
+        let Record::Revoke(removal) = removal else { unreachable!() };
+        assert!(tx.accept_revoke(&removal, &revoke_key.digest, &container_hash, &signer_id, &applied())?);
+        assert!(fleet_inventory(tx, start)?.is_empty());
+        Ok(())
+    }).unwrap();
+}
+
 #[tokio::test]
 async fn unknown_removed_and_bad_signatures_settle_each_off_target_container_on_its_own() {
     let (_dir, descriptor, store) = secret_rig();

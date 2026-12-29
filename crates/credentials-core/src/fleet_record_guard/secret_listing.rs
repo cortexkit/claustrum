@@ -77,7 +77,8 @@ pub(crate) fn own_secret_grants(
     let waits = tx.fleet_is_paused(&fleet)? || tx.computer_was_removed()?;
     let mut listed = Vec::new();
     for grant in &grants {
-        if !serves_on(grant, machine, now) || replacements.contains_key(grant.key.id.as_str()) {
+        if !serves_on(tx, grant, machine, now)? || replacements.contains_key(grant.key.id.as_str())
+        {
             continue;
         }
         for row in &grant.rows {

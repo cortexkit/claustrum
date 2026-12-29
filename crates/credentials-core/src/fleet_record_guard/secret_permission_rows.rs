@@ -43,6 +43,9 @@ pub(crate) fn fleet_secret_permission_rows(
     let mut primaries = BTreeMap::<&str, (&AcceptedGrant, &GrantRow)>::new();
     let mut signing_in = BTreeSet::<&str>::new();
     for (grant, row_keys) in &live {
+        if grant.before_strict_start(tx, now)? {
+            continue;
+        }
         for row in grant
             .rows
             .iter()

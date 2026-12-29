@@ -738,6 +738,31 @@ fn effective_actions(rig: &Rig, fleet: &str, now: u64) -> BTreeSet<(String, Stri
 }
 
 #[tokio::test]
+async fn a_join_kept_timed_secret_retains_start_grace_without_a_head_card() {
+    let rig = Rig::new();
+    let mut input = key_input(3, AGENT);
+    input.expires_at_ms = Some(JOIN + 2 * DAY);
+    rig.give(input, FLEET, GIVEN).await;
+    assert_eq!(rig.joined(), counts(0, 1));
+
+    let card = rig.card("timed-join", JOIN + 2);
+    let [(record, _)] = card.records.as_slice() else {
+        panic!("the join carries one timed record");
+    };
+    let Record::Grant(grant) = Record::decode(record).unwrap() else {
+        panic!("expected a grant");
+    };
+    assert_eq!(rig.count("SELECT count(*) FROM secret_agent_cards"), 0);
+    rig.yes(&card, "timed-join", JOIN + 4).await;
+    let start = grant.issued_at_ms as i64;
+    let grace = crate::store::fleet_records::TIMED_START_GRACE_MS;
+    assert!(rig.key_holders(start - grace - 1).is_empty());
+    assert_eq!(rig.key_holders(start - grace), [AGENT]);
+    assert_eq!(rig.key_holders(start - 1), [AGENT]);
+    assert_eq!(rig.key_holders(start), [AGENT]);
+}
+
+#[tokio::test]
 async fn a_permission_that_ends_within_a_day_of_the_filing_is_left_off() {
     let bot = || (bot_input(1, AGENT, "101", &["example-org/a"]), counts(1, 0));
     let key = || (key_input(1, AGENT), counts(0, 1));

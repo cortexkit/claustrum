@@ -535,7 +535,7 @@ pub(super) fn visit_effective_pairs(
         if actions.peek().is_none() {
             continue;
         }
-        if grant.out_of_time(now) {
+        if grant.out_of_time(tx, now)? {
             return Ok(answer("expired"));
         }
         if is_secret_row(row) {

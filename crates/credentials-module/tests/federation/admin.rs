@@ -1872,6 +1872,9 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "recovery_status_route.rs",
         "recovery_create_table.rs",
         "recovery_change_lock.rs",
+        "recovery_transfer/mod.rs",
+        "recovery_transfer/roster.rs",
+        "recovery_transfer/tests.rs",
         "operation_titles.rs",
         "operator_admission.rs",
         "manage_phone.rs",
@@ -2037,7 +2040,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/long_lived_remote_tests.rs",
     ];
     let mut on_disk = Vec::new();
-    for dir in ["", "callosum_fleet", "federation"] {
+    for dir in ["", "callosum_fleet", "federation", "recovery_transfer"] {
         for entry in std::fs::read_dir(src.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "rs") {

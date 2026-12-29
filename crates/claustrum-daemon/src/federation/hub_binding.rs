@@ -5,12 +5,18 @@ use std::{
     sync::Arc,
 };
 
-use credentials_core::federation::is_lower_hex_16_bytes;
+use credentials_core::{
+    federation::is_lower_hex_16_bytes,
+    recovery::recovery_key_id,
+    signing::public_key_ed25519,
+    store::{EncryptedStore, StoreOpError},
+};
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use super::{
     hub::Backoff,
+    hub_work::{pem, SigningKeyCache},
     ingress::decode_public_key_hex,
     outbound::{management_surface, OutboundClient, RouteCall, ADMIN_OP_BUDGET},
     sharing::VaultSharingSnapshot,
@@ -153,12 +159,71 @@ impl HubBindings {
 
 /// Join the sharing loop's paired-device snapshots with the full peer-key notices.
 /// A terminated stream invalidates its half; it does not prove nobody is paired.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn run_binding_feed(
+    own_box: &str,
+    client: OutboundClient,
+    pairings: watch::Receiver<Option<Arc<VaultSharingSnapshot>>>,
+    joined: watch::Sender<Option<HubBindings>>,
+) {
+    run_binding_feed_observing(own_box, client, pairings, joined, None).await;
+}
+
+/// Use the vault's active signing record, not a local or peer key-history row.
+#[allow(dead_code, reason = "transfer routes are not registered yet")]
+pub(crate) fn transfer_local_facts(
+    store: &EncryptedStore,
+) -> Result<crate::recovery_transfer::LocalFacts, StoreOpError> {
+    let removed = store.removed_from_account()?;
+    let fleet = store
+        .fleet_current_id()
+        .map_err(|error| StoreOpError::Store(error.code().into()))?;
+    let member = store.federation_self_member()?.unwrap_or_default();
+    let key_id = if let Some(key) = SigningKeyCache::default().read(store)? {
+        public_key_ed25519(pem(&key.record)?)
+            .map_err(|_| StoreOpError::Encode("fleet record signing key".into()))?
+            .key_id
+    } else {
+        String::new()
+    };
+    // The receiver may explicitly replace an unreadable local recovery row. No
+    // recovery-key ID can be used by the giver unless the read actually succeeded.
+    let recovery_key_id = store
+        .read_confirmed_recovery_key()
+        .ok()
+        .flatten()
+        .as_ref()
+        .map(recovery_key_id);
+    Ok(crate::recovery_transfer::LocalFacts {
+        member,
+        fleet,
+        public_key_id: key_id,
+        removed,
+        recovery_key_id,
+    })
+}
+
+struct TransferPeerWatch<'a>(Option<&'a crate::recovery_transfer::PeerEvidence>);
+
+impl Drop for TransferPeerWatch<'_> {
+    fn drop(&mut self) {
+        if let Some(transfer) = self.0 {
+            transfer.peers_observed(None);
+        }
+    }
+}
+
+pub(crate) async fn run_binding_feed_observing(
     own_box: &str,
     client: OutboundClient,
     mut pairings: watch::Receiver<Option<Arc<VaultSharingSnapshot>>>,
     joined: watch::Sender<Option<HubBindings>>,
+    transfer: Option<&crate::recovery_transfer::PeerEvidence>,
 ) {
+    let _transfer_watch = TransferPeerWatch(transfer);
+    if let Some(transfer) = transfer {
+        transfer.set_box(own_box);
+    }
     let mut backoff = Backoff::default();
     loop {
         let request = RouteCall {
@@ -195,12 +260,21 @@ pub(crate) async fn run_binding_feed(
                         return;
                     },
                     result = subscription.next() => match result {
-                        Ok(Some(value)) => peer_keys = Some(Arc::new(value)),
+                        Ok(Some(value)) => {
+                            let value = Arc::new(value);
+                            if let Some(transfer) = transfer {
+                                transfer.peers_observed(Some(Arc::clone(&value)));
+                            }
+                            peer_keys = Some(value);
+                        },
                         _ => break,
                     },
                     _ = tokio::time::sleep_until(first_notice_by), if peer_keys.is_none() => break,
                 }
             }
+        }
+        if let Some(transfer) = transfer {
+            transfer.peers_observed(None);
         }
         replace_if_changed(&joined, None);
         tokio::select! {

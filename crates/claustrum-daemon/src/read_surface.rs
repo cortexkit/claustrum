@@ -2472,6 +2472,7 @@ pub struct ReadSurface {
     engine: Arc<RefreshEngine>,
     fleet_record_guard: Option<credentials_core::fleet_record_guard::FleetRecordGuard>,
     pub(crate) fleet_carrier: crate::callosum_fleet::Carrier,
+    pub(crate) recovery_transfer_peers: Arc<crate::recovery_transfer::PeerEvidence>,
     pub(crate) approver_key: crate::approver_key::Keeper,
     /// Stands in for Agents and Projects when a question needs a Fonso's name.
     #[cfg(test)]
@@ -3284,6 +3285,7 @@ impl ReadSurface {
             engine,
             fleet_record_guard: None,
             fleet_carrier: crate::callosum_fleet::Carrier::default(),
+            recovery_transfer_peers: Arc::default(),
             approver_key: crate::approver_key::Keeper::default(),
             #[cfg(test)]
             fonsos: OnceLock::new(),

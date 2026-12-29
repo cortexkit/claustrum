@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod keybook;
+pub(crate) use keybook::bound_record_keys;
 mod lifecycle;
 #[cfg(test)]
 pub(crate) use lifecycle::Stub;

@@ -23,12 +23,15 @@ pub(crate) const START_RUNS_ACTION: &str = "github.actions.workflow.dispatch";
 pub(crate) const DELETE_COMMENTS_GROUP: &str = "github.group.delete_comments";
 pub(crate) const DELETE_ISSUE_ACTION: &str = "comment_delete";
 pub(crate) const DELETE_REVIEW_ACTION: &str = "review_comment_delete";
+pub(crate) const LABEL_ISSUES_GROUP: &str = "github.group.label_issues";
+pub(crate) const LABEL_ISSUES_ACTION: &str = "issue_label";
 
 const V1_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 const V1_3_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.7";
 const V1_4_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.8";
 const V1_5_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.9";
 const V1_6_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.10";
+const V1_7_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.11";
 static RELEASE_RULES: LazyLock<Vec<RuleSet>> = LazyLock::new(|| {
     [
         V1_RULES_RELEASE,
@@ -36,6 +39,7 @@ static RELEASE_RULES: LazyLock<Vec<RuleSet>> = LazyLock::new(|| {
         V1_4_RULES_RELEASE,
         V1_5_RULES_RELEASE,
         V1_6_RULES_RELEASE,
+        V1_7_RULES_RELEASE,
     ]
     .into_iter()
     .filter_map(|release| github_rule_set_for_named_release(release).ok())
@@ -51,11 +55,11 @@ fn release_rules(release: &str) -> Option<&'static RuleSet> {
 /// A kind from the newest release behind a vocabulary version. That release keeps
 /// every kind of the older one unchanged, so it answers for all versions.
 pub(crate) fn release_kind(kind: &str) -> Option<&'static Kind> {
-    release_rules(V1_6_RULES_RELEASE)?.kind(kind)
+    release_rules(GRANTED_VERSION.rules_release)?.kind(kind)
 }
 
 pub(crate) fn release_kinds() -> Option<&'static [Kind]> {
-    Some(&release_rules(V1_6_RULES_RELEASE)?.kinds)
+    Some(&release_rules(GRANTED_VERSION.rules_release)?.kinds)
 }
 
 type DisplayEntry = (&'static str, &'static str, Effect);
@@ -137,13 +141,30 @@ pub(crate) const V1_6: Version<'static> = Version {
     ..V1_5
 };
 
+pub(crate) const V1_7: Version<'static> = Version {
+    kind: "github-vocabulary/v1.7",
+    rules_release: V1_7_RULES_RELEASE,
+    extra_groups: &[
+        presentation::V1_5_GROUPS,
+        presentation::V1_6_GROUPS,
+        presentation::V1_7_GROUPS,
+    ],
+    grouped_actions: &[
+        presentation::V1_5_ACTIONS,
+        presentation::V1_6_ACTIONS,
+        presentation::V1_7_ACTIONS,
+    ],
+    ..V1_6
+};
+
 #[cfg(test)]
 pub(crate) const LATER_READ: &str = "github.later.get";
 
-pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3, V1_4, V1_5, V1_6];
+pub(crate) const CARRIED_VERSIONS: &[Version<'static>] =
+    &[V1, V1_1, V1_2, V1_3, V1_4, V1_5, V1_6, V1_7];
 /// The version whose groups the vault offers a bot. It only decides what is offered:
 /// grants of every carried version stay valid.
-const GRANTED_VERSION: Version<'static> = V1_6;
+const GRANTED_VERSION: Version<'static> = V1_7;
 /// The version whose groups replace an old signed policy: Read, Change and Send. A person
 /// chose that policy before the newer groups existed, so the migration never adds them.
 const MIGRATED_VERSION: Version<'static> = V1_4;

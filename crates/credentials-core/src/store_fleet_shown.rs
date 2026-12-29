@@ -80,9 +80,10 @@ pub struct ShownGroup {
 
 /// Evidence for one exact record from one status pass, after validating its target. Applied
 /// needs a uniquely paired target; Ended does not. Local filters cannot produce Ended.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ShownStatus {
-    Applied,
+    /// Pairing fingerprint of the target as of this pass's roster reply.
+    Applied(String),
     Ended,
     Undecided,
 }
@@ -120,7 +121,7 @@ impl ShownGroup {
         for member in &self.members {
             match statuses.get(&member.grant.key) {
                 Some(ShownStatus::Ended) => (),
-                Some(ShownStatus::Applied) if applied.is_none() => applied = Some(member),
+                Some(ShownStatus::Applied(_)) if applied.is_none() => applied = Some(member),
                 _ => return None,
             }
         }
@@ -133,6 +134,21 @@ type Digests = BTreeMap<String, Arc<ShownGrant>>;
 #[derive(Default)]
 pub(in crate::store) struct ShownProjection {
     groups: BTreeMap<(String, String), Digests>,
+}
+
+/// A checked retirement plan holds the projection lock from the list transaction until
+/// commit. A failed transaction drops this plan without changing any candidates.
+pub(in crate::store) struct ShownRetirement<'a> {
+    projection: MutexGuard<'a, ShownProjection>,
+    ended: Vec<(String, RecordKey)>,
+}
+
+impl ShownRetirement<'_> {
+    pub(in crate::store) fn commit(mut self) {
+        for (fleet, key) in self.ended {
+            self.projection.remove(&fleet, &key);
+        }
+    }
 }
 
 impl ShownProjection {
@@ -205,6 +221,22 @@ impl ShownProjection {
         groups.sort_unstable_by(|a, b| b[0].rank().cmp(&a[0].rank()));
         groups
     }
+
+    fn matches_group(&self, fleet: &str, queried: &ShownGroup) -> bool {
+        let Some(first) = queried.members.first() else {
+            return false;
+        };
+        self.groups
+            .get(&(fleet.to_owned(), first.grant.key.id.clone()))
+            .is_some_and(|current| {
+                current.len() == queried.members.len()
+                    && queried.members.iter().all(|member| {
+                        current
+                            .get(&member.grant.key.digest)
+                            .is_some_and(|grant| Arc::ptr_eq(grant, &member.grant))
+                    })
+            })
+    }
 }
 
 impl EncryptedStore {
@@ -259,6 +291,52 @@ impl EncryptedStore {
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    fn shown_page_fleet(&self, machine: Option<&str>) -> rusqlite::Result<Option<String>> {
+        if machine.is_none_or(str::is_empty) || !self.permission_mode_is_fleet()? {
+            return Ok(None);
+        }
+        let fleet = self.current_fleet()?;
+        let ready =
+            fleet_secret_records_ready(self, &fleet)? && !computer_was_removed(self.connection())?;
+        Ok(ready.then_some(fleet))
+    }
+
+    pub(in crate::store) fn shown_retirement<'a>(
+        &self,
+        store: &'a EncryptedStore,
+        machine: Option<&str>,
+        queried: &[ShownGroup],
+        statuses: &BTreeMap<RecordKey, ShownStatus>,
+    ) -> rusqlite::Result<Option<ShownRetirement<'a>>> {
+        if !statuses
+            .values()
+            .any(|status| *status == ShownStatus::Ended)
+        {
+            return Ok(None);
+        }
+        let Some(fleet) = self.shown_page_fleet(machine)? else {
+            return Ok(None);
+        };
+        let projection = store.lock_shown();
+        let mut ended = Vec::new();
+        for group in queried {
+            if group.can_query()
+                && group
+                    .members
+                    .iter()
+                    .all(|m| statuses.contains_key(&m.grant.key))
+                && projection.matches_group(&fleet, group)
+            {
+                ended.extend(group.members.iter().filter_map(|member| {
+                    let key = &member.grant.key;
+                    (statuses.get(key) == Some(&ShownStatus::Ended))
+                        .then(|| (fleet.clone(), key.clone()))
+                }));
+            }
+        }
+        Ok((!ended.is_empty()).then_some(ShownRetirement { projection, ended }))
+    }
+
     /// Checked identities win across fleets. The inert-copy index starts with fleet and
     /// target, so checking IDs separately would scan it once per candidate group.
     fn checked_shown_ids(&self, ids: &[&str]) -> rusqlite::Result<BTreeSet<String>> {
@@ -284,13 +362,9 @@ impl FleetRecordTransaction<'_, '_> {
         machine: Option<&str>,
         now: u64,
     ) -> rusqlite::Result<Vec<ShownGroup>> {
-        let Some(machine) = machine.filter(|id| !id.is_empty()) else {
+        let Some(fleet) = self.shown_page_fleet(machine)? else {
             return Ok(Vec::new());
         };
-        let fleet = self.current_fleet()?;
-        if !fleet_secret_records_ready(self, &fleet)? || computer_was_removed(self.connection())? {
-            return Ok(Vec::new());
-        }
         let groups = self.vault().lock_shown().groups(&fleet);
         if groups.is_empty() {
             return Ok(Vec::new());
@@ -307,7 +381,7 @@ impl FleetRecordTransaction<'_, '_> {
                     .into_iter()
                     .map(|grant| {
                         let locally_eligible = !checked
-                            && grant.target != machine
+                            && Some(grant.target.as_str()) != machine
                             && grant.unexpired(now)
                             && !signers.contains(&grant.signer)
                             && !cancels.covers(

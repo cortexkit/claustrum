@@ -178,9 +178,8 @@ impl Vault {
             .secret_desktop_list_with(
                 FleetPageInputs {
                     machine: Some(&self.machine),
-                    reports: None,
-                    relayed_ends: None,
                     paired,
+                    ..FleetPageInputs::default()
                 },
                 || NOW,
             )
@@ -776,10 +775,8 @@ fn v3_prepare_is_in_check_key_proof_and_keeps_all_prepare_checks() {
                 NOW,
                 &op,
                 FleetPageInputs {
-                    machine: None,
-                    reports: None,
-                    relayed_ends: None,
                     paired: Some(&roster),
+                    ..FleetPageInputs::default()
                 },
                 || true,
                 || NOW,

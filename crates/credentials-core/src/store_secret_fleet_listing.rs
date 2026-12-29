@@ -17,7 +17,7 @@ use crate::fleet_record_guard::{
 };
 use crate::store::fleet_records::{
     secrets::grant_sign_in_column, CopyKey, FleetRecordTransaction, GrantStateReport,
-    GrantStateReports, ReportedGrantState, SecretCatchUpStatus,
+    GrantStateReports, RecordKey, ReportedGrantState, SecretCatchUpStatus, ShownGroup, ShownStatus,
 };
 use crate::store::OtherComputerSecret;
 
@@ -33,6 +33,10 @@ pub struct FleetPageInputs<'a> {
     pub paired: Option<&'a BTreeMap<String, String>>,
     /// Verified grant ends relayed by Connected Devices for this page only.
     pub relayed_ends: Option<&'a BTreeSet<CopyKey>>,
+    /// The complete candidate groups whose status batches passed validation for this page.
+    pub shown_groups: &'a [ShownGroup],
+    /// Fresh outcomes for those exact groups, never cached or read as permission state.
+    pub shown_statuses: Option<&'a BTreeMap<RecordKey, ShownStatus>>,
 }
 
 /// A listed grant with the key it sorts by: grant id, then record digest (empty for a

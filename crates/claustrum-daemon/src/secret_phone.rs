@@ -121,6 +121,11 @@ pub struct SecretPage {
     pub reports: GrantStateReports,
     pub paired: BTreeMap<String, String>,
     pub relayed_ends: BTreeSet<CopyKey>,
+    pub shown_groups: Vec<credentials_core::store::fleet_records::ShownGroup>,
+    pub shown_statuses: BTreeMap<
+        credentials_core::store::fleet_records::RecordKey,
+        credentials_core::store::fleet_records::ShownStatus,
+    >,
 }
 
 impl SecretPage {
@@ -130,6 +135,8 @@ impl SecretPage {
             reports: Some(&self.reports),
             paired: Some(&self.paired),
             relayed_ends: Some(&self.relayed_ends),
+            shown_groups: &self.shown_groups,
+            shown_statuses: Some(&self.shown_statuses),
         }
     }
 }

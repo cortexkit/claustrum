@@ -18,6 +18,10 @@ const MACHINE: &str = "00000000000000000000000000000001";
 const TARGET: &str = "00000000000000000000000000000002";
 const THIRD: &str = "00000000000000000000000000000003";
 
+fn applied() -> ShownStatus {
+    ShownStatus::Applied("1234567890abcdef1234567890abcdef".into())
+}
+
 fn grant(id: usize, digest: usize) -> ShownGrant {
     ShownGrant {
         fleet: FLEET.into(),
@@ -134,7 +138,7 @@ fn shown_groups_of_64_fit_while_65_do_not_split_or_hide_other_ids() {
         .iter()
         .map(|m| (m.grant.key.clone(), ShownStatus::Ended))
         .collect();
-    ended.insert(grant(2, 1).key, ShownStatus::Applied);
+    ended.insert(grant(2, 1).key, applied());
     assert!(after[0].applied_member(&ended).is_none());
     assert!(after[1].can_query());
     assert!(after[1].same_candidates(&before[1]));
@@ -153,9 +157,9 @@ fn shown_status_needs_one_applied_and_all_other_digests_ended() {
     let group = &groups[0];
     assert!(!group.members()[0].locally_eligible);
     assert!(group.members()[1].locally_eligible);
-    let mut evidence = BTreeMap::from([(grant(1, 1).key, ShownStatus::Applied)]);
+    let mut evidence = BTreeMap::from([(grant(1, 1).key, applied())]);
     assert!(group.applied_member(&evidence).is_none());
-    for status in [ShownStatus::Undecided, ShownStatus::Applied] {
+    for status in [ShownStatus::Undecided, applied()] {
         evidence.insert(grant(1, 2).key, status);
         assert!(group.applied_member(&evidence).is_none());
     }
@@ -201,6 +205,97 @@ fn shown_group_identity_checks_every_digest_and_each_insertion() {
         .unwrap();
     store.keep_shown(grant(1, 1), MACHINE).unwrap();
     assert!(!read().same_candidates(&replaced));
+}
+
+#[test]
+fn shown_list_never_retires_an_ended_member_of_a_changed_group() {
+    use crate::store::FleetPageInputs;
+
+    for replace_requested in [false, true] {
+        let (_root, store) = taxonomy_tests::rig("shown-retirement-race", 53);
+        secret_page::switched(&store, FLEET, true);
+        for id in 1..=2 {
+            store.keep_shown(grant(id, 1), MACHINE).unwrap();
+        }
+        store.keep_shown(grant(1, 2), MACHINE).unwrap();
+        let old = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
+        if replace_requested {
+            let mut replacement = grant(1, 1);
+            replacement.signer = "a".repeat(64);
+            store.keep_shown(replacement, MACHINE).unwrap();
+        } else {
+            store
+                .with_fleet_record_transaction(|tx| {
+                    tx.drop_shown_delivery(FLEET, &grant(1, 2).key);
+                    Ok(())
+                })
+                .unwrap();
+            store.keep_shown(grant(1, 2), MACHINE).unwrap();
+        }
+        let statuses = BTreeMap::from([
+            (grant(1, 1).key, ShownStatus::Ended),
+            (grant(1, 2).key, ShownStatus::Undecided),
+            (grant(2, 1).key, ShownStatus::Ended),
+        ]);
+        store
+            .secret_desktop_list_with(
+                FleetPageInputs {
+                    machine: Some(MACHINE),
+                    shown_groups: &old,
+                    shown_statuses: Some(&statuses),
+                    ..FleetPageInputs::default()
+                },
+                || 20,
+            )
+            .unwrap();
+        let remaining = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].members().len(), 2);
+        assert_eq!(remaining[0].members()[1].grant.key, grant(1, 1).key);
+    }
+}
+
+#[test]
+fn shown_list_failure_after_terminal_evidence_keeps_the_candidate() {
+    use crate::store::FleetPageInputs;
+
+    let (_root, store) = taxonomy_tests::rig("shown-retirement-store-failure", 54);
+    secret_page::switched(&store, FLEET, true);
+    store.keep_shown(grant(1, 1), MACHINE).unwrap();
+    let groups = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
+    let statuses = BTreeMap::from([(grant(1, 1).key, ShownStatus::Ended)]);
+    let inputs = FleetPageInputs {
+        machine: Some(MACHINE),
+        shown_groups: &groups,
+        shown_statuses: Some(&statuses),
+        ..FleetPageInputs::default()
+    };
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "ALTER TABLE secret_grants RENAME TO inaccessible_secret_grants",
+                [],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        store.secret_desktop_list_with(inputs, || 20),
+        Err(crate::agent_secret::SecretError::StoreError)
+    );
+    assert!(store.fleet_shown_groups(Some(MACHINE), 20).unwrap()[0].same_candidates(&groups[0]));
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "ALTER TABLE inaccessible_secret_grants RENAME TO secret_grants",
+                [],
+            )
+        })
+        .unwrap();
+    store.secret_desktop_list_with(inputs, || 20).unwrap();
+    assert!(store
+        .fleet_shown_groups(Some(MACHINE), 20)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -378,10 +473,7 @@ fn shown_checked_cancel_matches_only_covered_members_and_keeps_the_conflict() {
     assert!(checked.same_candidates(&before));
     assert!(!checked.members()[0].locally_eligible);
     assert!(checked.members()[1].locally_eligible);
-    let mut outcomes = BTreeMap::from([
-        (grant(1, 1).key, ShownStatus::Applied),
-        (grant(1, 2).key, ShownStatus::Applied),
-    ]);
+    let mut outcomes = BTreeMap::from([(grant(1, 1).key, applied()), (grant(1, 2).key, applied())]);
     assert!(checked.applied_member(&outcomes).is_none());
     outcomes.insert(grant(1, 2).key, ShownStatus::Ended);
     assert_eq!(

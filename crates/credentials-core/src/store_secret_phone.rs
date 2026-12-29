@@ -454,17 +454,35 @@ impl EncryptedStore {
         page: FleetPageInputs<'_>,
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
-        self.fenced_write(|tx| {
-            if let Some(refusal) =
-                super::operator::serving_home_role_conn(tx).phone_deposit_refusal()
-            {
-                return Ok(refusal);
-            }
-            let mut reply = self.secret_list_tx(tx, clock(), page)?;
-            self.attach_secret_sync(tx, page, &mut reply)?;
-            Ok(Ok(reply))
-        })
-        .map_err(|_| SecretError::StoreError)?
+        let mut retirement = None;
+        let answer = self
+            .fenced_write(|tx| {
+                if let Some(refusal) =
+                    super::operator::serving_home_role_conn(tx).phone_deposit_refusal()
+                {
+                    return Ok(refusal);
+                }
+                let mut reply = self.secret_list_tx(tx, clock(), page)?;
+                self.attach_secret_sync(tx, page, &mut reply)?;
+                retirement = self.page_shown_retirement(tx, page);
+                Ok(Ok(reply))
+            })
+            .map_err(|_| SecretError::StoreError)?;
+        if let (Ok(_), Some(retirement)) = (&answer, retirement) {
+            retirement.commit();
+        }
+        answer
+    }
+
+    fn page_shown_retirement(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        page: FleetPageInputs<'_>,
+    ) -> Option<crate::store::fleet_records::shown::ShownRetirement<'_>> {
+        crate::store::fleet_records::FleetRecordTransaction::for_read(tx, self)
+            .shown_retirement(self, page.machine, page.shown_groups, page.shown_statuses?)
+            .ok()
+            .flatten()
     }
 
     pub fn secret_desktop_delete_request(
@@ -671,6 +689,7 @@ impl EncryptedStore {
                     | PhoneOperation::DeleteRequest { .. }
                     | PhoneOperation::DeleteElsewhereRequest { .. }
             );
+        let mut retirement = None;
         let answer = self.fenced_write_or_rollback(|tx| {
             let apply = || -> rusqlite::Result<Result<Value, SecretError>> {
             let admitted = before_deadline();
@@ -789,6 +808,7 @@ impl EncryptedStore {
                 PhoneOperation::List => {
                     let mut reply = self.secret_list_tx(tx, op_now, page)?;
                     self.attach_secret_sync(tx, page, &mut reply)?;
+                    retirement = self.page_shown_retirement(tx, page);
                     Ok(Ok(reply))
                 }
                 // A list names its signer by the key's own fingerprint. Before the switch to fleet
@@ -822,6 +842,9 @@ impl EncryptedStore {
                 result => Ok(result),
             })
         }).map_err(|_| SecretError::StoreError)?.unwrap_or_else(Err);
+        if let (Ok(_), Some(retirement)) = (&answer, retirement) {
+            retirement.commit();
+        }
         if answer == Err(SecretError::PhoneKeyConflict) {
             // Diagnostics cannot turn the stable conflict reply into a storage error.
             let actor = device.route_id();

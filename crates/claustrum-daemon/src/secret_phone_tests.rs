@@ -884,3 +884,135 @@ async fn an_unregistered_phone_registers_lists_and_deposits_on_a_remote_vault_af
     let listed = phone_reply(&store, "secret.list", &json!({})).await;
     assert_eq!(listed["secrets"][0]["name"], "token", "{listed}");
 }
+
+#[tokio::test]
+async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admission() {
+    use credentials_core::{
+        agent_secret::SecretScope,
+        store::fleet_records::ShownStatus,
+        test_support::{fleet_records, secret_page},
+    };
+
+    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const MACHINE: &str = "22222222222222222222222222222222";
+    const TARGET: &str = "44444444444444444444444444444444";
+    let (root, store) = rig("shown-list-admission");
+    secret_page::switched(&store, FLEET, true);
+    store
+        .set_federation_self_member_audited(
+            &format!("fed-computer:{MACHINE}"),
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
+    let scope = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: None,
+        location: "authorization_bearer".into(),
+    };
+    let signer = SigningKey::from_bytes((&[35; 32]).into()).unwrap();
+    let input = secret_page::agent_grant_input(
+        "000000000000000000000000000000cc",
+        TARGET,
+        "token",
+        &scope,
+        "agent_a",
+        false,
+        None,
+    );
+    let (key, bytes) = fleet_records::device_grant(input, FLEET, 10, 1000, &signer);
+    credentials_core::fleet_record_guard::record_shown(&store, Some(MACHINE), &bytes, 20).unwrap();
+
+    // The test route checks pairing before invoking the same page source as the daemon.
+    let read = std::sync::atomic::AtomicUsize::new(0);
+    let list = |found: bool, close_role: bool| {
+        let store = Arc::clone(&store);
+        let db_path = root.join("store.db");
+        let read = &read;
+        let key = key.clone();
+        async move {
+            let source_store = Arc::clone(&store);
+            serve_with_lookup_and_page(
+                store,
+                FP,
+                Some("production"),
+                LIST_OP,
+                &json!({}),
+                tokio::time::Instant::now() + PHONE_OP_DEADLINE,
+                async {
+                    Some(if found {
+                        paired()
+                    } else {
+                        json!({"devices": []})
+                    })
+                },
+                Some(Box::new(move || {
+                    Box::pin(async move {
+                        read.fetch_add(1, Ordering::SeqCst);
+                        let shown_groups =
+                            source_store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
+                        assert_eq!(shown_groups.len(), 1);
+                        if close_role {
+                            let conn = rusqlite::Connection::open(db_path).unwrap();
+                            conn.execute("UPDATE secret_permission_state SET mode='forwarded'", [])
+                                .unwrap();
+                        }
+                        SecretPage {
+                            machine: Some(MACHINE.into()),
+                            shown_groups,
+                            shown_statuses: BTreeMap::from([(key, ShownStatus::Ended)]),
+                            ..SecretPage::default()
+                        }
+                    })
+                })),
+            )
+            .await
+        }
+    };
+    assert_eq!(code(list(false, false).await), "phone_not_registered");
+    assert_eq!(read.load(Ordering::SeqCst), 0);
+    assert_eq!(code(list(true, false).await), "phone_not_registered");
+    assert_eq!(read.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store.fleet_shown_groups(Some(MACHINE), 20).unwrap().len(),
+        1
+    );
+
+    let conn = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    let home = format!("fed-computer:{TARGET}");
+    conn.execute(
+        "INSERT INTO settings(name,value,updated_at_ms) VALUES('secrets.home_member',?1,0)",
+        [&home],
+    )
+    .unwrap();
+    let PhoneAnswer::Reply(refusal) = list(true, true).await else {
+        panic!("expected home refusal");
+    };
+    assert_eq!(
+        refusal,
+        json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":home}})
+    );
+    conn.execute("UPDATE secret_permission_state SET mode='fleet'", [])
+        .unwrap();
+    assert_eq!(
+        store.fleet_shown_groups(Some(MACHINE), 20).unwrap().len(),
+        1
+    );
+
+    let sender = credentials_core::kem::generate_key().unwrap();
+    let (deposit, _) = credentials_core::kem::public_half(&sender).unwrap();
+    let register = json!({"deposit_pub": hex_bytes(&deposit),
+        "approval_pub": hex_bytes(signer.verifying_key().to_encoded_point(false).as_bytes())});
+    assert_eq!(
+        phone_reply(&store, "secret.phone_keys_register", &register).await,
+        json!({"status":"stored"})
+    );
+    let PhoneAnswer::Reply(page) = list(true, false).await else {
+        panic!("expected list reply");
+    };
+    assert_eq!(page["mode"], "fleet");
+    assert!(page.get("shown_grants").is_none());
+    assert!(store
+        .fleet_shown_groups(Some(MACHINE), 20)
+        .unwrap()
+        .is_empty());
+}

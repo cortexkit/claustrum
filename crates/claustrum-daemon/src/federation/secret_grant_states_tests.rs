@@ -183,6 +183,7 @@ struct RelayStub {
     reply: RelayReply,
     direct_waits: bool,
     relay_waits: bool,
+    relay_waits_for: Option<String>,
 }
 
 impl RelayStub {
@@ -196,6 +197,7 @@ impl RelayStub {
             reply: Box::new(reply),
             direct_waits: false,
             relay_waits: false,
+            relay_waits_for: None,
         }
     }
 
@@ -208,6 +210,10 @@ impl RelayStub {
 impl GrantStateAsker for RelayStub {
     fn paired(&self) -> Pin<Box<dyn Future<Output = BTreeMap<String, String>> + Send>> {
         Box::pin(async { BTreeMap::from([(OTHER.to_owned(), fingerprint(OTHER))]) })
+    }
+
+    fn shown_paired(&self, _: Duration) -> ShownRosterReply {
+        Box::pin(async { Some(BTreeMap::from([(OTHER.to_owned(), fingerprint(OTHER))])) })
     }
 
     fn ask(&self, _: String, _: Value) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
@@ -231,8 +237,13 @@ impl GrantStateAsker for RelayStub {
         _: Duration,
     ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
         let reply = (self.reply)(&request);
+        let waits = self.relay_waits
+            || self
+                .relay_waits_for
+                .as_ref()
+                .is_some_and(|id| request["params"]["records"][0]["id"] == *id);
         self.asked.lock().unwrap().push(request);
-        if self.relay_waits {
+        if waits {
             Box::pin(std::future::pending())
         } else {
             Box::pin(async move { reply })
@@ -273,24 +284,22 @@ async fn list_with_relay(
     stub: Arc<RelayStub>,
 ) -> Value {
     use crate::secret_phone::{
-        approval_clock, serve_trusted_desktop_with_page, PageRead, PhoneAnswer, SecretPage,
+        approval_clock, serve_trusted_desktop_with_page, PageRead, PhoneAnswer,
     };
 
     let refresh_store = Arc::clone(store);
     let cache = Arc::clone(cache);
-    let page = Box::new(move || {
-        let future: Pin<Box<dyn Future<Output = SecretPage> + Send>> = Box::pin(async move {
-            let (reports, paired, relayed_ends) = cache
-                .refresh(refresh_store, Some(stub), Arc::new(approval_clock()))
-                .await;
-            SecretPage {
-                machine: None,
-                reports,
-                paired,
-                relayed_ends,
-            }
-        });
-        future
+    let page: crate::secret_phone::SecretPageSource<'_> = Box::new(move || {
+        Box::pin(async move {
+            cache
+                .refresh(
+                    refresh_store,
+                    Some(stub),
+                    Arc::new(approval_clock()),
+                    Some(MACHINE.into()),
+                )
+                .await
+        })
     });
     match serve_trusted_desktop_with_page(
         Arc::clone(store),
@@ -303,6 +312,219 @@ async fn list_with_relay(
         PhoneAnswer::Reply(reply) => reply,
         _ => panic!("the Desktop list did not return a reply"),
     }
+}
+
+fn shown_offer(store: &EncryptedStore, n: u16, issued: u64) -> RecordKey {
+    let input = seed::agent_grant_input(&id(n), OTHER, "sample", &scope(), "agent_a", false, None);
+    let signer = p256::ecdsa::SigningKey::from_bytes((&[35; 32]).into()).unwrap();
+    let (key, bytes) = credentials_core::test_support::fleet_records::device_grant(
+        input,
+        FLEET,
+        issued,
+        issued + 1_000,
+        &signer,
+    );
+    credentials_core::fleet_record_guard::record_shown(store, Some(MACHINE), &bytes, issued)
+        .unwrap();
+    key
+}
+
+#[tokio::test]
+async fn shown_desktop_list_retires_only_valid_ends_from_a_valid_batch() {
+    for bad_digest in [false, true] {
+        let (_root, store) = store();
+        seed::switched(&store, FLEET, true);
+        let (g, h, j) = (
+            shown_offer(&store, 1, 10),
+            shown_offer(&store, 2, 10),
+            shown_offer(&store, 3, 10),
+        );
+        assert!(store
+            .fleet_secret_inert_listing()
+            .unwrap()
+            .copies
+            .is_empty());
+        let baseline = store.secret_desktop_list(|| NOW).unwrap();
+        let end = h.id.clone();
+        let malformed = j.id.clone();
+        let stub = Arc::new(RelayStub::new(move |request| {
+            let mut reply = relay_answer(request, "applied", 1);
+            for row in reply["records"].as_array_mut().unwrap() {
+                if row["id"] == end {
+                    row["targets"][0]["state"] = json!("expired");
+                }
+                if row["id"] == malformed {
+                    if bad_digest {
+                        row["digest"] = json!(0);
+                    } else {
+                        row["targets"][0]["revision"] = json!(0);
+                    }
+                }
+            }
+            Some(reply)
+        }));
+        let cache = Arc::new(GrantStateCache::default());
+        assert_eq!(
+            list_with_relay(&store, &cache, stub.clone()).await,
+            baseline
+        );
+        assert_eq!(stub.catalog_reads(), 1);
+        assert_eq!(
+            stub.asked.lock().unwrap()[0]["params"]["records"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let retained: BTreeSet<_> = store
+            .fleet_shown_groups(Some(MACHINE), NOW as u64)
+            .unwrap()
+            .iter()
+            .flat_map(|group| group.members())
+            .map(|m| m.grant.key.clone())
+            .collect();
+        assert_eq!(
+            retained,
+            if bad_digest {
+                BTreeSet::from([g, h, j])
+            } else {
+                BTreeSet::from([g, j])
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn shown_status_checks_64_digests_together_skips_65_and_keeps_other_ids() {
+    let (_root, store) = store();
+    seed::switched(&store, FLEET, true);
+    let mut keys = BTreeSet::new();
+    for i in 0..64 {
+        keys.insert(shown_offer(&store, 1, 10 + i));
+    }
+    for i in 0..65 {
+        shown_offer(&store, 2, 100 + i);
+    }
+    keys.insert(shown_offer(&store, 3, 10));
+    keys.insert(shown_offer(&store, 4, 90));
+    let stub = Arc::new(RelayStub::new(|request| {
+        Some(relay_answer(request, "waiting", 1))
+    }));
+    let cache = Arc::new(GrantStateCache::default());
+    list_with_relay(&store, &cache, stub.clone()).await;
+    let asked = stub.asked.lock().unwrap();
+    let mut sizes: Vec<_> = asked
+        .iter()
+        .map(|request| request["params"]["records"].as_array().unwrap().len())
+        .collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [1, 1, 64]);
+    assert_eq!(
+        asked
+            .iter()
+            .flat_map(|request| request["params"]["records"].as_array().unwrap())
+            .map(|pair| RecordKey {
+                id: pair["id"].as_str().unwrap().into(),
+                digest: pair["digest"].as_str().unwrap().into()
+            })
+            .collect::<BTreeSet<_>>(),
+        keys
+    );
+}
+
+#[tokio::test]
+async fn shown_status_never_reuses_previous_page_evidence_or_asks_without_candidates() {
+    let (_root, store) = store();
+    seed::switched(&store, FLEET, true);
+    let cache = Arc::new(GrantStateCache::default());
+    let stub = Arc::new(RelayStub::new(|req| {
+        Some(relay_answer(req, "applied_overridden", 1))
+    }));
+    list_with_relay(&store, &cache, stub.clone()).await;
+    assert_eq!(stub.catalog_reads(), 0);
+    let key = shown_offer(&store, 1, 10);
+    let page = cache
+        .refresh(
+            store.clone(),
+            Some(stub.clone()),
+            fixed_clock(),
+            Some(MACHINE.into()),
+        )
+        .await;
+    assert_eq!(
+        page.shown_statuses[&key],
+        credentials_core::store::fleet_records::ShownStatus::Applied(fingerprint(OTHER))
+    );
+    let bad = Arc::new(RelayStub::new(|_| None));
+    let next = cache
+        .refresh(
+            store.clone(),
+            Some(bad.clone()),
+            fixed_clock(),
+            Some(MACHINE.into()),
+        )
+        .await;
+    assert_eq!(bad.asked.lock().unwrap().len(), 1);
+    assert!(next.shown_statuses.is_empty());
+    list_with_relay(&store, &cache, stub.clone()).await;
+    assert_eq!(stub.asked.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shown_failure_does_not_stop_a_checked_removal_from_clearing() {
+    for timeout in [false, true] {
+        let (_root, store) = store();
+        seed::switched(&store, FLEET, true);
+        let removed = copy(&store, 1, OTHER);
+        begin_removal(&store, &removed);
+        let shown = shown_offer(&store, 2, 10);
+        let checked_id = removed.id.clone();
+        let mut stub = RelayStub::new(move |request| {
+            if request["params"]["records"][0]["id"] == checked_id {
+                Some(relay_answer(request, "removed", 1))
+            } else {
+                Some(json!({"error": null, "records": []}))
+            }
+        });
+        stub.relay_waits_for = timeout.then(|| shown.id.clone());
+        let stub = Arc::new(stub);
+        let page =
+            list_with_relay(&store, &Arc::new(GrantStateCache::default()), stub.clone()).await;
+        let grant = &page["other_computers"][0]["secrets"][0]["fleet_grants"][0];
+        assert_eq!(grant["state"], "removed");
+        assert!(grant.get("removing").is_none());
+        let asked = stub.asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(
+            asked[0]["params"]["records"],
+            json!([{"id": removed.id, "digest": removed.digest}])
+        );
+        assert_eq!(
+            asked[1]["params"]["records"],
+            json!([{"id": shown.id, "digest": shown.digest}])
+        );
+        assert_eq!(stub.catalog_reads(), 1);
+        assert_eq!(
+            store
+                .fleet_shown_groups(Some(MACHINE), NOW as u64)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn shown_status_does_not_call_out_during_catch_up() {
+    let (_root, store) = store();
+    seed::switched(&store, FLEET, false);
+    shown_offer(&store, 1, 10);
+    let stub = Arc::new(RelayStub::new(|_| {
+        panic!("a closed gate must not ask for status")
+    }));
+    let page = list_with_relay(&store, &Arc::new(GrantStateCache::default()), stub.clone()).await;
+    assert_eq!(page["catch_up"]["complete"], false);
+    assert_eq!(stub.catalog_reads(), 0);
 }
 
 #[tokio::test]
@@ -515,8 +737,12 @@ async fn relay_status_batches_64_and_starts_a_new_batch_for_the_65th() {
         Some(relay_answer(request, "removed", 7))
     }));
     let cache = Arc::new(GrantStateCache::default());
-    let (direct, _, ended) = cache
-        .refresh(store, Some(stub.clone()), fixed_clock())
+    let SecretPage {
+        reports: direct,
+        relayed_ends: ended,
+        ..
+    } = cache
+        .refresh(store, Some(stub.clone()), fixed_clock(), None)
         .await;
     assert_eq!(stub.catalog_reads(), 1);
     let calls = stub.asked.lock().unwrap();
@@ -540,7 +766,11 @@ fn relay_requires_exact_record_and_machine_identity_and_unambiguous_complete_sta
     };
     let computers = BTreeSet::from([OTHER.to_owned()]);
     let records = [(&key, &computers)];
-    let reply = relay_answer(&status_request(&records), "removed", 7);
+    let reply = relay_answer(
+        &status_request(records.iter().map(|(key, _)| *key)),
+        "removed",
+        7,
+    );
     let confirm = |reply: &Value| parse_status_reply(&records, reply).unwrap_or_default();
     assert_eq!(confirm(&reply), BTreeSet::from([copy_key(OTHER, &key)]));
 
@@ -595,7 +825,11 @@ fn relay_requires_exact_record_and_machine_identity_and_unambiguous_complete_sta
         digest: "af".repeat(32),
     };
     let two_records = [(&key, &computers), (&other_key, &computers)];
-    let mut duplicate_record = relay_answer(&status_request(&two_records), "removed", 7);
+    let mut duplicate_record = relay_answer(
+        &status_request(two_records.iter().map(|(key, _)| *key)),
+        "removed",
+        7,
+    );
     assert_eq!(
         parse_status_reply(&two_records, &duplicate_record)
             .unwrap()
@@ -614,7 +848,7 @@ fn relay_accepts_only_ended_states_or_permanent_refusal_reasons() {
     };
     let computers = BTreeSet::from([OTHER.to_owned()]);
     let records = [(&key, &computers)];
-    let request = status_request(&records);
+    let request = status_request(records.iter().map(|(key, _)| *key));
     for state in [
         "removed",
         "expired",
@@ -678,9 +912,10 @@ async fn relay_runs_beside_direct_refresh_and_shares_its_page_deadline() {
         stub.relay_waits = relay_waits;
         let stub = Arc::new(stub);
         let started = Instant::now();
-        let (_, _, ended) = cache
-            .refresh(Arc::clone(&store), Some(stub.clone()), fixed_clock())
-            .await;
+        let ended = cache
+            .refresh(Arc::clone(&store), Some(stub.clone()), fixed_clock(), None)
+            .await
+            .relayed_ends;
         assert_eq!(
             started.elapsed(),
             Duration::from_millis(GRANT_STATE_WAIT_LIMIT_MS)
@@ -829,9 +1064,10 @@ async fn a_refresh_asks_only_stale_listed_copies_by_computer_and_keeps_their_ans
     );
 
     let stub = Stub::new("live");
-    let (reports, _, _) = cache
-        .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
-        .await;
+    let reports = cache
+        .refresh(Arc::clone(&store), asker(&stub), fixed_clock(), None)
+        .await
+        .reports;
     let member = |machine: &str| format!("{MEMBER_ID_PREFIX}{}", fingerprint(machine));
     assert_eq!(
         stub.asked(),
@@ -869,7 +1105,7 @@ async fn a_refresh_asks_only_stale_listed_copies_by_computer_and_keeps_their_ans
     ] {
         let again = Stub::new(reported);
         cache
-            .refresh(Arc::clone(&store), asker(&again), fixed_clock())
+            .refresh(Arc::clone(&store), asker(&again), fixed_clock(), None)
             .await;
         assert_eq!(again.asked(), asked);
     }
@@ -883,8 +1119,10 @@ async fn a_computer_that_is_not_paired_now_is_not_asked() {
     copy(&store, 2, OTHER);
     let stub = Stub::new("live");
     let cache = Arc::new(GrantStateCache::default());
-    let (reports, paired, _) = cache
-        .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
+    let SecretPage {
+        reports, paired, ..
+    } = cache
+        .refresh(Arc::clone(&store), asker(&stub), fixed_clock(), None)
         .await;
     assert_eq!(stub.asked().len(), 1);
     assert!(!reports.contains_key(&copy_key("deadbeef400000000000000000000000", &left)));
@@ -898,9 +1136,9 @@ async fn the_names_come_also_when_no_report_is_stale() {
     copy(&store, 1, OTHER);
     let stub = Stub::new("live");
     let cache = Arc::new(GrantStateCache::default());
-    let refresh = || cache.refresh(Arc::clone(&store), asker(&stub), fixed_clock());
-    let (_, first, _) = refresh().await;
-    let (_, second, _) = refresh().await;
+    let refresh = || cache.refresh(Arc::clone(&store), asker(&stub), fixed_clock(), None);
+    let first = refresh().await.paired;
+    let second = refresh().await.paired;
     assert_eq!(stub.asked().len(), 1);
     assert_eq!(second[OTHER], fingerprint(OTHER));
     assert_eq!(first, second);
@@ -914,9 +1152,10 @@ async fn a_refresh_splits_more_than_the_maximum_records_for_one_computer() {
         copy(&store, n, OTHER);
     }
     let stub = Stub::new("held");
-    let (reports, _, _) = Arc::new(GrantStateCache::default())
-        .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
-        .await;
+    let reports = Arc::new(GrantStateCache::default())
+        .refresh(Arc::clone(&store), asker(&stub), fixed_clock(), None)
+        .await
+        .reports;
     let mut sizes: Vec<usize> = stub.asked().iter().map(|(_, ids)| ids.len()).collect();
     sizes.sort();
     assert_eq!(sizes, [1, MAX_GRANT_STATE_RECORDS]);
@@ -929,9 +1168,10 @@ async fn nothing_is_asked_before_the_catch_up_completes() {
     seed::switched(&store, FLEET, false);
     copy(&store, 1, OTHER);
     let stub = Stub::new("live");
-    let (reports, _, _) = Arc::new(GrantStateCache::default())
-        .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
-        .await;
+    let reports = Arc::new(GrantStateCache::default())
+        .refresh(Arc::clone(&store), asker(&stub), fixed_clock(), None)
+        .await
+        .reports;
     assert!(stub.asked().is_empty());
     assert!(reports.is_empty());
 }
@@ -953,9 +1193,10 @@ async fn a_listing_waits_up_to_the_limit_and_keeps_a_later_answer_for_the_next_o
     });
     let cache = Arc::new(GrantStateCache::default());
     let started = tokio::time::Instant::now();
-    let (reports, _, _) = cache
-        .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
-        .await;
+    let reports = cache
+        .refresh(Arc::clone(&store), asker(&stub), fixed_clock(), None)
+        .await
+        .reports;
     assert_eq!(started.elapsed(), limit);
     assert!(reports.contains_key(&copy_key(OTHER, &in_time)));
     assert!(!reports.contains_key(&copy_key(THIRD, &late)));
@@ -964,9 +1205,10 @@ async fn a_listing_waits_up_to_the_limit_and_keeps_a_later_answer_for_the_next_o
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(cache.reports().contains_key(&copy_key(THIRD, &late)));
     let next = Stub::new("live");
-    let (reports, _, _) = cache
-        .refresh(Arc::clone(&store), asker(&next), fixed_clock())
-        .await;
+    let reports = cache
+        .refresh(Arc::clone(&store), asker(&next), fixed_clock(), None)
+        .await
+        .reports;
     assert!(next.asked().is_empty());
     assert!(reports.contains_key(&copy_key(THIRD, &late)));
 }

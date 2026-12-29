@@ -166,7 +166,7 @@ impl EncryptedStore {
         self.with_fleet_record_transaction(|tx| tx.set_removed_from_account(removed))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    /// Whether the last notice said that this computer was removed from the account.
     pub fn removed_from_account(&self) -> Result<bool, StoreOpError> {
         self.store
             .with_conn(computer_was_removed)

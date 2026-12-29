@@ -102,8 +102,20 @@ impl KeyFolder {
         name: &str,
         bytes: &[u8],
     ) -> Result<(), MasterKeyError> {
+        self.copy_from_checked(other, from, name, bytes, || Ok(()))
+    }
+
+    pub(super) fn copy_from_checked(
+        &self,
+        other: &Self,
+        from: &str,
+        name: &str,
+        bytes: &[u8],
+        check: impl Fn() -> Result<(), MasterKeyError>,
+    ) -> Result<(), MasterKeyError> {
+        check()?;
         let made_for = other.read_folder_note(from)?;
-        self.replace_made_for(name, bytes, made_for.as_deref(), || Ok(()))
+        self.replace_made_for(name, bytes, made_for.as_deref(), check)
     }
 
     /// The note comes first. If a stop separates the two, the old key beside a new note is

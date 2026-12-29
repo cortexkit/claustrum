@@ -323,6 +323,7 @@ enum CliError {
     PasswordNeeded,
     /// `bootstrap --replace-empty` found a vault that isn't provably empty.
     VaultNotEmpty,
+    ScopedVaultMove,
     VaultInRoaming(PathBuf),
     Recovery {
         code: RecoveryRefusal,
@@ -558,6 +559,7 @@ impl CliError {
             CliError::MasterKey(_) | CliError::VaultClosed(_) => ExitCode::from(4),
             CliError::PasswordNeeded => ExitCode::from(50),
             CliError::VaultNotEmpty => ExitCode::from(53),
+            CliError::ScopedVaultMove => ExitCode::from(54),
             CliError::VaultInRoaming(_) => ExitCode::from(41),
             // A dispatched-but-unknown outcome gets its own code so a script does not
             // treat it as a clean failure and blindly retry a possibly-committed op.
@@ -657,6 +659,9 @@ impl std::fmt::Display for CliError {
             CliError::VaultNotEmpty => f.write_str(
                 "This vault isn't empty, so it was left as it is. If its password is lost, use \
                  your recovery key: ck auth recover.",
+            ),
+            CliError::ScopedVaultMove => f.write_str(
+                "this vault and its key cannot be moved aside; recover into another empty folder instead",
             ),
             CliError::VaultInRoaming(path) => write!(
                 f,

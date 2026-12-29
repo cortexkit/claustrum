@@ -34,6 +34,27 @@ const STAND_IN: &str = concat!(
     "/../credentials-core/tests/fixtures/systemd-creds-stand-in.sh"
 );
 
+#[test]
+fn scoped_setup_refuses_an_operator_flag_or_environment_path_independently() {
+    let setup = Setup::new("operator-override", true);
+    let operator = setup.home.join("operator-file");
+    fs::write(&operator, b"not a key").unwrap();
+    let marker = setup.vault.join("key-source");
+    let original = fs::read(&marker).unwrap();
+    let mut with_flag = setup.command(CHECK);
+    with_flag.arg("--key-path").arg(&operator);
+    let mut with_env = setup.command(CHECK);
+    with_env.env("CK_MASTER_KEY_PATH", &operator);
+    for output in [with_flag.output().unwrap(), with_env.output().unwrap()] {
+        assert_eq!(output.status.code(), Some(4));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("operator key file"));
+    }
+    assert_eq!(fs::read(&operator).unwrap(), b"not a key");
+    assert_eq!(fs::read(&marker).unwrap(), original);
+    assert!(!setup.home.join("arguments").exists());
+}
+
 struct Setup {
     _root: TestTempDir,
     home: PathBuf,

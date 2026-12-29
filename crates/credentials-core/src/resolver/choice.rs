@@ -455,6 +455,8 @@ pub fn recorded_custody(data_dir: &Path, key_id: KeyId) -> Option<RecoveryCustod
         config,
         current_matches: true,
         new_password: None,
+        custody: None,
+        needs_password: false,
     })
 }
 
@@ -516,6 +518,8 @@ fn custody(
         },
         current_matches,
         new_password: None,
+        custody: None,
+        needs_password: false,
     })
 }
 
@@ -545,7 +549,7 @@ pub(super) fn recovery_source(
                 free.push(source);
             }
             Err(RecoveryCustodyError::Unavailable) => {}
-            Err(RecoveryCustodyError::Occupied) => return Err(RecoveryCustodyError::Occupied),
+            Err(error) => return Err(error),
         }
     }
     if !only_way {
@@ -554,8 +558,8 @@ pub(super) fn recovery_source(
         // a new password, and the locked file is kept aside.
         match inspect_recovery_slots(backends(&KeySource::Password).as_ref(), data_dir, key_id) {
             Ok(true) => return Ok((KeySource::Password, true)),
-            Err(RecoveryCustodyError::Occupied) => return Err(RecoveryCustodyError::Occupied),
             Ok(false) | Err(RecoveryCustodyError::Unavailable) => {}
+            Err(error) => return Err(error),
         }
     }
     free.into_iter()

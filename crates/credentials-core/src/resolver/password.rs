@@ -848,7 +848,54 @@ impl RecoveryCustody {
             },
             current_matches: false,
             new_password: Some(new_password),
+            custody: None,
+            needs_password: false,
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PasswordStore {
+    pub(super) fn install_scoped_recovered(
+        &self,
+        data_dir: &Path,
+        new: &NewPassword,
+        key: &MasterKey,
+    ) -> Result<(), RecoveryCustodyError> {
+        use super::recovery_custody::{recovery_slot, RecoverySlot};
+        use RecoveryCustodyError::{CustodyChanged, Unavailable};
+
+        let convert = |error| match error {
+            MasterKeyError::KeySourceInvalid(_) => CustodyChanged,
+            _ => Unavailable,
+        };
+        self.names.check(data_dir).map_err(convert)?;
+        let lock = FolderLock::take(data_dir).map_err(convert)?;
+        let read = |slot| recovery_slot(&KeySource::Password, key, self.load_slot(data_dir, slot));
+        let current = read(KeySlot::Current)?;
+        let next = read(KeySlot::Next)?;
+        if [current, next].contains(&RecoverySlot::Unavailable) {
+            return Err(Unavailable);
+        }
+        if current == RecoverySlot::Matching {
+            return Ok(());
+        }
+        if next == RecoverySlot::Matching {
+            // A readable Next appeared after preflight. Do not discard it under a new password.
+            return Err(Unavailable);
+        }
+        let name = self.file_name();
+        let replaced = self.names.file("sealed-key", ".replaced.json");
+        self.names.check(data_dir).map_err(convert)?;
+        if let Some(bytes) = lock.folder.read(&name, MAX_FILE_BYTES).map_err(convert)? {
+            lock.folder
+                .copy_from_checked(&lock.folder, &name, &replaced, &bytes, || {
+                    self.names.check(data_dir)
+                })
+                .map_err(convert)?;
+        }
+        self.publish(data_dir, &lock, new, [Some(key), None], &mut |_| {})
+            .map_err(convert)
     }
 }
 
@@ -859,21 +906,35 @@ pub(crate) fn install_recovered(
     data_dir: &Path,
     new: &NewPassword,
     key: &MasterKey,
+    custody: Option<&super::Custody>,
 ) -> Result<(), RecoveryCustodyError> {
     let install = || {
+        let check = || match custody {
+            Some(custody) => custody.recheck(data_dir),
+            None => Ok(()),
+        };
+        check()?;
         super::custody::read_source_only(data_dir)
             .legacy_source(super::CustodyOperation::Recovery)?;
         let lock = FolderLock::take(data_dir)?;
-        let store = PasswordStore::system();
+        let store =
+            PasswordStore::named(custody.map_or_else(SlotNames::default, super::Custody::names));
         let name = store.file_name();
         let replaced = store.names.file("sealed-key", ".replaced.json");
+        check()?;
         if let Some(bytes) = lock.folder.read(&name, MAX_FILE_BYTES)? {
+            check()?;
             lock.folder
                 .copy_from(&lock.folder, &name, &replaced, &bytes)?;
         }
         store.publish(data_dir, &lock, new, [Some(key), None], &mut |_| {})
     };
-    install().map_err(|_: MasterKeyError| RecoveryCustodyError::Unavailable)
+    install().map_err(|error| match error {
+        MasterKeyError::KeySourceInvalid(_) if custody.is_some() => {
+            RecoveryCustodyError::CustodyChanged
+        }
+        _ => RecoveryCustodyError::Unavailable,
+    })
 }
 
 // Windows has no key folder, so there is nothing to test there.

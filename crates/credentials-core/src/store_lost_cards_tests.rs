@@ -38,7 +38,8 @@ const FILED: &str = "
     INSERT INTO secret_switch_runs
         (run_id, role, inventory_baseline, card_request, card_id, card_filing_state, committed_at_ms)
         VALUES ('switch', 'single', X'7B7D', X'7B7D', 'el-switch', 'filed', 1);
-    INSERT INTO secret_switch_run_records VALUES ('switch', 'switch-record', 'digest');
+    INSERT INTO secret_switch_run_records (run_id, record_id, record_digest)
+        VALUES ('switch', 'switch-record', 'digest');
 ";
 
 /// Each kind with SQL that ends its card in every way that a later card could contradict:

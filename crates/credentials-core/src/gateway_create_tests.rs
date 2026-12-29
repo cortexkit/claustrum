@@ -724,6 +724,15 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         added.remove(index);
         assert!(rows(&store, table).is_empty());
     }
+    for table in [
+        "agent_secret_rules",
+        "fleet_secret_covered",
+        "secret_edit_initialization",
+    ] {
+        let index = added.iter().position(|name| name == table).unwrap();
+        added.remove(index);
+        assert!(rows(&store, table).is_empty(), "{table}");
+    }
     assert_eq!(
         added,
         [

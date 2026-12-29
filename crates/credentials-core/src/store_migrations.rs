@@ -1526,6 +1526,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::PENDING_SHOWN_REVOKES_SCHEMA_VERSION,
         statements: include_str!("pending_shown_revokes.sql"),
     },
+    Migration {
+        version: super::SECRET_EDIT_SCHEMA_VERSION,
+        statements: include_str!("secret_edit.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

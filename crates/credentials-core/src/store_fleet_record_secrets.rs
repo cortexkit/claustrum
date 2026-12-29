@@ -218,6 +218,10 @@ pub(in crate::store) fn decode_destination(
     column: usize,
 ) -> rusqlite::Result<SecretDestination> {
     let value: Value = decode(row, column)?;
+    parse_destination(&value)
+}
+
+pub(in crate::store) fn parse_destination(value: &Value) -> rusqlite::Result<SecretDestination> {
     let kind = match value["kind"].as_str() {
         Some("agent_api_key") => SecretKind::AgentApiKey,
         Some("site_login") => SecretKind::SiteLogin,

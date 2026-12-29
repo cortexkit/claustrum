@@ -1173,6 +1173,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         newest_migration_version()
     );
     let mut after = every_table_row(&store.store);
+    remove_secret_edit_additions(&mut after);
     remove_grant_revocation_additions(&mut after);
     assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
     remove_move_additions(&mut after);
@@ -1359,6 +1360,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             newest_migration_version()
         );
         let mut after = every_table_row(&copy);
+        remove_secret_edit_additions(&mut after);
         remove_grant_revocation_additions(&mut after);
         assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
         remove_move_additions(&mut after);
@@ -1642,6 +1644,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
+    remove_secret_edit_additions(&mut after);
     // The column binds sudo approvals to a single start; pre-existing rows must stay unbound.
     for table in ["secret_grants", "secret_pending_requests"] {
         assert_eq!(after[table].len(), 1);
@@ -1726,6 +1729,31 @@ pub(super) fn every_table_row(store: &SqliteStore) -> TableRows {
 }
 
 type TableRows = BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>;
+
+fn remove_secret_edit_additions(tables: &mut TableRows) {
+    use rusqlite::types::Value::{Integer, Null};
+
+    for table in [
+        "agent_secret_rules",
+        "fleet_secret_covered",
+        "secret_edit_initialization",
+    ] {
+        assert_eq!(tables.remove(table), Some(vec![]), "{table}");
+    }
+    for table in [
+        "secret_grants",
+        "secret_flow_grants",
+        "secret_pending_requests",
+    ] {
+        for row in tables.get_mut(table).unwrap() {
+            assert_eq!(row.pop(), Some(Null), "{table}");
+        }
+    }
+    for row in tables.get_mut("agent_secrets").unwrap() {
+        assert!(row.ends_with(&[Integer(1), Null, Integer(0), Null, Null]));
+        row.truncate(row.len() - 5);
+    }
+}
 
 fn remove_grant_revocation_additions(tables: &mut TableRows) {
     use rusqlite::types::Value;
@@ -2958,6 +2986,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("provenance", "TEXT", true, Some("'legacy_unproved'"), false),
                 column("sign_in", "INTEGER", true, Some("0"), false),
                 column("sudo_start_id", "TEXT", false, None, false),
+                column("covered", "TEXT", false, None, false),
             ],
         ),
         (
@@ -2986,6 +3015,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("asking_member_id", "TEXT", true, Some("''"), false),
                 column("local_use", "TEXT", false, None, false),
                 column("sudo_start_id", "TEXT", false, None, false),
+                column("covered", "TEXT", false, None, false),
             ],
         ),
         (
@@ -3288,14 +3318,15 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         column("copilot_usage_attempt_ms", "INTEGER", false, None, false),
     ]));
     assert!(
-        columns_of(&store, "agent_secrets").ends_with(&[column(
-            "this_computer_only",
-            "INTEGER",
-            true,
-            Some("0"),
-            false
-        )]),
-        "agent secrets must carry the this-computer-only mark"
+        columns_of(&store, "agent_secrets").ends_with(&[
+            column("this_computer_only", "INTEGER", true, Some("0"), false),
+            column("revision", "INTEGER", true, Some("1"), false),
+            column("lineage", "TEXT", false, None, false),
+            column("unproven", "INTEGER", true, Some("0"), false),
+            column("held_item", "TEXT", false, None, false),
+            column("held_version", "INTEGER", false, None, false),
+        ]),
+        "agent secrets must carry the local mark and the edit metadata"
     );
     assert!(
         columns_of(&store, "remote_records").ends_with(&[

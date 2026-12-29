@@ -162,6 +162,7 @@ const RESTORE_RECEIPTS_SCHEMA_VERSION: u32 = 100;
 const REPLACEMENT_SCHEMA_VERSION: u32 = 101;
 /// Revocations of shown grants that the other computer has not confirmed yet.
 const PENDING_SHOWN_REVOKES_SCHEMA_VERSION: u32 = 102;
+const SECRET_EDIT_SCHEMA_VERSION: u32 = 103;
 
 #[path = "store_replacement.rs"]
 mod replacement;
@@ -2285,6 +2286,8 @@ mod access_switches;
 mod unused;
 pub(crate) use unused::never_held_anything;
 pub use unused::vault_never_held_anything;
+#[path = "store_secret_edit_init.rs"]
+mod secret_edit_init;
 #[path = "store_agent_secrets.rs"]
 mod store_agent_secrets;
 #[path = "sync_key.rs"]
@@ -2476,6 +2479,7 @@ impl EncryptedStore {
     pub fn open(store: SqliteStore, key: MasterKey) -> Result<Self, StoreOpError> {
         let audit_key = load_or_create_audit_key(&store, &key)?;
         let encrypted = Self::from_open_store(store, key, audit_key);
+        encrypted.initialize_secret_edit_store()?;
         encrypted.start_sync_store()?;
         encrypted.sweep_pending_enrollments_on_open(now_ms())?;
         Ok(encrypted)
@@ -2502,7 +2506,9 @@ impl EncryptedStore {
         }
         let audit_key = load_existing_audit_key(&store, &key)?;
         migrations::configure_durability(&store)?;
-        Ok(Self::from_open_store(store, key, audit_key))
+        let encrypted = Self::from_open_store(store, key, audit_key);
+        encrypted.initialize_secret_edit_store()?;
+        Ok(encrypted)
     }
 
     fn from_open_store(store: SqliteStore, key: MasterKey, audit_key: Zeroizing<[u8; 32]>) -> Self {

@@ -114,12 +114,15 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     for row in flow_grants.iter_mut().chain(entry_grants.iter_mut()) {
         row.push(unproved.clone());
     }
+    for row in flow_grants {
+        row.push(Value::Null);
+    }
     for row in entry_grants {
         // `bound_at_request`: nothing in an old row says that it was.
         row.push(Value::Integer(0));
     }
     for row in pending {
-        row.push(Value::Null);
+        row.extend([Value::Null, Value::Null]);
     }
     intents[0].extend([
         Value::Text("local".into()),
@@ -196,7 +199,7 @@ fn release_0_8_2_can_read_the_snapshot_not_the_upgraded_store() {
     }).unwrap();
     EncryptedStore::migrate(&db).unwrap();
     let upgraded = db.with_conn(read_schema_version).unwrap();
-    assert_eq!(upgraded, super::PENDING_SHOWN_REVOKES_SCHEMA_VERSION);
+    assert_eq!(upgraded, super::tests::EXPECTED_LATEST_SCHEMA);
     assert!(super::refuse_store_ahead_of_binary(upgraded, release_schema).is_err());
 
     let restore = dir.join("restored.db");
@@ -264,6 +267,18 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             if with_provenance && matches!(table, "secret_agent_cards" | "retired_secret_grants") {
                 expected.push("sudo_start_id");
             }
+            if with_provenance
+                && matches!(
+                    table,
+                    "secret_agent_cards"
+                        | "retired_secret_grants"
+                        | "retired_secret_flow_grants"
+                        | "secret_prepared_records"
+                        | "secret_switch_run_records"
+                )
+            {
+                expected.push("covered");
+            }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -313,6 +328,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             [
                 "agent_move_refs",
                 "agent_moves",
+                "agent_secret_rules",
                 "approver_key",
                 "approver_key_withdrawals",
                 "bot_grant_declined_groups",
@@ -327,6 +343,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "fleet_record_arrivals",
                 "fleet_local_action_removals",
                 "fleet_pending_shown_revokes",
+                "fleet_secret_covered",
                 "grant_revoke_applications",
                 "grant_revoke_confirmations",
                 "grant_revoke_narrowed_pairs",
@@ -335,6 +352,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "replacement_sign_in_fence",
                 "replacement_token_fence",
                 "restore_receipts",
+                "secret_edit_initialization",
                 "terminal_history_outbox",
             ]
             .map(str::to_owned),

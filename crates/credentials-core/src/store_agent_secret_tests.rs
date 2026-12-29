@@ -45,6 +45,7 @@ fn secret_migrations_create_the_pinned_secret_tables() {
             "secret_approval_replies",
             "secret_decline_cooldowns",
             "secret_deposit_tombstones",
+            "secret_edit_initialization",
             "secret_filed_request_generations",
             "secret_filed_requests",
             "secret_flow_grants",

@@ -80,7 +80,13 @@ fn a_vault_that_only_started_never_held_anything() {
         }
     }
     // The answer below means something only if a start does fill the tables it looks at.
-    for table in ["audit_log", "credentials", "settings", "sync_name_backing"] {
+    for table in [
+        "audit_log",
+        "credentials",
+        "secret_edit_initialization",
+        "settings",
+        "sync_name_backing",
+    ] {
         assert!(filled.iter().any(|name| name == table), "{filled:?}");
     }
     assert_eq!(table_with_foreign_rows(&conn).unwrap(), None);
@@ -121,6 +127,11 @@ fn a_vault_that_held_something_is_not_unused() {
         (
             "unknown-table",
             "CREATE TABLE \"some \"\"new\"\" table\" (x); INSERT INTO \"some \"\"new\"\" table\" VALUES (1)",
+        ),
+        (
+            "accepted-coverage",
+            "INSERT INTO fleet_secret_covered (grant_id, row_key, incarnation, covered)
+             VALUES ('grant', 'row', 'incarnation', '[]')",
         ),
         (
             "synced-from-another-computer",

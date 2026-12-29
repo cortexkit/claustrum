@@ -8,6 +8,8 @@ mod abandon;
 pub(super) mod account_id;
 #[path = "store_sync_apply.rs"]
 mod apply;
+#[path = "store_sync_edit_backfill.rs"]
+pub(super) mod edit_backfill;
 #[path = "store_sync_features.rs"]
 mod features;
 #[path = "store_sync_handover.rs"]

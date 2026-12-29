@@ -518,6 +518,7 @@ async fn invalid_press_times_void_only_their_own_answers_and_do_not_break_the_pa
     let invalid = [
         None,
         Some(json!({"bad":true})),
+        Some(json!(-1)),
         Some(json!(deadline)),
         Some(json!(deadline + 1)),
     ];
@@ -588,20 +589,21 @@ async fn invalid_press_times_void_only_their_own_answers_and_do_not_break_the_pa
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_detach_permanent_answer_without_press_time_waits_for_the_feed() {
-    for timed in [true, false] {
+async fn a_detach_permanent_answer_without_a_valid_press_time_waits_for_the_feed() {
+    // A clock set back before 1970 reads zero. Even then the press is valid.
+    for (time, valid) in [(Some(0), true), (None, false), (Some(-1), false)] {
         let mut t = Answers::with_detach().await;
         let _clock = FixedClock::at(t.now);
         let (_, body) = file_hour_card(&mut t, "detach-press").await;
         let (mut record, signed) = hour_card_permanent_answer(&t, &body);
-        if timed {
-            record["answered_at_ms"] = json!(t.now);
+        if let Some(time) = time {
+            record["answered_at_ms"] = json!(time);
         }
         t.f.answer(DETACH, Reply::Ok(record.clone()));
         t.pass_after(30 * SECOND).await;
         assert_eq!(detach_calls(&t.f), [card_id(&body)]);
         assert!(t.card_active(&card_id(&body)));
-        let expected = if timed { vec![signed.clone()] } else { vec![] };
+        let expected = if valid { vec![signed.clone()] } else { vec![] };
         let store = Arc::clone(&t.f.rig.store);
         assert_eq!(store.fleet_card_answer_containers(t.now).unwrap(), expected);
         record["answered_at_ms"] = json!(t.now);

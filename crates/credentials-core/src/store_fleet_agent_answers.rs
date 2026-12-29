@@ -278,7 +278,9 @@ struct Container<'a> {
 }
 
 pub(super) fn answered_at_ms(record: &Value) -> Option<i64> {
-    record["answered_at_ms"].as_i64()
+    // Approvals clamps pre-epoch clocks to zero. A clock rollback can put a valid
+    // press before the card's creation, but never before the Unix epoch.
+    record["answered_at_ms"].as_i64().filter(|ms| *ms >= 0)
 }
 
 /// Check the answer's container names the chosen alternative exactly: its record id,

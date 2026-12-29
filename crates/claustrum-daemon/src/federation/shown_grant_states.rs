@@ -38,7 +38,7 @@ pub(super) fn batches(groups: Vec<ShownGroup>) -> Vec<Vec<ShownGroup>> {
 }
 
 #[derive(Clone, Copy)]
-enum TargetStatus {
+pub(super) enum TargetStatus {
     Applied,
     Ended,
     Undecided,
@@ -98,6 +98,43 @@ fn parse_batch<'a>(
         .collect()
 }
 
+pub(super) async fn read_batch<'a>(
+    asker: &dyn GrantStateAsker,
+    grants: &[&'a ShownGrant],
+    limit: Instant,
+) -> Option<Vec<(&'a ShownGrant, TargetStatus)>> {
+    let budget = limit.saturating_duration_since(Instant::now());
+    if budget.is_zero() {
+        return None;
+    }
+    let request = status_request(grants.iter().map(|grant| &grant.key));
+    let reply = timeout_at(limit, asker.relay_status(request, budget))
+        .await
+        .ok()??;
+    parse_batch(grants, &reply)
+}
+
+pub(super) fn paired_statuses(
+    outcomes: Vec<(&ShownGrant, TargetStatus)>,
+    roster: Option<&BTreeMap<String, String>>,
+    machine: Option<&str>,
+) -> BTreeMap<RecordKey, ShownStatus> {
+    outcomes
+        .into_iter()
+        .map(|(grant, status)| {
+            let evidence = match status {
+                TargetStatus::Ended => ShownStatus::Ended,
+                TargetStatus::Applied if machine != Some(grant.target.as_str()) => roster
+                    .and_then(|paired| paired.get(&grant.target))
+                    .cloned()
+                    .map_or(ShownStatus::Undecided, ShownStatus::Applied),
+                _ => ShownStatus::Undecided,
+            };
+            (grant.key.clone(), evidence)
+        })
+        .collect()
+}
+
 pub(super) async fn collect(
     asker: &dyn GrantStateAsker,
     batches: Vec<Vec<ShownGroup>>,
@@ -108,8 +145,7 @@ pub(super) async fn collect(
     let mut accepted = Vec::new();
     let mut outcomes = Vec::new();
     for batch in &batches {
-        let budget = remaining();
-        if budget.is_zero() {
+        if remaining().is_zero() {
             break;
         }
         let grants: Vec<_> = batch
@@ -117,13 +153,7 @@ pub(super) async fn collect(
             .flat_map(|group| group.members())
             .map(|member| member.grant.as_ref())
             .collect();
-        let request = status_request(grants.iter().map(|grant| &grant.key));
-        if let Some(rows) = timeout_at(limit, asker.relay_status(request, budget))
-            .await
-            .ok()
-            .flatten()
-            .and_then(|reply| parse_batch(&grants, &reply))
-        {
+        if let Some(rows) = read_batch(asker, &grants, limit).await {
             accepted.push(true);
             outcomes.extend(rows);
         } else {
@@ -144,21 +174,7 @@ pub(super) async fn collect(
     } else {
         None
     };
-    let statuses = outcomes
-        .into_iter()
-        .map(|(grant, status)| {
-            let evidence = match status {
-                TargetStatus::Ended => ShownStatus::Ended,
-                TargetStatus::Applied if machine != Some(grant.target.as_str()) => roster
-                    .as_ref()
-                    .and_then(|paired| paired.get(&grant.target))
-                    .cloned()
-                    .map_or(ShownStatus::Undecided, ShownStatus::Applied),
-                _ => ShownStatus::Undecided,
-            };
-            (grant.key.clone(), evidence)
-        })
-        .collect();
+    let statuses = paired_statuses(outcomes, roster.as_ref(), machine);
     let groups = batches
         .into_iter()
         .zip(accepted)

@@ -41,14 +41,7 @@ impl EncryptedStore {
             let now_ms = u64::try_from(now).unwrap_or_default();
             match remove_secret_grant(&records, id, machine, now_ms)? {
                 SecretRemoval::Removed => {
-                    phone::audit(
-                        tx,
-                        &self.audit_key,
-                        AuditOp::SecretGrantRevoke,
-                        None,
-                        actor,
-                        &[b"fleet", id.as_bytes()],
-                    )?;
+                    self.audit_fleet_grant_revoke(tx, actor, id)?;
                     return Ok(Ok(json!({"outcome":"revoked"})));
                 }
                 SecretRemoval::AlreadyStarted => return Ok(Ok(json!({"outcome":"revoked"}))),
@@ -57,6 +50,22 @@ impl EncryptedStore {
             }
         }
         super::approval::revoke(tx, &self.audit_key, id, actor, now).map(Ok)
+    }
+
+    pub(super) fn audit_fleet_grant_revoke(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        actor: &str,
+        id: &str,
+    ) -> rusqlite::Result<()> {
+        phone::audit(
+            tx,
+            &self.audit_key,
+            AuditOp::SecretGrantRevoke,
+            None,
+            actor,
+            &[b"fleet", id.as_bytes()],
+        )
     }
 
     /// Remove the fleet secret row `id` (a `fleet:` id that `permissions.list` returned) in

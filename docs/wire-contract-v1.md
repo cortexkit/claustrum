@@ -7164,6 +7164,27 @@ it. `secret.list` shows that. Repeating the call for such a grant answers `revok
 and queues nothing new. If Connected Devices refuses the queued revoke, the removal ends
 without effect and can be started again.
 
+For a row from `shown_grants`, send the distinct request
+`{shown:{grant_id,computer,record_digest}}`. Do not send an outer `grant_id` or any other
+members. Use the row's exact values: `grant_id` is 32 lowercase hex digits,
+`record_digest` is 64 lowercase hex digits, and `computer` is `fed-computer:` followed by
+32 lowercase hex digits. A local grant ULID is not accepted in this form. Null, missing,
+extra, and duplicate fields are invalid. Never retry a shown request as `{grant_id}`,
+even on a vault that does not understand the shown form.
+
+The vault checks fresh Connected Devices status for all retained versions of the ID,
+then checks the current pairing. Only the matching report of application, with all other
+retained versions ended, can start a removal. The ordinary `{"outcome":"revoked"}` means
+that removal has **started**, or that it was already open. The signed revoke covers the
+whole grant ID in the fleet, including later versions; it is not a signature over the
+requested digest. Neither the reply nor a row's disappearance proves that the other
+computer, which may be offline, has stopped serving the grant.
+
+`{"outcome":"not_found"}` and `{"error":{"code":"pairing_unavailable","class":"transient"}}`
+both mean no removal started. For example, the row can become ineligible, the target can
+become unpaired, or Connected Devices can fail to return usable evidence. The ordinary
+phone admission rules and their refusals still apply and take precedence.
+
 The trusted desktop uses `admin.secret_revoke_grant` through `operator.op` instead of
 this phone method.
 

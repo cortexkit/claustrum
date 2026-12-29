@@ -715,13 +715,22 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
     ) -> crate::secret_phone::PhoneAnswer {
+        use crate::secret_phone::{PageRead, REVOKE_OP};
+        let read = if method == REVOKE_OP && params.get("shown").is_some() {
+            Some(PageRead::ShownRevoke {
+                machine: self.fleet_machine.as_deref(),
+                asker: self.grant_state_asker(),
+            })
+        } else {
+            self.secret_page_read(method)
+        };
         crate::secret_phone::serve_approver_with_page(
             Arc::clone(self.engine.store()),
             self.home.outbound(),
             phone,
             method,
             params,
-            self.secret_page_read(method),
+            read,
         )
         .await
     }

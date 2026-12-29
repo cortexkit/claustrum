@@ -386,7 +386,7 @@ impl GrantStateAsker for OutboundAsker {
     }
 }
 
-fn supports_relay(catalog: &Value) -> bool {
+pub(super) fn supports_relay(catalog: &Value) -> bool {
     use crate::supervisor_catalog::{module_id, modules, provides};
 
     let mut callosum = modules(catalog)
@@ -476,7 +476,7 @@ async fn relay_page(
 
 pub type GrantStateClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-fn wait_limit() -> Instant {
+pub(super) fn wait_limit() -> Instant {
     Instant::now() + Duration::from_millis(GRANT_STATE_WAIT_LIMIT_MS)
 }
 

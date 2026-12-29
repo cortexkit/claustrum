@@ -2189,7 +2189,8 @@ fn count_route_decode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String,
 
 impl RouteRequest {
     fn decode(frame: Frame) -> Self {
-        let body = serde_json::from_slice::<ReadRequest>(&frame.body);
+        let mut body = serde_json::from_slice::<ReadRequest>(&frame.body);
+        federation::shown_revoke::check_raw_params(&mut body, &frame.body);
         // Keep the original rotation request so its strict decoder can reject
         // duplicate parameter names instead of seeing a last-value-wins JSON map.
         let bus_hub_tls_body = body

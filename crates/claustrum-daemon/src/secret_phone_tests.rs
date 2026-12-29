@@ -61,6 +61,110 @@ fn revoke_grant_accepts_a_local_ulid_or_a_fleet_record_id_and_nothing_else() {
     }
 }
 
+#[tokio::test]
+async fn phone_shown_revoke_grammar_rejects_malformed_and_duplicate_fields_before_pairing() {
+    let (_root, store) = rig("shown-revoke-grammar");
+    let id = "0123456789abcdef0123456789abcdef";
+    let digest = "ab".repeat(32);
+    let computer = format!("fed-computer:{FP}");
+    let shown = json!({"grant_id":id,"record_digest":digest,"computer":computer});
+    let params = json!({"shown":shown});
+    let Ok(PhoneOperation::ShownRevoke(valid)) = parse(REVOKE_OP, &params) else {
+        panic!("expected shown request")
+    };
+    assert_eq!(
+        (
+            valid.grant_id.as_str(),
+            valid.record_digest.as_str(),
+            valid.computer.as_str()
+        ),
+        (id, digest.as_str(), computer.as_str())
+    );
+    let mut invalid = vec![
+        json!({}),
+        json!({"shown":null}),
+        json!({"shown":[]}),
+        json!({"grant_id":id,"shown":shown}),
+        json!({"extra":true,"shown":shown}),
+    ];
+    for (field, value) in [
+        ("grant_id", json!("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+        ("grant_id", json!(id.to_ascii_uppercase())),
+        ("grant_id", json!(&id[..31])),
+        ("grant_id", json!(null)),
+        ("record_digest", json!(digest.to_ascii_uppercase())),
+        ("record_digest", json!(&digest[..63])),
+        ("record_digest", json!(3)),
+        ("computer", json!(FP)),
+        ("computer", json!("fed-computer:AA".to_owned() + &FP[2..])),
+        ("computer", json!(&computer[..computer.len() - 1])),
+        ("extra", json!(1)),
+    ] {
+        let mut bad = params.clone();
+        bad["shown"][field] = value;
+        invalid.push(bad);
+    }
+    for field in ["grant_id", "record_digest", "computer"] {
+        let mut bad = params.clone();
+        bad["shown"].as_object_mut().unwrap().remove(field);
+        invalid.push(bad);
+    }
+    let raw = |params: &str| format!(r#"{{"method":"{REVOKE_OP}","params":{params}}}"#);
+    let decode = |raw: String| {
+        let frame = crate::Frame::build_with_version(
+            crate::PROTOCOL_VERSION,
+            crate::FrameType::Request,
+            crate::Flags::new(false, crate::Priority::Interactive, false),
+            5,
+            1,
+            1,
+            raw.into_bytes(),
+        )
+        .unwrap();
+        crate::RouteRequest::decode(frame)
+            .body
+            .map(|request| request.params)
+    };
+    assert_eq!(decode(raw(&params.to_string())).unwrap(), params);
+    // The last value would pass a JSON Value decoder.
+    for raw in [
+        raw(&format!(r#"{{"shown":null,"shown":{shown}}}"#)),
+        raw(&format!(
+            r#"{{"shown":{{"grant_id":"wrong","grant_id":"{id}","record_digest":"{digest}","computer":"{computer}"}}}}"#
+        )),
+        raw(&format!(
+            r#"{{"shown":{{"grant_id":"{id}","record_digest":"wrong","record_digest":"{digest}","computer":"{computer}"}}}}"#
+        )),
+        raw(&format!(
+            r#"{{"shown":{{"grant_id":"{id}","record_digest":"{digest}","computer":null,"computer":"{computer}"}}}}"#
+        )),
+    ] {
+        invalid.push(decode(raw).unwrap());
+    }
+    // A later params object must not hide a shown form and turn it into an ID-only revoke.
+    assert!(decode(format!(
+        r#"{{"method":"{REVOKE_OP}","params":{params},"params":{{"grant_id":"{id}"}}}}"#
+    ))
+    .is_err());
+    assert_eq!(
+        decode(raw(&format!(r#"{{"grant_id":"wrong","grant_id":"{id}"}}"#))).unwrap(),
+        json!({"grant_id":id})
+    );
+    for params in invalid {
+        let reply = serve_with_lookup(
+            Arc::clone(&store),
+            FP,
+            Some("production"),
+            REVOKE_OP,
+            &params,
+            tokio::time::Instant::now() + PHONE_OP_DEADLINE,
+            async { panic!("malformed shown input must not look up pairing") },
+        )
+        .await;
+        assert_eq!(code(reply), "invalid_params", "{params}");
+    }
+}
+
 fn rig(tag: &str) -> (TestTempDir, Arc<EncryptedStore>) {
     let root = TestTempDir::new(format!("secret-phone-{tag}-{}", std::process::id()));
     let descriptor = cortexkit_store::StorageDescriptor {

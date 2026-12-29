@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     agent_secret::validate_name,
-    store::fleet_records::{ShownGrant, ShownHolder},
+    store::fleet_records::{FleetRecordTransaction, ShownGrant, ShownHolder},
     EncryptedStore,
 };
 
@@ -21,6 +21,24 @@ use crate::{
 pub enum RecordShownError {
     MachineIdUnavailable,
     StoreError,
+}
+
+impl FleetRecordTransaction<'_, '_> {
+    pub(crate) fn queue_shown_grant_removal(
+        &self,
+        grant: &ShownGrant,
+        now: u64,
+    ) -> rusqlite::Result<()> {
+        let revoke_id = super::fixed_ids::record_id().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        self.queue_off_target_removal(
+            &grant.fleet,
+            &grant.target,
+            &grant.key.id,
+            None,
+            &revoke_id,
+            now,
+        )
+    }
 }
 
 /// Ingest only from the authenticated local carrier. The carrier, not the vault, attests

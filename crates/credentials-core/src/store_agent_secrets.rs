@@ -16,7 +16,10 @@ mod key_deposit;
 pub(super) mod phone;
 #[path = "store_secret_shown_listing.rs"]
 mod shown_listing;
+#[path = "store_secret_shown_revoke.rs"]
+mod shown_revoke;
 pub use key_deposit::{prepare_token_key_fields, KeyDeposit, KeyDepositEnvelope};
+pub use shown_revoke::{ShownRevokeEvidence, ShownRevokeReply, ShownRevokeRequest};
 #[path = "store_connect_describe.rs"]
 mod connect_describe;
 pub use connect_describe::CatalogConnections;

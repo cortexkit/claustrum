@@ -213,11 +213,8 @@ impl ShownProjection {
             .groups
             .iter()
             .filter(|((candidate_fleet, _), _)| candidate_fleet == fleet)
-            .map(|(_, digests)| digests.values().cloned().collect())
+            .map(|(_, digests)| ranked_digests(digests))
             .collect();
-        for digests in &mut groups {
-            digests.sort_unstable_by(|a, b| b.rank().cmp(&a.rank()));
-        }
         groups.sort_unstable_by(|a, b| b[0].rank().cmp(&a[0].rank()));
         groups
     }
@@ -239,6 +236,12 @@ impl ShownProjection {
     }
 }
 
+fn ranked_digests(digests: &Digests) -> Vec<Arc<ShownGrant>> {
+    let mut grants: Vec<_> = digests.values().cloned().collect();
+    grants.sort_unstable_by(|a, b| b.rank().cmp(&a.rank()));
+    grants
+}
+
 impl EncryptedStore {
     pub(in crate::store) fn lock_shown(&self) -> MutexGuard<'_, ShownProjection> {
         self.shown_grants
@@ -246,7 +249,7 @@ impl EncryptedStore {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn with_shown_read<T>(
+    pub(in crate::store) fn with_shown_read<T>(
         &self,
         read: impl FnOnce(&FleetRecordTransaction<'_, '_>) -> rusqlite::Result<T>,
     ) -> Result<T, StoreOpError> {
@@ -365,12 +368,45 @@ impl FleetRecordTransaction<'_, '_> {
         let Some(fleet) = self.shown_page_fleet(machine)? else {
             return Ok(Vec::new());
         };
-        let groups = self.vault().lock_shown().groups(&fleet);
+        self.shown_groups_in(&fleet, machine, now, None)
+    }
+
+    pub(in crate::store) fn shown_group_for_revoke(
+        &self,
+        machine: Option<&str>,
+        now: u64,
+        id: &str,
+    ) -> rusqlite::Result<Option<ShownGroup>> {
+        let Some(fleet) = self.shown_page_fleet(machine)? else {
+            return Ok(None);
+        };
+        Ok(self.shown_groups_in(&fleet, machine, now, Some(id))?.pop())
+    }
+
+    fn shown_groups_in(
+        &self,
+        fleet: &str,
+        machine: Option<&str>,
+        now: u64,
+        id: Option<&str>,
+    ) -> rusqlite::Result<Vec<ShownGroup>> {
+        let groups = {
+            let projection = self.vault().lock_shown();
+            match id {
+                Some(id) => projection
+                    .groups
+                    .get(&(fleet.to_owned(), id.to_owned()))
+                    .map(ranked_digests)
+                    .into_iter()
+                    .collect(),
+                None => projection.groups(fleet),
+            }
+        };
         if groups.is_empty() {
             return Ok(Vec::new());
         }
         let signers = self.non_unknown_shown_signers()?;
-        let cancels = CheckedShownCancels::read(self, &fleet)?;
+        let cancels = CheckedShownCancels::read(self, fleet)?;
         let ids: Vec<_> = groups.iter().map(|g| g[0].key.id.as_str()).collect();
         let checked_ids = self.checked_shown_ids(&ids)?;
         Ok(groups

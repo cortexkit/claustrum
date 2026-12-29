@@ -2021,6 +2021,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/secret_grant_states_tests.rs",
         "federation/shown_grant_states.rs",
         "federation/shown_grant_states_tests.rs",
+        "federation/shown_revoke.rs",
+        "federation/shown_revoke_tests.rs",
         "federation/sharing.rs",
         "federation/sync_handover.rs",
         "federation/sync_mesh_tests.rs",

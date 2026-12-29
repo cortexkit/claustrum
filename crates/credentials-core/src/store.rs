@@ -2404,7 +2404,8 @@ pub use store_agent_secrets::{
     DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck, DesktopBatchItem,
     EntryApprovalSelector, FleetAgentUse, FleetPageInputs, KeyDeposit, KeyDepositEnvelope,
     LocalUseOutcome, OpenCard, OwnCardLifetime, PhoneDeposit, PhoneOperation,
-    SecretDepositPublicKey, SecretUseOutcome, SignedDesktopApproval,
+    SecretDepositPublicKey, SecretUseOutcome, ShownRevokeEvidence, ShownRevokeReply,
+    ShownRevokeRequest, SignedDesktopApproval,
 };
 
 /// Sealed releases to paired computers and the receipts that answer their retries.

@@ -2,6 +2,10 @@
 
 ## 0.27.0 (not published yet)
 
+- `ClaustrumCredentialResolver::new` and `with_live_consumer_identity` warn at
+  compile time when the `consumer` feature is on. Modules should use `with_consumer`:
+  the old connection fails vault calls with Settings protection on. The old calls
+  remain available for programs outside CortexKit modules, which lack a module connection.
 - **Breaking for struct literals:** `ListedCredential` adds `same_key: Option<String>`.
   Compare two present references to identify the same shared key or sign-in on
   different computers. `None` means unknown. Never match by name instead.

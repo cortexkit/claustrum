@@ -733,6 +733,7 @@ impl CarrierStub {
                         reply
                     }
                     keybook::PEERS => reply_peers.lock().unwrap().clone(),
+                    lifecycle::RESYNC => json!({}),
                     REPORT => {
                         // Report tasks can still finish as the test closes its receiver.
                         let _ = send.send(call.request["params"].clone());
@@ -3387,6 +3388,7 @@ impl HeldKeybook {
                         let _ = report.send(call.request["params"].clone());
                         Box::pin(ready(Ok(json!({"queued":true}))))
                     }
+                    lifecycle::RESYNC => Box::pin(ready(Ok(json!({})))),
                     _ => panic!("unexpected method"),
                 },
             );
@@ -3409,6 +3411,448 @@ async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>)
         std::task::Poll::Ready(())
     })
     .await;
+}
+
+type ResyncReply = tokio::sync::oneshot::Sender<Result<Value, crate::federation::OutboundError>>;
+
+struct ResyncRig {
+    surface: Arc<ReadSurface>,
+    db: std::path::PathBuf,
+    watch: mpsc::Sender<crate::federation::outbound::SubscriptionEvent>,
+    calls: mpsc::UnboundedReceiver<(Value, ResyncReply)>,
+    _carrier: crate::AbortOnDrop,
+    _root: credentials_core::test_support::TestTempDir,
+}
+
+impl ResyncRig {
+    const RETRY: Duration = Duration::from_secs(60);
+
+    async fn new(fleet: Option<&str>) -> Self {
+        let (surface, _, store, db, root) = scoped_rig_with_db(246);
+        let surface = ready_surface(surface);
+        if let Some(fleet) = fleet {
+            store.fleet_name_current(fleet).unwrap();
+        }
+        let (observed, calls) = mpsc::unbounded_channel();
+        let stub: lifecycle::Stub =
+            Arc::new(move |call| match call.request["method"].as_str().unwrap() {
+                keybook::DEVICES => Box::pin(ready(Ok(json!({"devices":[]})))),
+                keybook::PEERS => Box::pin(ready(Ok(json!({"peers":[]})))),
+                REPORT => Box::pin(ready(Ok(json!({"queued":true})))),
+                lifecycle::RESYNC => {
+                    let (reply, result) = tokio::sync::oneshot::channel();
+                    observed.send((call.request, reply)).unwrap();
+                    Box::pin(
+                        async move { result.await.unwrap_or_else(|_| Err(callosum_unavailable())) },
+                    )
+                }
+                method => panic!("unexpected carrier method: {method}"),
+            });
+        assert!(surface.fleet_carrier.stub.set(stub).is_ok());
+        let watch = surface.fleet_carrier.test_watch();
+        let run = Carrier::start(&surface, None, Self::RETRY).await.unwrap();
+        let carrier = crate::AbortOnDrop(tokio::spawn(run));
+        assert!(surface.fleet_carrier.first_attempt_ended().await);
+        Self {
+            surface,
+            db,
+            watch,
+            calls,
+            _carrier: carrier,
+            _root: root,
+        }
+    }
+
+    fn raw(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(&self.db).unwrap()
+    }
+
+    fn allowed(&self) -> bool {
+        let mut conn = self.raw();
+        let tx = conn.transaction().unwrap();
+        self.surface
+            .store()
+            .shared_fleet_allowed_in(&tx, FLEET)
+            .unwrap()
+    }
+
+    async fn event(&self, event: crate::federation::outbound::SubscriptionEvent) {
+        self.watch.send(event).await.unwrap();
+    }
+
+    async fn send_book(&self, book: Value) {
+        self.event(crate::federation::outbound::SubscriptionEvent::Data(book))
+            .await;
+    }
+
+    async fn book(&self, book: Value) {
+        self.send_book(book).await;
+        tokio::time::timeout(
+            Self::RETRY * 2,
+            self.surface.fleet_carrier.book_processed.notified(),
+        )
+        .await
+        .expect("watch did not process book");
+    }
+
+    async fn retrying_book(&self) {
+        tokio::time::timeout(
+            Self::RETRY,
+            self.surface.fleet_carrier.book_retrying.notified(),
+        )
+        .await
+        .expect("watch did not retry its failed book");
+    }
+
+    async fn call(&mut self, hold: Option<&str>) -> (String, ResyncReply) {
+        let (wire, reply) = tokio::time::timeout(Self::RETRY * 2, self.calls.recv())
+            .await
+            .expect("carrier did not send fleet_resync")
+            .unwrap();
+        let id = wire["params"]["request"].as_str().unwrap().to_owned();
+        assert!(is_lower_hex_16_bytes(&id));
+        let params = match hold {
+            Some(hold) => json!({"request": id, "hold": hold}),
+            None => json!({"request": id}),
+        };
+        assert_eq!(
+            wire,
+            json!({"method": "callosum.fleet_resync", "params": params})
+        );
+        (id, reply)
+    }
+
+    async fn quiet(&mut self) {
+        tokio::task::yield_now().await;
+        assert!(self.calls.try_recv().is_err(), "unexpected fleet_resync");
+    }
+
+    async fn cut(&self, request: Option<&str>, through: u64) {
+        let mut cut = json!({"fleet_id": FLEET, "through": through});
+        if let Some(id) = request {
+            cut["request"] = json!(id);
+        }
+        assert_eq!(
+            GuardOp::CaughtUp
+                .run(&self.surface, None, &cut)
+                .await
+                .unwrap(),
+            Some(json!({}))
+        );
+    }
+}
+
+fn resync_book(fleet: Option<Value>, token: &str, hold: Option<&str>) -> Value {
+    let mut book = json!({"box_id": MACHINE, "membership": token, "hold": hold,
+        "devices": [], "computers": []});
+    if let Some(fleet) = fleet {
+        book["fleet_id"] = fleet;
+    }
+    book
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_replays_the_six_frozen_hold_books() {
+    // The fleet-guard 0.3.12 fixture includes read RPCs from other guards. Feed their
+    // book bodies into the watch in the same order as the fixture.
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../credentials-module/tests/fixtures/callosum_recovery_hold_book_v1.json"
+    ))
+    .unwrap();
+    let cases = vectors["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 6);
+    let mut rig = ResyncRig::new(None).await;
+    for (index, case) in cases.iter().enumerate() {
+        rig.book(case["reply"].clone()).await;
+        if index == 1 {
+            let (_, reply) = rig.call(case["reply"]["hold"].as_str()).await;
+            reply.send(Ok(json!({}))).unwrap();
+        }
+        rig.quiet().await;
+    }
+    assert!(rig
+        .surface
+        .store()
+        .fleet_guard_hold_ack()
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_waits_for_a_named_hold_and_tracks_fleet_changes() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let current = Some(json!(FLEET));
+    rig.book(resync_book(None, "M", Some("hold"))).await;
+    assert!(!rig.allowed());
+    assert!(rig
+        .surface
+        .store()
+        .fleet_guard_hold_ack()
+        .unwrap()
+        .is_none());
+    rig.quiet().await;
+
+    let held = resync_book(current.clone(), "N", Some("hold"));
+    rig.book(held.clone()).await;
+    let (ack, reply) = rig.call(Some("hold")).await;
+    rig.cut(None, 1).await;
+    assert!(!rig.allowed());
+    reply.send(Err(callosum_unavailable())).unwrap();
+    let mut key_update = held.clone();
+    key_update["computers"] = json!([{"box_id": PEER}]);
+    rig.book(key_update).await;
+    let (retried, reply) = rig.call(Some("hold")).await;
+    assert_eq!(retried, ack);
+    reply.send(Err(revoke_refusal("fed_not_ready"))).unwrap();
+    let (retried, reply) = rig.call(Some("hold")).await;
+    assert_eq!(retried, ack);
+    reply.send(Ok(json!({}))).unwrap();
+    tokio::time::advance(ResyncRig::RETRY).await;
+    rig.quiet().await;
+    rig.event(crate::federation::outbound::SubscriptionEvent::End)
+        .await;
+    rig.book(held).await;
+    let (reopened, reply) = rig.call(Some("hold")).await;
+    assert_ne!(reopened, ack);
+    reply.send(Ok(json!({}))).unwrap();
+
+    // Neither a null nor a foreign book authorizes a catch-up for this vault.
+    rig.book(resync_book(Some(Value::Null), "N", None)).await;
+    rig.quiet().await;
+    rig.book(resync_book(
+        Some(json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+        "N",
+        None,
+    ))
+    .await;
+    rig.quiet().await;
+    rig.book(resync_book(current, "N", None)).await;
+    let (question, _reply) = rig.call(None).await;
+    assert_ne!(question, ack);
+    assert!(!rig.allowed());
+    rig.cut(Some(&question), 3).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_retires_questions_without_chasing_late_answers() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let book = resync_book(Some(json!(FLEET)), "M", None);
+    rig.book(book.clone()).await;
+    let (first, _reply) = rig.call(None).await;
+    rig.cut(None, 1).await;
+    let (second, _reply) = rig.call(None).await;
+    assert_ne!(second, first);
+    rig.cut(Some(&first), 2).await;
+    rig.quiet().await;
+    assert!(!rig.allowed());
+
+    rig.event(crate::federation::outbound::SubscriptionEvent::End)
+        .await;
+    rig.book(book.clone()).await;
+    let (third, _reply) = rig.call(None).await;
+    assert_ne!(third, second);
+    rig.cut(Some(&second), 3).await;
+    rig.quiet().await;
+    assert!(!rig.allowed());
+    rig.book(resync_book(
+        Some(json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+        "N",
+        None,
+    ))
+    .await;
+    rig.quiet().await;
+    rig.book(book).await;
+    let (fourth, _reply) = rig.call(None).await;
+    assert_ne!(fourth, third);
+    rig.cut(Some(&third), 4).await;
+    rig.quiet().await;
+    assert!(!rig.allowed());
+    rig.cut(Some(&fourth), 5).await;
+    assert!(rig.allowed());
+    assert_eq!(
+        rig.surface.store().fleet_last_caught_up(FLEET).unwrap(),
+        Some(5)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_does_not_fall_back_when_the_named_request_is_refused() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    rig.book(resync_book(Some(json!(FLEET)), "M", None)).await;
+    let (first, reply) = rig.call(None).await;
+    reply.send(Err(revoke_refusal("fed_bad_request"))).unwrap();
+    rig.cut(None, 1).await;
+    let (second, reply) = rig.call(None).await;
+    assert_ne!(second, first);
+    reply.send(Err(revoke_refusal("fed_bad_request"))).unwrap();
+    assert!(!rig.allowed());
+    assert_eq!(
+        rig.surface.store().fleet_last_caught_up(FLEET).unwrap(),
+        None
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_retries_the_same_question_after_delivery_goes_quiet() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    rig.book(resync_book(Some(json!(FLEET)), "M", None)).await;
+    let (first, reply) = rig.call(None).await;
+    reply.send(Ok(json!({}))).unwrap();
+    let since_ask = Duration::from_secs(40);
+    tokio::time::advance(since_ask).await;
+    let (_, removal) = revoke(1, "claustrum");
+    deliver(&rig.surface, &removal).await;
+    tokio::time::advance(since_ask).await;
+    rig.quiet().await;
+    let (retry, _reply) = rig.call(None).await;
+    assert_eq!(retry, first);
+    rig.cut(Some(&first), 7).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_counts_the_deferred_answer_after_the_removal_recheck() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let book = resync_book(Some(json!(FLEET)), "N", None);
+    rig.book(book.clone()).await;
+    let (request, reply) = rig.call(None).await;
+    reply.send(Ok(json!({}))).unwrap();
+    rig.book(json!({"box_id": MACHINE})).await;
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let (key, bytes) = fixtures::signed_peer_revoke(
+        format!("{:032x}", 1),
+        FLEET,
+        PEER,
+        format!("{:032x}", 2),
+        now_ms(),
+        &signer,
+    );
+    deliver(&rig.surface, &params(&bytes)).await;
+    rig.cut(Some(&request), 8).await;
+    let store = rig.surface.store();
+    assert!(!rig.allowed());
+    assert_eq!(
+        store.fleet_held_record(&key).unwrap().unwrap().answer.state,
+        ResultState::Waiting
+    );
+    let mut key_update = fixture_watch_book(
+        &rig.surface,
+        &json!({"devices":[]}),
+        &peer_snapshot(&signer),
+    );
+    key_update["membership"] = book["membership"].clone();
+    rig.book(key_update).await;
+    assert_eq!(
+        store.fleet_held_record(&key).unwrap().unwrap().answer.state,
+        ResultState::Applied
+    );
+    assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), Some(8));
+    assert!(rig.allowed());
+    rig.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_fences_a_failed_hold_write_and_orders_the_queued_release() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let current = Some(json!(FLEET));
+    rig.book(resync_book(current.clone(), "M", None)).await;
+    let (old, _reply) = rig.call(None).await;
+    rig.cut(Some(&old), 1).await;
+    assert!(rig.allowed());
+
+    let conn = rig.raw();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_hold_write BEFORE UPDATE OF hold ON fleet_guard_state
+         BEGIN SELECT RAISE(FAIL, 'test hold write failure'); END;",
+    )
+    .unwrap();
+    rig.send_book(resync_book(current.clone(), "N", Some("unwritten")))
+        .await;
+    rig.retrying_book().await;
+    rig.send_book(resync_book(current, "P", None)).await;
+    assert!(!rig.allowed());
+    rig.cut(Some(&old), 2).await;
+    rig.quiet().await;
+    let has_hold: bool = conn
+        .query_row("SELECT hold IS NOT NULL FROM fleet_guard_state", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(!has_hold, "an uncommitted hold is fenced in memory");
+    conn.execute_batch("DROP TRIGGER fail_hold_write").unwrap();
+    let (release, _reply) = rig.call(None).await;
+    assert_ne!(release, old);
+    assert!(!rig.allowed());
+    rig.cut(Some(&release), 3).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_fences_a_failed_membership_write_before_a_delayed_answer() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let current = Some(json!(FLEET));
+    rig.book(resync_book(current.clone(), "M", None)).await;
+    let (old, _reply) = rig.call(None).await;
+    let conn = rig.raw();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_mark_number BEFORE UPDATE OF mark_number ON fleet_guard_state
+         BEGIN SELECT RAISE(FAIL, 'test membership write failure'); END;",
+    )
+    .unwrap();
+    rig.send_book(resync_book(current, "N", None)).await;
+    rig.retrying_book().await;
+    rig.cut(Some(&old), 1).await;
+    assert!(!rig.allowed());
+    assert_eq!(
+        rig.surface.store().fleet_last_caught_up(FLEET).unwrap(),
+        None
+    );
+    rig.quiet().await;
+    conn.execute_batch("DROP TRIGGER fail_mark_number").unwrap();
+    let (new, _reply) = rig.call(None).await;
+    assert_ne!(new, old);
+    rig.cut(Some(&old), 2).await;
+    assert!(!rig.allowed());
+    rig.cut(Some(&new), 3).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_does_not_ack_a_hold_until_its_mark_is_visible() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let current = Some(json!(FLEET));
+    rig.book(resync_book(current.clone(), "M", None)).await;
+    let (old, _reply) = rig.call(None).await;
+    rig.cut(Some(&old), 1).await;
+    assert!(rig.allowed());
+
+    let file = rig.db.with_file_name("fleet-guard.mark");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    rig.send_book(resync_book(current, "N", Some("unpublished")))
+        .await;
+    rig.retrying_book().await;
+    rig.quiet().await;
+    assert!(!rig.allowed());
+    let (hold, number): (String, Vec<u8>) = rig
+        .raw()
+        .query_row("SELECT hold, mark_number FROM fleet_guard_state", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(hold, "unpublished");
+    // Publishing the mark must be retried, not turning the writer's successful commit
+    // into an acknowledgment. A local write can still complete while publication fails.
+    let local = VaultRecord::new_static(CredentialKind::ApiKey, "local", b"fixture".to_vec(), None);
+    rig.surface.store().create("apikey:local", &local).unwrap();
+    std::fs::remove_dir(&file).unwrap();
+    let (_, reply) = rig.call(Some("unpublished")).await;
+    let mark = std::fs::read(&file).unwrap();
+    assert_eq!(&mark[..number.len()], &number);
+    assert!(!file.with_file_name(".fleet-guard.mark.pending").exists());
+    assert!(!rig.allowed());
+    reply.send(Ok(json!({}))).unwrap();
 }
 
 #[tokio::test(start_paused = true)]

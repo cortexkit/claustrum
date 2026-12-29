@@ -1,8 +1,8 @@
 use rusqlite::Transaction;
 
 use super::{
-    current_fleet, retire_question, BookEpoch, EncryptedStore, Live, QuestionEpoch, StandingHold,
-    StartupMark, StoreOpError,
+    current_fleet, retire_question, BookEpoch, EncryptedStore, HoldAcknowledgment, Live,
+    QuestionEpoch, StandingHold, StartupMark, StoreOpError,
 };
 use crate::store::fleet_records::{left_out::KeptBackNotice, FleetRecordTransaction};
 
@@ -12,13 +12,28 @@ struct GuardQuestion {
 }
 
 impl Live {
+    fn can_ack_hold(&self) -> bool {
+        self.startup_mark == StartupMark::Ready
+            && self.pending.is_none()
+            && self.readable
+            && self.accepted.fleet.named().is_some()
+            && self
+                .accepted
+                .hold
+                .as_ref()
+                .is_some_and(|h| h.fleet.is_some())
+    }
+
+    fn can_ask_question(&self) -> bool {
+        self.startup_mark == StartupMark::Ready
+            && self.startup_open
+            && self.named_on_watch
+            && self.pending.is_none()
+            && self.accepted.hold.is_none()
+    }
+
     fn question_fleet(&self, tx: &Transaction<'_>) -> rusqlite::Result<Option<String>> {
-        if self.startup_mark != StartupMark::Ready
-            || !self.startup_open
-            || !self.named_on_watch
-            || self.pending.is_some()
-            || StandingHold::read(tx)?.is_some()
-        {
+        if !self.can_ask_question() || StandingHold::read(tx)?.is_some() {
             return Ok(None);
         }
         Ok(current_fleet(tx)?.filter(|fleet| self.accepted.fleet.named() == Some(fleet)))
@@ -49,10 +64,41 @@ impl Live {
 }
 
 impl EncryptedStore {
+    /// Only a published, still-standing hold with a fleet named by the watch can be
+    /// acknowledged. Local fleet selection is not required: a hold also pauses future rows.
+    pub fn fleet_guard_hold_ack(&self) -> Result<Option<HoldAcknowledgment>, StoreOpError> {
+        if !self.fleet_guard_gate.live().can_ack_hold() {
+            return Ok(None);
+        }
+        self.store
+            .with_conn(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                let live = self.fleet_guard_gate.live();
+                if !live.can_ack_hold() {
+                    return Ok(None);
+                }
+                let Some(hold) = live.accepted.hold.as_ref().filter(|h| h.fleet.is_some()) else {
+                    return Ok(None);
+                };
+                if StandingHold::read(&tx)?.as_ref() != Some(hold) {
+                    return Ok(None);
+                }
+                Ok(Some(HoldAcknowledgment {
+                    hold: hold.id.clone(),
+                    watch_epoch: live.watch_epoch,
+                    hold_epoch: live.hold_epoch,
+                }))
+            })
+            .map_err(Into::into)
+    }
+
     /// Ask or retry the current catch-up question. Do not send while held, before a matching
     /// book on this watch, or while the current answer is kept back. An unanswered retry keeps
     /// the same name. Send outside the store transaction; the daemon owns the retry timer.
     pub fn fleet_guard_catch_up_request(&self) -> Result<Option<String>, StoreOpError> {
+        if !self.fleet_guard_gate.live().can_ask_question() {
+            return Ok(None);
+        }
         let (mut live, request, minted) = self.fenced_write_defer_mark(
             |raw| {
                 let live = self.fleet_guard_gate.live();

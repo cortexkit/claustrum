@@ -10,7 +10,7 @@ use credentials_core::{
     fleet_record_guard::{
         note_early_arrival, FleetReport, Recheck, ReportSink, ResultState, WatchedKeyRows,
     },
-    store::fleet_guard_state::{BookEpoch, GuardBook},
+    store::fleet_guard_state::{BookEpoch, GuardBook, HoldAcknowledgment},
     store::fleet_records::{DesktopKeyChange, LocalRevokeSubmission, PendingLocalRevoke},
     EncryptedStore, StoreOpError,
 };
@@ -32,6 +32,7 @@ use super::{keybook, now_ms, CALL_BUDGET};
 pub(crate) const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 pub(super) const REPORT: &str = "callosum.fleet_result_report";
 pub(super) const REVOKE_SIGN: &str = "callosum.fleet_revoke_sign";
+pub(super) const RESYNC: &str = "callosum.fleet_resync";
 const STARTUP_WAIT_LIMIT: Duration = Duration::from_secs(5);
 /// Shared permissions pause until the watch brings a book, and Connected Devices often starts
 /// or restarts a moment after the vault. The wait doubles up to the usual retry interval.
@@ -51,6 +52,9 @@ pub(crate) struct Carrier {
     pub(crate) serial: Arc<tokio::sync::Mutex<()>>,
     wake: Notify,
     bookkeeping: Notify,
+    resync_changed: Notify,
+    observing_book: AtomicBool,
+    last_delivery: Mutex<Option<Instant>>,
     pub(crate) revoke_wake: Arc<Notify>,
     adoption_pending: AtomicBool,
     /// Set at startup until a readable watch book drives a successful recheck.
@@ -65,6 +69,10 @@ pub(crate) struct Carrier {
         std::sync::OnceLock<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<SubscriptionEvent>>>,
     #[cfg(test)]
     pub(super) revoke_pass_completed: Notify,
+    #[cfg(test)]
+    pub(super) book_processed: Notify,
+    #[cfg(test)]
+    pub(super) book_retrying: Notify,
 }
 
 #[cfg(test)]
@@ -127,6 +135,131 @@ impl Callosum {
             .request(REVOKE_SIGN, json!({"record": intent.record_json}))
             .await;
         revoke_submission(&intent.record_id, reply)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Resync {
+    request: String,
+    hold: Option<HoldAcknowledgment>,
+}
+
+impl Resync {
+    fn ready(
+        store: &EncryptedStore,
+        previous: Option<&Self>,
+    ) -> Result<Option<Self>, StoreOpError> {
+        if let Some(hold) = store.fleet_guard_hold_ack()? {
+            if let Some(previous) = previous.filter(|p| p.hold.as_ref() == Some(&hold)) {
+                return Ok(Some(previous.clone()));
+            }
+            use ring::rand::{SecureRandom, SystemRandom};
+            let mut id = [0; 16];
+            SystemRandom::new()
+                .fill(&mut id)
+                .map_err(|_| StoreOpError::Store("cannot name fleet hold acknowledgment".into()))?;
+            return Ok(Some(Self {
+                request: id.iter().map(|byte| format!("{byte:02x}")).collect(),
+                hold: Some(hold),
+            }));
+        }
+        Ok(store.fleet_guard_catch_up_request()?.map(|request| Self {
+            request,
+            hold: None,
+        }))
+    }
+
+    fn is_current(&self, store: &EncryptedStore) -> Result<bool, StoreOpError> {
+        match &self.hold {
+            Some(hold) => Ok(store.fleet_guard_hold_ack()?.as_ref() == Some(hold)),
+            None => store.fleet_guard_request_is_current(&self.request),
+        }
+    }
+
+    fn params(&self) -> Value {
+        match &self.hold {
+            Some(hold) => json!({"request": self.request, "hold": hold.hold}),
+            None => json!({"request": self.request}),
+        }
+    }
+}
+
+async fn carrier_resync(surface: &ReadSurface, callosum: &Callosum, retry_interval: Duration) {
+    let carrier = &surface.fleet_carrier;
+    let store = surface.store();
+    let mut writes = store.subscribe_writes();
+    let mut previous = None;
+    let mut last_attempt = None;
+    let mut acknowledged = false;
+    let mut reply = None;
+    loop {
+        // A book can become durable while the watch is still processing its frame.
+        // Let the watch finish it (and take any already-queued replacement) first.
+        if carrier.observing_book.load(Ordering::Acquire) {
+            carrier.resync_changed.notified().await;
+            continue;
+        }
+        let candidate = Resync::ready(store, previous.as_ref());
+        let mut deadline = None;
+        if let Ok(Some(current)) = &candidate {
+            if previous.as_ref() != Some(current) {
+                reply = None;
+                previous = Some(current.clone());
+                last_attempt = None;
+                acknowledged = false;
+            }
+            if reply.is_none() && !acknowledged {
+                let retry_at = last_attempt.map(|sent: Instant| {
+                    if current.hold.is_some() {
+                        sent + retry_interval
+                    } else {
+                        let last_delivery = *carrier
+                            .last_delivery
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        sent.max(last_delivery.unwrap_or(sent)) + retry_interval
+                    }
+                });
+                if retry_at.is_none_or(|at| at <= Instant::now()) {
+                    last_attempt = Some(Instant::now());
+                    // Finish any outstanding publication before revalidating. Neither the
+                    // writer nor the delivery lock is held when the outbound call is polled.
+                    let published =
+                        current.hold.is_none() || store.retry_fleet_guard_mark().is_ok();
+                    if published && current.is_current(store).unwrap_or(false) {
+                        reply = Some(Box::pin(callosum.request(RESYNC, current.params())));
+                    } else {
+                        deadline = Some(Instant::now() + retry_interval);
+                    }
+                } else {
+                    deadline = retry_at;
+                }
+            }
+        } else {
+            // Cancel a superseded send, but keep its request ID if an unreadable book only
+            // suspends the same wait. A new watch or hold gets a fresh ID.
+            reply = None;
+            if candidate.is_err() {
+                deadline = Some(Instant::now() + retry_interval);
+            }
+        }
+
+        tokio::select! {
+            biased;
+            _ = carrier.resync_changed.notified() => {},
+            changed = writes.changed() => {
+                if changed.is_err() { return }
+            },
+            _ = async { sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {},
+            result = async { reply.as_mut().unwrap().await }, if reply.is_some() => {
+                reply = None;
+                // A catch-up call's transport reply is never a caught-up notice.
+                if let Some(sent) = previous.as_ref().filter(|sent| sent.hold.is_some()) {
+                    acknowledged = result.is_ok_and(|value| value.is_object() && value.get("error").is_none())
+                        && sent.is_current(store).unwrap_or(false);
+                }
+            },
+        }
     }
 }
 
@@ -235,7 +368,9 @@ impl Carrier {
             .await;
             drop(hold);
             tokio::select! {
+                biased;
                 _ = Self::run_watch(&surface, &callosum, retry_interval) => {},
+                _ = carrier_resync(&surface, &callosum, retry_interval) => {},
                 _ = Self::run(Arc::clone(&surface), client, retry_interval, writes, rechecked_at) => {},
             }
         })
@@ -315,13 +450,14 @@ impl Carrier {
         let mut wait = first_wait;
         loop {
             let refused = carrier.watch_once(surface, callosum, retry_interval).await;
+            surface.store().fleet_guard_watch_ended(refused);
+            carrier.resync_changed.notify_one();
             {
                 let _serial = carrier.serial.lock().await;
                 if carrier.rows().is_some() {
                     wait = first_wait;
                 }
                 carrier.replace_rows(None);
-                surface.store().fleet_guard_watch_ended(refused);
             }
             sleep(wait).await;
             wait = wait.saturating_mul(2).min(retry_interval);
@@ -378,13 +514,33 @@ impl Carrier {
         value: &Value,
         retry_interval: Duration,
     ) {
+        self.observing_book.store(true, Ordering::Release);
+        self.resync_changed.notify_one();
+        self.install_book(surface, callosum, value, retry_interval)
+            .await;
+        self.observing_book.store(false, Ordering::Release);
+        self.resync_changed.notify_one();
+        #[cfg(test)]
+        self.book_processed.notify_one();
+    }
+
+    async fn install_book(
+        &self,
+        surface: &Arc<ReadSurface>,
+        callosum: &Callosum,
+        value: &Value,
+        retry_interval: Duration,
+    ) {
         let Some(guard) = surface.fleet_record_guard() else {
             return;
         };
         let store = surface.store();
-        let mut serial = self.serial.lock().await;
-        self.replace_rows(None);
-        store.fleet_guard_book_unreadable();
+        {
+            let _serial = self.serial.lock().await;
+            self.replace_rows(None);
+            store.fleet_guard_book_unreadable();
+            self.resync_changed.notify_one();
+        }
         let Some(book) = GuardBook::decode(value, guard.machine_id()) else {
             return;
         };
@@ -393,24 +549,34 @@ impl Carrier {
         };
         // Do not advance to another frame while a transition still needs its write or mark.
         let mut published = false;
-        loop {
+        let _serial = loop {
             if !published {
-                published = store.start_fleet_guard().is_ok()
-                    && match store.retry_fleet_guard_transition(|| store.retry_fleet_guard_mark()) {
-                        Ok(Some(_)) => true,
-                        Ok(None) => store
-                            .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
-                            .is_ok(),
-                        Err(_) => false,
-                    };
+                let store = Arc::clone(store);
+                let book = book.clone();
+                published = crate::blocking_task(move || {
+                    store.start_fleet_guard().is_ok()
+                        && match store
+                            .retry_fleet_guard_transition(|| store.retry_fleet_guard_mark())
+                        {
+                            Ok(Some(_)) => true,
+                            Ok(None) => store
+                                .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
+                                .is_ok(),
+                            Err(_) => false,
+                        }
+                })
+                .await
+                .unwrap_or(false);
             }
+            let serial = self.serial.lock().await;
             if published && rows.record_left_out(store).is_ok() {
-                break;
+                break serial;
             }
             drop(serial);
+            #[cfg(test)]
+            self.book_retrying.notify_one();
             sleep(retry_interval).await;
-            serial = self.serial.lock().await;
-        }
+        };
         self.replace_rows(Some(rows));
         let _ = self
             .recheck_with_keys(surface, callosum, Recheck::Retry)
@@ -463,6 +629,9 @@ impl Carrier {
             .await
         {
             Ok(answer) => {
+                *self.last_delivery.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Instant::now());
+                self.resync_changed.notify_one();
                 if let Some(reason) = answer.reason.as_deref() {
                     // Early refusals are not reportable: the container has not
                     // been authenticated. A forged conflicting digest could

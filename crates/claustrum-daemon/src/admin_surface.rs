@@ -4958,7 +4958,11 @@ mod tests {
         ];
         let tip = r.store.audit_tip().unwrap();
         for op in ops {
-            let mut body = base.clone();
+            let mut body = if op == "secret_revoke_grant" {
+                json!({"v": 3, "grant_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"})
+            } else {
+                base.clone()
+            };
             body["op"] = json!(format!("admin.{op}"));
             if op == "set_charge_basis" {
                 body["v"] = json!(4);

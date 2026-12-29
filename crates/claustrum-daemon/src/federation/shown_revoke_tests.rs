@@ -603,6 +603,8 @@ async fn admin_shown_revoke_decoders_reject_closed_shapes_before_evidence() {
     let mut cases = vec![
         format!(r#"{{{fields}}}"#),
         format!(r#"{{{fields},"grant_id":null}}"#),
+        format!(r#"{{{fields},"grant_id":"{grant}","agent":"fixture"}}"#),
+        format!(r#"{{{fields},"grant_id":"{grant}","approver":"fixture"}}"#),
         format!(r#"{{{fields},"shown":null}}"#),
         format!(r#"{{{fields},"shown":null,"grant_id":"{grant}"}}"#),
         format!(r#"{{{fields},"shown":{shown},"grant_id":"{grant}"}}"#),
@@ -792,6 +794,42 @@ async fn admin_shown_revoke_rechecks_candidate_group_roster_and_bind_after_statu
         assert_eq!(actual, expected);
         assert_eq!(asker.calls(), ["catalog", "status", "roster"]);
         assert_eq!(revoke_count(&rig), (0, 0));
+    }
+}
+
+#[tokio::test]
+async fn signed_admin_shown_revoke_requires_the_original_route_after_the_roster_read() {
+    for reconnect in [false, true] {
+        let (rig, key) = operator_rig();
+        rig.bind_desktop().await;
+        let asker = Arc::new(Asker::new(Some(status([row(&key, TARGET, "applied")]))));
+        let release = asker.hold(false);
+        rig.admin.attach_grant_state_test_asker(asker.clone());
+        let signed = rig.signed_admin_params(&operator_request(&key)).await;
+        let mut replies = rig.start_request(OP_ADMIN_OP, signed).await;
+        asker.roster_entered.notified().await;
+        assert_eq!(asker.calls(), ["catalog", "status", "roster"]);
+        assert_eq!(revoke_count(&rig), (0, 0));
+        if reconnect {
+            // Same channel and principal, but the new connection did not submit this request.
+            rig.rebind_desktop().await;
+        }
+        release.send(()).unwrap();
+        let frame = replies.recv().await.unwrap();
+        if reconnect {
+            assert_eq!(revoke_count(&rig), (0, 0));
+            assert_eq!(frame.header.ty, FrameType::Error);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&frame.body).unwrap(),
+                json!({
+                    "code":"admin_refused",
+                    "message":"approval_unavailable/transient: reason=route_closed"
+                })
+            );
+        } else {
+            assert_eq!(result(frame), json!({"outcome":"revoked"}));
+            assert_eq!(revoke_count(&rig), (1, 1));
+        }
     }
 }
 

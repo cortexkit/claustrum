@@ -337,6 +337,74 @@ fn queued(store: &EncryptedStore) -> (String, Vec<u8>, String, Option<String>) {
     )).unwrap()
 }
 
+#[tokio::test]
+async fn terminal_history_remote_secret_revokes_keep_only_the_checked_permission_words() {
+    for shown in [false, true] {
+        let (_root, store) = taxonomy_tests::rig("terminal-history-remote-secret", u8::from(shown));
+        secret_page::switched(&store, FLEET, true);
+        let (r, bytes) = offer(&store, A, "notes-key", None, 44);
+        assert_eq!(
+            store.secret_permissions_list(None, NOW).unwrap()["grants"],
+            json!([])
+        );
+        assert_eq!(store.terminal_history_end().unwrap(), 0);
+        if !shown {
+            let key = SigningKey::from_bytes((&[44; 32]).into()).unwrap();
+            deliver(&store, &bytes, &key).await;
+            assert_eq!(store.terminal_history_end().unwrap(), 0);
+        }
+        let good = shown.then(|| evidence(&store, &r, &[(&r, applied_a())]));
+        let command = || match &good {
+            Some(good) => store
+                .secret_terminal_revoke_shown(&r, Some(MACHINE), good, "terminal", || NOW)
+                .unwrap()
+                .unwrap(),
+            None => crate::admin_ops::apply_terminal(
+                &store,
+                crate::admin_ops::AdminOpBody::SecretRevokeGrant {
+                    v: 2,
+                    request: crate::admin_ops::SecretRevokeGrantRequest::Plain {
+                        grant_id: r.grant_id.clone(),
+                    },
+                },
+                "terminal",
+                crate::admin_approval::ApprovalContext::Offline,
+                None,
+                None,
+            )
+            .unwrap(),
+        };
+        assert_eq!(command(), json!({"outcome":"revoked"}));
+        assert_eq!(command(), json!({"outcome":"revoked"}));
+        let report: String = store
+            .store
+            .with_conn(|conn| {
+                let count: i64 =
+                    conn.query_row("SELECT count(*) FROM terminal_history_outbox", [], |r| {
+                        r.get(0)
+                    })?;
+                assert_eq!(count, 1);
+                conn.query_row("SELECT removed FROM terminal_history_outbox", [], |r| {
+                    r.get(0)
+                })
+            })
+            .unwrap();
+        assert!(!report.contains(A));
+        assert!(!report.contains(FP_A));
+        let report: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["scope"], "all_computers");
+        assert_eq!(report["by"], json!({"place":"this_computer"}));
+        assert_eq!(
+            report["rows"],
+            json!([{
+                "id":ID, "module":"claustrum", "subject_label":"notes-key", "scope":"api_key",
+                "scope_label":"use notes-key on api.test on another computer", "agent_id":"agent_a",
+                "holder":{"kind":"agent", "agent_id":"agent_a", "workers": true}, "granted_at_ms":10
+            }])
+        );
+    }
+}
+
 #[test]
 fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
     let (_root, store) = taxonomy_tests::rig("shown-revoke-queue", 74);

@@ -24,6 +24,7 @@ fn applied() -> ShownStatus {
 
 fn grant(id: usize, digest: usize) -> ShownGrant {
     ShownGrant {
+        history_row: None,
         fleet: FLEET.into(),
         key: RecordKey {
             id: format!("{id:032x}"),

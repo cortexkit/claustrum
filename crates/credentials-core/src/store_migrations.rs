@@ -1501,6 +1501,15 @@ pub(super) const MIGRATIONS: &[Migration] = &[
                      ALTER TABLE secret_grants ADD COLUMN sudo_start_id TEXT; \
                      ALTER TABLE retired_secret_grants ADD COLUMN sudo_start_id TEXT;",
     },
+    Migration {
+        version: super::TERMINAL_HISTORY_SCHEMA_VERSION,
+        statements: "CREATE TABLE terminal_history_outbox (\
+                         seq INTEGER PRIMARY KEY AUTOINCREMENT,\
+                         pressed_at_ms INTEGER NOT NULL,\
+                         given TEXT,\
+                         removed TEXT\
+                     );",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

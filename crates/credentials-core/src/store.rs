@@ -100,6 +100,8 @@ mod grant_provenance;
 pub mod grant_revoke_barrier;
 #[path = "store_grants.rs"]
 mod grants;
+#[path = "store_terminal_history.rs"]
+pub mod terminal_history;
 use grant_provenance::{grant_install_ms, GrantProvenance};
 
 #[path = "store_charge_basis.rs"]
@@ -152,6 +154,7 @@ const LOST_CARDS_SCHEMA_VERSION: u32 = 95;
 const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
 /// The last attempt to read a local GitHub Copilot login's quota.
 const COPILOT_USAGE_SCHEMA_VERSION: u32 = 97;
+const TERMINAL_HISTORY_SCHEMA_VERSION: u32 = 99;
 #[path = "store_copilot_usage.rs"]
 mod copilot_usage;
 pub use copilot_usage::CopilotUsageTarget;

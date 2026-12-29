@@ -869,10 +869,10 @@ impl EncryptedStore {
                         op_now,
                     )
                 }
-                PhoneOperation::Revoke { grant_id } => self.revoke_grant_tx(tx, grant_id, &device.route_id(), op_now, None),
+                PhoneOperation::Revoke { grant_id } => self.revoke_grant_tx(tx, grant_id, &device.route_id(), op_now, None, None),
                 PhoneOperation::ShownRevoke(request) => {
                     let (machine, evidence) = shown_revoke.unzip();
-                    self.revoke_shown_grant_tx(tx, request, machine.flatten(), evidence, &device.route_id(), op_now)
+                    self.revoke_shown_grant_tx(tx, request, machine.flatten(), evidence, &device.route_id(), op_now, false)
                 }
                 PhoneOperation::Register { .. } | PhoneOperation::DepositKeys | PhoneOperation::Home => unreachable!(),
             }

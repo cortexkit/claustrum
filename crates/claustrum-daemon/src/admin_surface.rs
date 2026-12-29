@@ -2079,7 +2079,8 @@ impl AdminSurface {
         let actor = actor.to_owned();
         let spawn = move |effects: Option<WideningEffects>,
                           flow_pins: Option<FlowPinCarryPlan>,
-                          incarnation: Option<String>| {
+                          incarnation: Option<String>,
+                          terminal: bool| {
             tokio::task::spawn_blocking(move || {
                 // The worker owns the admission guard: a dropped reply cannot unlock
                 // the credential before this mutation commits.
@@ -2093,7 +2094,17 @@ impl AdminSurface {
                     _ => None,
                 };
                 let mut result = with_approval(&binds, effects.as_ref(), |context| {
-                    if let Some(incarnation) = incarnation.as_deref() {
+                    if terminal {
+                        credentials_core::admin_ops::apply_terminal(
+                            &store,
+                            op,
+                            actor,
+                            context,
+                            flow_pins.as_ref(),
+                            machine.as_deref(),
+                        )
+                        .map_err(AdminApplyError::Store)
+                    } else if let Some(incarnation) = incarnation.as_deref() {
                         credentials_core::admin_ops::apply_fenced(
                             &store,
                             op,
@@ -2149,19 +2160,19 @@ impl AdminSurface {
         };
         let worker = match admission {
             AdminAdmission::Exempt(Some((bind, epochs))) => {
-                match bind.while_live(epochs, || spawn(None, None, None)) {
+                match bind.while_live(epochs, || spawn(None, None, None, false)) {
                     Some(worker) => worker,
                     None => return AdminDispatch::BindChanged,
                 }
             }
-            AdminAdmission::Exempt(None) => spawn(None, None, None),
+            AdminAdmission::Exempt(None) => spawn(None, None, None, false),
             AdminAdmission::OperatorConfirmed(
                 DirectApproval {
                     effects, flow_pins, ..
                 },
                 bind,
                 epochs,
-            ) => match bind.while_live(epochs, || spawn(Some(effects), flow_pins, None)) {
+            ) => match bind.while_live(epochs, || spawn(Some(effects), flow_pins, None, false)) {
                 Some(worker) => worker,
                 None => return AdminDispatch::BindChanged,
             },
@@ -2174,7 +2185,7 @@ impl AdminSurface {
             }) => {
                 // A rebound phone route gets no write and no reply.
                 let live = crate::operator_admission::while_live(epochs, channel, epoch, || {
-                    spawn(Some(effects), None, incarnation)
+                    spawn(Some(effects), None, incarnation, false)
                 });
                 match live {
                     Some(worker) => worker,
@@ -2187,9 +2198,9 @@ impl AdminSurface {
                 effects,
                 flow_pins,
             }) => {
-                let Some(worker) =
-                    self.while_direct(channel, epoch, || spawn(Some(effects), flow_pins, None))
-                else {
+                let Some(worker) = self.while_direct(channel, epoch, || {
+                    spawn(Some(effects), flow_pins, None, true)
+                }) else {
                     return AdminDispatch::Daemon(approval_unavailable("route_closed"));
                 };
                 worker
@@ -2260,15 +2271,26 @@ impl AdminSurface {
         )
         .await;
         let actor = actor.to_owned();
+        let terminal = matches!(route, ShownRevokeRoute::Direct { .. });
         let Some(worker) = route.while_live(self, || {
             tokio::task::spawn_blocking(move || {
-                store.secret_operator_revoke_shown(
-                    &shown,
-                    machine.as_deref(),
-                    &evidence,
-                    &actor,
-                    clock,
-                )
+                if terminal {
+                    store.secret_terminal_revoke_shown(
+                        &shown,
+                        machine.as_deref(),
+                        &evidence,
+                        &actor,
+                        clock,
+                    )
+                } else {
+                    store.secret_operator_revoke_shown(
+                        &shown,
+                        machine.as_deref(),
+                        &evidence,
+                        &actor,
+                        clock,
+                    )
+                }
             })
         }) else {
             return route.closed();

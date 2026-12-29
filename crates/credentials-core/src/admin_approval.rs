@@ -29,12 +29,14 @@ pub enum ApprovalContext<'a> {
 pub struct ApprovalGuard<'a> {
     widening: Option<(&'a AdminOpBody, ApprovalContext<'a>)>,
     flow_pins: Option<&'a FlowPinCarryPlan>,
+    history: Option<super::terminal_history::Press>,
 }
 
 impl<'a> ApprovalGuard<'a> {
     pub const EXEMPT: Self = Self {
         widening: None,
         flow_pins: None,
+        history: None,
     };
 
     pub fn for_op(op: &'a AdminOpBody, context: ApprovalContext<'a>) -> Self {
@@ -45,7 +47,20 @@ impl<'a> ApprovalGuard<'a> {
         Self {
             widening: Some((op, context)),
             flow_pins: None,
+            history: None,
         }
+    }
+
+    pub(crate) fn with_terminal_history(
+        mut self,
+        history: Option<super::terminal_history::Press>,
+    ) -> Self {
+        self.history = history;
+        self
+    }
+
+    pub(crate) fn terminal_history(self) -> Option<super::terminal_history::Press> {
+        self.history
     }
 
     /// Attach the snapshot only after the computer confirms carrying these pins.

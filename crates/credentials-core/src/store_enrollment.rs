@@ -1,6 +1,6 @@
 //! Enrollment proposals, approvals, polling, and lease-free listings.
 
-use super::*;
+use super::{store_agent_secrets::credential_permissions, *};
 
 const RETIRED_UNCOLLECTED_DETAIL: &str = "retired_uncollected";
 /// History detail of a poll that replaced an already collected token. The first
@@ -1137,7 +1137,17 @@ impl EncryptedStore {
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<(String, Option<String>), StoreOpError> {
         self.fenced_write_approved(approval, |tx| {
-            self.approve_enrollment_with_requested_grants_tx(
+            let history = approval.terminal_history().filter(|_| grant_requested);
+            let matches = |grant: &ReadGrant| {
+                grant.principal_kind == "enrolled" && grant.principal_id == final_name
+            };
+            let prior = if history.is_some() && keep_grants {
+                credential_permissions::permission_rows_matching(tx, matches)?
+            } else {
+                Vec::new()
+            };
+            let now = grant_install_ms();
+            let result = self.approve_enrollment_with_requested_grants_tx(
                 tx,
                 ApplyAuthority::AdminMac,
                 request_id,
@@ -1146,8 +1156,17 @@ impl EncryptedStore {
                 display_name,
                 grant_requested,
                 actor,
-                grant_install_ms(),
-            )
+                now,
+            )?;
+            if let Some(press) = history.filter(|_| result.is_ok()) {
+                let prior: std::collections::BTreeSet<_> =
+                    prior.iter().filter_map(|row| row["id"].as_str()).collect();
+                let mut rows = credential_permissions::permission_rows_matching(tx, matches)?;
+                rows.retain(|row| row["id"].as_str().is_some_and(|id| !prior.contains(id)));
+                rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                press.save(tx, terminal_history::Kind::Given, now, rows)?;
+            }
+            Ok(result)
         })?
     }
 
@@ -1409,6 +1428,15 @@ impl EncryptedStore {
         name: &str,
         actor: &str,
     ) -> Result<Vec<ReadGrant>, StoreOpError> {
+        self.revoke_enrollment_with_history(name, actor, None)
+    }
+
+    pub(crate) fn revoke_enrollment_with_history(
+        &self,
+        name: &str,
+        actor: &str,
+        history: Option<terminal_history::Press>,
+    ) -> Result<Vec<ReadGrant>, StoreOpError> {
         let now = now_ms();
         let audit_key = self.audit_key.clone();
         self.fenced_write(|tx| {
@@ -1429,6 +1457,13 @@ impl EncryptedStore {
                 Some(name),
                 newest_migration_version(),
             )?;
+            let mut rows = if history.is_some() && !removed_grants.is_empty() {
+                credential_permissions::permission_rows_matching(tx, |grant| {
+                    grant.principal_kind == "enrolled" && grant.principal_id == name
+                })?
+            } else {
+                Vec::new()
+            };
             tx.execute(
                 "DELETE FROM read_grants WHERE principal_kind = 'enrolled' AND principal_id = ?1",
                 [name],
@@ -1469,6 +1504,10 @@ impl EncryptedStore {
                     alarm: None,
                 },
             )?;
+            if let Some(press) = history {
+                rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+                press.save(tx, terminal_history::Kind::Removed, now, rows)?;
+            }
             Ok(Some(removed_grants))
         })
         .map_err(StoreOpError::from)?

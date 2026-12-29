@@ -34,6 +34,8 @@ mod agent_cards;
 pub(crate) mod card_check;
 #[path = "access_cingulate_join.rs"]
 pub(crate) mod join;
+#[path = "terminal_history.rs"]
+mod terminal_history;
 // The module tests below drive the store directly with the wall clock.
 #[cfg(test)]
 use crate::secret_phone::wall_now_ms;
@@ -48,7 +50,11 @@ impl<'a> Cingulate<'a> {
         Self(outbound)
     }
 
-    async fn call_raw(&self, method: &str, params: Value) -> Result<Value, OutboundError> {
+    pub(crate) async fn call_raw(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, OutboundError> {
         self.0
             .call(
                 APPROVALS_ROUTE,
@@ -897,6 +903,16 @@ pub(crate) async fn run_pass(
         || store_call(store, move |store| store.access_feed_needed(clock))
             .await
             .unwrap_or(true)
+}
+
+pub(crate) fn spawn_workers(
+    store: &Arc<EncryptedStore>,
+    outbound: &OutboundClient,
+    phone: &Arc<PhoneRequests>,
+) -> [crate::AbortOnDrop; 2] {
+    let history = tokio::spawn(terminal_history::run(Arc::clone(store), outbound.clone()));
+    let cards = spawn(Arc::clone(store), outbound.clone(), Arc::clone(phone));
+    [crate::AbortOnDrop(history), crate::AbortOnDrop(cards)]
 }
 
 pub(crate) fn spawn(

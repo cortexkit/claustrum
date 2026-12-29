@@ -1510,6 +1510,7 @@ async fn no_computer_cases(s: &mut Samples) {
     s.retired_case("approve_development_without_computer");
     register_phone(&v.rig);
     s.approve_unrecorded(&v.rig, &required).await;
+    assert_eq!(v.rig.store.terminal_history_end().unwrap(), 0);
     s.statement_with_retired_envelope("grant_without_computer", &required);
 }
 

@@ -1898,6 +1898,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "access_cingulate_agent_cards.rs",
         "access_cingulate_card_check.rs",
         "access_cingulate_join.rs",
+        "terminal_history.rs",
+        "terminal_history_tests.rs",
         "access_approval_samples_tests.rs",
         "login_daemon.rs",
         "config_gate.rs",

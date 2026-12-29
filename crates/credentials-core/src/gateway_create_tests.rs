@@ -790,12 +790,14 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "refresh_outages",
             "remote_record_conditions",
             "settings_ref_sets",
-            "stored_tokens"
+            "stored_tokens",
+            "terminal_history_outbox"
         ]
     );
     assert!(rows(&store, "credential_gateway_settings").is_empty());
     assert!(rows(&store, "credential_orgs").is_empty());
     assert!(rows(&store, "declared_grant_sets").is_empty());
+    assert!(rows(&store, "terminal_history_outbox").is_empty());
     for ((table, mut after), (_, before)) in
         snapshot(&store, &tables_before).into_iter().zip(&before)
     {

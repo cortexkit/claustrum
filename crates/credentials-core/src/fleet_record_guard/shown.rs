@@ -119,6 +119,12 @@ fn decode_shown(bytes: &[u8], now: u64) -> Option<ShownGrant> {
         _ => return None,
     };
     Some(ShownGrant {
+        history_row: super::secret_permission_rows::remote_removal_row(
+            &incoming.header.key.id,
+            row,
+            grant.issued_at_ms,
+            payload.expires_at_ms(),
+        ),
         fleet: incoming.header.fleet_id,
         key: incoming.header.key,
         target: target.clone(),

@@ -9,14 +9,14 @@ use cortexkit_fleet_records::Computers;
 use serde_json::{json, Value};
 
 use super::{
-    fleet_permission_id, secret_preparation::signs_in, secret_release::signed_scope,
-    secret_removal::live_own_grants,
+    fleet_permission_id, secret_delivery::signed_sign_in, secret_preparation::signs_in,
+    secret_release::signed_scope, secret_removal::live_own_grants,
 };
 use crate::agent_secret::{
     refused_address_label, shown_address, sign_in_label, SecretRule, SecretScope,
 };
 use crate::store::fleet_records::{AcceptedGrant, FleetRecordTransaction, GrantRow};
-use cingulate_grant::{SecretDestination, SecretKind};
+use cingulate_grant::{Row, SecretDestination, SecretKind, SubjectKind};
 
 /// One row per row key among this computer's live fleet secret grants, sorted by id.
 /// Inert copies of grants for other computers are not accepted grants and never appear.
@@ -78,8 +78,7 @@ fn text<'a>(value: &'a Value, key: &str) -> rusqlite::Result<&'a str> {
 }
 
 /// The listed holder and, for an agent-held row, the head's agent id; a flow row has none.
-fn holder(row: &GrantRow) -> rusqlite::Result<(Value, Option<&str>)> {
-    let stored = &row.holder;
+fn holder(stored: &Value) -> rusqlite::Result<(Value, Option<&str>)> {
     match text(stored, "kind")? {
         "agent" => {
             let agent_id = text(stored, "agent_id")?;
@@ -151,6 +150,96 @@ fn secret_scope_label(name: &str, scope: &SecretScope) -> Option<String> {
     })
 }
 
+fn secret_destination_label(
+    name: &str,
+    destination: &SecretDestination,
+    sign_in: bool,
+) -> Option<String> {
+    match signed_scope(destination) {
+        Some(scope) if sign_in && scope.is_site_login() => Some(sign_in_label(name, scope.sites())),
+        Some(scope) => secret_scope_label(name, &scope),
+        // The permission stays listed, so the person can still remove it.
+        None if destination.kind == SecretKind::AgentApiKey
+            && SecretScope::use_names_refused_address("agent_api_key", &destination.r#use) =>
+        {
+            Some(refused_address_label(name))
+        }
+        None => None,
+    }
+}
+
+fn credential_destination_label(
+    name: &str,
+    destination: &SecretDestination,
+) -> rusqlite::Result<String> {
+    let target = &destination.r#use;
+    Ok(format!(
+        "use {name} on {}{}",
+        text(target, "host")?,
+        target["path_prefix"].as_str().unwrap_or("")
+    ))
+}
+
+/// A checked or shown remote record is not in this computer's permissions list. Use
+/// the same holder and destination wording, but never include the computer or signer.
+pub(super) fn remote_removal_row(
+    id: &str,
+    row: &Row,
+    issued_at_ms: u64,
+    expires_at_ms: Option<i64>,
+) -> Option<Value> {
+    let subject = row.subject();
+    let destination = subject.destination.as_ref();
+    let scope = destination.map(|destination| match destination.kind {
+        SecretKind::AgentApiKey => "api_key",
+        SecretKind::SiteLogin => "site_login",
+        SecretKind::LocalProgram => "local_program",
+    });
+    let sign_in = signed_sign_in(row);
+    let (name, label) = match subject.kind {
+        SubjectKind::Secret => {
+            let name = subject.id.as_str();
+            let label = destination
+                .and_then(|destination| secret_destination_label(name, destination, sign_in))
+                .unwrap_or_else(|| match (scope, sign_in) {
+                    (Some("site_login"), true) => format!("sign in with {name}"),
+                    (Some("site_login"), false) => format!("fill {name}"),
+                    _ => format!("use {name}"),
+                });
+            (name, label)
+        }
+        SubjectKind::Credential => {
+            let name = subject.id.strip_prefix("credential:")?;
+            (
+                name,
+                destination
+                    .and_then(|destination| credential_destination_label(name, destination).ok())
+                    .unwrap_or_else(|| format!("use {name}")),
+            )
+        }
+        _ => return None,
+    };
+    let stored_holder = serde_json::to_value(row.holder()).ok()?;
+    let (holder, agent_id) = holder(&stored_holder).ok()?;
+    let mut listed = json!({
+        "module":"claustrum", "id":id, "holder":holder, "subject_label":name,
+        "scope_label":format!("{label} on another computer"), "granted_at_ms":issued_at_ms,
+    });
+    if let Some(scope) = scope {
+        listed["scope"] = json!(scope);
+    }
+    if let Some(agent_id) = agent_id {
+        listed["agent_id"] = json!(agent_id);
+    }
+    if let Some(end) = expires_at_ms {
+        listed["expires_at_ms"] = json!(end);
+    }
+    if let Some(methods) = row.methods() {
+        listed["methods"] = json!(methods);
+    }
+    Some(listed)
+}
+
 fn render(
     tx: &FleetRecordTransaction<'_, '_>,
     grant: &AcceptedGrant,
@@ -166,7 +255,7 @@ fn render(
     if destination.kind == SecretKind::LocalProgram {
         return Ok(None);
     }
-    let (holder, agent_id) = holder(row)?;
+    let (holder, agent_id) = holder(&row.holder)?;
     match (filter, agent_id) {
         (Some(wanted), Some(head)) if wanted != head => return Ok(None),
         (Some(_), None) => return Ok(None),
@@ -176,24 +265,8 @@ fn render(
     let subject_id = text(&row.subject, "id")?;
     let (subject_label, scope_label) = match text(&row.subject, "kind")? {
         "secret" => {
-            let label = match signed_scope(&destination) {
-                Some(scope) if sign_in && scope.is_site_login() => {
-                    sign_in_label(subject_id, scope.sites())
-                }
-                Some(scope) => {
-                    secret_scope_label(subject_id, &scope).ok_or(rusqlite::Error::InvalidQuery)?
-                }
-                // The permission stays listed, so the person can still remove it.
-                None if api_key
-                    && SecretScope::use_names_refused_address(
-                        "agent_api_key",
-                        &destination.r#use,
-                    ) =>
-                {
-                    refused_address_label(subject_id)
-                }
-                None => return Err(rusqlite::Error::InvalidQuery),
-            };
+            let label = secret_destination_label(subject_id, &destination, sign_in)
+                .ok_or(rusqlite::Error::InvalidQuery)?;
             (subject_id, label)
         }
         // An automation's saved key: the subject names the key id, and the destination is
@@ -202,12 +275,7 @@ fn render(
             let key_id = subject_id
                 .strip_prefix("credential:")
                 .ok_or(rusqlite::Error::InvalidQuery)?;
-            let target = &destination.r#use;
-            let label = format!(
-                "use {key_id} on {}{}",
-                text(target, "host")?,
-                target["path_prefix"].as_str().unwrap_or("")
-            );
+            let label = credential_destination_label(key_id, &destination)?;
             (key_id, label)
         }
         _ => return Err(rusqlite::Error::InvalidQuery),

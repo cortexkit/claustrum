@@ -632,6 +632,7 @@ async fn both_kinds_of_permission_are_removed_alike() {
                     &id,
                     Some(SSH_MACHINE),
                     NOW as u64 + 1,
+                    None,
                 )
             })
             .unwrap();

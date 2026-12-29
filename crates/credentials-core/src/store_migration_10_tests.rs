@@ -1174,6 +1174,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     );
     let mut after = every_table_row(&store.store);
     remove_grant_revocation_additions(&mut after);
+    assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
     remove_move_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
@@ -1357,6 +1358,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         );
         let mut after = every_table_row(&copy);
         remove_grant_revocation_additions(&mut after);
+        assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
         remove_move_additions(&mut after);
         remove_secret_permission_additions(&mut after);
         remove_sync_additions(&mut after);
@@ -1645,6 +1647,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
         );
     }
     remove_grant_revocation_additions(&mut after);
+    assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
     remove_move_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
@@ -2813,6 +2816,15 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("grant_id", "TEXT", true, None, true),
                 column("repo", "TEXT", true, None, true),
                 column("dropped", "INTEGER", true, Some("0"), false),
+            ],
+        ),
+        (
+            "terminal_history_outbox",
+            vec![
+                column("seq", "INTEGER", false, None, true),
+                column("pressed_at_ms", "INTEGER", true, None, false),
+                column("given", "TEXT", false, None, false),
+                column("removed", "TEXT", false, None, false),
             ],
         ),
         (

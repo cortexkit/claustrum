@@ -5410,6 +5410,32 @@ The `scope` is the stored operation: `read`, `list`, `sign`, `open`, `seal`,
 `deposit`, `account_token`, `policy_token`, `installation_token`, or `account_identity`. The timestamp is
 the grant's creation time.
 
+#### Terminal permission history
+
+After a committed terminal `admin.op`, the vault reports explicit grants and revokes
+on its own Approvals route (`cingulate`). It uses `permissions.report_given` with
+`history-given/v1` and `permissions.report_removed` with `history-removals/v1`.
+It sends `pressed: "command_line"` and `by: {"place":"this_computer"}`. It adds
+`verified: true` only when the vault confirmed the person for that command.
+
+One command reports up to 64 rows of each kind with a `more` count for omissions.
+The whole call is limited to 1,310,720 bytes.
+Local given rows come from `permissions.list` after the change, removed rows from
+before it. Narrowing or ending one record behind a permission that remains listed
+does not report that permission as removed. For a terminal revoke of a remote
+secret grant not listed here, the vault uses the grant id and its known permission
+wording, without naming the other computer. A report with `scope: "all_computers"`
+records the scope of the removal, not its delivery to another computer.
+
+The audit transaction keeps the report until the daemon can send it, also for offline
+commands. The daemon retries unacknowledged reports with the same id, keeps at most
+200 presses for 30 days, and drops a kind for lack of capability only when a complete
+catalog proves that Approvals doesn't advertise it. No report is sent for an unchanged grant,
+a card answer, another operator surface, or an incidental removal from deleting
+a key or changing GitHub settings. The generic `permissions.revoke` adapter is
+not a `ck auth` revoke, even when called through the authenticated admin wrapper.
+Recordings are in `crates/credentials-module/tests/fixtures/terminal-history-v1/`.
+
 A module's row has the member `removal_note` when the module's last presented
 [declared grants](#22-declared-grants-for-first-party-modules) hold the same selector and
 operation: `"removal_note":"Nothing stops working: the same permission is built in."`. An app

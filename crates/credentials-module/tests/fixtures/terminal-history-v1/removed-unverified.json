@@ -1,0 +1,42 @@
+{
+  "reporter": {
+    "harness": "",
+    "principal": "reserved:claustrum",
+    "scoped": false
+  },
+  "reports": [
+    {
+      "call": {
+        "method": "permissions.report_removed",
+        "params": {
+          "by": {
+            "place": "this_computer"
+          },
+          "id": "4ac94a2f76d4cdd24c78b434d102858a83572afa8b2f8a1bad62bf3dfd5ef408",
+          "pressed": "command_line",
+          "removed_at_ms": 1798568533889,
+          "rows": [
+            {
+              "granted_at_ms": 1798568533798,
+              "holder": {
+                "kind": "module",
+                "module_id": "notes-reader"
+              },
+              "id": "cg_c1379ac81a87a26590efb8b5347408378d4fb6ab82ea1a8ee61ea800328ac383",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:relaxed-notes"
+            }
+          ],
+          "scope": "this_computer"
+        }
+      },
+      "reply": {
+        "result": {
+          "recorded": true
+        }
+      }
+    }
+  ]
+}

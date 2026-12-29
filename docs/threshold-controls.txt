@@ -1,4 +1,7 @@
 # One line per THRESHOLD constant: <constant> <file> <boundary test>
+MAX_CHECKS crates/claustrum-daemon/src/secret_copies.rs copies_keeps_eight_checks_and_evicts_the_oldest_on_nine
+CHECK_LIFETIME_LIMIT_MS crates/claustrum-daemon/src/secret_copies.rs copies_stops_at_one_hour_on_either_clock
+MAX_ITEMS crates/claustrum-daemon/src/secret_copies.rs copies_limits_the_sorted_reply_to_two_hundred
 CONFIRMED_KEYS_LIMIT crates/claustrum-daemon/src/federation/remote_read.rs a_direct_answer_about_the_keys_stands_just_under_60_seconds_and_for_one_list
 MAX_SHOWN_RECORDS crates/credentials-core/src/store_fleet_shown.rs shown_projection_caps_256_records_and_evicts_whole_ids_in_both_arrival_orders
 MAX_PRESSES crates/credentials-core/src/store_terminal_history.rs terminal_history_keeps_200_to_the_day_30_boundary

@@ -187,7 +187,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `remote list` | Logins this vault uses from another computer | `ck auth remote list` |
 | `move` | Let another of your computers hold a sign-in | `ck auth move --id chatgpt:openai --to "Mac Studio"` |
 | `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
-| `secret` | Manage Fonso secrets and their grants | `ck auth secret list` |
+| `secret` | Manage Fonso secrets and their grants; check for copies on a lost computer | `ck auth secret list` |
 | `key status` | Where the vault keeps its master key, and whether it can be read now | `ck auth key status` |
 | `recovery-key create` | Make a recovery key, or replace it with `--replace` | `ck auth recovery-key create` |
 | `recovery-key import` | Use the recovery key of your other computers here | `ck auth recovery-key import --expect-id <Key ID>` |

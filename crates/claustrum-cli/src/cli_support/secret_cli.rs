@@ -23,6 +23,8 @@ use credentials_core::admin_ops::{
 };
 use credentials_core::agent_secret::{self, UnusableKeyReason, ValidationError};
 
+#[path = "secret_copies_cli.rs"]
+mod copies;
 #[path = "secret_permissions.rs"]
 mod permissions;
 
@@ -43,6 +45,7 @@ pub fn cmd_secret(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         "desktop-confirm" => super::desktop_confirm_cli::setting(global, rest),
         "put" => put(global, rest),
         "list" => list(global, rest),
+        "copies-check" | "copies" => copies::run(global, verb, rest),
         "grants" => grants(global, rest),
         "delete" => delete(global, rest),
         "revoke" => revoke(global, rest),
@@ -89,6 +92,7 @@ const THIS_COMPUTER_ONLY_FLAGS: &[&str] = &["--name"];
 pub(crate) fn bool_flags(verb: &str) -> &'static [&'static str] {
     match verb {
         "put" => &["--this-computer-only"],
+        "copies-check" | "copies" => &["--json"],
         "this-computer-only" => &["--off"],
         _ => &[],
     }
@@ -104,6 +108,8 @@ pub(crate) fn flag_spec(verb: &str) -> Option<(&'static [&'static str], bool)> {
         "put" => (put_flags(), true),
         "revoke" => (REVOKE_FLAGS, false),
         "list" | "grants" => (&[], false),
+        "copies-check" => (&["--fingerprint"], false),
+        "copies" => (&["--check"], false),
         _ => return None,
     })
 }
@@ -194,6 +200,9 @@ pub fn help_text() -> &'static str {
       \x20 --target <user>              repeat for each approved local user\n\
       \x20 --computer <id or name>      delete: a sudo password of this other computer\n\
       \x20 --grant-id <id-or-reference> revoke one grant\n\
+       \x20 --fingerprint <hex>          copies-check: the paired computer\n\
+       \x20 --check <id>                 copies: the check ID from copies-check\n\
+       \x20 --json                       copies-check and copies: JSON output\n\
       \x20 --this-computer-only         put: keep the new secret on this computer\n\
       \x20 --off                        this-computer-only: let the secret sync\n\
       \x20                             again\n\
@@ -207,6 +216,8 @@ pub fn help_text() -> &'static str {
       device-signed fleet records; see ck auth help secret switch.\n\
       this-computer-only keeps a secret on this computer only, or lets it sync\n\
       again.\n\
+       copies-check takes evidence before removing a computer. copies lists the\n\
+       saved names to check after the account confirms the removal.\n\
       \n\
       SWITCHES\n\
       These five are on unless you turn them off. One you turn off stays off.\n\

@@ -339,7 +339,7 @@ impl EncryptedStore {
 }
 
 /// The kind `connectors.list` shows for a record, or `None` for a record it doesn't list.
-fn connector_kind(record: &VaultRecord) -> Option<&'static str> {
+pub(in crate::store) fn connector_kind(record: &VaultRecord) -> Option<&'static str> {
     match record.kind {
         CredentialKind::Oauth
             if record.refresh_adapter.as_deref().is_some_and(|adapter| {

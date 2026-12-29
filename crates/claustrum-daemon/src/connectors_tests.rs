@@ -1372,6 +1372,8 @@ mod connectors_contract {
                 | "secret.approve"
                 | "secret.approve_batch"
                 | "secret.list"
+                | crate::secret_copies::CHECK_OP
+                | crate::secret_copies::COPIES_OP
                 | "secret.delete"
                 | "secret.revoke_grant"
                 | "secret.home"

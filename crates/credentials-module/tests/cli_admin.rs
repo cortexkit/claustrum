@@ -11015,6 +11015,8 @@ fn every_secret_verb_refuses_a_flag_that_belongs_to_another_verb_and_has_a_help_
     vault.bootstrap();
     for (args, bogus) in [
         (vec!["list"], "--host"),
+        (vec!["copies-check"], "--check"),
+        (vec!["copies"], "--fingerprint"),
         (vec!["grants"], "--name"),
         (vec!["delete", "ops-key"], "--kind"),
         (vec!["revoke"], "--name"),
@@ -11047,6 +11049,8 @@ fn every_secret_verb_refuses_a_flag_that_belongs_to_another_verb_and_has_a_help_
     for verb in [
         "put",
         "list",
+        "copies-check",
+        "copies",
         "grants",
         "delete",
         "revoke",

@@ -121,6 +121,7 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 mod secret_call_route;
+mod secret_copies;
 mod secret_delete_names;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
@@ -2232,6 +2233,8 @@ impl std::fmt::Debug for ReadRequest {
                 | federation::ingress::OP_CLEAR_CONDITION
                 | secret_phone::OP_ACCESS_APPROVE
                 | secret_phone::KEY_DEPOSIT_OP
+                | secret_copies::CHECK_OP
+                | secret_copies::COPIES_OP
                 | callosum_fleet::DELIVER
                 | callosum_fleet::SHOWN
                 | policy_token::OP_POLICY_TOKEN
@@ -2302,6 +2305,8 @@ fn secret_carrier(
                 body.method.as_str(),
                 secret_phone::HOME_OP
                     | secret_phone::LIST_OP
+                    | secret_copies::CHECK_OP
+                    | secret_copies::COPIES_OP
                     | secret_phone::DELETE_OP
                     | "secret.approve"
                     | desktop_confirm::BATCH_OP
@@ -2570,6 +2575,8 @@ async fn dispatch_request(
                         request.method.as_str(),
                         secret_phone::HOME_OP
                             | secret_phone::LIST_OP
+                            | secret_copies::CHECK_OP
+                            | secret_copies::COPIES_OP
                             | secret_phone::DELETE_OP
                             | connect_describe::OP
                     )
@@ -4271,6 +4278,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             secret_use::WORKERS_CHOICE_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
             "secret-delete-elsewhere/v1".to_owned(),
+            secret_copies::CAPABILITY.to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -4476,6 +4484,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "access.approve".into(), description: Some("Allow a plugin to use the requested sign-in or key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on the phone or a Desktop.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: secret_copies::CHECK_OP.into(), description: Some("Check what a paired computer reported having.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: secret_copies::COPIES_OP.into(), description: Some("List keys and passwords to check after removal.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Revoke a Fonso's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             // Which vault holds this account's secrets, so a phone finds the home from a field it reads.
@@ -5212,6 +5222,7 @@ mod tests {
                 "secret-workers-choice/v1",
                 "agent-data/v1",
                 "secret-delete-elsewhere/v1",
+                "secret-copies/v1",
             ]
         );
     }
@@ -5305,6 +5316,8 @@ mod tests {
                 "secret.deposit_keys"
                     | connect_describe::OP
                     | "secret.list"
+                    | secret_copies::CHECK_OP
+                    | secret_copies::COPIES_OP
                     | "secret.home"
                     | "secret.targets"
                     | "secret.flow_install_status"
@@ -5455,6 +5468,8 @@ mod tests {
             ),
             ("access.approve", "Approve a plugin's access"),
             ("secret.list", "List secrets"),
+            ("secret.copies_check", "Check for copies"),
+            ("secret.copies", "List keys and passwords to check"),
             ("secret.delete", "Delete a secret"),
             ("secret.revoke_grant", "Stop a Fonso from using a secret"),
             ("secret.home", "Show where secrets are kept"),
@@ -8913,6 +8928,8 @@ mod tests {
                         | secret_phone::OP_ACCESS_APPROVE
                         | secret_phone::OP_PASSKEY_SEAL_PHONE
                         | secret_phone::LIST_OP
+                        | secret_copies::CHECK_OP
+                        | secret_copies::COPIES_OP
                         | secret_phone::DELETE_OP
                         | connect_describe::OP
                         | secret_phone::HOME_OP => {
@@ -9959,10 +9976,11 @@ mod tests {
         assert_eq!(
             calls.iter().map(|(method, _)| *method).collect::<Vec<_>>(),
             // The alert secrets belong to this computer's own keys, so they don't
-            // depend on where the account's secrets live.
+            // depend on where the account's secrets live. The copies queries run
+            // through AdminSurface, not the standalone phone store dispatcher.
             secret_phone::PHONE_OPS
                 .into_iter()
-                .filter(|op| *op != push_keys::SECRETS_READ)
+                .filter(|op| *op != push_keys::SECRETS_READ && !secret_copies::is_op(op))
                 .collect::<Vec<_>>()
         );
         for (method, params) in &calls {

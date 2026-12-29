@@ -258,6 +258,44 @@ impl Giving {
         self.work_for_job(job, now).is_some()
     }
 
+    pub(in crate::recovery_transfer) fn desktop_job(
+        &mut self,
+        key: &RequestKey,
+        statement: &[u8],
+        fingerprint: &str,
+        now: TimeSample,
+    ) -> Option<Job> {
+        self.maintain(now);
+        let entry = self.entry(key).ok()?;
+        let (Phase::Waiting(card), Some(work)) = (&entry.phase, &entry.approval) else {
+            return None;
+        };
+        let filed = work.filed.as_ref()?;
+        let job = Job {
+            key: key.clone(),
+            prepared: Arc::clone(&work.prepared),
+            step: Step::Read(Arc::clone(filed), card.card_id.clone()),
+        };
+        (work.prepared.statement.bytes() == statement
+            && self.desktop_job_is_current(&job, fingerprint, now))
+        .then_some(job)
+    }
+
+    pub(in crate::recovery_transfer) fn desktop_job_is_current(
+        &mut self,
+        job: &Job,
+        fingerprint: &str,
+        now: TimeSample,
+    ) -> bool {
+        self.work_for_job(job, now).is_some_and(|work| {
+            work.proof.is_none()
+                && work.filed.as_ref().is_some_and(|filed| {
+                    filed.answer_at.local_desktop
+                        && filed.signers.desktop_fingerprint() == Some(fingerprint)
+                })
+        })
+    }
+
     pub(in crate::recovery_transfer) fn fail_job(
         &mut self,
         job: &Job,
@@ -464,6 +502,11 @@ impl Giving {
 }
 
 impl Work {
+    #[cfg(test)]
+    pub(in crate::recovery_transfer) fn has_desktop_proof(&self) -> bool {
+        self.proof.is_some()
+    }
+
     pub(in crate::recovery_transfer) fn new(prepared: Prepared) -> Self {
         Self {
             prepared: Arc::new(prepared),

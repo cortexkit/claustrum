@@ -1875,6 +1875,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "recovery_transfer/approval_pass.rs",
         "recovery_transfer/approvals.rs",
         "recovery_transfer/clock.rs",
+        "recovery_transfer/desktop_sign.rs",
         "recovery_transfer/giving.rs",
         "recovery_transfer/giving_approval_replay.rs",
         "recovery_transfer/giving_approvals.rs",

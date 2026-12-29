@@ -26,6 +26,279 @@ use crate::{
 #[path = "approver_key_samples.rs"]
 mod samples;
 
+use crate::{
+    recovery_transfer::approval_replay::Replay,
+    tests::federation_fixture_support::{
+        self as support, wait_for_signal, Reply, SharedCallosumStandIn,
+    },
+};
+
+const TRANSFER_CARD: &str = "el-transfer-sign-test";
+const TRANSFER_RECEIVER_NAME: &str = "Vault receiver ✈\u{fe0f}";
+const TRANSFER_QUESTION: &str = "Give the recovery key to Vault receiver ✈ (33333333333333333333333322222222) from 22222222222222222222222222222222?";
+
+struct TransferRig {
+    rig: Rig,
+    stand: SharedCallosumStandIn,
+    replay: Replay,
+    public_key: Vec<u8>,
+    text: ApproverText,
+    pending: Value,
+    _root: TestTempDir,
+}
+
+impl TransferRig {
+    async fn new() -> Self {
+        use credentials_core::recovery_transfer::{decode_card_statement, transfer_card};
+
+        let mut rig = Rig::new(148);
+        let public_key = rig.create().await;
+        let text = texts::recovery_transfer(&fingerprint(&public_key), TRANSFER_RECEIVER_NAME);
+        let statement = URL_SAFE_NO_PAD.encode(&text.statements[0]);
+        let parsed = decode_card_statement(&statement).unwrap();
+        let card = transfer_card(&parsed).unwrap();
+        assert_eq!(card.receiver.name, TRANSFER_RECEIVER_NAME);
+        let held = rig.store.approver_key(MACHINE).unwrap().unwrap();
+        let replay = Replay::new(&statement, &json!({"devices":[]}), Some(held));
+        replay.install_waiting_desktop(
+            &rig.surface.recovery_transfer_peers,
+            &rig.store,
+            TRANSFER_CARD,
+        );
+        let pending = json!({
+            "elicitation_id": TRANSFER_CARD, "dedup_key": card.request_id,
+            "kind": "vault_recovery_transfer", "state": "pending",
+            "created_at_ms": card.issued_at_ms, "expires_at_ms": card.expires_at_ms,
+            "vault_recovery_transfer": {"statement_b64url": statement, "eligible_devices": [], "local_desktop": true},
+        });
+        let root = support::temp_root("transfer-desktop-sign");
+        let stand = SharedCallosumStandIn::start(&root).await;
+        assert!(rig.admin.home().attach_outbound(OutboundClient::for_daemon(
+            stand.connection_file(),
+            "claustrum",
+            Some("transfer-desktop-sign"),
+        )));
+        let fixture = Self {
+            rig,
+            stand,
+            replay,
+            public_key,
+            text,
+            pending,
+            _root: root,
+        };
+        fixture.answer(Reply::Ok(fixture.pending.clone()));
+        fixture
+    }
+
+    fn answer(&self, reply: Reply) {
+        self.stand
+            .answer(support::TARGET_MODULE, "consent.get", reply);
+    }
+
+    fn reads(&self) -> Vec<Value> {
+        self.stand
+            .ledger()
+            .into_iter()
+            .filter_map(|row| match row {
+                support::Ledger::Request {
+                    target,
+                    method,
+                    params,
+                } if method == "consent.get" => {
+                    assert_eq!(target, "cingulate");
+                    Some(params)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assert_unsigned(&self) {
+        assert!(self.rig.signatures().is_empty());
+        assert!(!self.replay.has_desktop_proof());
+    }
+}
+
+#[tokio::test]
+async fn recovery_transfer_sign_rejects_extra_parts_and_non_point_fingerprints_before_prompt() {
+    use p256::{elliptic_curve::sec1::ToEncodedPoint, pkcs8::EncodePublicKey};
+
+    let mut f = TransferRig::new().await;
+    let key = p256::PublicKey::from_sec1_bytes(&f.public_key).unwrap();
+    let fp_inputs = [
+        fingerprint(key.to_encoded_point(true).as_bytes()),
+        fingerprint(key.to_public_key_der().unwrap().as_bytes()),
+        fingerprint(
+            p256::ecdsa::SigningKey::from_slice(&[0x41; 32])
+                .unwrap()
+                .verifying_key()
+                .to_encoded_point(false)
+                .as_bytes(),
+        ),
+    ];
+    for wrong in fp_inputs {
+        let text = texts::recovery_transfer(&wrong, TRANSFER_RECEIVER_NAME);
+        assert_eq!(f.rig.sign(&text).await, not_signable(Value::Null));
+    }
+    for (field, value) in [
+        ("payloads_b64url", json!([])),
+        ("envelope", Value::Null),
+        ("tap_statement_b64url", json!("dGFw")),
+        ("denies", json!([])),
+        ("unknown", Value::Null),
+    ] {
+        let mut request = params(&f.text);
+        request[field] = value;
+        assert_eq!(
+            f.rig.call(SIGN, request).await,
+            not_signable(Value::Null),
+            "{field}"
+        );
+    }
+    let mut extra = f.text.clone();
+    extra.statements.push(extra.statements[0].clone());
+    assert_eq!(f.rig.sign(&extra).await, not_signable(Value::Null));
+    assert!(f.rig.asked().is_empty());
+    assert!(f.reads().is_empty());
+    f.assert_unsigned();
+
+    let reply = f.rig.sign(&f.text).await;
+    verified(&reply, &f.text.input, &f.public_key);
+    assert_eq!(f.rig.asked()[0]["summary"], TRANSFER_QUESTION);
+    assert_eq!(f.reads(), [json!({"elicitation_id": TRANSFER_CARD})]);
+    assert_eq!(
+        f.rig.signatures()[0].payload_hash.as_deref(),
+        Some(fingerprint(&f.text.input).as_str())
+    );
+    assert!(f.replay.has_desktop_proof());
+    assert_eq!(f.rig.sign(&f.text).await, not_signable(Value::Null));
+    assert!(f.rig.asked().is_empty());
+    assert_eq!(f.rig.signatures().len(), 1);
+}
+
+#[tokio::test]
+async fn recovery_transfer_sign_reads_the_exact_pending_card_after_the_question() {
+    let mut f = TransferRig::new().await;
+    let mut questions = f.rig.hold();
+    for case in [
+        "answered",
+        "withdrawn",
+        "replaced",
+        "missing",
+        "refused",
+        "no-reply",
+    ] {
+        f.rig.request(DESKTOP, 1, SIGN, &params(&f.text)).await;
+        let question = wait_for_signal(questions.recv()).await.unwrap();
+        let mut record = f.pending.clone();
+        let before = f.reads().len();
+        let reply = match case {
+            "answered" => {
+                record["state"] = json!("answered");
+                record["answered_at_ms"] = json!(NOW + 1);
+                record["answered_choice_id"] = json!("allow");
+                record["answered_route"] = json!({"kind":"phone", "device":"abcdabcdabcdabcdabcdabcdabcdabcd", "build":"production"});
+                Reply::Ok(record)
+            }
+            "withdrawn" => {
+                record["state"] = json!("withdrawn");
+                Reply::Ok(record)
+            }
+            "replaced" => {
+                record["elicitation_id"] = json!("el-replacement");
+                Reply::Ok(record)
+            }
+            "missing" => Reply::RouteRefusal("elicitation_not_found".into()),
+            "refused" => Reply::Ok(json!({"error":{"code":"elicitation_not_owner"}})),
+            "no-reply" => Reply::Drop,
+            _ => unreachable!(),
+        };
+        f.answer(reply);
+        assert_eq!(f.reads().len(), before);
+        question.answer.send(()).unwrap();
+        let (kind, body) = f.rig.reply().await;
+        assert_eq!(kind, FrameType::Response);
+        let expected = if matches!(case, "refused" | "no-reply") {
+            error("transfer_approvals_unavailable", "transient")
+        } else {
+            not_signable(Value::Null)
+        };
+        assert_eq!(body["result"], expected, "{case}");
+        assert_eq!(f.reads().len(), before + 1);
+        f.assert_unsigned();
+    }
+}
+
+#[tokio::test]
+async fn recovery_transfer_sign_checks_cancellation_and_time_after_the_job_is_queued() {
+    for boundary in [
+        "cancel-route",
+        "close-route",
+        "cancel-transfer",
+        "changed-back",
+        "lost-signer",
+        "sleep",
+        "end",
+    ] {
+        let mut f = TransferRig::new().await;
+        let (queued, waiting) = oneshot::channel();
+        let (resume, gate) = oneshot::channel();
+        let (done, finished) = oneshot::channel();
+        *f.rig
+            .surface
+            .recovery_transfer_peers
+            .desktop_sign_gate
+            .lock()
+            .unwrap() = Some(desktop_sign::TestGate {
+            queued,
+            resume: gate,
+            done,
+        });
+        f.rig.request(DESKTOP, 7, SIGN, &params(&f.text)).await;
+        wait_for_signal(waiting).await.unwrap();
+        assert_eq!(f.reads(), [json!({"elicitation_id": TRANSFER_CARD})]);
+        match boundary {
+            "cancel-route" => f.rig.send(FrameType::Cancel, DESKTOP, 7, Vec::new()).await,
+            "close-route" => f.rig.send(FrameType::Goodbye, DESKTOP, 7, Vec::new()).await,
+            "cancel-transfer" => f.replay.cancel(),
+            "lost-signer" => f.rig.store.delete_approver_key(NOW as u64).unwrap(),
+            "changed-back" => {
+                for member in [texts::OTHER_MEMBER, MEMBER] {
+                    f.rig
+                        .store
+                        .set_federation_self_member_audited(
+                            member,
+                            credentials_core::audit::AuditCtx::admin(
+                                credentials_core::AuditOp::FederationSelfSet,
+                            ),
+                        )
+                        .unwrap();
+                }
+            }
+            "sleep" => f.replay.clock(NOW as u64 + 1_500),
+            "end" => f.replay.clock(f.pending["expires_at_ms"].as_u64().unwrap()),
+            _ => unreachable!(),
+        }
+        resume.send(()).unwrap();
+        wait_for_signal(finished).await.unwrap();
+        match boundary {
+            "close-route" => assert!(f.rig.replies.try_recv().is_err()),
+            "cancel-route" => assert_eq!(f.rig.reply().await.0, FrameType::Error),
+            "sleep" => assert_eq!(
+                f.rig.reply().await.1["result"],
+                error("transfer_approvals_unavailable", "transient")
+            ),
+            _ => assert_eq!(
+                f.rig.reply().await.1["result"],
+                not_signable(Value::Null),
+                "{boundary}"
+            ),
+        }
+        f.assert_unsigned();
+    }
+}
+
 pub(crate) const DESKTOP: u16 = 90;
 const UNMARKED: u16 = 91;
 const PAIRED_APP: u16 = 92;

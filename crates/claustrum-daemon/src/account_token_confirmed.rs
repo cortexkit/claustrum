@@ -88,6 +88,11 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// Let a blocking operation observe cancellation without keeping the pending request alive.
+    pub(crate) fn cancellation(&self) -> watch::Receiver<bool> {
+        self.cancelled.clone()
+    }
+
     /// Resolves once the caller has cancelled the request or closed its route.
     pub(crate) async fn cancelled(&mut self) {
         // `wait_for` returns a lock guard, which must not be held any longer.

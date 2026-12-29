@@ -33,8 +33,11 @@ pub(super) const GET_BY_KEY_CAPABILITY: &str = "consent-get-by-key/v1";
 
 pub(super) fn giving_question(sender: &Endpoint, receiver: &Endpoint) -> Option<String> {
     let (own, other) = offer_display_ids(&sender.computer, &receiver.computer)?;
-    let name: String = receiver
-        .name
+    giving_question_text(own, other, &receiver.name)
+}
+
+pub(super) fn giving_question_text(own: &str, other: &str, receiver_name: &str) -> Option<String> {
+    let name: String = receiver_name
         .chars()
         .filter(|ch| {
             let mut bytes = [0; 4];

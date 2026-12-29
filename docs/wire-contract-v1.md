@@ -11171,6 +11171,7 @@ once after the answer. It accepts:
 | `fleet-signature/v1`: the signing input of one `fleet-deny-lift/v1` record, with the same signer | the lift's canonical bytes | absent; [`denies`](#taking-back-a-lasting-dont-allow) stands beside it | absent |
 | `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
 | `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
+| `ck-vault-recovery-transfer-envelope/v1` | the one original transfer statement | absent | absent |
 | `ck-tap-key/v1`: the statement about [the key for everyday permissions](#the-key-for-everyday-permissions) | the same bytes as `input` | absent | absent |
 
 To sign a [v3 delete](#deleting-a-password-saved-on-another-computer), supply the
@@ -11180,6 +11181,21 @@ approved with a tap. The vault validates the exact bytes before looking up the
 target's display name, renders [the delete question](#confirming-a-delete-on-another-computer),
 and signs those same bytes. This doesn't change which fingerprint the key can
 sign for or which fingerprint a paired route accepts.
+
+**Giving a recovery key.** Supply the exact canonical transfer envelope as
+`input_b64url`, not a digest or prefixed signing input, and only its original
+statement in `statements_b64url`. All optional members must be absent. The
+envelope names the SHA-256 fingerprint of the vault-held key's raw uncompressed
+65-byte public point. The vault asks at the giving computer only for a matching
+pending request in this process. The question uses the receiving computer's
+name and ID, with both full IDs if their suffixes collide. After confirmation,
+the vault itself reads the bound card by ID. The exact card must still be
+pending and the read must be less than 1,500 ms old when signing. A missing,
+settled or replaced card, an ineligible signer, a request that has ended or any
+extra signing part gives permanent `text_not_signable`. A failed or late read
+other than `elicitation_not_found` gives transient
+`transfer_approvals_unavailable`. Success replies only with `signature_b64url`
+and does not authorize or send a recovery key.
 
 **One card, one check.** For a card with several signed things the person answers
 once and the vault signs once, over the [list text](#one-signature-for-a-whole-card)

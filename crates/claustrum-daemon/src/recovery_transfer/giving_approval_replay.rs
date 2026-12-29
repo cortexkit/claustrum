@@ -43,6 +43,46 @@ impl HeldGiving {
 }
 
 impl Replay {
+    pub(crate) fn install_waiting_desktop(
+        &self,
+        peers: &crate::recovery_transfer::PeerEvidence,
+        store: &EncryptedStore,
+        card_id: &str,
+    ) {
+        assert!(peers.giving.set(Some(Arc::clone(&self.giving))).is_ok());
+        self.giving
+            .with_giving(|giving, now| {
+                let job = giving.approval_jobs(now).pop().unwrap();
+                let filed = giving.record_filing(
+                    store,
+                    &job,
+                    &job.prepared.signers,
+                    credentials_core::recovery_transfer::AnswerAt {
+                        phone: false,
+                        local_desktop: true,
+                    },
+                    now,
+                )?;
+                assert!(giving.filed_id(&filed, card_id, now).is_some());
+                Ok(())
+            })
+            .map_err(|refusal| refusal.code)
+            .unwrap();
+    }
+
+    pub(crate) fn has_desktop_proof(&self) -> bool {
+        self.giving
+            .with_giving(|giving, _| {
+                Ok(giving
+                    .entry(&self.key)
+                    .ok()
+                    .and_then(|entry| entry.approval.as_ref())
+                    .is_some_and(Work::has_desktop_proof))
+            })
+            .map_err(|refusal| refusal.code)
+            .unwrap()
+    }
+
     pub(crate) async fn hold_giving(&self) -> HeldGiving {
         let giving = Arc::clone(&self.giving);
         let (locked, acquired) = tokio::sync::oneshot::channel();

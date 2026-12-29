@@ -17,3 +17,11 @@ widths. No recovery material or private key is in this set.
 
 The approval statements and verified device signatures are independently
 supplied under `../cingulate/vault-recovery-transfer-statements-v1/`.
+
+`approver-sign.json`, pinned by `approver-sign.sha256`, records `approver.sign`
+on the local desktop route. An isolated vault holds the synthetic signing key;
+the pending transfer and the requester replies are supplied by test fixtures.
+The recorded vault reply is not evidence that a recovery key was transferred.
+Regenerate these two files by running
+`recovery_transfer_approver_sign_pins_producer_samples` with
+`CK_EMIT_SECRET_VECTORS=1`.

@@ -17,10 +17,12 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     agent_secret::MAX_ENVELOPE_ITEMS,
     federation::is_lower_hex_sha256,
+    recovery_transfer::decode_card_statement,
     store::{
         approver_key::{
             ApprovalText, CardEnvelope, FaultyPart, HeldApproverKey, HeldTapKey, LiftedDocuments,
-            NewApproverKey, Reader, SignableText, TapRefusal, TapText, MAX_CARD_DIGESTS,
+            NewApproverKey, Reader, SignableText, TapRefusal, TapText, TransferText,
+            MAX_CARD_DIGESTS,
         },
         fleet_records::DesktopKeyChange,
     },
@@ -40,6 +42,7 @@ use crate::{
     fonso_names::fonso_names,
     invalid_params,
     operator_admission::{admitted_bind, valid_remove_summary, OperatorBind},
+    recovery_transfer::desktop_sign,
     route_result_frame,
     secret_delete_names::{is_display_safe_char, Cutoff},
     secret_phone::approval_clock,
@@ -241,6 +244,27 @@ fn sign_params(params: &Value) -> Option<ApprovalText> {
     })
 }
 
+fn transfer_sign_params(params: &Value) -> Option<Result<TransferText, Refusal>> {
+    let fields = params.as_object()?;
+    let statements = fields.get("statements_b64url")?.as_array()?;
+    let statement = statements
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|encoded| decode_card_statement(encoded).ok())?;
+    let refusal = Refusal::NotSignable(None);
+    if fields.len() != 2 || statements.len() != 1 {
+        return Some(Err(refusal));
+    }
+    Some(
+        fields
+            .get("input_b64url")
+            .and_then(Value::as_str)
+            .and_then(|input| URL_SAFE_NO_PAD.decode(input).ok())
+            .and_then(|input| TransferText::read(input, statement))
+            .ok_or(refusal),
+    )
+}
+
 #[derive(Debug)]
 enum Refusal {
     KeyMissing,
@@ -250,6 +274,7 @@ enum Refusal {
     PasswordMissing,
     PresenceUnavailable,
     RegistrationUnavailable,
+    TransferApprovalsUnavailable,
     /// The fingerprint of the key that is registered instead, when Connected Devices names it.
     RegistrationRefused(Option<String>),
     Store,
@@ -271,6 +296,7 @@ impl Refusal {
             Self::PasswordMissing => ("account_password_missing", "permanent"),
             Self::PresenceUnavailable => ("operator_presence_unavailable", "transient"),
             Self::RegistrationUnavailable => ("approver_registration_unavailable", "transient"),
+            Self::TransferApprovalsUnavailable => ("transfer_approvals_unavailable", "transient"),
             Self::RegistrationRefused(_) => ("approver_registration_refused", "permanent"),
             Self::Store => ("store_error", "transient"),
         };
@@ -295,7 +321,7 @@ pub(crate) async fn serve(
     surface: &Arc<ReadSurface>,
     admin: &AdminSurface,
     bind: &OperatorBind,
-    routes: &RouteEpochs,
+    routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
     let header = request.header;
     let pending = request.confirmed_token;
@@ -314,11 +340,33 @@ pub(crate) async fn serve(
             None => return bad_params(writer, header).await,
         },
         Op::Sign => {
-            let Some(text) = sign_params(&params) else {
-                return bad_params(writer, header).await;
+            let transfer = transfer_sign_params(&params);
+            let ordinary = if transfer.is_none() {
+                let Some(text) = sign_params(&params) else {
+                    return bad_params(writer, header).await;
+                };
+                Some(text)
+            } else {
+                None
             };
             let live = || admitted_bind(Some(bind), &routes.0, header, &params).is_some();
-            let signing = sign(surface, admin, header, text, live);
+            let cancellation = pending.as_ref().map(|pending| pending.cancellation());
+            let signing = async {
+                match (transfer, ordinary, cancellation) {
+                    (Some(Ok(text)), _, Some(cancellation)) => {
+                        let routes = Arc::clone(routes);
+                        let route_live = move || {
+                            routes.matches(header.channel, header.epoch)
+                                && cancellation.has_changed().is_ok()
+                                && !*cancellation.borrow()
+                        };
+                        sign_transfer(surface, admin, header, text, route_live, live).await
+                    }
+                    (Some(Err(refusal)), _, _) => Ok(Err(refusal)),
+                    (None, Some(text), _) => sign(surface, admin, header, text, live).await,
+                    _ => Ok(Err(Refusal::NotSignable(None))),
+                }
+            };
             let signed = match pending {
                 Some(mut pending) => {
                     let signed = tokio::select! {
@@ -548,6 +596,62 @@ async fn tap_delete(surface: &Arc<ReadSurface>) -> Result<Answer, ModuleError> {
     Ok(deleted
         .map(|()| Some(json!({"state": "none"})))
         .map_err(Refusal::from))
+}
+
+async fn sign_transfer(
+    surface: &Arc<ReadSurface>,
+    admin: &AdminSurface,
+    header: EnvelopeHeader,
+    text: TransferText,
+    route_live: impl Fn() -> bool + Send + Sync + 'static,
+    live: impl Fn() -> bool,
+) -> Result<Answer, ModuleError> {
+    let refuse = |reason| match reason {
+        desktop_sign::Refusal::NotSignable => Err(Refusal::NotSignable(None)),
+        desktop_sign::Refusal::ApprovalsUnavailable => Err(Refusal::TransferApprovalsUnavailable),
+        desktop_sign::Refusal::Store => Err(Refusal::Store),
+        desktop_sign::Refusal::RouteClosed => Ok(None),
+    };
+    let Some(machine) = machine(surface) else {
+        return Ok(Err(Refusal::NotSignable(None)));
+    };
+    let check = match desktop_sign::Check::begin(
+        Arc::clone(&surface.recovery_transfer_peers),
+        admin.home().outbound().cloned(),
+        Arc::clone(surface.store()),
+        machine,
+        text,
+    )
+    .await
+    {
+        Ok(check) => check,
+        Err(reason) => return Ok(refuse(reason)),
+    };
+    if !live() {
+        return Ok(Ok(None));
+    }
+    let question = OperatorConfirmRequest::new(check.question(), header.channel, header.epoch);
+    if let Err(refusal) = confirm_here(admin.desktop_confirmation(), question, SIGN).await {
+        return Ok(Err(match refusal {
+            HereRefusal::Declined => Refusal::Declined,
+            HereRefusal::PasswordMissing => Refusal::PasswordMissing,
+            HereRefusal::Unavailable => Refusal::PresenceUnavailable,
+        }));
+    }
+    if !live() {
+        return Ok(Ok(None));
+    }
+    let signed = check.sign(route_live).await;
+    Ok(if live() {
+        match signed {
+            Ok(signature) => Ok(Some(
+                json!({"signature_b64url": URL_SAFE_NO_PAD.encode(signature)}),
+            )),
+            Err(reason) => refuse(reason),
+        }
+    } else {
+        Ok(None)
+    })
 }
 
 async fn sign(

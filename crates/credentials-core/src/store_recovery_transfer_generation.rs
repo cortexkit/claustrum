@@ -27,10 +27,19 @@ impl EncryptedStore {
             if !installed {
                 install(conn)?;
             }
-            conn.query_row("SELECT generation FROM temp.transfer_generation", [], |row| {
-                crate::store::get_sql_uint(row, 0)
-            })
+            Self::read_recovery_transfer_generation(conn)
         })?)
+    }
+
+    /// Read an already-installed counter from the caller's writer or transaction.
+    pub(in crate::store) fn read_recovery_transfer_generation(
+        conn: &Connection,
+    ) -> rusqlite::Result<u64> {
+        conn.query_row(
+            "SELECT generation FROM temp.transfer_generation",
+            [],
+            |row| crate::store::get_sql_uint(row, 0),
+        )
     }
 }
 

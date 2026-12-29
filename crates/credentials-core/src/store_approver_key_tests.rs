@@ -24,6 +24,54 @@ mod tap_key;
 const SCALAR: [u8; 32] = [0x21; 32];
 const OTHER_MACHINE: &str = "0000000000000000000000000000000b";
 
+#[test]
+fn recovery_transfer_signing_rechecks_the_frozen_generation_on_the_writer() {
+    use crate::recovery_transfer::Statement;
+
+    let rig = Rig::new("transfer-signing-generation");
+    let text = texts::recovery_transfer(&rig.fingerprint, "Vault receiver");
+    rig.refuses(
+        &text,
+        "a transfer must not sign through the ordinary text reader",
+    );
+    let transfer = TransferText::read(
+        text.input.clone(),
+        Statement::decode(text.statements[0].clone()).unwrap(),
+    )
+    .unwrap();
+    assert!(rig
+        .store
+        .sign_transfer_text_while_live(MACHINE, &transfer, 0, || true)
+        .is_err());
+
+    let generation = rig.store.recovery_transfer_generation().unwrap();
+    let sign = |generation| {
+        rig.store
+            .sign_transfer_text_while_live(MACHINE, &transfer, generation, || true)
+            .unwrap()
+    };
+    assert!(sign(generation).unwrap().is_some());
+    for member in [texts::OTHER_MEMBER, texts::MEMBER] {
+        rig.store
+            .set_federation_self_member_audited(
+                member,
+                crate::audit::AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+    }
+    assert!(
+        sign(generation).is_err(),
+        "change and return bypassed the generation check"
+    );
+    assert_eq!(
+        rig.audit()
+            .into_iter()
+            .filter(|(op, _)| op == "approver_key_sign")
+            .collect::<Vec<_>>(),
+        vec![("approver_key_sign".into(), Some(fingerprint(&text.input)))]
+    );
+}
+
 struct Rig {
     _root: TestTempDir,
     path: std::path::PathBuf,

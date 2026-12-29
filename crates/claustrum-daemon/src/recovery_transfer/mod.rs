@@ -25,6 +25,7 @@ use crate::federation::{
 pub(crate) mod approval_pass;
 mod approvals;
 mod clock;
+pub(crate) mod desktop_sign;
 mod giving;
 #[cfg(test)]
 pub(crate) use giving::approval_replay;
@@ -113,6 +114,10 @@ impl Candidate {
             return Err(EvidenceError::Changed);
         }
         Ok(())
+    }
+
+    fn local_generation(&self) -> u64 {
+        self.material.local.generation
     }
 
     pub(crate) fn check_offer(
@@ -208,6 +213,8 @@ pub(crate) struct PeerEvidence {
     pub(super) reads: tokio::sync::Mutex<()>,
     publication_changed: tokio::sync::Notify,
     giving: OnceLock<Option<Arc<giving::GivingService>>>,
+    #[cfg(test)]
+    pub(crate) desktop_sign_gate: Mutex<Option<desktop_sign::TestGate>>,
 }
 
 #[derive(Default)]
@@ -605,6 +612,15 @@ impl PeerEvidence {
         frozen: &Candidate,
     ) -> Result<(), EvidenceError> {
         frozen.check_local(store)?;
+        self.check_observed_current(client, side, frozen)
+    }
+
+    fn check_observed_current(
+        &self,
+        client: &OutboundClient,
+        side: Side,
+        frozen: &Candidate,
+    ) -> Result<(), EvidenceError> {
         let state = self.lock();
         match Self::candidate(&state, side, &frozen.peer().computer) {
             Ok(current) if &current == frozen && Self::live(&state, client) => Ok(()),

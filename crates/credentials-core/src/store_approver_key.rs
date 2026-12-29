@@ -30,7 +30,7 @@ use cortexkit_fleet_records::fingerprint;
 mod text;
 pub use text::{
     tap_key_statement, ApprovalText, CardEnvelope, FaultyPart, LiftedDocuments, Reader,
-    SignableText, TapRefusal, TapText, TextNotSignable, MAX_CARD_DIGESTS,
+    SignableText, TapRefusal, TapText, TextNotSignable, TransferText, MAX_CARD_DIGESTS,
 };
 
 const ACTOR: &str = "operator_app:alfonso-desktop";
@@ -532,28 +532,63 @@ impl EncryptedStore {
         text: SignableText,
         still_live: impl FnOnce() -> bool,
     ) -> Result<Result<Option<ApproverSignatures>, TextNotSignable>, StoreOpError> {
+        self.sign_registered_approver_text(
+            machine,
+            text.key_fingerprint(),
+            || text.confirmed(),
+            text.tap_key(),
+            |_| Ok(still_live()),
+        )
+    }
+
+    /// The giver holds its request lock and supplies the last local liveness check.
+    /// Compare the frozen store generation on the signing transaction itself.
+    pub fn sign_transfer_text_while_live(
+        &self,
+        machine: &str,
+        text: &TransferText,
+        generation: u64,
+        still_live: impl FnOnce() -> bool,
+    ) -> Result<Result<Option<ApproverSignatures>, TextNotSignable>, StoreOpError> {
+        self.sign_registered_approver_text(
+            machine,
+            text.fingerprint(),
+            || Some((text.bytes(), None)),
+            None,
+            |tx| Ok(Self::read_recovery_transfer_generation(tx)? == generation && still_live()),
+        )
+    }
+
+    fn sign_registered_approver_text<'a>(
+        &self,
+        machine: &str,
+        key_fingerprint: &str,
+        confirmed: impl FnOnce() -> Option<(&'a [u8], Option<&'a [u8]>)>,
+        tap_key: Option<&[u8]>,
+        still_live: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<bool>,
+    ) -> Result<Result<Option<ApproverSignatures>, TextNotSignable>, StoreOpError> {
         self.fenced_write(|tx| {
             let Some(row) = read_row(tx, Purpose::Check)? else {
                 return Ok(Ok(None));
             };
             let Some(key) = row
                 .open(&self.key, machine)
-                .filter(|_| fingerprint(&row.public_key) == text.key_fingerprint())
+                .filter(|_| fingerprint(&row.public_key) == key_fingerprint)
             else {
                 return Ok(Ok(None));
             };
             if !listed(tx, &row.public_key)? {
                 return Ok(Ok(None));
             }
-            if let Some(named) = text.tap_key() {
+            if let Some(named) = tap_key {
                 if self.usable_tap_key(tx, machine)?.as_deref() != Some(named) {
                     return Ok(Ok(None));
                 }
             }
-            let Some((input, tap_statement)) = text.confirmed() else {
+            let Some((input, tap_statement)) = confirmed() else {
                 return Ok(Ok(None));
             };
-            if !still_live() {
+            if !still_live(tx)? {
                 return Ok(Err(TextNotSignable::default()));
             }
             let sign = |text: &[u8]| -> rusqlite::Result<Vec<u8>> {

@@ -5,12 +5,14 @@
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
-use credentials_core::resolver::{self, ClosedState, ClosedVault, KeySource, StartLook};
+use credentials_core::resolver::{
+    self, ClosedState, ClosedVault, KeySource, ResolverConfig, StartLook,
+};
 use serde_json::{json, Value};
 use subc_protocol::{
     session::{
@@ -103,6 +105,37 @@ fn pause(vault: &ClosedVault) -> Duration {
 /// Why the vault is closed now. A change of the reason shows up here.
 pub(crate) type Closed = watch::Receiver<ClosedVault>;
 
+pub(crate) fn guard_custody(
+    data_dir: &Path,
+    data_home: &Path,
+    flag_path: Option<&Path>,
+) -> Result<(), resolver::MasterKeyError> {
+    resolver::require_unscoped_custody(
+        data_dir,
+        data_home,
+        flag_path.is_some()
+            || std::env::var_os("CK_MASTER_KEY_PATH").is_some_and(|p| !p.is_empty()),
+        resolver::CustodyOperation::Normal,
+    )
+}
+
+/// Select the recorded backend using the same custody and file-override rules as `ck auth`.
+pub(crate) fn resolver_config_from_args(
+    data_dir: PathBuf,
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<ResolverConfig, ModuleError> {
+    let key_path = crate::key_path_from_args(args)?;
+    guard_custody(
+        &data_dir,
+        &crate::copied::effective_data_home(),
+        key_path.as_deref(),
+    )
+    .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
+    let source = resolver::key_source(&data_dir, key_path.as_deref())
+        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
+    Ok(ResolverConfig { data_dir, source })
+}
+
 /// `None` if the normal start can go on: with its key, or to report what is wrong.
 /// Otherwise why the vault is closed, and a wait that ends when the vault can get its key.
 pub(crate) async fn closed(
@@ -110,9 +143,13 @@ pub(crate) async fn closed(
 ) -> Option<(Closed, impl Future<Output = ()> + Send + 'static)> {
     let key_path = crate::key_path_from_args(std::env::args_os().skip(1)).ok()?;
     let data_dir = data_dir.to_owned();
+    let data_home = crate::copied::effective_data_home();
     let look = {
         let data_dir = data_dir.clone();
-        move || resolver::look_before_start(&data_dir, key_path.as_deref())
+        move || {
+            guard_custody(&data_dir, &data_home, key_path.as_deref())?;
+            resolver::look_before_start(&data_dir, key_path.as_deref())
+        }
     };
     let first = tokio::task::spawn_blocking(look.clone()).await;
     let Ok(Ok(StartLook::Closed(vault, error))) = first else {

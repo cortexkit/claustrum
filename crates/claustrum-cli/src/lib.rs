@@ -192,7 +192,9 @@ use credentials_core::http::ensure_tls_provider;
 use credentials_core::key::MasterKey;
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
 use credentials_core::recovery::RecoveryRotationError;
-use credentials_core::resolver::{self, KeySource, MasterKeyError, ResolverConfig};
+use credentials_core::resolver::{
+    self, CustodyOperation, KeySource, MasterKeyError, ResolverConfig,
+};
 use credentials_core::store::{
     EncryptedStore, GrantOperation, SelectorKind, SetCategoryMode, SetProvidersMode, StoreOpError,
 };
@@ -3341,6 +3343,7 @@ fn open_admin_store(
     route_path_exists: bool,
     preflighted_key: Option<MasterKey>,
 ) -> Result<EncryptedStore, CliError> {
+    guard_custody(&global.data_dir, None, CustodyOperation::Normal).map_err(CliError::MasterKey)?;
     // The writer open can create a vault. For a missing store, prove possession
     // before taking that path; for an existing store, keep the lease-first order.
     let store_was_missing = !store_path(global).exists();
@@ -3375,6 +3378,7 @@ fn open_admin_store(
 /// A missing store uses the configured current key, while an existing store selects the
 /// key whose fingerprint the database records.
 fn resolve_store_key(global: &GlobalArgs) -> Result<MasterKey, CliError> {
+    guard_custody(&global.data_dir, None, CustodyOperation::Normal).map_err(CliError::MasterKey)?;
     let path = store_path(global);
     let db_key_id = if path.exists() {
         let conn = credentials_core::usable::open_store_read_only(&path)
@@ -3639,6 +3643,8 @@ fn resolve_data_dir(options: &ParsedOptions) -> Result<(PathBuf, bool), CliError
 fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
     let (data_dir, data_dir_explicit) = resolve_data_dir(options)?;
     let key_path = options.optional("--key-path").map(PathBuf::from);
+    guard_custody(&data_dir, key_path.as_deref(), CustodyOperation::Normal)
+        .map_err(CliError::MasterKey)?;
     let key_source =
         resolver::key_source(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;
     Ok(GlobalArgs {
@@ -3646,6 +3652,19 @@ fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
         key_source,
         subc_conn: resolve_subc_connection(options, data_dir_explicit),
     })
+}
+
+fn guard_custody(
+    data_dir: &std::path::Path,
+    key_path: Option<&std::path::Path>,
+    operation: CustodyOperation,
+) -> Result<(), MasterKeyError> {
+    resolver::require_unscoped_custody(
+        data_dir,
+        &default_data_home(),
+        key_path.is_some() || non_empty_env("CK_MASTER_KEY_PATH").is_some(),
+        operation,
+    )
 }
 
 fn resolve_subc_connection(options: &ParsedOptions, data_dir_explicit: bool) -> Option<PathBuf> {

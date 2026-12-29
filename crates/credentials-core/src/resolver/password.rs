@@ -262,6 +262,7 @@ impl PasswordStore {
     /// Whether the vault only waits for its password. A missing file, an empty file or a
     /// key memory that refuses the call are other faults, and no password helps there.
     pub fn is_locked(&self, data_dir: &Path) -> Result<bool, MasterKeyError> {
+        source_record::read_key_source(data_dir)?;
         let Some(file) = read_file(data_dir)?.filter(|file| !file.is_empty()) else {
             return Ok(false);
         };
@@ -277,6 +278,7 @@ impl PasswordStore {
         password: &VaultPassword,
         expected: Option<KeyId>,
     ) -> Result<(), MasterKeyError> {
+        source_record::read_key_source(data_dir)?;
         let service = KeychainCli::service_for(data_dir)?;
         let file = read_file(data_dir)?
             .filter(|file| !file.is_empty())
@@ -380,6 +382,7 @@ impl PasswordStore {
         cost: Cost,
         step: &mut dyn FnMut(Step),
     ) -> Result<(), MasterKeyError> {
+        source_record::read_key_source(data_dir)?;
         let service = KeychainCli::service_for(data_dir)?;
         let lock = FolderLock::take(data_dir)?;
         let file = read_file(data_dir)?
@@ -449,6 +452,7 @@ impl PasswordStore {
     }
 
     fn first_key(&self, data_dir: &Path, new: &NewPassword) -> Result<MasterKey, MasterKeyError> {
+        source_record::read_key_source(data_dir)?;
         let key = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
         let lock = FolderLock::take(data_dir)?;
         self.publish(data_dir, &lock, new, [Some(&key), None], &mut |_| {})?;
@@ -473,6 +477,7 @@ impl PasswordStore {
         password: &VaultPassword,
         cost: Cost,
     ) -> Result<NewPassword, MasterKeyError> {
+        source_record::read_key_source(data_dir)?;
         let new = NewPassword::with_cost(password, cost)?;
         let value = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
         let trial = super::choice::TrialVault::beside(data_dir)?;
@@ -530,6 +535,7 @@ impl PasswordStore {
         step: &mut dyn FnMut(Step),
     ) -> Result<MoveOutcome, MasterKeyError> {
         let data_dir = &config.data_dir;
+        source_record::read_key_source(data_dir)?;
         // Both slots move: after a stopped rotation the vault may open only with Next.
         let current = old.load_slot(data_dir, KeySlot::Current)?;
         let next = old.load_slot(data_dir, KeySlot::Next)?;
@@ -699,6 +705,8 @@ impl RecoveryCustody {
         data_dir: &Path,
         password: &VaultPassword,
     ) -> Result<Self, MasterKeyError> {
+        super::custody::read_source_only(data_dir)
+            .legacy_source(super::CustodyOperation::Recovery)?;
         Ok(Self::with_derived_password(
             data_dir,
             NewPassword::derive(password)?,
@@ -726,6 +734,8 @@ pub(crate) fn install_recovered(
     key: &MasterKey,
 ) -> Result<(), RecoveryCustodyError> {
     let install = || {
+        super::custody::read_source_only(data_dir)
+            .legacy_source(super::CustodyOperation::Recovery)?;
         let lock = FolderLock::take(data_dir)?;
         if let Some(bytes) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
             lock.folder

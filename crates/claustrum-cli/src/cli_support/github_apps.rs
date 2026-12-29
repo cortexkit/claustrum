@@ -29,6 +29,8 @@ pub fn cmd_verify(global: &GlobalArgs) -> Result<(), CliError> {
     use credentials_core::record::VaultRecord;
     use credentials_core::{resolver, usable};
 
+    crate::guard_custody(&global.data_dir, None, resolver::CustodyOperation::Normal)
+        .map_err(CliError::MasterKey)?;
     let db = crate::store_path(global);
     if !db.exists() {
         return Err(CliError::Usage(

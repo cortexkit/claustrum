@@ -174,6 +174,8 @@ fn sealed_under(global: &GlobalArgs) -> Result<Option<KeyId>, CliError> {
 
 pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result<(), CliError> {
     require_linux(std::env::consts::OS)?;
+    crate::guard_custody(&global.data_dir, None, resolver::CustodyOperation::Normal)
+        .map_err(CliError::MasterKey)?;
     if global.key_source != KeySource::Password {
         return Err(CliError::Io(format!(
             "this vault has no password; its key is kept in {}",
@@ -229,6 +231,8 @@ pub(super) fn cmd_bootstrap(
         return Ok(());
     }
     let global = &resolve_globals(globals)?;
+    crate::guard_custody(&global.data_dir, None, resolver::CustodyOperation::Normal)
+        .map_err(CliError::MasterKey)?;
     let recorded = resolver::read_key_source(&global.data_dir).map_err(CliError::MasterKey)?;
     if let Some(other) = recorded
         .as_ref()
@@ -289,6 +293,8 @@ pub(super) fn cmd_key_password(
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
     require_linux(std::env::consts::OS)?;
+    crate::guard_custody(&global.data_dir, None, resolver::CustodyOperation::Normal)
+        .map_err(CliError::MasterKey)?;
     let store = PasswordStore::system();
     let dir = &global.data_dir;
     if global.key_source == KeySource::Password {
@@ -354,6 +360,8 @@ fn place(source: &KeySource) -> String {
 /// Custody for a recovery when this computer has no key store of its own. It asks for a new
 /// password at the terminal, before the recovery changes anything.
 pub(super) fn recovery_custody(data_dir: &Path) -> Result<resolver::RecoveryCustody, CliError> {
+    crate::guard_custody(data_dir, None, resolver::CustodyOperation::Recovery)
+        .map_err(CliError::MasterKey)?;
     let password = prompt_new_password()?;
     resolver::RecoveryCustody::with_new_password(data_dir, &password).map_err(CliError::MasterKey)
 }

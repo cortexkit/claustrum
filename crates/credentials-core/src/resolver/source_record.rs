@@ -3,6 +3,7 @@
 
 use super::{
     choice::{unrecorded_source, Backends},
+    custody::{read_source_only, CustodyOperation},
     fsync_parent_dir, write_key_file, KeyId, KeySource, MasterKeyError, RecoveryCustody,
     ResolverConfig,
 };
@@ -61,15 +62,11 @@ fn name(source: &KeySource) -> Result<String, MasterKeyError> {
     }
 }
 
-/// Read the versioned custody choice, or `None` for a vault not yet migrated.
-/// Unknown versions and backends are errors: they must never select a fallback.
+/// Read a legacy custody choice, or `None` when there is no `key-source`.
+/// This compatibility API does not look at the key-name record. Scoped records
+/// are errors here: they must never select a legacy key name.
 pub fn read_key_source(data_dir: &Path) -> Result<Option<KeySource>, MasterKeyError> {
-    let raw = match std::fs::read_to_string(data_dir.join("key-source")) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(MasterKeyError::Io(e)),
-    };
-    parse_key_source_record(&raw).map(Some)
+    read_source_only(data_dir).legacy_source(CustodyOperation::Normal)
 }
 
 /// Parse a key-source record without resolving or reading the key it names.
@@ -416,10 +413,10 @@ impl RecoveryCustody {
 /// back from the store that the new record names.
 pub(super) fn replace_source(data_dir: &Path, source: &KeySource) -> Result<(), MasterKeyError> {
     let requested = name(source)?;
-    if read_key_source(data_dir)
-        .ok()
-        .flatten()
-        .and_then(|recorded| name(&recorded).ok())
+    if read_source_only(data_dir)
+        .legacy_source(CustodyOperation::Recovery)?
+        .as_ref()
+        .and_then(|recorded| name(recorded).ok())
         .as_ref()
         == Some(&requested)
     {
@@ -454,11 +451,14 @@ pub(super) fn replace_source(data_dir: &Path, source: &KeySource) -> Result<(), 
     use std::io::Write;
     let written = writeln!(file, "{VERSION}\n{requested}").and_then(|()| file.sync_all());
     drop(file);
-    let published = written.and_then(|()| cortexkit_lease::durable_replace(&temp, &dest));
+    let published = written.map_err(MasterKeyError::Io).and_then(|()| {
+        read_source_only(data_dir).legacy_source(CustodyOperation::Recovery)?;
+        cortexkit_lease::durable_replace(&temp, &dest).map_err(MasterKeyError::Io)
+    });
     if published.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
-    published.map_err(MasterKeyError::Io)
+    published
 }
 
 #[cfg(test)]

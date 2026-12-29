@@ -57,6 +57,7 @@ mod aside;
 mod choice;
 mod closed;
 mod copied;
+mod custody;
 #[cfg(unix)]
 // Stores for Linux keep their files in this folder. Other Unix builds compile only some.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -75,6 +76,12 @@ pub use closed::{
     look_before_start, store_in_use, vault_has_recovery_key, ClosedState, ClosedVault, StartLook,
 };
 pub use copied::{check_copied_vault, CopiedVault, CopiedVaultError};
+pub(crate) use custody::require_legacy_recovery_source;
+pub use custody::{
+    encode_key_source_v2, read_custody, read_custody_for_diagnostics, require_unscoped_custody,
+    Custody, CustodyOperation, CustodyRead, CustodyState, KeyNameRecord, KeyNameState,
+    KeyNameUnsafe, KeyScope, MachineId, SourceObject, SourceOnlyCustody,
+};
 pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;
 pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};
@@ -712,6 +719,7 @@ fn resolve_with_backend(
     expected_key_id: Option<KeyId>,
     backend: &dyn MasterKeyStore,
 ) -> Result<MasterKey, MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     let data_dir_exists = resolve_dir_exists(config)?;
     if data_dir_exists {
         // Existing store files need owner-only access even if no key can be loaded.
@@ -734,6 +742,7 @@ fn resolve_read_only_with(
     config: &ResolverConfig,
     backend: &dyn MasterKeyStore,
 ) -> Result<MasterKey, MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     resolve_dir_exists(config)?;
     resolve_current(config, None, backend)
 }
@@ -768,6 +777,7 @@ fn resolve_current(
 /// resolution. A writer that resolved the key before creating the store calls this
 /// once the store exists.
 pub fn record_resolved_key_source(config: &ResolverConfig) -> Result<(), MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     ensure_vault_dir(&config.data_dir)?;
     source_record::record_migration(config)
 }
@@ -815,6 +825,7 @@ fn resolve_for_db_with(
     let mut load_err: Option<MasterKeyError> = None;
     let mut any_key = false;
     for slot in [KeySlot::Current, KeySlot::Next] {
+        read_key_source(&config.data_dir)?;
         match backend.load_slot(&config.data_dir, slot) {
             Ok(Some(key)) if key.key_id() == db_key_id => return Ok(key),
             Ok(Some(_)) => any_key = true,
@@ -871,6 +882,7 @@ fn heal_pending_rotation_with(
     db_key_id: KeyId,
     backend: &dyn MasterKeyStore,
 ) -> Result<(), MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     ensure_vault_dir(&config.data_dir)?;
     let dir = &config.data_dir;
 
@@ -1019,6 +1031,7 @@ fn stage_next_with(
     new_key: &MasterKey,
     backend: &dyn MasterKeyStore,
 ) -> Result<(), MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     ensure_vault_dir(&config.data_dir)?;
     backend.store_slot(&config.data_dir, KeySlot::Next, new_key)
 }
@@ -1036,6 +1049,7 @@ fn promote_next_with(
     config: &ResolverConfig,
     backend: &dyn MasterKeyStore,
 ) -> Result<(), MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     ensure_vault_dir(&config.data_dir)?;
     let Some(next) = backend.load_slot(&config.data_dir, KeySlot::Next)? else {
         // Already promoted (next is empty): nothing to do.

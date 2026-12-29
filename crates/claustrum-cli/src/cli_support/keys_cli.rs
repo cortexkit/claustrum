@@ -32,7 +32,14 @@ pub(super) fn vault_to_replace(
     if !options.has_flag(REPLACE_EMPTY_FLAG) {
         return Ok(None);
     }
-    EmptyVault::find(&resolve_data_dir(globals)?.0, key_paths)
+    let data_dir = resolve_data_dir(globals)?.0;
+    crate::guard_custody(
+        &data_dir,
+        key_paths.first().map(PathBuf::as_path),
+        resolver::CustodyOperation::Normal,
+    )
+    .map_err(CliError::MasterKey)?;
+    EmptyVault::find(&data_dir, key_paths)
 }
 
 /// The key files that `--key-path` and `CK_MASTER_KEY_PATH` name.
@@ -48,6 +55,12 @@ pub(super) fn cmd_bootstrap(
 ) -> Result<(), CliError> {
     let (data_dir, _) = resolve_data_dir(globals)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
+    crate::guard_custody(
+        &data_dir,
+        key_path.as_deref(),
+        resolver::CustodyOperation::Normal,
+    )
+    .map_err(CliError::MasterKey)?;
     let empty = vault_to_replace(globals, options, &named_key_files(globals))?;
     // Before the store is opened, which makes the vault's folder: if only a password is
     // left, nothing may be written.

@@ -494,21 +494,26 @@ fn recover_without_a_folder_says_how_to_stop_a_running_vault() {
 }
 
 #[test]
-fn recovery_write_retries_after_install_without_a_second_used_row() {
+fn recovery_write_refuses_a_directory_at_key_source_before_install() {
     let vault = Vault::provisioned("install-cut");
-    let (_, words) = vault.create(false);
-    let master_id = vault.current().unwrap().key_id();
-    let copy = vault.copy("install-cut-copy");
+    vault.create(false);
+    let mut copy = vault.copy("install-cut-copy");
+    let destination = copy.root.join("home/share/cortexkit/claustrum");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    fs::rename(&copy.data, &destination).unwrap();
+    copy.data = destination;
     let record = copy.data.join("key-source");
-    let original = fs::read(&record).unwrap();
+    let before = fs::read(copy.db()).unwrap();
     fs::remove_file(&record).unwrap();
-    // A directory in the record's place makes publication fail after Current is installed.
     fs::create_dir(&record).unwrap();
-    let failed = copy.recover(&words, None);
-    assert_ne!(failed.code, Some(0));
-    assert!(failed.stdout.expose().is_empty());
-    assert_eq!(copy.current().unwrap().key_id(), master_id);
-    assert_eq!(copy.used_count(), 1);
+    let failed = copy.plain_recover().arg("--words-stdin").output().unwrap();
+    assert_eq!(failed.status.code(), Some(4));
+    assert!(failed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("key-source must be a regular file"));
+    assert!(copy.current().is_none());
+    assert_eq!(copy.used_count(), 0);
+    assert_eq!(fs::read(copy.db()).unwrap(), before);
+    assert!(record.is_dir());
     assert!(!fs::read_dir(&copy.data).unwrap().any(|entry| {
         entry
             .unwrap()
@@ -516,14 +521,6 @@ fn recovery_write_retries_after_install_without_a_second_used_row() {
             .to_string_lossy()
             .starts_with(".key-source.")
     }));
-
-    fs::remove_dir(&record).unwrap();
-    fs::write(&record, original).unwrap();
-    copy.recover(&words, None)
-        .success("already_recovered", master_id);
-    assert_eq!(copy.used_count(), 1);
-    copy.assert_source();
-    copy.assert_credential();
 }
 
 #[test]

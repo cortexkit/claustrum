@@ -1922,6 +1922,8 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
 pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
     use credentials_core::usable::{self, ScanError};
 
+    crate::guard_custody(&global.data_dir, None, resolver::CustodyOperation::Normal)
+        .map_err(CliError::MasterKey)?;
     let db = store_path(global);
     if !db.exists() {
         return Err(CliError::Usage(format!(
@@ -1985,6 +1987,8 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
 /// fingerprint names, so a vault left mid-rotation still verifies) and reads through a
 /// lease-free connection, exactly like `events` and `usable`.
 pub(super) fn cmd_verify_audit(global: &GlobalArgs) -> Result<(), CliError> {
+    crate::guard_custody(&global.data_dir, None, resolver::CustodyOperation::Normal)
+        .map_err(CliError::MasterKey)?;
     let db = store_path(global);
     if !db.exists() {
         return Err(CliError::Usage(format!(
@@ -2038,14 +2042,19 @@ pub(super) fn cmd_verify_audit_store(globals: &ParsedOptions) -> Result<(), CliE
         let key_path = globals.optional("--key-path").map(std::path::PathBuf::from);
         // A bad custody record or unavailable key is an audit failure, not a reason to
         // skip SQLite. Source discovery can reuse the connection for legacy vaults.
-        let key = resolver::key_source_for_open_store(&data_dir, key_path.as_deref(), &conn)
-            .and_then(|source| {
-                let config = resolver::ResolverConfig { data_dir, source };
-                match observed_id {
-                    Some(id) => resolver::resolve_for_db_read_only(&config, id),
-                    None => resolver::resolve_read_only(&config),
-                }
-            });
+        let key = crate::guard_custody(
+            &data_dir,
+            key_path.as_deref(),
+            resolver::CustodyOperation::Normal,
+        )
+        .and_then(|()| resolver::key_source_for_open_store(&data_dir, key_path.as_deref(), &conn))
+        .and_then(|source| {
+            let config = resolver::ResolverConfig { data_dir, source };
+            match observed_id {
+                Some(id) => resolver::resolve_for_db_read_only(&config, id),
+                None => resolver::resolve_read_only(&config),
+            }
+        });
         credentials_core::store::verify_store_snapshot(&mut conn, observed_id, key)
             .map_err(|e| CliError::Io(format!("could not start a read snapshot: {e}")))
     })();

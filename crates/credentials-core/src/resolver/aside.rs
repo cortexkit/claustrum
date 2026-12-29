@@ -123,6 +123,7 @@ pub(super) fn set_key_aside_with(
     platform: &str,
     backends: Backends,
 ) -> Result<PathBuf, MasterKeyError> {
+    source_record::read_key_source(data_dir)?;
     let aside = aside_folder(data_dir, date);
     with_folder(data_dir, || {
         let copied = copy_keys(data_dir, &aside, None, platform, backends)?;
@@ -149,6 +150,7 @@ pub(super) fn finish_setting_aside_with(
     platform: &str,
     backends: Backends,
 ) -> Result<(), MasterKeyError> {
+    super::custody::read_source_only(data_dir).legacy_source(super::CustodyOperation::Recovery)?;
     let mut prefix = data_dir.file_name().unwrap_or_default().to_os_string();
     prefix.push(".aside-");
     let Some(parent) = data_dir.parent().filter(|parent| parent.exists()) else {
@@ -160,7 +162,10 @@ pub(super) fn finish_setting_aside_with(
         .filter_map(|entry| Some(entry.ok()?.path()))
         .filter(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            name.starts_with(&prefix) && !name.ends_with("-key") && path.is_dir()
+            name.starts_with(&prefix)
+                && !name.ends_with("-key")
+                && path.is_dir()
+                && source_record::read_key_source(path).is_ok()
         })
         .collect();
     if earlier.is_empty() {

@@ -293,6 +293,7 @@ pub(super) fn try_store(
 /// yet. The trial uses a hidden name beside it, so that a stop can't leave a file that a
 /// vault would take for its key.
 pub fn try_key_file(data_dir: &Path, path: &Path) -> Result<(), MasterKeyError> {
+    source_record::read_key_source(data_dir)?;
     let name = path
         .file_name()
         .ok_or_else(|| MasterKeyError::KeyPathInvalid("the key file must have a name".into()))?;
@@ -400,6 +401,9 @@ fn custody(
 ) -> Result<RecoveryCustody, RecoveryCustodyError> {
     use RecoveryCustodyError::Unavailable;
 
+    super::custody::read_source_only(data_dir)
+        .legacy_source(super::CustodyOperation::Recovery)
+        .map_err(|_| Unavailable)?;
     ensure_vault_dir(data_dir).map_err(|_| Unavailable)?;
     let platform = std::env::consts::OS;
     let (source, current_matches) = match key_path {

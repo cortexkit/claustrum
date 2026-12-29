@@ -13,9 +13,14 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     if subc_os::protect_current_thread().is_err() || credentials_core::harden_process().is_err() {
         return ExitCode::FAILURE;
     }
-    let Some(dir) = vault_dir() else {
+    let home = effective_data_home();
+    if !home.is_absolute() {
         return ExitCode::FAILURE;
-    };
+    }
+    let dir = home.join("cortexkit").join(MODULE_ID);
+    if crate::startup_frames::guard_custody(&dir, &home, None).is_err() {
+        return ExitCode::FAILURE;
+    }
     let Ok(result) = resolver::check_copied_vault(&dir) else {
         // A missing or unreadable store is not evidence that the vault just needs a key.
         return ExitCode::FAILURE;
@@ -28,15 +33,13 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     }
 }
 
-fn vault_dir() -> Option<PathBuf> {
-    let home = crate::data_home::resolve_data_home_from(
+pub(super) fn effective_data_home() -> PathBuf {
+    crate::data_home::resolve_data_home_from(
         env::var_os("XDG_DATA_HOME"),
         env::var_os("LOCALAPPDATA"),
         env::var_os("USERPROFILE"),
         env::var_os("HOME"),
-    );
-    home.is_absolute()
-        .then(|| home.join("cortexkit").join(MODULE_ID))
+    )
 }
 
 /// Recovery options on the wire are independent of how the vault stores its key.

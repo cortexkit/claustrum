@@ -274,6 +274,7 @@ impl RecoveryCustody {
             return Ok(());
         }
         let dir = &self.config.data_dir;
+        crate::resolver::require_legacy_recovery_source(dir).map_err(|_| Unavailable)?;
         backend
             .store_slot(dir, KeySlot::Current, key)
             .map_err(|_| Unavailable)?;

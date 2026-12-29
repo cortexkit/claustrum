@@ -56,6 +56,8 @@ pub fn resolve_signing_key(
     config: &ResolverConfig,
     key_id: KeyId,
 ) -> Result<MasterKey, RouteCommit> {
+    crate::guard_custody(&config.data_dir, None, resolver::CustodyOperation::Normal)
+        .map_err(signing_key_failure)?;
     resolver::resolve_for_db(config, key_id).map_err(signing_key_failure)
 }
 
@@ -515,7 +517,9 @@ async fn commit_route(
 /// Why the running vault is closed. Its refusals don't say it, so that all of them look
 /// alike to every caller. This command looks for the key in the same way as the vault.
 fn closed_vault(data_dir: &std::path::Path) -> RouteCommit {
-    match resolver::look_before_start(data_dir, None) {
+    match crate::guard_custody(data_dir, None, resolver::CustodyOperation::Normal)
+        .and_then(|()| resolver::look_before_start(data_dir, None))
+    {
         Ok(StartLook::Closed(vault, _)) => RouteCommit::VaultClosed(vault.sentence()),
         // The key has just come back, and the vault notices it with its next look.
         Ok(StartLook::KeyFound | StartLook::NotSetUp) => {

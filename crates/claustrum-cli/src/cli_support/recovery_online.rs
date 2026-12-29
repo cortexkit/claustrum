@@ -59,6 +59,12 @@ impl Vault {
             route_path_exists: true,
         })?;
         let key_path = globals.optional("--key-path").map(PathBuf::from);
+        crate::guard_custody(
+            &data_dir,
+            key_path.as_deref(),
+            resolver::CustodyOperation::Normal,
+        )
+        .map_err(CliError::MasterKey)?;
         let source = resolver::key_source_without_store(&data_dir, key_path.as_deref())
             .map_err(CliError::MasterKey)?;
         Ok(Self {

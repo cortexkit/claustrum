@@ -149,7 +149,7 @@ use credentials_core::enrollment::{EnrollmentDisposition, EnrollmentError, Enrol
 use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
 use credentials_core::recovery::RecoveryChangeActor;
 use credentials_core::refresh_adapters::registered_refresh_adapters;
-use credentials_core::resolver::{self, ResolverConfig};
+use credentials_core::resolver;
 use credentials_core::store::EncryptedStore;
 #[cfg(test)]
 use credentials_core::store::SelectorKind;
@@ -1401,7 +1401,8 @@ async fn build_surface(
     let vault_id = credentials_core::vault_id_for(&data_dir)
         .ok_or_else(|| ModuleError::Message("cannot derive vault id from data dir".into()))?;
     let kimi_device_id_file = credentials_core::refresh_adapters::kimi::device_id_path(&data_dir);
-    let resolver_config = resolver_config_from_env(data_dir)?;
+    let resolver_config =
+        startup_frames::resolver_config_from_args(data_dir, std::env::args_os().skip(1))?;
 
     // Open the store, resolve the master key from its plaintext fingerprint, then
     // migrate. Migration 10 needs the key before it can append its category-backfill
@@ -1423,6 +1424,12 @@ async fn build_surface(
     };
     let db_key_id = EncryptedStore::read_db_key_id(&store)
         .map_err(|e| ModuleError::Message(format!("read db key id: {e}")))?;
+    startup_frames::guard_custody(
+        &resolver_config.data_dir,
+        &copied::effective_data_home(),
+        None,
+    )
+    .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
     let key = resolver::resolve_for_startup(&resolver_config, db_key_id)
         .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
     // After key resolution, because the resolver creates the data dir and sets it
@@ -4125,22 +4132,6 @@ fn sqlite_data_dir(descriptor: &StorageDescriptor) -> Result<PathBuf, ModuleErro
     }
 }
 
-/// Read the master-key backend recorded in `key-source`; file overrides from the
-/// flag and environment must agree with it, using the same resolver as `ck auth`.
-fn resolver_config_from_env(data_dir: PathBuf) -> Result<ResolverConfig, ModuleError> {
-    resolver_config_from_args(data_dir, std::env::args_os().skip(1))
-}
-
-fn resolver_config_from_args(
-    data_dir: PathBuf,
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<ResolverConfig, ModuleError> {
-    let key_path = key_path_from_args(args)?;
-    let source = resolver::key_source(&data_dir, key_path.as_deref())
-        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
-    Ok(ResolverConfig { data_dir, source })
-}
-
 /// The key file that `--key-path` names.
 fn key_path_from_args(
     args: impl IntoIterator<Item = std::ffi::OsString>,
@@ -5182,11 +5173,12 @@ mod tests {
         )
         .unwrap();
         let args = vec!["--key-path".into(), key_path.clone().into_os_string()];
-        let daemon = super::resolver_config_from_args(data_dir.clone(), args).unwrap();
+        let daemon =
+            super::startup_frames::resolver_config_from_args(data_dir.clone(), args).unwrap();
         let shared = credentials_core::resolver::key_source(&data_dir, Some(&key_path)).unwrap();
         assert_eq!(daemon.source, shared);
         assert_eq!(daemon.source, KeySource::OperatorPath { path: key_path });
-        assert!(super::resolver_config_from_args(
+        assert!(super::startup_frames::resolver_config_from_args(
             data_dir,
             vec!["--key-path".into(), root.join("other.key").into_os_string()]
         )

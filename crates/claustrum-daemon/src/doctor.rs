@@ -10,8 +10,8 @@ use credentials_core::contract::MODULE_ID;
 use credentials_core::resolver::{self, ClosedState, ClosedVault, KeySource, StartLook};
 use rusqlite::{config::DbConfig, Connection, OpenFlags};
 use std::ffi::OsString;
-use std::fs::{self, File, Metadata};
-use std::io::{self, Read};
+use std::fs::{self, Metadata};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -63,6 +63,8 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         };
     let fleet = home.join("cortexkit");
     let vault = fleet.join(MODULE_ID);
+    let custody =
+        resolver::read_custody_for_diagnostics(&vault, home, cortexkit_doctor::MAX_OUTPUT_BYTES);
     for dir in [&fleet, &vault] {
         if metadata(dir)?.is_none() {
             return Ok(vec![]);
@@ -79,10 +81,9 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         findings.push(permissions);
     }
     let store = vault.join(STORE);
-    let key_source = vault.join(KEY_SOURCE);
     if metadata(&store)?.is_some()
-        && metadata(&key_source)?.is_some()
-        && !readable_key_source(&key_source)
+        && !matches!(custody.source_object(), resolver::SourceObject::Absent)
+        && !custody.source_is_readable()
     {
         findings.push(finding(
             "key_source.unreadable", "key_source_unreadable", Severity::Error,
@@ -100,12 +101,16 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         Ok(None) => {}
         Err(not_read) => findings.push(not_read.finding()),
     }
-    findings.extend(closed_vault(&vault, deadline));
+    if custody.scope().is_none()
+        && !matches!(custody.state(), resolver::CustodyState::Invalid { .. })
+    {
+        findings.extend(closed_vault(&vault, home, deadline));
+    }
     Ok(findings)
 }
 
 /// What the health of a closed vault says as well. It is found for a stopped vault, too.
-fn closed_vault(vault: &Path, deadline: Instant) -> Option<Finding> {
+fn closed_vault(vault: &Path, home: &Path, deadline: Instant) -> Option<Finding> {
     // A vault that holds its lease has its key, even if this session can't reach the store
     // where the key is, as over SSH.
     if resolver::store_in_use(vault) {
@@ -114,8 +119,11 @@ fn closed_vault(vault: &Path, deadline: Instant) -> Option<Finding> {
     // A key store that doesn't answer must not keep the other findings back.
     let (tell, told) = std::sync::mpsc::channel();
     let data_dir = vault.to_owned();
+    let home = home.to_owned();
     std::thread::spawn(move || {
-        let _ = tell.send(resolver::look_before_start(&data_dir, None));
+        let looked = crate::startup_frames::guard_custody(&data_dir, &home, None)
+            .and_then(|()| resolver::look_before_start(&data_dir, None));
+        let _ = tell.send(looked);
     });
     let left = deadline.saturating_duration_since(Instant::now());
     let Ok(Ok(StartLook::Closed(closed, _))) = told.recv_timeout(left) else {
@@ -163,47 +171,6 @@ fn is_link(meta: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-fn open_regular(path: &Path) -> io::Result<File> {
-    #[cfg(unix)]
-    let file = {
-        use rustix::fs::{open, Mode, OFlags};
-        File::from(open(
-            path,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-            Mode::empty(),
-        )?)
-    };
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?
-    };
-    let meta = file.metadata()?;
-    if is_link(&meta) || !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    Ok(file)
-}
-
-fn readable_key_source(path: &Path) -> bool {
-    // Custody metadata is only two lines. Do not read an unbounded malformed
-    // file, consult the source it names, or surface parser messages with its contents.
-    let mut raw = String::new();
-    let limit = cortexkit_doctor::MAX_OUTPUT_BYTES;
-    open_regular(path)
-        .and_then(|file| file.take((limit + 1) as u64).read_to_string(&mut raw))
-        .is_ok_and(|bytes| {
-            bytes <= limit && credentials_core::resolver::parse_key_source_record(&raw).is_ok()
-        })
 }
 
 fn finding(

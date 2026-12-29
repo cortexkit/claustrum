@@ -323,6 +323,28 @@ fn key_source_unreadable_only_reports_records_that_startup_refuses() {
 }
 
 #[test]
+fn doctor_reads_pending_and_selected_v2_without_looking_for_a_key() {
+    let vault = Vault::new();
+    drop(vault.seed());
+    let path = vault.dir().join("key-source");
+    for source in [None, Some(&KeySource::Password)] {
+        let scope = resolver::KeyScope::from_bytes([0x12; 16]);
+        let good = resolver::encode_key_source_v2(scope, source).unwrap();
+        fs::write(&path, &good).unwrap();
+        cortexkit_lease::protect_file(&path).unwrap();
+        assert!(vault.check(Mode::Quick).findings().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), good);
+
+        fs::write(&path, &good[..good.len() - 1]).unwrap();
+        get(
+            &vault.check(Mode::Quick),
+            "key_source.unreadable",
+            Severity::Error,
+        );
+    }
+}
+
+#[test]
 fn a_cause_is_added_only_for_a_reader_that_asked_for_it() {
     use cortexkit_test_support::{ckdev_binary, dev_command};
     use serde_json::{json, Value};

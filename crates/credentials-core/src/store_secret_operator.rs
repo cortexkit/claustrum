@@ -581,7 +581,9 @@ impl EncryptedStore {
                 super::phone::extended_scope_json(&scope_json)?,
                 location.as_bytes(),
             ]),
-            SecretScope::SiteLoginOrigins { .. } | SecretScope::LocalProgram { .. } => {
+            SecretScope::ProgramsOnly
+            | SecretScope::SiteLoginOrigins { .. }
+            | SecretScope::LocalProgram { .. } => {
                 fields.push(super::phone::extended_scope_json(&scope_json)?)
             }
         }

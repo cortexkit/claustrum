@@ -56,9 +56,9 @@ pub fn agent_secret(store: &EncryptedStore, name: &str, incarnation: &str, scope
         ),
         SecretScope::SiteLogin { origin } => (None, None, None, Some(origin.as_str())),
         SecretScope::ApiKeyRules { location, .. } => (None, None, Some(location.as_str()), None),
-        SecretScope::SiteLoginOrigins { .. } | SecretScope::LocalProgram { .. } => {
-            (None, None, None, None)
-        }
+        SecretScope::ProgramsOnly
+        | SecretScope::SiteLoginOrigins { .. }
+        | SecretScope::LocalProgram { .. } => (None, None, None, None),
     };
     let scope_json = scope.scope_json().unwrap();
     store

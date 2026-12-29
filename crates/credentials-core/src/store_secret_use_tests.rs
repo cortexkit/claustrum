@@ -83,6 +83,97 @@ fn use_reply(store: &EncryptedStore, call: &SecretUse, now: i64) -> Value {
 }
 
 #[test]
+fn program_only_key_is_not_released_for_named_web_flow_or_nameless_basic_use() {
+    let (_root, store) = setup("program-only-not-for-web");
+    sql(&store, "DELETE FROM agent_secrets");
+    let scope = SecretScope::ProgramsOnly;
+    assert!(!phone::needs_multi_host(&scope));
+    let material = SecretMaterial::ApiKey(Secret::new(b"x".to_vec()));
+    assert_eq!(
+        agent_secret::validate_new_key("key", &scope, &material),
+        Ok(())
+    );
+    let incarnation = store
+        .fenced_write(|tx| {
+            store.insert_prepared_secret_tx(
+                tx,
+                "key",
+                &scope,
+                &material,
+                false,
+                AuditCtx::admin(AuditOp::SecretStore),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        count(
+            &store,
+            r#"SELECT COUNT(*) FROM agent_secrets WHERE name='key' AND kind='agent_api_key'
+            AND host IS NULL AND path_prefix IS NULL AND location IS NULL AND origin IS NULL AND scope_json='{"rules":[]}'"#
+        ),
+        1,
+    );
+
+    grant(&store, "hour", "hour", NOW + 3_600_000, NOW);
+    assert_eq!(
+        use_reply(&store, &call(), NOW),
+        SecretError::NotFound.body()
+    );
+    let for_git = agent_secret::SecretUseByTarget {
+        sender: call().sender,
+        scope: call().scope,
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: call().agent_id,
+        target: call().target,
+    };
+    assert!(
+        matches!(store.secret_use_by_target(&for_git, || NOW), Err(refusal) if refusal.error == SecretError::NotFound)
+    );
+
+    let flow = agent_secret::SecretFlowUse {
+        name: "key".into(),
+        flow: agent_secret::FlowIdentity {
+            flow_id: "daily-fetch".into(),
+            version: 7,
+            code_hash: "0123456789abcdef".repeat(4),
+            install_id: "install-A".into(),
+        },
+        target: call().target,
+        method: Some("GET".into()),
+    };
+    assert!(matches!(
+        store.secret_flow_use(&flow, || NOW),
+        Err(SecretError::NotFound)
+    ));
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM secret_pending_requests"),
+        0
+    );
+    assert_eq!(
+        count(
+            &store,
+            "SELECT COUNT(*) FROM secret_grants WHERE first_released=1"
+        ),
+        0
+    );
+    let stored_state: String = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT state FROM agent_secrets WHERE incarnation=?1",
+                [&incarnation],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        stored_state, "active",
+        "a usable program key is not a damaged website key"
+    );
+}
+
+#[test]
 fn secret_targets_enforce_raw_path_segments_and_exact_https_authority() {
     for path in ["/", "/repos/a", "/repos/a/", "/repos/a/x", "/repos/%7E"] {
         assert!(agent_secret::validate_path(path).is_ok(), "{path}");

@@ -1530,6 +1530,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::SECRET_PROGRAM_PLACES_SCHEMA_VERSION,
         statements: include_str!("secret_program_places.sql"),
     },
+    Migration {
+        version: super::SECRET_PROGRAM_ONLY_SCOPE_SCHEMA_VERSION,
+        statements: include_str!("secret_program_only_scope.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

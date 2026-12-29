@@ -2748,6 +2748,82 @@ fn migration_10_applies_to_a_schema_9_store_and_lands_the_ddl_a_fresh_store_carr
 }
 
 #[test]
+fn program_only_scope_migration_admits_only_explicit_empty_scope_without_location() {
+    let (_root, store) = sqlite("program-only-scope", 103);
+    migrate_through_for_test(&store, SECRET_PROGRAM_PLACES_SCHEMA_VERSION).unwrap();
+    let insert = "INSERT INTO agent_secrets
+        (name, kind, incarnation, state, host, path_prefix, location, origin, record_version,
+         key_id, envelope, created_at_ms, scope_json, this_computer_only)
+        VALUES (?1, 'agent_api_key', ?2, 'active', ?3, ?4, ?5, ?6, 1, 'key', x'0102', 17, ?7, 1)";
+    let program_id = "00000000000000000000000000000001";
+    let website_id = "00000000000000000000000000000002";
+    let canonical = r#"{"rules":[]}"#;
+    let program = |conn: &rusqlite::Connection| {
+        conn.execute(
+            insert,
+            params![
+                "program",
+                program_id,
+                None::<&str>,
+                None::<&str>,
+                None::<&str>,
+                None::<&str>,
+                canonical
+            ],
+        )
+    };
+    store
+        .with_conn(|conn| {
+            conn.execute(
+                insert,
+                params![
+                    "website",
+                    website_id,
+                    "host",
+                    "/repo",
+                    "authorization_bearer",
+                    None::<&str>,
+                    None::<&str>
+                ],
+            )?;
+            assert!(program(conn).is_err());
+            Ok(())
+        })
+        .unwrap();
+
+    EncryptedStore::migrate(&store).unwrap();
+    store.with_conn(|conn| {
+        assert_eq!(program(conn)?, 1);
+        for (host, prefix, origin, scope) in [
+            (None, None, None, None),
+            (None, None, None, Some("[]")),
+            (None, None, None, Some(r#"{"rules": []}"#)),
+            (None, None, None, Some(r#"[{"host":"host"}]"#)),
+            (Some("host"), None, None, Some(canonical)),
+            (None, Some("/repo"), None, Some(canonical)),
+            (None, None, Some("unexpected origin"), Some(canonical)),
+        ] {
+            assert!(conn.execute(insert, params!["refused", "00000000000000000000000000000003", host, prefix, None::<&str>, origin, scope]).is_err());
+        }
+        let website_preserved: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name='website' AND incarnation=?1
+                AND state='active' AND host='host' AND path_prefix='/repo' AND location='authorization_bearer'
+                AND origin IS NULL AND record_version=1 AND key_id='key' AND envelope=x'0102'
+                AND created_at_ms=17 AND scope_json IS NULL AND this_computer_only=1)",
+            [website_id], |r| r.get(0),
+        )?;
+        assert!(website_preserved);
+        let trigger_count: u32 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='agent_secrets'
+                AND name IN ('secret_agent_card_destination_changed', 'secret_agent_card_subject_deleted')",
+            [], |r| r.get(0),
+        )?;
+        assert_eq!(trigger_count, 2);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares() {
     let (_root, store) = sqlite("shape", 103);
     EncryptedStore::migrate(&store).expect("migrate");
@@ -3288,15 +3364,24 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         column("sign_in_id", "TEXT", false, None, false),
         column("copilot_usage_attempt_ms", "INTEGER", false, None, false),
     ]));
-    assert!(
-        columns_of(&store, "agent_secrets").ends_with(&[column(
-            "this_computer_only",
-            "INTEGER",
-            true,
-            Some("0"),
-            false
-        )]),
-        "agent secrets must carry the this-computer-only mark"
+    assert_eq!(
+        columns_of(&store, "agent_secrets"),
+        vec![
+            column("name", "TEXT", false, None, true),
+            column("kind", "TEXT", true, None, false),
+            column("incarnation", "TEXT", true, None, false),
+            column("state", "TEXT", true, None, false),
+            column("host", "TEXT", false, None, false),
+            column("path_prefix", "TEXT", false, None, false),
+            column("location", "TEXT", false, None, false),
+            column("origin", "TEXT", false, None, false),
+            column("record_version", "INTEGER", true, None, false),
+            column("key_id", "TEXT", true, None, false),
+            column("envelope", "BLOB", true, None, false),
+            column("created_at_ms", "INTEGER", true, None, false),
+            column("scope_json", "TEXT", false, None, false),
+            column("this_computer_only", "INTEGER", true, Some("0"), false),
+        ]
     );
     assert!(
         columns_of(&store, "remote_records").ends_with(&[

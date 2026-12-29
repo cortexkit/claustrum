@@ -163,6 +163,7 @@ const REPLACEMENT_SCHEMA_VERSION: u32 = 101;
 /// Revocations of shown grants that the other computer has not confirmed yet.
 const PENDING_SHOWN_REVOKES_SCHEMA_VERSION: u32 = 102;
 const SECRET_PROGRAM_PLACES_SCHEMA_VERSION: u32 = 103;
+const SECRET_PROGRAM_ONLY_SCOPE_SCHEMA_VERSION: u32 = 104;
 
 #[path = "store_replacement.rs"]
 mod replacement;

@@ -298,7 +298,7 @@ pub fn validate_name(name: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// Release-governing metadata. An API key cannot be represented without a location.
+/// Release-governing metadata. A website API key always has a location.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretScope {
     ApiKey {
@@ -316,6 +316,8 @@ pub enum SecretScope {
         rules: Vec<SecretRule>,
         location: String,
     },
+    /// An API key with no website destination or location.
+    ProgramsOnly,
     SiteLoginOrigins {
         origins: Vec<String>,
     },
@@ -435,7 +437,7 @@ impl SecretScope {
 
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::ApiKey { .. } | Self::ApiKeyRules { .. } => "agent_api_key",
+            Self::ApiKey { .. } | Self::ApiKeyRules { .. } | Self::ProgramsOnly => "agent_api_key",
             Self::SiteLogin { .. } | Self::SiteLoginOrigins { .. } => "site_login",
             Self::LocalProgram { .. } => "local_program",
         }
@@ -459,7 +461,10 @@ impl SecretScope {
     pub fn is_extended(&self) -> bool {
         matches!(
             self,
-            Self::ApiKeyRules { .. } | Self::SiteLoginOrigins { .. } | Self::LocalProgram { .. }
+            Self::ApiKeyRules { .. }
+                | Self::ProgramsOnly
+                | Self::SiteLoginOrigins { .. }
+                | Self::LocalProgram { .. }
         )
     }
 
@@ -489,9 +494,10 @@ impl SecretScope {
                 .iter()
                 .map(|rule| (rule.host.as_str(), rule.port.unwrap_or(DEFAULT_SECRET_PORT)))
                 .collect(),
-            Self::SiteLogin { .. } | Self::SiteLoginOrigins { .. } | Self::LocalProgram { .. } => {
-                Vec::new()
-            }
+            Self::ProgramsOnly
+            | Self::SiteLogin { .. }
+            | Self::SiteLoginOrigins { .. }
+            | Self::LocalProgram { .. } => Vec::new(),
         }
     }
 
@@ -511,6 +517,7 @@ impl SecretScope {
         let allowed = |host: &str| !is_address(host) || Some(host) == address;
         match self {
             Self::ApiKey { host, .. } => allowed(host).then(|| self.clone()),
+            Self::ProgramsOnly => None,
             Self::ApiKeyRules { rules, location } => {
                 let rules: Vec<_> = rules
                     .iter()
@@ -570,6 +577,7 @@ impl SecretScope {
                 push_field(out, location.as_bytes());
             }
             Self::SiteLogin { origin } => push_field(out, origin.as_bytes()),
+            Self::ProgramsOnly => push_field(out, b"0"),
             Self::ApiKeyRules { rules, location } => {
                 if location.is_empty() {
                     return Err(ValidationError::InvalidParams);
@@ -652,6 +660,7 @@ impl SecretMaterial {
             (self, scope),
             (Self::ApiKey(_), SecretScope::ApiKey { .. })
                 | (Self::ApiKey(_), SecretScope::ApiKeyRules { .. })
+                | (Self::ApiKey(_), SecretScope::ProgramsOnly)
                 | (Self::SiteLogin { .. }, SecretScope::SiteLogin { .. })
                 | (Self::SiteLogin { .. }, SecretScope::SiteLoginOrigins { .. })
                 | (Self::LocalProgram(_), SecretScope::LocalProgram { .. })
@@ -703,7 +712,10 @@ pub fn sealed_body(
     if !material.matches(scope) {
         return Err(ValidationError::InvalidParams);
     }
-    if matches!(scope, SecretScope::LocalProgram { .. }) {
+    if matches!(
+        scope,
+        SecretScope::LocalProgram { .. } | SecretScope::ProgramsOnly
+    ) {
         validate_material_for_scope(scope, material)?;
     }
     let mut out = Secret::new(Vec::new()).into_inner();
@@ -799,6 +811,9 @@ pub fn open(
     reader.0 = &reader.0[expected.len()..];
     let material = reader.material(scope.kind())?;
     reader.end()?;
+    if matches!(scope, SecretScope::ProgramsOnly) {
+        validate_material_for_scope(scope, &material)?;
+    }
     Ok(material)
 }
 
@@ -887,3 +902,7 @@ mod extended_tests;
 #[cfg(test)]
 #[path = "agent_secret_ports_tests.rs"]
 mod ports_tests;
+
+#[cfg(test)]
+#[path = "agent_secret_program_only_tests.rs"]
+mod program_only_tests;

@@ -30,7 +30,11 @@ pub(super) fn multi_host_enabled(conn: &rusqlite::Connection) -> bool {
 
 /// Whether storing this scope needs the setting for several hosts.
 pub(super) fn needs_multi_host(scope: &SecretScope) -> bool {
-    !scope.is_flat() && !matches!(scope, SecretScope::LocalProgram { .. })
+    !scope.is_flat()
+        && !matches!(
+            scope,
+            SecretScope::LocalProgram { .. } | SecretScope::ProgramsOnly
+        )
 }
 
 pub(super) fn basic_auth_enabled(conn: &rusqlite::Connection) -> bool {
@@ -1060,9 +1064,9 @@ impl EncryptedStore {
             SecretScope::ApiKeyRules { location, .. } => {
                 fields.extend([extended_scope_json(&scope_json)?, location.as_bytes()])
             }
-            SecretScope::SiteLoginOrigins { .. } | SecretScope::LocalProgram { .. } => {
-                fields.push(extended_scope_json(&scope_json)?)
-            }
+            SecretScope::ProgramsOnly
+            | SecretScope::SiteLoginOrigins { .. }
+            | SecretScope::LocalProgram { .. } => fields.push(extended_scope_json(&scope_json)?),
         }
         fields.push(d.deposit_id.as_bytes());
         audit(
@@ -1172,9 +1176,9 @@ pub(in crate::store) fn columns(
         } => (Some(host), path_prefix.as_deref(), Some(location), None),
         SecretScope::SiteLogin { origin } => (None, None, None, Some(origin)),
         SecretScope::ApiKeyRules { location, .. } => (None, None, Some(location), None),
-        SecretScope::SiteLoginOrigins { .. } | SecretScope::LocalProgram { .. } => {
-            (None, None, None, None)
-        }
+        SecretScope::ProgramsOnly
+        | SecretScope::SiteLoginOrigins { .. }
+        | SecretScope::LocalProgram { .. } => (None, None, None, None),
     }
 }
 

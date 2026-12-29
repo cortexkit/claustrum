@@ -1084,6 +1084,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             Ok(scope @ agent_secret::SecretScope::LocalProgram { .. }) => {
                 local_program_tokens(&scope)
             }
+            Ok(agent_secret::SecretScope::ProgramsOnly) => "scope=programs-only".into(),
             Err(_) if refused => "scope=address-refused".into(),
             Err(_) => "scope=unreadable".into(),
         };

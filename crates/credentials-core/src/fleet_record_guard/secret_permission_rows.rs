@@ -146,7 +146,7 @@ fn secret_scope_label(name: &str, scope: &SecretScope) -> Option<String> {
         SecretScope::SiteLoginOrigins { origins } => {
             format!("fill {name} on {}", origins.join(", "))
         }
-        SecretScope::LocalProgram { .. } => return None,
+        SecretScope::ProgramsOnly | SecretScope::LocalProgram { .. } => return None,
     })
 }
 

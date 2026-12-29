@@ -25,5 +25,5 @@ The initial approval and the confirmation of the later request are test setup.
 Regenerate the samples and checksums from the handlers:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum connect_ref_bound_samples_are_producer_generated_and_pinned
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib connect_ref_bound_samples_are_producer_generated_and_pinned
 ```

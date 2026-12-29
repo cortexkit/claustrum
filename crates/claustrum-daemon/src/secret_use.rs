@@ -496,7 +496,7 @@ pub(crate) fn well_formed_targets(params: &Value) -> bool {
     TargetsParams::parse(params).is_some()
 }
 
-/// `secret.targets` from Code Tools on this computer. It admits the caller and the stamp
+/// `secret.targets` from Agent Foundational Toolkit on this computer. It admits the caller and the stamp
 /// as `secret.use` does, but records nothing: it releases nothing and files no card.
 pub fn serve_targets(
     store: &EncryptedStore,
@@ -509,7 +509,7 @@ pub fn serve_targets(
     answer_targets(store, params).unwrap_or_else(Refused::explained)
 }
 
-/// [`serve_targets`] for a paired computer that forwarded its Code Tools' call. The caller
+/// [`serve_targets`] for a paired computer that forwarded a call from Agent Foundational Toolkit. The caller
 /// has already authenticated that computer and checked its `secret_use` member grant.
 pub fn serve_targets_forwarded(store: &EncryptedStore, params: &Value) -> UseAnswer {
     answer_targets(store, params).unwrap_or_else(|refused| refused.answer)
@@ -749,7 +749,7 @@ pub(crate) fn serve_agent_use_attempt(
         .unwrap_or_else(|NeedsCardLifetime| UseAnswer::Reply(SecretError::StoreError.body()))
 }
 
-/// Caller admission precedes parsing and diagnostics. Only Code Tools and Browser and
+/// Caller admission precedes parsing and diagnostics. Only Agent Foundational Toolkit and Browser and
 /// Computer Use learn why a use was refused. With [`OwnCardLifetime::Unknown`], a call
 /// that needs a new card first asks the caller to look up its lifetime.
 pub(crate) fn serve_agent_use(

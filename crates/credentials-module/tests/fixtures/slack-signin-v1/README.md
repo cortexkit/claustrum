@@ -15,6 +15,6 @@ authorization code is recorded.
 Generate the desktop sample first, then the CLI samples and `SHA256SUMS`:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum slack_desktop_wire_samples_and_refresh
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib slack_desktop_wire_samples_and_refresh
 CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --test login_oracle slack_cli_samples_and_offline_client_reuse
 ```

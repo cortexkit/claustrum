@@ -322,11 +322,14 @@ fn old_sender(module_id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn the_vault_waits_for_code_tools_and_an_installed_browser_and_computer_use() {
+async fn the_vault_waits_for_aft_and_an_installed_browser_and_computer_use() {
     let f = ready_vault().await;
     for (why, senders) in [
-        ("Code Tools is not listed", vec![]),
-        ("Code Tools is too old", vec![old_sender("aft")]),
+        ("Agent Foundational Toolkit is not listed", vec![]),
+        (
+            "Agent Foundational Toolkit is too old",
+            vec![old_sender("aft")],
+        ),
         (
             "Browser and Computer Use is too old",
             vec![waiting_sender("aft"), old_sender("cerebellum")],
@@ -513,7 +516,7 @@ async fn at_the_next_look(f: &Fixture) {
 }
 
 #[tokio::test]
-async fn an_update_of_code_tools_moves_the_vault_without_a_restart() {
+async fn an_update_of_aft_moves_the_vault_without_a_restart() {
     let f = ready_vault().await;
     catalog_with(&f, &[old_sender("aft")]);
     tokio::time::pause();

@@ -2293,6 +2293,36 @@ async fn fleet_guard_mismatched_phone_consent_key_does_not_count_or_fall_back() 
         .await;
 }
 
+#[test]
+fn fleet_guard_pages_fit_delivery_before_the_record_count_limit() {
+    // Thirty maximum-size containers fit in the parser but not in one delivered reply.
+    let rows = (1..=30)
+        .map(|id| (id, vec![id as u8; MAX_CONTAINER_B64URL * 3 / 4]))
+        .collect::<Vec<_>>();
+    let first = held_page(rows.clone());
+    let body = serde_json::to_vec(&wrap_result(&first)).unwrap();
+    assert!(body.len() + subc_protocol::HEADER_LEN <= subc_protocol::MAX_DELIVERED_FRAME_LEN);
+    let cursor = first["next_cursor"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    let rest = held_page(
+        rows.iter()
+            .filter(|(id, _)| *id > cursor)
+            .cloned()
+            .collect(),
+    );
+    assert!(rest.get("next_cursor").is_none());
+    let mut received = [&first, &rest]
+        .into_iter()
+        .flat_map(|page| page["containers_b64url"].as_array().unwrap());
+    for (_, bytes) in rows {
+        assert_eq!(received.next().unwrap(), &URL_SAFE_NO_PAD.encode(bytes));
+    }
+    assert!(received.next().is_none());
+}
+
 #[tokio::test]
 async fn fleet_guard_pages_containers_without_skips_or_duplicates() {
     let (surface, _, _, _, _root) = scoped_rig_with_db(234);

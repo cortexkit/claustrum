@@ -186,6 +186,7 @@ fn closed_stdout_keeps_successful_vault_reports_successful() {
         (&["sync", "status"], "sync: ok"),
         (&["secret", "list"], "no Fonso secrets stored"),
         (&["secret", "grants"], "no Fonso secret grants"),
+        (&["secret", "home", "show"], "role single"),
         (&["secret", "switch", "status"], "mode: "),
     ];
     for &(args, marker) in cases {

@@ -7635,7 +7635,7 @@ fn enrollment_regression_retained_grants_require_flag_and_revoke_lists_removed_g
         "{}",
         String::from_utf8_lossy(&revoked.stderr)
     );
-    assert_eq!(stdout, "revoked enrolled:consumer\nremoved grant enrolled:consumer list category:llm-provider\nremoved grant enrolled:consumer read exact:apikey:zai\n");
+    assert_eq!(stdout, "revoked enrolled:consumer\nrevoked grant enrolled:consumer list category:llm-provider\nrevoked grant enrolled:consumer read exact:apikey:zai\n");
     assert!(open_leased_store(&vault.data_dir, &vault.key_path)
         .list_read_grants()
         .unwrap()

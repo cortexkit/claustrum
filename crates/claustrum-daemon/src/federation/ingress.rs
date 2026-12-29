@@ -2021,7 +2021,7 @@ impl HomeVault {
         }
     }
 
-    /// `federation.secret_targets`: a paired computer's Code Tools asks which services on
+    /// `federation.secret_targets`: a paired computer's Agent Foundational Toolkit asks which services on
     /// other ports some key names belong to. The checks before the params are those of a
     /// forwarded `secret.use`.
     async fn secret_targets(

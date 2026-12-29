@@ -342,14 +342,14 @@ fn decode_container(encoded: &str) -> Option<Vec<u8>> {
 fn held_page(rows: Vec<(i64, Vec<u8>)>) -> Value {
     let mut containers = Vec::new();
     let mut last = None;
-    // Reserve room for the result object and its short cursor; each array item
-    // adds two JSON quotes and at most one comma.
-    let mut used = 256;
+    // The service delivers smaller frames than the parser accepts. Reserve room
+    // for the result wrapper, field names and cursor, then count quotes and commas.
+    let mut used = subc_protocol::HEADER_LEN + 256;
     for (order, container) in rows {
         let container = URL_SAFE_NO_PAD.encode(container);
         used += container.len() + 3;
         if containers.len() == PAGE_CONTAINERS as usize
-            || used > subc_protocol::MAX_FRAME_BODY_LEN as usize
+            || used > subc_protocol::MAX_DELIVERED_FRAME_LEN
         {
             return json!({"containers_b64url": containers, "next_cursor": last});
         }

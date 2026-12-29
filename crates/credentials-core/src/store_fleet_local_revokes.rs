@@ -6,6 +6,7 @@ use super::{EncryptedStore, FleetRecordTransaction, StoreOpError};
 use crate::{
     fleet_record_guard::{
         fleet_inventory, fleet_permission_target, permission_cancel_actions, FleetPermissionTarget,
+        SplitPermissionGroup,
     },
     store::{
         bot_grant_proposals::remember_removed_group,
@@ -549,13 +550,14 @@ impl FleetRecordTransaction<'_, '_> {
         id: &str,
         machine: Option<&str>,
         now: u64,
-    ) -> rusqlite::Result<bool> {
+    ) -> rusqlite::Result<Option<Vec<String>>> {
         let Some(FleetPermissionTarget::Row { row_key, group }) = fleet_permission_target(id)
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let fleet = self.current_fleet()?;
         let mut removed = false;
+        let mut ended = std::collections::BTreeSet::new();
         for pair in fleet_inventory(self, now)? {
             if pair.row.row_key != row_key {
                 continue;
@@ -572,11 +574,25 @@ impl FleetRecordTransaction<'_, '_> {
             if removed_from_pair {
                 if let Some(group) = group {
                     remember_removed_group(self.tx, &pair.row, group)?;
+                } else {
+                    // Report what this transaction removed, not what an earlier list showed.
+                    // Several actions or grants can contribute to one extra permission.
+                    ended.extend(
+                        pair.row
+                            .actions
+                            .iter()
+                            .filter_map(|action| SplitPermissionGroup::for_action(&action.id)),
+                    );
                 }
                 removed = true;
             }
         }
-        Ok(removed)
+        Ok(removed.then(|| {
+            ended
+                .into_iter()
+                .map(|g| g.permission_id(row_key))
+                .collect()
+        }))
     }
 
     fn prepare_local_revokes(&self, machine: &str) -> rusqlite::Result<()> {

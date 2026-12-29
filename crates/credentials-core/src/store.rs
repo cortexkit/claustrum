@@ -1743,7 +1743,7 @@ pub struct EncryptedStore {
     mapping_gate_writes: Mutex<()>,
     token_keys: Mutex<token_serving::TokenRuntime>,
     active_sync_sends: std::sync::Arc<AtomicU64>,
-    /// Whether Approvals and Code Tools on this computer read a rule with a port or an IP
+    /// Whether Approvals and Agent Foundational Toolkit on this computer read a rule with a port or an IP
     /// address.
     port_rules_ready: AtomicBool,
     key: MasterKey,

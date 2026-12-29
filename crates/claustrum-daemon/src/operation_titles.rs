@@ -68,7 +68,7 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ("apikey.create", "Add a named API key"),
     ("key.create", "Add or replace a token key"),
     ("connectors.watch", "Watch sign-ins and keys"),
-    ("permissions.revoke", "Remove access"),
+    ("permissions.revoke", "Revoke access"),
     ("credential.account_token", "Get a CortexKit account token"),
     ("account.identity", "Show this computer's CortexKit account"),
     ("admin.challenge", "Start a change from the terminal"),

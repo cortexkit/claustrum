@@ -96,10 +96,39 @@ def package(name, *targets, dependencies=()):
             'targets': [{'kind': [kind], 'name': target, 'test': True} for kind, target in targets]}
 
 
+def disabled_test_programs(text, packages):
+    # Some guides come from other projects. Only check binaries declared in our Cargo metadata.
+    disabled = {target['name'] for package in packages for target in package['targets']
+                if target['kind'] == ['bin'] and not target['test']}
+    for line in text.replace('\\\n', ' ').splitlines():
+        if re.search(r'\bcargo\s+test\b', line):
+            for name in re.findall(r'''--bin(?:=|\s+)["']?([\w-]+)''', line):
+                if name in disabled:
+                    yield name
+
+
 class TestParts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.packages = parts.workspace()
+
+    def test_sample_guides_do_not_send_readers_to_programs_without_tests(self):
+        # Commands aimed at ck-auth or ck-claustrum can pass without running a single test.
+        # The tests that generate the samples belong to their libraries instead.
+        guides = sorted((ROOT / 'crates/credentials-module/tests/fixtures').rglob('README.md'))
+        self.assertTrue(guides)
+        errors = [f'{guide.relative_to(ROOT)}: {name}' for guide in guides
+                  for name in disabled_test_programs(guide.read_text(encoding='utf-8'), self.packages)]
+        self.assertFalse(errors, '\n'.join(errors))
+
+    def test_detects_a_disabled_target_in_a_continued_command(self):
+        example = package('sample', ('bin', 'launcher'), ('bin', 'producer'))
+        example['targets'][0]['test'] = False
+        text = ('cargo build --bin launcher\n'
+                'EMIT=1 cargo test -p sample \\\n  --bin launcher record_cases\n'
+                'cargo test --bin=producer --bin=launcher --bin elsewhere\n'
+                'cargo test --bin "launcher"\n')
+        self.assertEqual(list(disabled_test_programs(text, [example])), ['launcher'] * 3)
 
     def test_every_target_runs_in_exactly_one_job_of_each_platform(self):
         jobs = {**platforms(CI, 'test'), **platforms(RELEASE, 'assets')}

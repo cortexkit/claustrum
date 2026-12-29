@@ -5505,6 +5505,8 @@ changing the row `id`. The fields are:
 | `holder`, `agent_id` | `{kind: "agent", agent_id}` and the same top-level `agent_id`, decoded from the primary's stored holder; the optional filter matches this id |
 | `subject_label` | `<bot name> in <owner>/<repository>`, for example `example-one-alfonso in example-org/demo`. The bot name is the slug of the one active GitHub App with the row's app id. The repository comes from the stored resource key. If there is no valid name (see [Display names on grant cards](#display-names-on-grant-cards)), the label is only the repository |
 | `scope_label` | Group and remaining action labels as described below, joined with `, ` |
+| `service` | `github` on the bot's main row and on each separate action row. A display hint, not an authorization check. |
+| `ends_with_row` | On a separate action row only, the main row's `id` for that same Fonso, bot and repository, if present in this reply. Absent when the action stands alone. |
 | `granted_at_ms`, `expires_at_ms` | The primary's stored acceptance time and expiry in Unix milliseconds; `expires_at_ms` is absent if there is no expiry |
 | `fleet` | `{grant_id, record_digest, row_key, computers}` from the primary; `computers` is a sorted array of machine-id strings |
 
@@ -5521,6 +5523,11 @@ effect either, so its label is missing, too.
 If no contributing row names a group, only action labels appear, even if they
 cover a whole group. If no pair survives, the row is absent. Neither grouping
 nor the choice of labels changes the row id or the primary grant.
+
+Treat row IDs as opaque. An app can group the separate actions under their main
+row when Approvals advertises `permissions-linked-rows/v1`. Never infer the link
+from a matching title, approval time or card. A link applies to this computer's
+list; it says nothing about a grant made later or known only on another computer.
 
 ##### The row for starting test runs
 
@@ -5636,6 +5643,17 @@ from the list and the guard's effective set at once; a sibling row of the same
 grant stays in effect if otherwise eligible. `outcome: "revoked"` means the
 local commit succeeded, not that any signature or carrier acknowledgement has
 arrived. Repeating the request while the row is absent returns `not_found`.
+
+When a direct local `permissions.revoke` ends other bot rows as well, its
+`revoked` reply includes `ended`, the IDs of those separate rows, each once.
+The vault reads the surviving actions in the removal transaction. An extra
+already revoked is not counted. The requested ID is not in `ended`. The field
+is absent when no other row ended, on `not_found`, and on the separate event
+path below. Older providers omit it too. Refresh the list rather than inferring
+the outcome from the earlier links.
+
+[Recorded lists and replies](../crates/credentials-module/tests/fixtures/permissions-github-links-v1/)
+show removing all access for one repository and removing only comment deletion.
 
 Each intent fixes a new record id, the target pair, the current fleet id, the
 machine id if known, and `issued_at_ms` at commit. Its `fleet-revoke/v1` record has
@@ -6229,7 +6247,7 @@ For example:
 | `reactivate` | `Turn on Claude (personal) again on all your computers.` |
 | `clear_condition` | `Clear the problem reported for OpenAI (work) on the computer it was sent to.` |
 | `remove` | `Delete OpenAI (work) on Work MacBook. This can't be undone.` / `Delete OpenAI (work) from all your computers. This can't be undone.` |
-| `revoke_grant` | `Remove a permission on Work MacBook: Claude sign-in for Pi.` / `Remove a permission on Work MacBook: plexus access to OpenAI (work).` |
+| `revoke_grant` | `Revoke a permission on Work MacBook: Claude sign-in for Pi.` / `Revoke a permission on Work MacBook: plexus access to OpenAI (work).` |
 | `sync_resolve` | `Keep the copy of OpenAI (work) saved on Home iMac on 18 Dec 2026 and replace the copy saved on another computer.` / `… and replace 2 other copies.` |
 | `set_this_computer_only`, `secret_set_this_computer_only` with `true` | `Keep OpenAI (work) on Work MacBook only, and delete it from your other computers.` / `Keep OpenAI (work) on Work MacBook only. Your other computers keep their own keys of that name.` / nothing synced yet: `Keep OpenAI (work) on Work MacBook only.` |
 | the same with `false` | `Share OpenAI (work) with all your computers.` |
@@ -6692,7 +6710,7 @@ ssh_keys?: [{credential_id, incarnation, fingerprint, grants}], rule_ports?: tru
 `port` stands beside `host` only when the rule names one ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)).
 At the top of the reply, `rule_ports: true` says that this vault would take a `secret.deposit`
 with a port or an IP address right now, by the deposit's own checks: Approvals and
-Code Tools on this computer read such rules, a vault with fleet permissions can sign them in a permission
+Agent Foundational Toolkit on this computer read such rules, a vault with fleet permissions can sign them in a permission
 record, and the vault can take deposits. Otherwise the member is absent,
 never `false`. Every route that serves the list carries it, because a paired phone can't read
 the capabilities of modules.
@@ -7633,7 +7651,7 @@ and `other_destination` confirms that the name exists as a kind it receives.
 
 ### `secret.targets`
 
-Code Tools decides at the start of a connection whether to look inside, and does so on port
+Agent Foundational Toolkit decides at the start of a connection whether to look inside, and does so on port
 443 alone; databases and mail on other ports pass through untouched. With the key names in
 a command it asks which other targets it should look into.
 
@@ -7644,7 +7662,7 @@ once. A wildcard rule stands as its `*.` host, and IPv6 has no brackets. An IP a
 443 isn't listed.
 
 A name counts exactly when `secret.use` would accept it for AFT and this stamp up to the
-permission check. That includes a key for which the Fonso has no permission yet: Code Tools
+permission check. That includes a key for which the Fonso has no permission yet: Agent Foundational Toolkit
 looks into a connection only if its target is listed, and only the `secret.use` that
 follows files the approval card, so otherwise the first card could never appear. An unknown
 name, a login or local-program secret, a row that can't be read and a key with rules for 443
@@ -8381,7 +8399,7 @@ the message is fixed text and never echoes the request.
 | `secret_key_unusable` | `permanent` | result error | a new service key cannot be used; includes `reason` and, for `too_short` only, `min_length` |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
 | `secret_multi_host_disabled` | `permanent` | result error | creating an API key with multiple rules or a wildcard, or a login with multiple origins, while `secret.multi_host` is off or unreadable |
-| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals or Code Tools on this computer doesn't declare `secret-rule-port/v1`, or while this vault uses fleet permissions and can't sign such a rule in a permission record; nothing was stored |
+| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals or Agent Foundational Toolkit on this computer doesn't declare `secret-rule-port/v1`, or while this vault uses fleet permissions and can't sign such a rule in a permission record; nothing was stored |
 | `secret_basic_auth_disabled` | `permanent` | result error | creating a Basic sign-in secret while `secret.basic_auth` is off or unreadable |
 | `secret_local_programs_disabled` | `permanent` | result error or refused `secret.approve` item | creating or depositing a local-program secret, or approving a local-program item, while `secret.local_programs` is off or unreadable |
 | `pairing_unavailable` | `transient` | result error | callosum did not answer the pairing lookup within the 1,500 ms budget |
@@ -8765,7 +8783,7 @@ prefix can only be that rule's port.
 
 **Capability.** Whoever can show and check such a rule declares `secret-rule-port/v1`; this
 vault does. It saves a new secret whose rule names a port or an IP address, and files a card
-for one, only if Approvals (`cingulate`) and Code Tools (`aft`) on this computer each list the
+for one, only if Approvals (`cingulate`) and Agent Foundational Toolkit (`aft`) on this computer each list the
 capability under `capabilities.provides` in `catalog.list`: the first shows the rule on the
 card, the second gives the key to a command. Without both, or without an answer, the vault
 refuses with `secret_port_unsupported` and stores nothing. The check comes after the
@@ -9422,16 +9440,18 @@ Every `refused` entry has `class: "permanent"`. A refused repository does not af
 others.
 
 For the `pending` repositories the vault keeps at most one open card for each `app_id`. A
-card asks for as many repositories as fit, up to 64 rows and 65,536 bytes of canonical
-grant payload, in the byte order of their lower-case names. A row is never split.
-The others wait for the next card and are `pending` as well; the reply doesn't say
-which ones wait.
+new card takes the longest prefix of the pending list that fits, up to 64 rows and
+65,536 bytes of canonical grant payload. A row is never split.
+The caller's list order sets priority for which eligible repositories are selected, not
+the order of the signed rows. The payload encoder orders the selected rows by row key.
+The others wait for the next card and are `pending` as well; the reply doesn't say which
+ones wait.
 
 - No `pending` repository: the open card is withdrawn.
-- The open card asks for the same repositories as a new one would: that card, and nothing
-  new.
-- The open card is full and all its repositories are still `pending`: that card, also when
-  a new repository comes before them by name.
+- The open card asks for exactly the `pending` repositories: that card, and nothing new.
+- All repositories on the open card are still `pending`, and the card either has 64 rows
+  or would exceed the byte limit with at least one of the waiting rows: that card, even
+  if a shorter waiting row moves ahead in the list and would fit.
 - Otherwise: a new card, and the old card is withdrawn.
 - A card that the person has answered but whose signed record has not arrived is neither
   replaced nor withdrawn. The reply names it, also for an empty list.
@@ -10186,7 +10206,7 @@ order; the first one that fails names the refusal:
 | `home_not_switched` | `home_member` | On a vault that does not hold the secrets, the holder's last verified sync key entry does not state `secrets_mode: "fleet"` (absent, `forwarded`, not exactly one bound stream, or a sync status older than five minutes) |
 | `secrets_sync_disabled` | | The applied `secrets_sync` setting is off |
 | `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1`, `secret-use-statement-fleet/v1` or `consent-app-features/v1` (the first missing one is named) |
-| `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Code Tools), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
+| `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Agent Foundational Toolkit), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
 | `apps_unreadable` | | Approvals did not answer `consent.app_features` (below), or this build cannot read the answer |
 | `apps_not_seen` | | No app that answers this person's cards has looked at them in the last 30 days |
 | `apps_feature_missing` | `kind`, `feature`, `name` (when known) | An app lacks a feature that the vault's new cards need, so Approvals would hide them from it. `kind` is `desktop`, `phone`, `other_computer` or `unknown`; the first app and its first missing feature are named. `name` is the name of the paired device it runs on, 1 to 40 characters |
@@ -11213,7 +11233,7 @@ ones never look the same.
 
 A yes to a saved login that also covers [signing in](#signing-in-with-a-saved-login) names the
 websites first, joined with "and": "Allow Cedar (agent …4444) to sign in to
-https://login.example.com with the secret example-login until you remove it.", or "once" or
+https://login.example.com with the secret example-login until you revoke it.", or "once" or
 "for a day" at the end. After a join it is "Let Cedar (agent …4444) keep signing in to …".
 
 A Fonso is shown by its name and the last four characters of its id, "Cedar
@@ -11311,7 +11331,7 @@ signs a lift.
 Producer samples:
 [`approver-sign-lift-v1`](../crates/credentials-module/tests/fixtures/approver-sign-lift-v1/).
 The SHA-256 of its `SHA256SUMS` is
-`b9fd6707fce6e8baf61eaa4d24002e6a37e11e7fb9b181ab154295de04e2a8cf`.
+`6ff4a0579bcd5a345c756731f0a1550cf555b50d952414960108aefd4d26a043`.
 The folder's README has the command that writes the samples again.
 
 ### The key for everyday permissions
@@ -11417,7 +11437,7 @@ of `input`.
 
 Recorded calls:
 [`approver-tap-key-v1.1`](../crates/credentials-module/tests/fixtures/approver-tap-key-v1.1/).
-The SHA-256 of its `SHA256SUMS` is `453198d43068307fa236c7464af569a59c2b1c2e6e5248286c823fba3fd790d5`.
+The SHA-256 of its `SHA256SUMS` is `6f17040cd2c2582bf43a7f4064c67eb9427f71eedb8357183504919047237f18`.
 
 ### Fleet record guard (`fleet-guard/v1`)
 

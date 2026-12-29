@@ -158,6 +158,7 @@ async fn permissions_start_row_has_its_own_time_and_no_fleet_member() {
             "holder":{"kind":"agent", "agent_id":ONE.agent},
             "subject_label":format!("{} in {ALPHA}", ONE.slug),
             "scope_label":START, "scope":"fleet-grant", "granted_at_ms":LATER,
+            "service":"github", "ends_with_row":MAIN,
         })
     );
 }
@@ -672,6 +673,57 @@ async fn permissions_issue_labels_have_their_own_card_row_and_cancellation() {
         assert_eq!(rig.permissions().await, before);
         assert_eq!(rig.groups().await, none());
     }
+}
+
+#[tokio::test]
+async fn permissions_github_links_samples_are_pinned() {
+    let mut record = Recorder::after(LATER + HOUR_MS);
+    for remove_extra in [false, true] {
+        let rig = Rig::with_both_grants().await;
+        rig.at(LATER + HOUR_MS);
+        rig.github.change(ONE, |app| {
+            app.permissions["issues"] = json!("write");
+            app.permissions["pull_requests"] = json!("write");
+        });
+        assert_eq!(rig.groups().await, pending("card-3", 1));
+        rig.approve("card-3").await;
+        let rows = rig.permissions().await;
+        assert_eq!(rows.len(), 4);
+        for (row, id) in rows.iter().zip([MAIN, DELETE_ID, LABEL_ID, START_ID]) {
+            assert_eq!(row["id"], id);
+            assert_eq!(row["service"], "github");
+            assert_eq!(
+                row.get("ends_with_row"),
+                (id != MAIN).then_some(&json!(MAIN))
+            );
+        }
+        if remove_extra {
+            record.list(&rig, "before-extra").await;
+            record.remove(&rig, "revoke-extra", DELETE_ID).await;
+            assert_eq!(
+                record.cases.last().unwrap()["reply"]["result"],
+                json!({"outcome":"revoked"})
+            );
+            record.list(&rig, "after-extra").await;
+            assert_eq!(rig.permissions().await.len(), 3);
+            let reply = rig.remove(MAIN).await;
+            assert_eq!(
+                reply,
+                json!({"outcome":"revoked","ended":[START_ID,LABEL_ID]})
+            );
+        } else {
+            record.list(&rig, "before-main").await;
+            record.remove(&rig, "revoke-main", MAIN).await;
+            assert_eq!(
+                record.cases.last().unwrap()["reply"]["result"],
+                json!({"outcome":"revoked","ended":[START_ID,DELETE_ID,LABEL_ID]})
+            );
+            record.list(&rig, "after-main").await;
+        }
+        assert!(rig.permissions().await.is_empty());
+        assert_eq!(rig.remove(MAIN).await, json!({"outcome":"not_found"}));
+    }
+    pin("permissions-github-links-v1", &record.cases);
 }
 
 fn pin(directory: &str, cases: &[Value]) {

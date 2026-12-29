@@ -3888,6 +3888,7 @@ mod tests {
                 "agent_id": "agent_example_a",
                 "subject_label": "demo in example-org/demo",
                 "scope": "fleet-grant",
+                "service": "github",
                 "scope_label": "Read an Actions job log",
                 "granted_at_ms": 20,
                 "fleet": {"grant_id": grant_id, "record_digest": digest, "row_key": row_key, "computers": [machine_id]},

@@ -19,5 +19,5 @@ checks both the recorded bodies and their hashes. To regenerate from the
 workspace root, run:
 
 ```sh
-CK_EMIT_BUS_HUB_TLS_ROTATE_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum bus_hub_tls_rotate_samples_match_live_dispatch
+CK_EMIT_BUS_HUB_TLS_ROTATE_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib bus_hub_tls_rotate_samples_match_live_dispatch
 ```

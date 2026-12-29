@@ -7,6 +7,104 @@ fn parse(entries: serde_json::Value) -> (DeclaredGrantSet, DeclarationDiagnostic
 }
 
 #[test]
+fn plexus_can_discover_installed_bots_without_reading_their_keys() {
+    let declaration = json!({"v":1,"grants":[
+        {"category":"connector","operation":"list"},
+        {"category":"connector","operation":"read"},
+        {"category":"web-search","operation":"read"},
+        {"exact":"relay:github","operation":"read"},
+        {"exact":"relay:github-apps","operation":"read"},
+        {"category":"github-app-native","operation":"list"}
+    ]});
+    let (all, diagnostics) = parse_declared_grants("plexus", &declaration);
+    assert_eq!(diagnostics, DeclarationDiagnostics::default());
+    assert_eq!(all.grants().len(), 6);
+    let mut previous = declaration.clone();
+    previous["grants"].as_array_mut().unwrap().pop();
+    let (five, _) = parse_declared_grants("plexus", &previous);
+    let mut invalid = declaration;
+    invalid["grants"][5]["operation"] = json!("policy_token");
+    let (kept, diagnostics) = parse_declared_grants("plexus", &invalid);
+    assert_eq!(diagnostics.skipped_count, 1);
+    assert_eq!(kept, five);
+    assert_eq!(five.grants().len(), 5);
+
+    let (_root, store) = rig("plexus-bot-identity", 45);
+    let id = "github_app:example-bot";
+    let agent = "agent_0000000000000017";
+    store
+        .create_github_app_audited(
+            GitHubAppCreation {
+                slug: "example-bot",
+                app_id: 17,
+                agent,
+                pem: &include_str!("../tests/fixtures/github_app/test_private_key.pem")
+                    .to_owned()
+                    .into(),
+                client_id: "example",
+                relay: None,
+            },
+            "test",
+        )
+        .unwrap();
+    let list = |set| {
+        store
+            .list_scoped_snapshot("reserved", "plexus", set)
+            .unwrap()
+            .rows
+    };
+    assert!(list(&all).is_empty());
+    let app = store.github_app_install_material(id, agent).unwrap();
+    store
+        .publish_github_app_installation(&app, agent, "test")
+        .unwrap();
+    let before = store.secret_permissions_list(None, 100).unwrap();
+    store
+        .record_declared_grants_seen(
+            "plexus",
+            Some("current"),
+            Some("approved"),
+            Some("release"),
+            &all,
+            0,
+        )
+        .unwrap();
+    assert_eq!(store.secret_permissions_list(None, 100).unwrap(), before);
+    assert_eq!(list(&five).len(), 1);
+    assert!(list(&five)[0].github_app.is_none());
+    let rows = list(&all);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, id);
+    let visible = serde_json::to_value(&rows[0].github_app).unwrap();
+    assert_eq!(visible["created_by"], "vault");
+    assert_eq!(visible["app_id"], "17");
+    assert_eq!(visible["slug"], "example-bot");
+    assert_eq!(visible["agent"], agent);
+    assert_eq!(
+        store
+            .watch_scoped_snapshot("reserved", "plexus", &all)
+            .unwrap()
+            .0
+            .rows[0]
+            .github_app,
+        rows[0].github_app
+    );
+    for (operation, expected) in [
+        (GrantOperation::List, true),
+        (GrantOperation::Read, false),
+        (GrantOperation::PolicyToken, true),
+    ] {
+        assert_eq!(
+            store
+                .evaluate_scoped_coverage("reserved", "plexus", id, operation, &all)
+                .unwrap()
+                .covered,
+            expected
+        );
+    }
+}
+
+#[test]
 fn declared_grant_approval_wording_formats_admitted_grants_and_unknown_categories() {
     let (set, diagnostics) = parse(json!([
         {"category":"llm-provider","operation":"read"},

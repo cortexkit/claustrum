@@ -318,13 +318,17 @@ impl EncryptedStore {
             {
                 return reply;
             }
-            let removed = self
+            let ended = self
                 .with_fleet_record_transaction_at(
                     || u64::try_from(now).unwrap_or_default(),
                     |tx, now| tx.revoke_local_fleet_row(id, machine, now),
                 )
                 .map_err(|_| SecretError::StoreError)?;
-            return Ok(json!({"outcome": if removed { "revoked" } else { "not_found" }}));
+            return Ok(match ended {
+                None => json!({"outcome":"not_found"}),
+                Some(ids) if ids.is_empty() => json!({"outcome":"revoked"}),
+                Some(ids) => json!({"outcome":"revoked", "ended":ids}),
+            });
         }
         self.fenced_write(|tx| self.revoke_grant_tx(tx, id, actor, now, machine))
             .map_err(|_| SecretError::StoreError)?

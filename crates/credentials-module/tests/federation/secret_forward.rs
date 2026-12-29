@@ -1534,7 +1534,7 @@ async fn targets_on_other_ports_are_asked_of_the_home_without_a_trace() {
         rig.on_b("aft", "secret.targets", &every).await,
         json!({"targets":[]})
     );
-    // A reply that isn't exactly a target list never reaches Code Tools.
+    // A reply that isn't exactly a target list never reaches Agent Foundational Toolkit.
     let more = json!({"targets":[{"host":"nas.home.example","port":8443,"name":"nas"}]});
     home.answer(TARGET_MODULE, OP_SECRET_TARGETS, Reply::Ok(more));
     let refused = rig.on_b("aft", "secret.targets", &every).await;

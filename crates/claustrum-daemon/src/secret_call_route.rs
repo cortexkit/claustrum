@@ -23,7 +23,7 @@ pub(crate) fn browser_reads_sign_in(catalog: &Value) -> bool {
     declares(catalog, "cerebellum", &[READS_SIGN_IN])
 }
 
-/// `secret.targets` for Code Tools: answered here, or by the vault holding the secrets.
+/// `secret.targets` for Agent Foundational Toolkit: answered here, or by the vault holding the secrets.
 pub(crate) async fn serve_secret_targets(
     surface: &Arc<ReadSurface>,
     principal: Option<&Principal>,

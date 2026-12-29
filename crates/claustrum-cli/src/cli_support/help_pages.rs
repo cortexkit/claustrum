@@ -33,7 +33,7 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
         ),
         "enroll revoke" => (
             " --name <name>",
-            "  --name <name>  approved consumer whose access should end\n\nRevoke a consumer's enrollment and remove its grants.",
+            "  --name <name>  approved consumer whose access should end\n\nRevoke a consumer's enrollment and its grants.",
         ),
         "enroll reissue" => (
             " --name <name>",
@@ -78,7 +78,7 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
             if path == "member grant" {
                 "  --member <member>  paired member to give access\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  grant remote_read for one login\n  --category <name>  grant remote_read for logins in a category\n\nLet a paired vault read login tokens, send transfers, or use Fonso secrets.\nThe daemon must be running. Grant again if the member pairs again."
             } else {
-                "  --member <member>  member whose access should end\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  remove remote_read for one login\n  --category <name>  remove remote_read for logins in a category\n\nRemove another vault's grant to read login tokens, send transfers, or\nuse Fonso secrets."
+                "  --member <member>  member whose access should end\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  revoke remote_read for one login\n  --category <name>  revoke remote_read for logins in a category\n\nRevoke another vault's grant to read login tokens, send transfers, or\nuse Fonso secrets."
             },
         ),
         "member list" => ("", "List the access grants this vault has given to other members."),

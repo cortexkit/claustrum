@@ -4509,7 +4509,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on the phone or a Desktop.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Remove a Fonso's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Revoke a Fonso's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             // Which vault holds this account's secrets, so a phone finds the home from a field it reads.
             ManagementOperation { name: "secret.home".into(), description: Some("Show which computer holds this account's Fonso secrets.".into()), kind: ManagementOperationKind::Query },
             // A use can consume a grant with duration `once`, so it must not be relayed as a retryable query.
@@ -4525,7 +4525,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "github_app.present".into(), description: Some("Check whether this vault holds a GitHub App for a Fonso.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.request_flow_approval".into(), description: Some("Ask a person to approve an automation's use of a saved secret.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.revoke_flow_grants".into(), description: Some("Remove an automation's permission to use saved secrets.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.revoke_flow_grants".into(), description: Some("Revoke an automation's permission to use saved secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.flow_install_status".into(), description: Some("Check which secret approvals an automation has received on this vault.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "permissions.list".into(), description: Some("List which modules and plugins may use each sign-in, key or secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "connectors.list".into(), description: Some("Show the saved sign-ins and keys available on this device.".into()), kind: ManagementOperationKind::Query },
@@ -4588,7 +4588,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "push.secrets_read".into(), description: Some("Give a paired phone the secrets that protect its alerts from this computer.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "push.sender_keys_read".into(), description: Some("List the public keys this computer seals phone alerts with.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "push.sender_key_next".into(), description: Some("Make the next key for phone alerts, or return the one already made.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "push.sender_key_retire".into(), description: Some("Remove an old key for phone alerts and every permission to use it.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "push.sender_key_retire".into(), description: Some("Remove an old key for phone alerts and revoke every permission to use it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_prepare".into(), description: Some("Prepare a passkey recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },
@@ -4855,7 +4855,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             },
             ManagementOperation {
                 name: federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS.to_string(),
-                description: Some("Remove a paired computer task's permission to use saved secrets.".to_string()),
+                description: Some("Revoke a paired computer task's permission to use saved secrets.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             // A query that writes nothing: it reports which of this computer's permissions
@@ -5481,6 +5481,40 @@ mod tests {
         }
     }
 
+    /// A person revokes a permission but removes a thing such as a key.
+    #[test]
+    fn manifest_descriptions_say_revoke_for_permissions() {
+        let manifest = manifest("claustrum", None);
+        let ProviderRole::ManagementSurface { operations, .. } = &manifest.provides[0] else {
+            panic!("management surface")
+        };
+        for (name, expected) in [
+            (
+                "secret.revoke_grant",
+                "Revoke a Fonso's permission to use a saved secret.",
+            ),
+            (
+                "secret.revoke_flow_grants",
+                "Revoke an automation's permission to use saved secrets.",
+            ),
+            (
+                "federation.secret_revoke_flow_grants",
+                "Revoke a paired computer task's permission to use saved secrets.",
+            ),
+            (
+                "push.sender_key_retire",
+                "Remove an old key for phone alerts and revoke every permission to use it.",
+            ),
+        ] {
+            let operation = operations.iter().find(|op| op.name == name);
+            assert_eq!(
+                operation.and_then(|op| op.description.as_deref()),
+                Some(expected),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn manifest_operation_titles_match_snapshot() {
         let expected: BTreeMap<String, String> = [
@@ -5544,7 +5578,7 @@ mod tests {
             ("apikey.create", "Add a named API key"),
             ("key.create", "Add or replace a token key"),
             ("connectors.watch", "Watch sign-ins and keys"),
-            ("permissions.revoke", "Remove access"),
+            ("permissions.revoke", "Revoke access"),
             ("credential.account_token", "Get a CortexKit account token"),
             ("account.identity", "Show this computer's CortexKit account"),
             ("admin.challenge", "Start a change from the terminal"),
@@ -5716,7 +5750,7 @@ mod tests {
             ("manage.set_plan", "Set a plan"),
             ("manage.set_charge_basis", "Set how a key is charged"),
             ("manage.clear_condition", "Clear a sign-in problem"),
-            ("manage.revoke_grant", "Remove access to a sign-in or key"),
+            ("manage.revoke_grant", "Revoke access to a sign-in or key"),
             ("manage.sync_resolve", "Keep one synced key copy"),
             (
                 "manage.set_this_computer_only",

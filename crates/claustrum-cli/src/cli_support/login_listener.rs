@@ -151,15 +151,14 @@ impl ManifestListener {
                     .accept()
                     .await
                     .map_err(|_| "Could not accept the loopback callback.")?;
-                let target = read_request_target(&mut stream).await;
-                let target = target
-                    .as_ref()
-                    .filter(|(method, _)| method == "GET")
-                    .map(|(_, target)| target.as_str());
-                let (path, query) = target
-                    .unwrap_or_default()
-                    .split_once('?')
-                    .unwrap_or((target.unwrap_or_default(), ""));
+                // Browsers can open a connection before GitHub redirects. A timeout
+                // on that idle socket is not a request for an unknown page. Never
+                // leave a 404 for the browser to read as the callback's response.
+                let Some((method, target)) = read_request_target(&mut stream).await else {
+                    continue;
+                };
+                let target = if method == "GET" { &target[..] } else { "" };
+                let (path, query) = target.split_once('?').unwrap_or((target, ""));
                 match path {
                     "/start" => write_response_async(&mut stream, &page).await,
                     MANIFEST_CALLBACK_PATH => {
@@ -647,6 +646,43 @@ mod tests {
                 Err(CallbackRefusal::Unusable(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn manifest_listener_sends_no_response_before_a_request() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = ManifestListener::bind().unwrap();
+        let addr = listener.0.local_addr().unwrap();
+        let (_paster, pasted) = tokio::sync::mpsc::channel(1);
+        let manifest = serde_json::Value::Null;
+        let browser = async {
+            // End an unused connection without sending any HTTP request.
+            let mut idle = tokio::net::TcpStream::connect(addr).await.unwrap();
+            idle.shutdown().await.unwrap();
+            let mut response = Vec::new();
+            idle.read_to_end(&mut response).await.unwrap();
+            assert!(response.is_empty(), "received an unsolicited HTTP response");
+
+            let mut page = tokio::net::TcpStream::connect(addr).await.unwrap();
+            page.write_all(b"GET /other HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let mut missing = String::new();
+            page.read_to_string(&mut missing).await.unwrap();
+            assert_eq!(html_body(&missing, "404 Not Found"), "Not found");
+
+            let mut redirect = tokio::net::TcpStream::connect(addr).await.unwrap();
+            redirect.write_all(format!("GET {MANIFEST_CALLBACK_PATH}?code=fixture&state=expected HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            redirect.read_to_string(&mut answer).await.unwrap();
+            html_body(&answer, "200 OK");
+        };
+        let (result, ()) = tokio::join!(
+            listener.wait("unused", &manifest, "expected", pasted.into()),
+            browser
+        );
+        assert_eq!(result.unwrap(), "fixture");
     }
 
     #[tokio::test]

@@ -3,8 +3,8 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 pub use cingulate_grant::Decision;
 use cingulate_grant::{
-    Action, Effect, GrantInput, GrantPayload, Holder, Resource, ResourceKind, RowInput, Subject,
-    SubjectKind,
+    hour_grant, Action, Effect, GrantInput, GrantPayload, Holder, RecordFacts, Resource,
+    ResourceKind, RowInput, Subject, SubjectKind,
 };
 use cortexkit_fleet_records::{self as records, Cancel, Computers, KeyBook, Record, Signer};
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
@@ -16,6 +16,38 @@ use crate::store::fleet_records::RecordKey;
 pub fn device_history(book: &impl KeyBook, fingerprint: &str) -> Option<(u64, Option<u64>)> {
     book.device(fingerprint)
         .map(|key| (key.registered_at_ms, key.removed_after))
+}
+
+/// Sign the reserved hour from the permanent option covering the requesting agent without workers.
+pub fn signed_filed_hour(
+    record: &[u8],
+    payload: &[u8],
+    reserved_id: &str,
+    issued_at_ms: i64,
+    key: &SigningKey,
+) -> Vec<u8> {
+    let Record::Grant(base) = Record::decode(record).unwrap() else {
+        panic!("expected a grant record");
+    };
+    let Computers::Listed(computers) = &base.computers else {
+        panic!("expected a grant naming the requesting computer");
+    };
+    let payload = GrantPayload::decode(
+        payload,
+        RecordFacts {
+            id: &base.id,
+            computers,
+            payload_digest: &base.payload_digest,
+            issued_at_ms: i64::try_from(base.issued_at_ms).unwrap(),
+        },
+    )
+    .unwrap();
+    let (hour, payload) = hour_grant(&base, &payload, reserved_id, issued_at_ms).unwrap();
+    sign_filed_grant(
+        &Record::Grant(hour).canonical_bytes().unwrap(),
+        payload.canonical_bytes(),
+        key,
+    )
 }
 
 pub fn action(id: &str, version: &str) -> Action {

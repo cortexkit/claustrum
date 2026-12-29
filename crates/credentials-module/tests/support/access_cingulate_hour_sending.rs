@@ -7,6 +7,9 @@ use credentials_core::{
     store::{FleetAgentUse, FleetAgentUseAttempt, FleetCardMode, OpenCard},
 };
 
+#[path = "access_cingulate_hour_retry.rs"]
+mod hour_retry;
+
 const NOW: i64 = 1_800_000_000_000;
 const HOUR_CAP: &str = "grant-hour/v1";
 const FEATURE_QUERY: [&str; 5] = [

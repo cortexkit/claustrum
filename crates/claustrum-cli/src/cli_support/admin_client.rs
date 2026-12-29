@@ -181,6 +181,29 @@ pub(super) fn secret_list(
     ))
 }
 
+pub(super) fn secret_copies(
+    global: &crate::GlobalArgs,
+    conn: &std::path::Path,
+    body: Value,
+) -> RouteCommit {
+    let request = PreparedOp {
+        bytes: Secret::new(body.to_string().into_bytes()),
+        preview: None,
+        timeout: route_client::RPC_TIMEOUT,
+    };
+    run_async(commit_prepared(
+        &global.data_dir,
+        conn,
+        Ok(request),
+        None,
+        &mut None,
+        |id| {
+            resolver::resolve_for_db_read_only(&crate::resolver_config(global), id)
+                .map_err(signing_key_failure)
+        },
+    ))
+}
+
 /// How often a finished sign-in asks a restarting vault again. A vault may take half a
 /// minute to stop, and then opens its store.
 const RESTART_MAX_RETRIES: u32 = 60;

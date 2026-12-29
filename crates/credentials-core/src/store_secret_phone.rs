@@ -1078,7 +1078,7 @@ impl EncryptedStore {
 }
 
 /// The deposit and approval keys stored for this device under this pairing.
-fn stored_keys(
+pub(in crate::store) fn stored_keys(
     conn: &rusqlite::Connection,
     fingerprint: &str,
     pairing_id: &str,

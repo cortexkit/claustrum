@@ -302,7 +302,7 @@ fn model_catalog_name(provider_ids: &[String]) -> Option<&'static str> {
 }
 
 /// The catalog's token-key entry for a `token_key` row.
-fn token_key_provider(id: &str, kind: &str) -> Option<&'static TokenKeyProvider> {
+pub(crate) fn token_key_provider(id: &str, kind: &str) -> Option<&'static TokenKeyProvider> {
     (kind == "token_key")
         .then(|| {
             PROVIDER_CATALOG
@@ -338,7 +338,7 @@ pub(crate) fn row_name(
 
 /// The vendor and name of a gateway row, from the service part of its id
 /// (`apikey:<vendor>-gw-<name>[:<label>]`).
-fn gateway_vendor_and_name(id: &str) -> Option<(&str, &str)> {
+pub(crate) fn gateway_vendor_and_name(id: &str) -> Option<(&str, &str)> {
     id.split(':').nth(1).and_then(|s| s.split_once("-gw-"))
 }
 

@@ -20,6 +20,8 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ),
     ("access.approve", "Approve a plugin's access"),
     ("secret.list", "List secrets"),
+    ("secret.copies_check", "Check for copies"),
+    ("secret.copies", "List keys and passwords to check"),
     ("secret.delete", "Delete a secret"),
     ("secret.revoke_grant", "Stop a Fonso from using a secret"),
     ("secret.home", "Show where secrets are kept"),

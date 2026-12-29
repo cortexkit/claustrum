@@ -6927,6 +6927,51 @@ or desktop route. The operator gets the desktop page, including its expiry sweep
 current reports from other computers. If the vault cannot identify this computer in
 fleet mode, it refuses the operator read. An incomplete `catch_up` is not an empty list.
 
+##### `secret.copies_check` and `secret.copies`
+
+A vault advertises `secret-copies/v1` in `capabilities.provides`. Both operations are
+queries. They use the `secret.list` gates on the trusted desktop and paired phone
+routes, including the locked-vault response. The terminal sends the same members
+alongside `op` and `v: 2` in an authenticated `admin.op`. Other callers cannot use
+these operations. The phone need not be paired to the computer being removed: the
+pairing that matters is between that computer and the surviving vault.
+
+1. Before removal, send `secret.copies_check` with `{"fingerprint":"<32 lowercase hex>"}`.
+   This is the computer's pairing fingerprint in the surviving vault's current
+   `callosum.paired_devices_read`, not a machine id. The reply is
+   `{"check_id":"<32 lowercase hex>","expires_at_ms":n}`, even if the evidence is empty,
+   or `{"check_id":null,"reason":"not_paired"|"no_list"|"unknown"}`. `not_paired` also
+   covers the surviving computer itself; `no_list` means there is no readable list for
+   the current stream; `unknown` means the vault couldn't establish the pairing or
+   take the check. No saved names are returned at this step.
+2. Only after the account service confirms removal, send `secret.copies` with
+   `{"check_id":"<32 lowercase hex>"}` to the same vault from the same caller class
+   (and the same pairing for a phone). On cancellation, failure or an uncertain result,
+   do not send this request. The vault does not consult the account service's removal
+   history. A successful answer is `{"items":[…],"more":false}`, ordered by domain then
+   name, with up to 200 rows and `more: true` when additional rows matched. An expired,
+   unknown or foreign id answers `{"error":{"code":"check_unknown","class":"permanent"}}`.
+   Successful checks can be read again until they expire. Restart forgets all checks;
+   the vault keeps at most eight, evicting the oldest first. A check lasts at most one
+   hour, on either wall time or running time.
+
+Each item has `domain`, `name`, and `kind`. A `credential` also has `id` as in the
+caller's inventory, and `provider` when that inventory names one. The credential
+kinds are `api_key` and `token_key` (keys to change), `account` (a sign-in to end at
+its provider), and `dsn` and `opaque` (other saved credentials listed by the terminal).
+The `secret` kinds are `agent_api_key`, `site_login`, and `local_program`. Only
+`local_program` has `computer`, the display name for the computer whose program uses
+the password. If a reader doesn't know a kind, show the item's name anyway.
+
+The check uses only the selected peer's own publications and its held receipts for
+this vault's live items, including receipts for older versions. The reply keeps only
+the same rows still visible in the caller's lists. Internal keys, module tokens, and
+logins only lent to a computer are not included. Neither query writes the vault, audit,
+or sync state. These names are a precaution, not proof of use, of a copy of the current
+value, or that removing this computer erased a copy. With names, show “This list may be
+incomplete. Check other computers too.” Without names, show “CortexKit can't tell which
+keys or passwords were on this computer.”
+
 ##### `secret.list` after the switch to fleet permissions
 
 Once this vault uses fleet permissions (`secret.home` reports `mode: "fleet"`), the

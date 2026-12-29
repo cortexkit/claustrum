@@ -1211,6 +1211,14 @@ and exit 0.
 or the device absent, the keys read `superseded` — and never a validity checked now, because
 the permission lookup does not refresh phone pairing observations.
 
+Before removing a lost computer from your account, use `ck auth secret copies-check
+--fingerprint <hex>` on a running, unlocked vault that is paired to it. When the
+account confirms removal, use `ck auth secret copies --check <id>` on that same vault
+to see which keys and passwords to check. Change them or end the sign-in at the
+provider, not just in the vault. Removal does not erase copies. The check lasts at
+most an hour, never prompts to unlock the vault or key store, and may miss keys or
+passwords even when it lists none. Check other computers too.
+
 ### Delete a saved password for another computer
 
 On the Secrets page in a compatible app, find the saved password, such as `sudo`, under the

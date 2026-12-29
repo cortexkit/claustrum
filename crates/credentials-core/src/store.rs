@@ -73,12 +73,13 @@ mod migrations;
 #[path = "store_sync.rs"]
 mod sync;
 pub use sync::{
-    present_sync_items, valid_sync_items, KeepHereReach, OtherComputerSecret, ReservedSyncWrite,
-    SyncAbandonOutcome, SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict,
-    SyncFeedback, SyncHeldRow, SyncInventory, SyncItem, SyncOff, SyncPeerStatus, SyncReadContext,
-    SyncRejection, SyncRemovalTarget, SyncResolve, SyncResolveCandidate, SyncRestoreFeedback,
-    SyncRestoreOutcome, SyncRowInventory, SyncStatus, SyncTransportCondition, SyncWrite,
-    SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
+    present_sync_items, valid_sync_items, CopiesEvidence, CopiesItem, CopiesListAccess,
+    CopiesListCaller, KeepHereReach, OtherComputerSecret, ReservedSyncWrite, SyncAbandonOutcome,
+    SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow,
+    SyncInventory, SyncItem, SyncOff, SyncPeerStatus, SyncReadContext, SyncRejection,
+    SyncRemovalTarget, SyncResolve, SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome,
+    SyncRowInventory, SyncStatus, SyncTransportCondition, SyncWrite, SyncWriteTarget,
+    SYNC_HANDOVER_UNAVAILABLE,
 };
 #[path = "store_sync_local.rs"]
 mod sync_local;

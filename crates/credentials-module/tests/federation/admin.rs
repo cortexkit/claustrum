@@ -2014,6 +2014,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "incarnation_tests.rs",
         "list_scoped_vectors_tests.rs",
         "secret_phone.rs",
+        "secret_copies.rs",
+        "secret_copies_tests.rs",
         "connect_describe.rs",
         "phone_connect_tests.rs",
         "flow_refusal_samples_tests.rs",

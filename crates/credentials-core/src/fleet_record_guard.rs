@@ -373,7 +373,6 @@ impl FleetRecordGuard {
                         delivery::settle_held(tx, &row.header.key, env, None)?;
                     }
                 }
-                tx.count_kept_back_caught_up()?;
                 let effective = effect::accepted_answers(tx, env)?;
                 Ok(Step::Done(
                     effective,

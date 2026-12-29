@@ -25,6 +25,7 @@ async fn fleet_guard_routes_admit_only_callosum_and_require_closed_params() {
         json!({"through": 1, "fleet_id": null}), json!({"through": 1, "fleet_id": 0}),
         json!({"through": 1, "fleet_id": "a".repeat(31)}), json!({"through": 1, "fleet_id": "a".repeat(33)}),
         json!({"through": 1, "fleet_id": "A".repeat(32)}), json!({"through": 1, "fleet_id": "g".repeat(32)}),
+        json!({"through": 1, "request": null}), json!({"through": 1, "request": 7}),
         json!({"through": 1, "fleet_id": "a".repeat(32), "extra": true}),
     ] {
         assert_invalid_fleet_params(&surface, &admin, 120, callosum_fleet::CAUGHT_UP, invalid).await;
@@ -36,6 +37,7 @@ async fn fleet_guard_routes_admit_only_callosum_and_require_closed_params() {
         assert_invalid_fleet_params(&surface, &admin, 120, callosum_fleet::SHOWN, invalid).await;
     }
     assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::CAUGHT_UP, json!({"through":u64::MAX})).await, wrap_result(json!({})));
+    assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::CAUGHT_UP, json!({"through":u64::MAX,"request":"unknown"})).await, wrap_result(json!({})));
     assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::DELIVER, json!({"container_b64url":"!"})).await, wrap_result(json!({})));
     assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::HELD, json!({})).await, wrap_result(json!({"containers_b64url":[]})));
     assert_eq!(store.audit_tip().unwrap(), before);

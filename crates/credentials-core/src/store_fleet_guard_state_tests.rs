@@ -8,6 +8,12 @@ const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const BOX: &str = "vault-box";
 
 fn open(descriptor: &StorageDescriptor) -> EncryptedStore {
+    let vault = reopen_unchecked(descriptor);
+    vault.prepare_fleet_guard_startup(true, || Ok(())).unwrap();
+    vault
+}
+
+fn reopen_unchecked(descriptor: &StorageDescriptor) -> EncryptedStore {
     EncryptedStore::open_for_recovery(
         crate::test_support::open_ready_sqlite(descriptor).unwrap(),
         MasterKey::from_bytes([61; 32]),
@@ -41,6 +47,7 @@ fn rig(
     EncryptedStore::migrate_with_key(&db, &key).unwrap();
     let store = EncryptedStore::open(db, key).unwrap();
     store.fleet_name_current(A).unwrap();
+    store.prepare_fleet_guard_startup(true, || Ok(())).unwrap();
     (dir, descriptor, store)
 }
 
@@ -147,6 +154,428 @@ fn question_counts(vault: &EncryptedStore) -> (i64, i64) {
             )
         })
         .unwrap()
+}
+
+fn checked(vault: &EncryptedStore) {
+    vault
+        .fleet_guard_rechecked(vault.fleet_guard_book_epoch().unwrap())
+        .unwrap();
+}
+
+fn ask(vault: &EncryptedStore) -> String {
+    vault
+        .fleet_guard_catch_up_request()
+        .unwrap()
+        .expect("an open catch-up wait")
+}
+
+fn answer(vault: &EncryptedStore, request: Option<&str>) {
+    vault.record_fleet_caught_up(Some(A), 42, request).unwrap();
+}
+
+#[test]
+fn shared_use_checks_a_standing_hold_even_with_an_eligible_row() {
+    let (_dir, _, vault) = rig("guard-hold-predicate");
+    caught(&vault, A, Some("M"));
+    submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+    assert!(allowed(&vault, A));
+    // Keep book and eligibility constant to test the independent durable hold check.
+    vault
+        .fenced_write(|tx| {
+            tx.execute("UPDATE fleet_guard_state SET hold = 'standing'", [])?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!allowed(&vault, A));
+}
+
+#[test]
+fn shared_use_requires_the_book_to_name_the_fleet_even_with_an_eligible_row() {
+    let (_dir, _, vault) = rig("guard-fleet-predicate");
+    caught(&vault, A, Some("M"));
+    submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+    assert!(allowed(&vault, A));
+    submit(&vault, json!({"fleet_id": B, "membership": "M"}));
+    // Restore only the stored eligibility; the live book still names B.
+    caught(&vault, A, Some("M"));
+    assert!(!allowed(&vault, A));
+}
+
+#[test]
+fn shared_use_requires_the_membership_the_book_names_even_with_an_eligible_row() {
+    let (_dir, _, vault) = rig("guard-membership-predicate");
+    caught(&vault, A, Some("M"));
+    submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+    assert!(allowed(&vault, A));
+    caught(&vault, A, Some("N"));
+    assert!(!allowed(&vault, A));
+}
+
+#[test]
+fn an_ended_watch_cannot_open_shared_use_when_its_book_finishes_publication() {
+    let (_dir, _, vault) = rig("guard-ended-watch-predicate");
+    let book = book(json!({"fleet_id": A, "membership": "M"}));
+    vault
+        .submit_fleet_guard_book(&book, || {
+            vault.fleet_guard_watch_ended(true);
+            // Isolate the startup gate from any pause caused by the book's transition.
+            caught(&vault, A, Some("M"));
+            Ok(())
+        })
+        .unwrap();
+    assert!(!allowed(&vault, A));
+    vault.submit_fleet_guard_book(&book, || Ok(())).unwrap();
+    assert!(allowed(&vault, A));
+}
+
+#[test]
+fn a_book_and_an_uncorrelated_notice_cannot_open_shared_use_or_release_a_hold() {
+    let (_dir, _, vault) = rig("guard-notice-without-question");
+    assert!(vault.fleet_guard_catch_up_request().unwrap().is_none());
+    answer(&vault, None);
+    assert!(!allowed(&vault, A));
+    submit(
+        &vault,
+        json!({"fleet_id": A, "membership": "M", "hold": "hold"}),
+    );
+    assert!(vault.fleet_guard_catch_up_request().unwrap().is_none());
+    answer(&vault, Some("unknown"));
+    assert_eq!(standing(&vault).unwrap().id, "hold");
+    submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+    answer(&vault, None);
+    assert!(!allowed(&vault, A));
+    checked(&vault);
+    answer(&vault, Some(&ask(&vault)));
+    assert!(allowed(&vault, A));
+}
+
+#[test]
+fn catch_up_belongs_to_the_membership_and_tokenless_state_is_per_process() {
+    for (stored, offered) in [
+        (Some("M"), Some("M")),
+        (Some("M"), Some("N")),
+        (None, Some("M")),
+        (Some("M"), None),
+        (None, None),
+    ] {
+        let (_dir, descriptor, vault) = rig("guard-membership-questions");
+        caught(&vault, A, stored);
+        drop(vault);
+        let vault = open(&descriptor);
+        let mut fields = json!({"fleet_id": A});
+        if let Some(token) = offered {
+            fields["membership"] = json!(token);
+        }
+        submit(&vault, fields.clone());
+        if stored.is_some() && stored == offered {
+            assert!(allowed(&vault, A));
+            assert!(vault.fleet_guard_catch_up_request().unwrap().is_none());
+            continue;
+        }
+        assert!(!allowed(&vault, A));
+        let request = ask(&vault);
+        submit(&vault, fields.clone());
+        assert_eq!(
+            ask(&vault),
+            request,
+            "a repeated book and a retry keep the question"
+        );
+        checked(&vault);
+        answer(&vault, Some(&request));
+        assert!(allowed(&vault, A));
+        assert_eq!(
+            vault
+                .store
+                .with_conn(|conn| conn.query_row(
+                    "SELECT membership FROM fleet_paused_fleets WHERE fleet_id = ?1",
+                    [A],
+                    |r| r.get::<_, Option<String>>(0),
+                ))
+                .unwrap()
+                .as_deref(),
+            offered
+        );
+        vault.fleet_guard_watch_ended(false);
+        submit(&vault, fields.clone());
+        assert!(allowed(&vault, A));
+        assert!(vault.fleet_guard_catch_up_request().unwrap().is_none());
+        if offered.is_none() {
+            drop(vault);
+            let vault = open(&descriptor);
+            submit(&vault, fields);
+            assert!(!allowed(&vault, A));
+            assert_ne!(ask(&vault), request);
+        }
+    }
+}
+
+#[test]
+fn a_current_tokenless_answer_is_retired_by_a_token_before_it_can_count() {
+    let (_dir, _, vault) = rig("guard-first-token");
+    submit(&vault, json!({"fleet_id": A}));
+    let tokenless = ask(&vault);
+    answer(&vault, Some(&tokenless));
+    assert_eq!(question_counts(&vault), (1, 1));
+    let stale_book = vault.fleet_guard_book_epoch().unwrap();
+    submit(&vault, json!({"membership": "M"}));
+    assert_eq!(question_counts(&vault), (0, 0));
+    assert!(vault.fleet_guard_catch_up_request().unwrap().is_none());
+    submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+    let current = ask(&vault);
+    assert_ne!(current, tokenless);
+    answer(&vault, Some(&tokenless));
+    assert_eq!(ask(&vault), current);
+    answer(&vault, Some(&current));
+    vault.fleet_guard_rechecked(stale_book).unwrap();
+    assert!(!allowed(&vault, A));
+    checked(&vault);
+    assert!(allowed(&vault, A));
+}
+
+#[test]
+fn unknown_names_retire_only_the_unanswered_question_and_reopen_asks_anew() {
+    let (_dir, _, vault) = rig("guard-unknown-question");
+    let fields = json!({"fleet_id": A, "membership": "M"});
+    submit(&vault, fields.clone());
+    checked(&vault);
+    let initial = ask(&vault);
+    answer(&vault, None);
+    let second = ask(&vault);
+    assert_ne!(second, initial);
+    answer(&vault, Some("foreign-question"));
+    let third = ask(&vault);
+    assert_ne!(third, second);
+    answer(&vault, Some(&initial));
+    assert_eq!(ask(&vault), third);
+    vault.fleet_guard_watch_ended(false);
+    answer(&vault, Some(&third));
+    assert!(vault.fleet_guard_catch_up_request().unwrap().is_none());
+    submit(&vault, fields);
+    let reopened = ask(&vault);
+    assert_ne!(third, reopened);
+    answer(&vault, Some(&third));
+    assert_eq!(ask(&vault), reopened);
+    assert!(!allowed(&vault, A));
+    checked(&vault);
+    answer(&vault, Some(&reopened));
+    assert!(allowed(&vault, A));
+}
+
+#[test]
+fn an_unreadable_book_keeps_the_answer_until_a_current_recheck_commits() {
+    let (_dir, _, vault) = rig("guard-unreadable-answer");
+    let fields = json!({"fleet_id": A, "membership": "M"});
+    submit(&vault, fields.clone());
+    checked(&vault);
+    let stale = vault.fleet_guard_book_epoch().unwrap();
+    let question = ask(&vault);
+    assert!(vault.fleet_guard_request_is_current(&question).unwrap());
+    vault.fleet_guard_book_unreadable();
+    answer(&vault, Some(&question));
+    assert_eq!(question_counts(&vault), (1, 1));
+    assert!(!allowed(&vault, A));
+    submit(&vault, fields);
+    vault.fleet_guard_rechecked(stale).unwrap();
+    assert!(!allowed(&vault, A));
+    checked(&vault);
+    assert_eq!(question_counts(&vault), (0, 0));
+    assert!(!vault.fleet_guard_request_is_current(&question).unwrap());
+    assert!(allowed(&vault, A));
+}
+
+fn refused_own_removal(vault: &EncryptedStore, fleet: &str, off_target: bool) {
+    vault.fenced_write(|tx| {
+        if off_target {
+            tx.execute(
+                "INSERT INTO fleet_secret_off_target_removal_intents
+                   (fleet_id, target_computer_id, record_id, record_digest, record, grant_id, completed_at_ms, refused)
+                 VALUES (?1, 'other', 'removal', 'digest', x'00', 'grant', 1, 1)", [fleet],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO fleet_local_revoke_intents
+                   (fleet_id, record_id, grant_id, row_key, issued_at_ms, state, refused)
+                 VALUES (?1, 'removal', 'grant', 'row', 1, 'refused', 1)", [fleet],
+            )?;
+        }
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn unresolved_refused_own_removals_delay_each_start_but_not_its_catch_up() {
+    for off_target in [false, true] {
+        let (_dir, descriptor, vault) = rig("guard-unsigned-start");
+        caught(&vault, A, Some("M"));
+        submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+        assert!(allowed(&vault, A));
+        refused_own_removal(&vault, A, off_target);
+        drop(vault);
+        for _ in 0..2 {
+            let vault = open(&descriptor);
+            submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+            assert!(!allowed(&vault, A));
+            assert_eq!(cause(&vault, A).as_deref(), Some("unresolved_own_removal"));
+            checked(&vault);
+            answer(&vault, Some(&ask(&vault)));
+            assert!(allowed(&vault, A));
+        }
+    }
+}
+
+#[test]
+fn retained_evidence_must_match_the_removal_id_and_digest_to_avoid_a_startup_wait() {
+    let (_dir, descriptor, vault) = rig("guard-start-signed-removal");
+    caught(&vault, A, Some("M"));
+    refused_own_removal(&vault, A, true);
+    vault
+        .fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO fleet_retained_signed_returns
+            (fleet_id, record_id, record_digest, container_hash, container)
+            VALUES (?1, 'removal', 'other-digest', 'hash', x'01')",
+                [A],
+            )?;
+            assert!(has_unresolved_own_removal(tx, A)?);
+            tx.execute(
+                "UPDATE fleet_retained_signed_returns SET record_digest = 'digest'",
+                [],
+            )?;
+            assert!(!has_unresolved_own_removal(tx, A)?);
+            Ok(())
+        })
+        .unwrap();
+    drop(vault);
+    let vault = open(&descriptor);
+    submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+    assert!(allowed(&vault, A));
+    assert!(vault.fleet_guard_catch_up_request().unwrap().is_none());
+}
+
+#[test]
+fn former_fleet_removals_dont_delay_start_but_adoption_requires_a_new_answer() {
+    let (_dir, descriptor, vault) = rig("guard-former-removal");
+    caught(&vault, A, Some("M"));
+    caught(&vault, B, Some("M"));
+    refused_own_removal(&vault, B, true);
+    drop(vault);
+    let vault = open(&descriptor);
+    submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+    assert!(allowed(&vault, A));
+    assert!(vault.fleet_guard_catch_up_request().unwrap().is_none());
+    vault
+        .fenced_write(|tx| {
+            assert!(has_unresolved_own_removal(tx, B)?);
+            store::fleet_records::pause_adopted_fleet(tx, A, B)?;
+            tx.execute(
+                "UPDATE settings SET value = ?1 WHERE name = ?2",
+                [B, CURRENT_FLEET_SETTING],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    vault.fleet_guard_gate.fleet_changed(B);
+    submit(&vault, json!({"fleet_id": B, "membership": "M"}));
+    assert!(!allowed(&vault, B));
+    checked(&vault);
+    vault
+        .record_fleet_caught_up(Some(B), 1, Some(&ask(&vault)))
+        .unwrap();
+    assert!(allowed(&vault, B));
+}
+
+#[test]
+fn startup_publishes_a_mark_mismatch_pause_before_catch_up() {
+    let (_dir, descriptor, vault) = rig("guard-mark-start");
+    caught(&vault, A, Some("M"));
+    let original = mark(&vault);
+    drop(vault);
+    let vault = reopen_unchecked(&descriptor);
+    let result = vault.prepare_fleet_guard_startup(false, || {
+        assert_eq!(cause(&vault, A).as_deref(), Some("mark_mismatch"));
+        assert_ne!(mark(&vault), original);
+        Err(StoreOpError::Store("cannot publish".into()))
+    });
+    assert!(matches!(result, Err(GuardTransitionError::Publish(_))));
+    let rotated = mark(&vault);
+    assert!(vault.fleet_guard_catch_up_request().unwrap().is_none());
+    vault
+        .prepare_fleet_guard_startup(false, || {
+            assert_eq!(mark(&vault), rotated);
+            Ok(())
+        })
+        .unwrap();
+    submit(&vault, json!({"fleet_id": A, "membership": "M"}));
+    assert!(!allowed(&vault, A));
+    checked(&vault);
+    answer(&vault, Some(&ask(&vault)));
+    assert!(allowed(&vault, A));
+}
+
+#[test]
+fn a_pre_switch_question_cannot_advance_the_switch_directly_or_after_recheck() {
+    use store::fleet_records::SecretCatchUpStatus;
+    for defer in [false, true] {
+        let (_dir, descriptor, vault) = rig("guard-switch-question");
+        let fields = json!({"fleet_id": A, "membership": "M"});
+        submit(&vault, fields.clone());
+        let old = ask(&vault);
+        if defer {
+            answer(&vault, Some(&old));
+            assert_eq!(question_counts(&vault), (1, 1));
+        } else {
+            checked(&vault);
+        }
+        vault
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute("UPDATE secret_permission_state SET mode = 'fleet'", [])?;
+                tx.test_execute(
+                    "INSERT INTO secret_switch_runs (run_id, role, inventory_baseline)
+                VALUES ('switch', 'home', x'00')",
+                    [],
+                )?;
+                tx.commit_secret_catch_up("switch", 1)
+            })
+            .unwrap();
+        assert_eq!(question_counts(&vault), (0, 0));
+        checked(&vault);
+        answer(&vault, Some(&old));
+        assert_eq!(
+            vault.secret_catch_up_status().unwrap(),
+            SecretCatchUpStatus::Pending
+        );
+        assert!(!allowed(&vault, A));
+        let during_switch = ask(&vault);
+        vault
+            .submit_fleet_guard_book(
+                &book(json!({"fleet_id": A, "membership": "M", "hold": "hold"})),
+                || {
+                    answer(&vault, Some(&during_switch));
+                    assert_eq!(
+                        vault.secret_catch_up_status().unwrap(),
+                        SecretCatchUpStatus::Pending
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+        drop(vault);
+        let vault = open(&descriptor);
+        answer(&vault, Some(&old));
+        submit(&vault, fields);
+        let after_restart = ask(&vault);
+        assert_ne!(during_switch, after_restart);
+        assert_eq!(
+            vault.secret_catch_up_status().unwrap(),
+            SecretCatchUpStatus::Pending
+        );
+        checked(&vault);
+        answer(&vault, Some(&after_restart));
+        assert_eq!(
+            vault.secret_catch_up_status().unwrap(),
+            SecretCatchUpStatus::Complete
+        );
+    }
 }
 
 #[test]

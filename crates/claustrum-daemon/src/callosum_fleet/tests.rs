@@ -2370,7 +2370,8 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
     store.fleet_name_current(FLEET).unwrap();
     let conn = rusqlite::Connection::open(db).unwrap();
     conn.execute(
-        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)
+         ON CONFLICT(fleet_id) DO UPDATE SET paused = 1",
         [FLEET],
     )
     .unwrap();
@@ -2393,6 +2394,7 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
     assert!(paused());
     assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), None);
     assert!(!writes.has_changed().unwrap());
+    let question = store.test_fleet_catch_up_question(FLEET).unwrap();
 
     let (started, reading) = oneshot::channel();
     let (release, stalled) = oneshot::channel();
@@ -2450,7 +2452,7 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
         })
     };
     reading.await.unwrap();
-    let through = json!({"through":u64::MAX,"fleet_id":FLEET});
+    let through = json!({"through":u64::MAX,"fleet_id":FLEET,"request":question});
     let caught_up = Admission::Guard(GuardOp::CaughtUp).serve(
         &writer,
         header,
@@ -2566,12 +2568,10 @@ fn commit_secret_switch(path: &Path) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_switched_vault_asks_for_a_caught_up_notice_until_one_arrives() {
+async fn a_switched_vault_does_not_send_uncorrelated_resync_without_a_watch_book() {
     let (surface, _, store, db, _root) = scoped_rig_with_db(236);
     let surface = ready_surface(surface);
     store.fleet_name_current(FLEET).unwrap();
-    // A notice from before the switch must not count as the one the switch waits for.
-    store.record_fleet_caught_up(Some(FLEET), 6).unwrap();
     let (calls, mut received) = mpsc::unbounded_channel::<Value>();
     assert!(surface
         .fleet_carrier
@@ -2590,32 +2590,13 @@ async fn a_switched_vault_asks_for_a_caught_up_notice_until_one_arrives() {
         .is_ok());
     let (writes, _timer) = carrier_timer(&surface, Duration::from_secs(5));
     let quiet = Duration::from_secs(3600);
-    assert!(
-        tokio::time::timeout(quiet, received.recv()).await.is_err(),
-        "a vault that has not switched asks for nothing"
-    );
-
     commit_secret_switch(&db);
     writes.send(()).unwrap();
-    let started = tokio::time::Instant::now();
-    for waited in [Duration::ZERO, super::lifecycle::RESYNC_INTERVAL] {
-        // Bounded, so that a vault that never asks fails here instead of hanging the test.
-        let asked = tokio::time::timeout(quiet, received.recv())
-            .await
-            .expect("a switched vault asks for the notice it waits for");
-        assert_eq!(
-            asked.unwrap(),
-            json!({"method":"callosum.fleet_resync","params":{}})
-        );
-        assert_eq!(started.elapsed(), waited);
-    }
-
-    assert!(store.record_fleet_caught_up(Some(FLEET), 6).unwrap());
-    writes.send(()).unwrap();
     assert!(
         tokio::time::timeout(quiet, received.recv()).await.is_err(),
-        "the notice ends the requests"
+        "no catch-up can be asked before a watch book names the fleet"
     );
+    assert_eq!(store.secret_catch_up_status().unwrap().as_str(), "pending");
 }
 
 /// An earlier version deleted a saved key and left its permission. After the update that ends,
@@ -2645,7 +2626,8 @@ async fn the_permission_of_a_key_deleted_earlier_ends_once_the_records_are_here(
     secret_page::accept_secret_grant(&store, FLEET, grant, 1, &format!("{:032x}", 2));
     let conn = rusqlite::Connection::open(db).unwrap();
     conn.execute(
-        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)
+         ON CONFLICT(fleet_id) DO UPDATE SET paused = 1",
         [FLEET],
     )
     .unwrap();
@@ -2672,7 +2654,7 @@ async fn the_permission_of_a_key_deleted_earlier_ends_once_the_records_are_here(
     );
     assert_eq!((listed(), queued()), (1, 0));
 
-    store.record_fleet_caught_up(Some(FLEET), 7).unwrap();
+    store.test_answer_fleet_catch_up(FLEET, 7).unwrap();
     writes.send(()).unwrap();
     tokio::time::timeout(quiet, store.local_fleet_revoke_ready())
         .await

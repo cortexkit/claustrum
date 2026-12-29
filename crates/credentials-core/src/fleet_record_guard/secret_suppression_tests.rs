@@ -61,7 +61,7 @@ async fn suppression_on_each_secret_hold_exit() {
         match waiting {
             "awaiting_switch" => {
                 commit_switch(&store, 4);
-                assert!(store.record_fleet_caught_up(Some(FLEET), 0).unwrap());
+                assert!(store.test_answer_fleet_catch_up(FLEET, 0).unwrap());
             }
             "subject_unknown" => seed_secret(&store),
             "answer_pending" => pending_answer(&store, &request, &bytes),

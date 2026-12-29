@@ -101,7 +101,7 @@ impl AskingVault {
         let (dir, _, store) = rig();
         fleet(&store, &fleet_id);
         commit_switch(&store, 1);
-        assert!(store.record_fleet_caught_up(Some(&fleet_id), 0).unwrap());
+        assert!(store.test_answer_fleet_catch_up(&fleet_id, 0).unwrap());
         let guard = FleetRecordGuard::new(text(&first["computers"][0]).into());
         let keys = records
             .iter()

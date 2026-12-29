@@ -31,10 +31,6 @@ use super::{keybook, now_ms, CALL_BUDGET};
 pub(crate) const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 pub(super) const REPORT: &str = "callosum.fleet_result_report";
 pub(super) const REVOKE_SIGN: &str = "callosum.fleet_revoke_sign";
-pub(super) const RESYNC: &str = "callosum.fleet_resync";
-/// How long to wait for the caught-up notice before asking for it again. Each request makes
-/// Connected Devices deliver every record anew, so it isn't repeated at the retry interval.
-pub(super) const RESYNC_INTERVAL: Duration = Duration::from_secs(60);
 
 async fn revoke_store_work<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, StoreOpError> + Send + 'static,
@@ -474,7 +470,6 @@ impl Carrier {
         let mut retry_at = None;
         let mut recheck_failed = false;
         let mut answers_waiting = false;
-        let mut resync_at = None;
         let mut leftovers_wait = true;
         loop {
             // Once for each start, but only when the fleet's records are here. Their arrival is
@@ -493,16 +488,6 @@ impl Carrier {
                 || carrier.startup_read_pending.load(Ordering::Relaxed)
                 || carrier.adoption_pending()
                 || work.as_ref().map_or(true, |work| work.retry);
-            // After the secrets switch, approved permissions wait for a caught-up notice newer
-            // than the switch. Connected Devices sends one by itself only when it connects, so
-            // without this request they would wait until one of the two restarts.
-            let awaiting_catch_up = work.as_ref().is_ok_and(|work| work.awaiting_catch_up);
-            let resync = if awaiting_catch_up {
-                *resync_at.get_or_insert_with(Instant::now)
-            } else {
-                resync_at = None;
-                Instant::now()
-            };
             let deadline = work.ok().and_then(|work| work.next_deadline_ms);
             let retry = if needs_retry {
                 *retry_at.get_or_insert_with(|| Instant::now() + retry_interval)
@@ -512,12 +497,6 @@ impl Carrier {
             };
             let trigger = tokio::select! {
                 _ = carrier.wake.notified() => continue,
-                _ = sleep_until(resync), if awaiting_catch_up => {
-                    // A lost reply or an absent Connected Devices is covered by the next request.
-                    carrier.callosum(client.as_ref()).call(RESYNC, json!({})).await;
-                    resync_at = Some(Instant::now() + RESYNC_INTERVAL);
-                    continue;
-                }
                 _ = sleep_until(retry), if needs_retry => {
                     retry_at = None;
                     Recheck::Retry

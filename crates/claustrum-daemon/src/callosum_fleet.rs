@@ -193,6 +193,12 @@ struct CutParams {
     through: u64,
     #[serde(default, deserialize_with = "decode_cut_fleet")]
     fleet_id: Option<String>,
+    #[serde(default, deserialize_with = "decode_cut_request")]
+    request: Option<String>,
+}
+
+fn decode_cut_request<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 
 fn decode_cut_fleet<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -310,7 +316,11 @@ impl GuardOp {
                 let _serial = surface.fleet_carrier.serial.lock().await;
                 let store = Arc::clone(surface.store());
                 let receipt = blocking_task(move || {
-                    store.record_fleet_caught_up(params.fleet_id.as_deref(), params.through)
+                    store.record_fleet_caught_up(
+                        params.fleet_id.as_deref(),
+                        params.through,
+                        params.request.as_deref(),
+                    )
                 })
                 .await?;
                 match receipt {

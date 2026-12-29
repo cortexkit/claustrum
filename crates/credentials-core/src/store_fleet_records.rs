@@ -39,7 +39,7 @@ pub(crate) mod join;
 #[path = "store_fleet_record_keys.rs"]
 mod keys;
 #[path = "store_fleet_left_out.rs"]
-mod left_out;
+pub(super) mod left_out;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
 pub(super) use local_revokes::{more_grants, Intent};
@@ -316,7 +316,7 @@ impl EncryptedStore {
 const HELD_SELECT: &str = "SELECT record_id, record_digest, kind, fleet_id, deliver_until_ms, \
                            phase, answer, reported_answer, reported_fleet_id FROM fleet_held_records";
 
-fn encode<T: Serialize>(value: &T) -> rusqlite::Result<String> {
+pub(super) fn encode<T: Serialize>(value: &T) -> rusqlite::Result<String> {
     serde_json::to_string(value)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }

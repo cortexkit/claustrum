@@ -333,7 +333,7 @@ async fn off_target_holds_wait_for_their_fleet_and_forwarded_copies_are_hidden()
     assert!(listed(&store).is_empty());
     commit_switch(&store, UNTIL + 3);
     assert!(listed(&store).is_empty());
-    assert!(store.record_fleet_caught_up(Some(FLEET_B), 1).unwrap());
+    assert!(store.test_answer_fleet_catch_up(FLEET_B, 1).unwrap());
     let copies = listed(&store);
     assert_eq!(copies.len(), 1);
     assert_eq!(copies[0].key, b_key);
@@ -373,7 +373,7 @@ async fn forwarded_copy_and_revoke_delivered_once_in_either_order_list_removed_a
         assert_eq!(listing.catch_up, SecretCatchUpStatus::Pending);
         assert!(listing.copies.is_empty());
 
-        assert!(store.record_fleet_caught_up(Some(FLEET), 1).unwrap());
+        assert!(store.test_answer_fleet_catch_up(FLEET, 1).unwrap());
         let listing = store.fleet_secret_inert_listing().unwrap();
         assert_eq!(listing.catch_up, SecretCatchUpStatus::Complete);
         assert_eq!(listing.copies.len(), 1);

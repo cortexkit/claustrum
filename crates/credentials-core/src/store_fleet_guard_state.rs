@@ -1,6 +1,9 @@
 //! The durable guard state and the live admission gate for shared fleet grants.
 
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::{
+    collections::HashSet,
+    sync::{Mutex, MutexGuard, TryLockError},
+};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
@@ -10,6 +13,9 @@ use super::{fleet_store::CURRENT_FLEET_SETTING, EncryptedStore, StoreOpError};
 #[cfg(test)]
 #[path = "store_fleet_guard_state_tests.rs"]
 mod tests;
+
+#[path = "store_fleet_guard_questions.rs"]
+mod questions;
 
 // Connected Devices' hold id is opaque, but bounded in bytes.
 const MAX_HOLD_BYTES: usize = 64;
@@ -116,6 +122,8 @@ pub enum PauseCause {
     MarkMismatch,
     Recovery,
     MissingCatchUp,
+    UnresolvedOwnRemoval,
+    SecretSwitch,
 }
 
 impl PauseCause {
@@ -127,6 +135,8 @@ impl PauseCause {
             Self::MarkMismatch => "mark_mismatch",
             Self::Recovery => "recovery",
             Self::MissingCatchUp => "missing_catch_up",
+            Self::UnresolvedOwnRemoval => "unresolved_own_removal",
+            Self::SecretSwitch => "secret_switch",
         }
     }
 }
@@ -134,6 +144,10 @@ impl PauseCause {
 /// Identity of the live history a question was asked against, not its wire request id.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QuestionEpoch(u64);
+
+/// A readable book whose waiting records are being rechecked.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BookEpoch(u64);
 
 #[derive(Debug)]
 pub enum GuardTransitionError {
@@ -161,9 +175,24 @@ struct Live {
     current_change: Option<String>,
     accepted: Observation,
     startup_open: bool,
+    startup_mark: StartupMark,
     watch_epoch: u64,
     question_epoch: u64,
+    named_on_watch: bool,
+    readable: bool,
+    book_epoch: u64,
+    checked_book: Option<BookEpoch>,
+    question: Option<(QuestionEpoch, String)>,
+    retired: HashSet<String>,
     pending: Option<Pending>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum StartupMark {
+    #[default]
+    Unchecked,
+    Unpublished,
+    Ready,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -212,7 +241,8 @@ impl FleetGuardGate {
             // A newly adopted fleet is paused in the same transaction that selects it.
             initial.caught_membership = None;
         }
-        live.question_epoch += 1;
+        live.retire_live_question();
+        live.book_epoch += 1;
     }
 }
 
@@ -238,11 +268,10 @@ impl Live {
         if opens_startup {
             next.membership.clone_from(&book.membership);
             if next.fleet.named() == Some(&current.current) {
-                membership_changed = if previous.fleet == BookFleet::Absent {
+                membership_changed = if previous.fleet == BookFleet::Absent || fleet_changed {
+                    // Use this fleet's own baseline, not a token from another fleet.
                     // Tokenless catch-up never carries over from a previous process.
                     next.membership.is_none() || next.membership != current.caught_membership
-                } else if fleet_changed {
-                    next.membership.is_none()
                 } else {
                     next.membership != previous.membership
                 };
@@ -279,12 +308,85 @@ impl Live {
     }
 
     fn accept(&mut self, transition: Pending) {
-        self.startup_open |= transition.opens_startup && transition.watch_epoch == self.watch_epoch;
+        if transition.watch_epoch == self.watch_epoch {
+            self.startup_open |= transition.opens_startup;
+            if transition.opens_startup {
+                self.named_on_watch = transition.next.fleet.named().is_some();
+            } else if transition.membership_changed {
+                self.named_on_watch = false;
+            }
+            self.book_epoch += 1;
+            self.readable = true;
+        }
         self.accepted = transition.next;
+    }
+
+    fn retire_live_question(&mut self) {
+        self.question_epoch += 1;
+        if let Some((_, request)) = self.question.take() {
+            self.retired.insert(request);
+        }
     }
 }
 
 impl EncryptedStore {
+    /// Run once, before reading any book. The caller must compare the existing mark before
+    /// writing it. A retry after a publication failure publishes the already committed pause.
+    pub fn prepare_fleet_guard_startup(
+        &self,
+        mark_matches: bool,
+        publish: impl FnOnce() -> Result<(), StoreOpError>,
+    ) -> Result<(), GuardTransitionError> {
+        let _operation = self.fleet_guard_gate.try_operation()?;
+        let startup_mark = self.fleet_guard_gate.live().startup_mark;
+        if startup_mark == StartupMark::Ready {
+            return Ok(());
+        }
+        if startup_mark == StartupMark::Unchecked {
+            let paused = self
+                .fenced_write(|tx| {
+                    // A stored question is never live in a new process, even with a good mark.
+                    retire_question(tx)?;
+                    let current = current_fleet(tx)?;
+                    if !mark_matches {
+                        invalidate_all(tx, PauseCause::MarkMismatch)?;
+                        if let Some(fleet) = current {
+                            invalidate(tx, &fleet, PauseCause::MarkMismatch)?;
+                        }
+                        rotate_mark_and_retire_question(tx)?;
+                        return Ok(true);
+                    }
+                    // Only the current fleet's unresolved removals can delay this start.
+                    // Selecting another fleet already requires a fresh catch-up for that fleet.
+                    if let Some(fleet) = current {
+                        if has_unresolved_own_removal(tx, &fleet)? {
+                            invalidate_for_guard_pause(
+                                tx,
+                                &fleet,
+                                PauseCause::UnresolvedOwnRemoval,
+                            )?;
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .map_err(|error| GuardTransitionError::Store(error.into()))?;
+            self.fleet_guard_gate.live().startup_mark = if paused {
+                StartupMark::Unpublished
+            } else {
+                StartupMark::Ready
+            };
+            if !paused {
+                self.signal_commit(true);
+                return Ok(());
+            }
+        }
+        publish().map_err(GuardTransitionError::Publish)?;
+        self.fleet_guard_gate.live().startup_mark = StartupMark::Ready;
+        self.signal_commit(true);
+        Ok(())
+    }
+
     /// Submit one readable book, in watch order. On failure, retry the same transition
     /// rather than using a newer book to complete it. `publish` must publish the committed
     /// mark or fail; it runs after the transaction, without the live admission lock.
@@ -296,7 +398,7 @@ impl EncryptedStore {
         let _operation = self.fleet_guard_gate.try_operation()?;
         let watch_epoch = {
             let live = self.fleet_guard_gate.live();
-            if live.pending.is_some() {
+            if live.startup_mark != StartupMark::Ready || live.pending.is_some() {
                 return Err(GuardTransitionError::StillPending);
             }
             live.watch_epoch
@@ -318,7 +420,7 @@ impl EncryptedStore {
                 }
                 return Ok(BookTransition::Unchanged);
             }
-            live.question_epoch += 1;
+            live.retire_live_question();
             live.pending = Some(transition);
         }
         // The pending transition blocks shared reads and retires replies even while the writer is busy.
@@ -344,7 +446,10 @@ impl EncryptedStore {
     pub fn fleet_guard_watch_ended(&self, refused: bool) {
         let mut live = self.fleet_guard_gate.live();
         live.watch_epoch += 1;
-        live.question_epoch += 1;
+        live.retire_live_question();
+        live.readable = false;
+        live.named_on_watch = false;
+        live.book_epoch += 1;
         if refused && live.startup_open {
             live.startup_open = false;
             drop(live);
@@ -352,8 +457,20 @@ impl EncryptedStore {
         }
     }
 
-    /// Compare the epoch again inside the transaction that consumes an answer. Its wire
-    /// request id must also match the durable question in that transaction.
+    /// An unreadable book replaces the keys, not the last accepted fleet, membership or hold.
+    pub fn fleet_guard_book_unreadable(&self) {
+        let mut live = self.fleet_guard_gate.live();
+        live.readable = false;
+        live.book_epoch += 1;
+    }
+
+    /// Capture before rechecking the records with the keys of this book.
+    pub fn fleet_guard_book_epoch(&self) -> Option<BookEpoch> {
+        let live = self.fleet_guard_gate.live();
+        (live.readable && live.pending.is_none()).then_some(BookEpoch(live.book_epoch))
+    }
+
+    /// The generation of the active question history, unless a book transition blocks it.
     pub fn fleet_guard_question_epoch(&self) -> Option<QuestionEpoch> {
         let live = self.fleet_guard_gate.live();
         live.pending
@@ -428,6 +545,30 @@ impl EncryptedStore {
     }
 }
 
+fn has_unresolved_own_removal(tx: &Transaction<'_>, fleet: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM (
+             SELECT record_id, record_digest FROM fleet_local_revoke_intents WHERE fleet_id = ?1
+             UNION ALL
+             SELECT record_id, record_digest FROM fleet_secret_off_target_removal_intents WHERE fleet_id = ?1
+           ) AS i
+           WHERE NOT EXISTS (
+             SELECT 1 FROM fleet_held_records h JOIN fleet_record_containers c
+               USING (record_id, record_digest)
+             WHERE h.fleet_id = ?1 AND h.record_id = i.record_id AND h.record_digest = i.record_digest
+               AND h.kind = ?2 AND h.phase = 'accepted' AND typeof(c.container) = 'blob'
+           ) AND NOT EXISTS (
+             SELECT 1 FROM fleet_retained_signed_returns r
+             WHERE r.fleet_id = ?1 AND r.record_id = i.record_id AND r.record_digest = i.record_digest
+               AND typeof(r.container) = 'blob'
+           )
+         )",
+        params![fleet, super::fleet_records::encode(&cortexkit_fleet_records::Kind::Revoke)?],
+        |r| r.get(0),
+    )
+}
+
 impl Pending {
     fn write(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         rotate_mark_and_retire_question(tx)?;
@@ -466,7 +607,7 @@ impl Pending {
     }
 }
 
-fn current_fleet(conn: &Connection) -> rusqlite::Result<Option<String>> {
+pub(super) fn current_fleet(conn: &Connection) -> rusqlite::Result<Option<String>> {
     Ok(conn
         .query_row(
             "SELECT value FROM settings WHERE name = ?1",
@@ -495,6 +636,34 @@ fn invalidate_all(tx: &Transaction<'_>, cause: PauseCause) -> rusqlite::Result<(
         [cause.as_str()],
     )?;
     Ok(())
+}
+
+struct StoredCatchUp {
+    membership: Option<String>,
+    paused: bool,
+    cause: Option<String>,
+}
+
+impl StoredCatchUp {
+    fn eligible(&self) -> bool {
+        !self.paused && self.cause.is_none()
+    }
+}
+
+fn stored_catch_up(tx: &Transaction<'_>, fleet: &str) -> rusqlite::Result<Option<StoredCatchUp>> {
+    tx.query_row(
+        "SELECT membership, paused, invalidation_cause FROM fleet_paused_fleets
+         WHERE fleet_id = ?1 AND last_through IS NOT NULL AND mark_number IS NOT NULL",
+        [fleet],
+        |row| {
+            Ok(StoredCatchUp {
+                membership: row.get(0)?,
+                paused: row.get(1)?,
+                cause: row.get(2)?,
+            })
+        },
+    )
+    .optional()
 }
 
 pub(super) fn retire_question(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -579,27 +748,15 @@ impl EncryptedStore {
         if fleet.is_empty() || StandingHold::read(tx)?.is_some() {
             return Ok(false);
         }
-        let caught = tx
-            .query_row(
-                "SELECT membership, paused, invalidation_cause FROM fleet_paused_fleets
-             WHERE fleet_id = ?1 AND last_through IS NOT NULL AND mark_number IS NOT NULL",
-                [fleet],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, bool>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((membership, paused, cause)) = caught else {
+        let Some(caught) = stored_catch_up(tx, fleet)? else {
             return Ok(false);
         };
-        if usage == Use::FormerList && cause.as_deref() == Some(PauseCause::BookFleet.as_str()) {
+        if usage == Use::FormerList
+            && caught.cause.as_deref() == Some(PauseCause::BookFleet.as_str())
+        {
             return Ok(true);
         }
-        if paused || cause.is_some() {
+        if !caught.eligible() {
             return Ok(false);
         }
         if usage == Use::FormerList {
@@ -609,9 +766,10 @@ impl EncryptedStore {
             return Ok(false);
         }
         let live = self.fleet_guard_gate.live();
-        Ok(live.pending.is_none()
+        Ok(live.startup_mark == StartupMark::Ready
+            && live.pending.is_none()
             && live.startup_open
             && live.accepted.fleet.named() == Some(fleet)
-            && live.accepted.membership == membership)
+            && live.accepted.membership == caught.membership)
     }
 }

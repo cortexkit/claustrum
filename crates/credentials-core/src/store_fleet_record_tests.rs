@@ -1030,7 +1030,7 @@ fn caught_up_records_every_cut_but_unpauses_only_the_current_fleet() {
             .unwrap()
     };
     let writes = store.subscribe_writes();
-    assert!(!store.record_fleet_caught_up(None, 41).unwrap());
+    assert!(!store.record_fleet_caught_up(None, 41, None).unwrap());
     store.fleet_records_caught_up(previous, 42).unwrap();
     assert!(
         !writes.has_changed().unwrap(),
@@ -1042,6 +1042,7 @@ fn caught_up_records_every_cut_but_unpauses_only_the_current_fleet() {
     assert_eq!(store.fleet_last_caught_up(previous).unwrap(), None);
 
     for through in [0, i64::MAX as u64 + 1, u64::MAX] {
+        store.fenced_write(|tx| pause_fleet(tx, current)).unwrap();
         store.fleet_records_caught_up(current, through).unwrap();
         assert_eq!(store.fleet_last_caught_up(current).unwrap(), Some(through));
         assert!(!paused(current));

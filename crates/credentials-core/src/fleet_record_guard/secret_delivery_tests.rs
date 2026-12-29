@@ -53,7 +53,7 @@ fn secret_rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
     let (dir, descriptor, store) = rig();
     fleet(&store, FLEET);
     commit_switch(&store, 1);
-    assert!(store.record_fleet_caught_up(Some(FLEET), 0).unwrap());
+    assert!(store.test_answer_fleet_catch_up(FLEET, 0).unwrap());
     (dir, descriptor, store)
 }
 

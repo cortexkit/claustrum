@@ -428,7 +428,7 @@ async fn nothing_is_listed_as_a_fleet_grant_or_copy_until_the_catch_up_completes
     assert!(pending.get("other_computers").is_none());
     assert!(pending.get("ssh_keys").is_none());
 
-    assert!(store.record_fleet_caught_up(Some(FLEET), 0).unwrap());
+    assert!(store.test_answer_fleet_catch_up(FLEET, 0).unwrap());
     let complete = page(&store, &fresh);
     assert_eq!(complete["catch_up"], json!({"complete": true}));
     assert_eq!(

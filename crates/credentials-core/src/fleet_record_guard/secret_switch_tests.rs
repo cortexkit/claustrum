@@ -762,7 +762,7 @@ async fn approved_switch_records_apply_after_catch_up_and_stay_in_effect_across_
     let guard = FleetRecordGuard::new(MACHINE.into());
     recheck(&guard, &store, 3, keys()).await;
     assert!(in_effect(&guard, &store, 3).is_empty());
-    assert!(store.record_fleet_caught_up(Some(FLEET), 3).unwrap());
+    assert!(store.test_answer_fleet_catch_up(FLEET, 3).unwrap());
     recheck(&guard, &store, 3, keys()).await;
     assert_eq!(in_effect(&guard, &store, 3), ids);
 
@@ -820,7 +820,7 @@ async fn keep_existing_is_refused_for_every_secret_record_the_switch_did_not_pre
         .commit_secret_switch(&store, &run.run_id, 2)
         .unwrap()
         .unwrap();
-    assert!(store.record_fleet_caught_up(Some(FLEET), 3).unwrap());
+    assert!(store.test_answer_fleet_catch_up(FLEET, 3).unwrap());
     let store = check(restart(store, &descriptor), 3).await;
     assert!(in_effect(&guard, &store, 3).is_empty());
 }

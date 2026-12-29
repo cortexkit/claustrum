@@ -62,7 +62,7 @@ fn book(fields: Value) -> GuardBook {
 
 fn submit(vault: &EncryptedStore, fields: Value) -> BookTransition {
     vault
-        .submit_fleet_guard_book(&book(fields), || Ok(()))
+        .submit_fleet_guard_book(&book(fields), || vault.retry_fleet_guard_mark())
         .unwrap()
 }
 

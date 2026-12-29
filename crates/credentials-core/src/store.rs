@@ -1732,6 +1732,7 @@ pub struct EncryptedStore {
     writes: tokio::sync::watch::Sender<()>,
     grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier,
     fleet_guard_gate: fleet_guard_state::FleetGuardGate,
+    fleet_guard_mark: fleet_guard_mark::Publication,
     local_fleet_revoke_ready: tokio::sync::Notify,
     /// Set while a transaction queues a fleet revoke; its commit turns it into the wake above.
     fleet_revoke_queued: AtomicBool,
@@ -2257,6 +2258,8 @@ pub mod push_keys;
 
 #[path = "store_bot_grants_view.rs"]
 mod bot_grants_view;
+#[path = "store_fleet_guard_mark.rs"]
+mod fleet_guard_mark;
 #[path = "store_fleet_guard_state.rs"]
 pub mod fleet_guard_state;
 #[path = "store_fleet_records.rs"]
@@ -2434,6 +2437,7 @@ impl EncryptedStore {
     pub fn open(store: SqliteStore, key: MasterKey) -> Result<Self, StoreOpError> {
         let audit_key = load_or_create_audit_key(&store, &key)?;
         let encrypted = Self::from_open_store(store, key, audit_key);
+        encrypted.initialize_fleet_guard_mark()?;
         encrypted.start_sync_store()?;
         encrypted.sweep_pending_enrollments_on_open(now_ms())?;
         Ok(encrypted)
@@ -2460,7 +2464,9 @@ impl EncryptedStore {
         }
         let audit_key = load_existing_audit_key(&store, &key)?;
         migrations::configure_durability(&store)?;
-        Ok(Self::from_open_store(store, key, audit_key))
+        let encrypted = Self::from_open_store(store, key, audit_key);
+        encrypted.initialize_fleet_guard_mark()?;
+        Ok(encrypted)
     }
 
     fn from_open_store(store: SqliteStore, key: MasterKey, audit_key: Zeroizing<[u8; 32]>) -> Self {
@@ -2475,6 +2481,7 @@ impl EncryptedStore {
             writes: tokio::sync::watch::channel(()).0,
             grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
             fleet_guard_gate: fleet_guard_state::FleetGuardGate::default(),
+            fleet_guard_mark: fleet_guard_mark::Publication::default(),
             local_fleet_revoke_ready: tokio::sync::Notify::new(),
             fleet_revoke_queued: AtomicBool::new(false),
             closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64::new(
@@ -2657,7 +2664,17 @@ impl EncryptedStore {
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
         after_commit: impl FnOnce(&T),
     ) -> Result<T, StoreError> {
-        self.fenced_write_with_change_count(
+        let value = self.fenced_write_defer_mark(f, after_commit)?;
+        self.publish_fleet_guard_mark_best_effort();
+        Ok(value)
+    }
+
+    fn fenced_write_defer_mark<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
+        after_commit: impl FnOnce(&T),
+    ) -> Result<T, StoreError> {
+        self.commit_fenced_write(
             |tx| {
                 // Count the operation's row changes, including triggers, but not the
                 // lease claim the store may have written before calling this closure.
@@ -2679,11 +2696,27 @@ impl EncryptedStore {
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<(T, bool)>,
         after_commit: impl FnOnce(&T),
     ) -> Result<T, StoreError> {
-        let out = self.store.with_conn_fenced(f);
+        let value = self.commit_fenced_write(f, after_commit)?;
+        self.publish_fleet_guard_mark_best_effort();
+        Ok(value)
+    }
+
+    // Some callers must release a live gate or require strict publication
+    // before returning. They handle the mark themselves after this boundary.
+    fn commit_fenced_write<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<(T, bool)>,
+        after_commit: impl FnOnce(&T),
+    ) -> Result<T, StoreError> {
+        let out = self.store.with_conn_fenced(|tx| {
+            let (value, changed) = f(tx)?;
+            Ok((value, changed, self.fleet_guard_mark.tracked_change(tx)?))
+        });
         if matches!(out, Err(StoreError::Fenced { .. })) {
             self.fenced_out.store(true, Ordering::Relaxed);
         }
-        out.map(|(value, changed)| {
+        out.map(|(value, changed, dirty)| {
+            self.fleet_guard_mark.note_commit(dirty);
             after_commit(&value);
             self.signal_queued_fleet_revoke();
             self.signal_commit(changed);

@@ -20,6 +20,7 @@ use super::{
 };
 
 const WALL: u64 = 1_800_000_000_000;
+const BOOT: &str = "00000000000000000000000000000009";
 
 struct Fixture {
     now: TimeSample,
@@ -365,7 +366,7 @@ fn receiver_drops_a_seal_after_sleep_and_requires_the_fresh_poll_and_key() {
         live.apply(Next::Start, None, Ok(ReplyKind::Receipt(approved)), f.now),
         Ok((Next::Poll, Pace::Now))
     ));
-    assert!(live.attempt.report.phase == Phase::Waiting);
+    assert!(live.attempt.report.phase == Phase::Approved);
     let poll = |live: &Live, now| {
         live.work(Next::Poll, now, Duration::from_secs(3))
             .ok()
@@ -500,7 +501,7 @@ fn four_unconfirmed_cancels_fit_and_a_late_end_keeps_the_latest_report() {
         // An accepted delivery and its receiver slot are both lost on cancel.
         live.delivery = Some(f.kept.clone());
         live.attempt.report.phase = Phase::Approved;
-        assert!(state.install(live, f.now, |_| Ok(())).is_ok());
+        assert!(state.install(live, f.now, BOOT).is_ok());
         assert!(matches!(
             state.cancel(&id, Carrier::Desktop, f.now),
             Err(Failure::Unknown)
@@ -516,9 +517,7 @@ fn four_unconfirmed_cancels_fit_and_a_late_end_keeps_the_latest_report() {
         pending.push(work);
     }
     assert!(matches!(
-        state.install(f.live(5), f.now, |_| panic!(
-            "no new request can be recorded"
-        )),
+        state.install(f.live(5), f.now, BOOT),
         Err(Failure::Busy)
     ));
     let first = &pending[0];
@@ -528,12 +527,23 @@ fn four_unconfirmed_cancels_fit_and_a_late_end_keeps_the_latest_report() {
     let next = f.live(5);
     let latest = next.body.request_id.clone();
     let next_token = next.identity.clone();
-    assert!(state.install(next, f.now, |_| Ok(())).is_ok());
+    assert!(state.install(next, f.now, BOOT).is_ok());
     let second = &pending[1];
     state.finish_cancel(second, f.now).unwrap();
     assert_eq!(state.latest.as_ref(), Some(&latest));
     assert!(state.find(&latest).unwrap().report.phase == Phase::Requesting);
     assert!(state.active(&next_token).is_some());
+    let saved = f
+        .peer
+        .store()
+        .recovery_transfer_progress()
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.request_id, latest);
+    assert_eq!(
+        saved.state,
+        credentials_core::store::RecoveryTransferProgressState::Requesting
+    );
 }
 
 #[test]
@@ -543,7 +553,7 @@ fn only_the_last_four_receiver_finals_fit() {
     for id in 1..=5 {
         let live = f.live(id);
         let token = live.identity.clone();
-        assert!(state.install(live, f.now, |_| Ok(())).is_ok());
+        assert!(state.install(live, f.now, BOOT).is_ok());
         state.finish(&token, End::Declined, f.now);
     }
     assert!(state.find(&format!("{:032x}", 1)).is_none());
@@ -559,10 +569,106 @@ fn receiver_final_is_retained_just_under_an_hour() {
     let id = live.body.request_id.clone();
     let token = live.identity.clone();
     let mut state = State::default();
-    assert!(state.install(live, f.now, |_| Ok(())).is_ok());
+    assert!(state.install(live, f.now, BOOT).is_ok());
     state.finish(&token, End::Expired, f.now);
     state.prune(f.at(3_599_999, 1));
     assert!(state.find(&id).is_some());
     state.prune(f.at(3_600_000, 1));
     assert!(state.find(&id).is_none());
+}
+
+#[test]
+fn receiver_restart_uses_only_the_saved_phase_and_deadline_even_with_the_same_boot_id() {
+    use credentials_core::store::RecoveryTransferProgressState as Saved;
+
+    let f = Fixture::new();
+    let live = f.live(1);
+    let id = live.body.request_id.clone();
+    let signed_end = live.body.expires_at_ms;
+    let service = ReceivingService::new(BOOT.to_owned());
+    let store = f.peer.store();
+    let statement = f.receipt(&live, ReceiptState::Approved);
+    let mut state = service.lock().ok().unwrap();
+    assert!(state.install(live, f.now, BOOT).is_ok());
+    let live = state.live.as_mut().unwrap();
+    assert!(live
+        .apply(Next::Start, None, Ok(ReplyKind::Receipt(statement)), f.now)
+        .is_ok());
+    let giver_end = live.attempt.report.expires_at_ms;
+    assert_eq!(giver_end, WALL - 59_000);
+    drop(state);
+    let progress = service.progress(store).ok().flatten().unwrap();
+    assert_eq!(
+        progress,
+        serde_json::json!({"request_id": id, "state": "approved", "expires_at_ms": giver_end})
+    );
+
+    let reopened = ReceivingService::new(BOOT.to_owned());
+    assert_eq!(
+        reopened.progress(store).ok().flatten().unwrap(),
+        serde_json::json!({
+            "request_id": id, "state": "interrupted", "code": "recovery_transfer_interrupted", "expires_at_ms": signed_end,
+        })
+    );
+    assert!(reopened.report(None).ok().flatten().is_none());
+    assert!(store
+        .update_recovery_transfer_progress(&id, Saved::Committing, giver_end, None)
+        .unwrap());
+    assert_eq!(
+        reopened.progress(store).ok().flatten().unwrap(),
+        serde_json::json!({
+            "request_id": id, "state": "unfinished", "code": "recovery_change_unfinished", "expires_at_ms": giver_end,
+        })
+    );
+    assert!(store
+        .update_recovery_transfer_progress(&id, Saved::Stored, giver_end, None)
+        .unwrap());
+    assert_eq!(
+        reopened.progress(store).ok().flatten().unwrap(),
+        serde_json::json!({
+            "request_id": id, "state": "stored", "expires_at_ms": giver_end,
+        })
+    );
+}
+
+#[test]
+fn receiver_keeps_an_unsaved_final_past_the_hour_only_until_a_new_record() {
+    for cancel in [false, true] {
+        let f = Fixture::new();
+        let mut state = State::default();
+        let live = f.live(1);
+        let token = live.identity.clone();
+        let id = live.body.request_id.clone();
+        let store = f.peer.store();
+        assert!(state.install(live, f.now, BOOT).is_ok());
+        let sql = rusqlite::Connection::open(f._root.join("store.db")).unwrap();
+        sql.execute_batch(
+            "CREATE TRIGGER refuse_final BEFORE UPDATE ON settings
+            WHEN NEW.name = 'recovery.transfer_progress'
+            BEGIN SELECT RAISE(ABORT, 'fixture refuses final progress'); END;",
+        )
+        .unwrap();
+        let expected = if cancel {
+            let Ok((_, Some(work))) = state.cancel(&id, Carrier::Admin, f.now) else {
+                panic!("cancel not accepted")
+            };
+            state.finish_cancel(&work, f.now).unwrap();
+            Phase::Cancelled
+        } else {
+            state.finish(&token, End::Declined, f.now);
+            Phase::Declined
+        };
+        assert!(state.active(&token).is_none());
+        let past_retention = f.at(3_600_001, 3_600_001);
+        state.prune(past_retention);
+        assert!(state.find(&id).unwrap().report.phase == expected);
+        let restarted = ReceivingService::new(BOOT.to_owned());
+        assert_eq!(
+            restarted.progress(store).ok().flatten().unwrap()["state"],
+            "interrupted"
+        );
+        sql.execute_batch("DROP TRIGGER refuse_final;").unwrap();
+        assert!(state.install(f.live(2), past_retention, BOOT).is_ok());
+        assert!(state.find(&id).is_none());
+    }
 }

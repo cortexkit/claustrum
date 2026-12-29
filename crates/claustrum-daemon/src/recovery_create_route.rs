@@ -524,12 +524,33 @@ pub(crate) fn keep_key(
     change: RecoveryChange,
     audit: KeepAudit<'_>,
 ) -> Result<(), Refusal> {
-    let store = surface.store();
+    check_keep_baseline(surface.store(), baseline)?;
+    keep_key_after_baseline(surface, routes, data_dir, key, change, audit)
+}
+
+/// Check the exact confirmed row and pending flag while holding the recovery change lock.
+pub(crate) fn check_keep_baseline(
+    store: &EncryptedStore,
+    baseline: &RecoveryBaseline,
+) -> Result<(), Refusal> {
     require_lease(store)?;
     if let Err(refusal) = check_baseline(store, baseline) {
         require_lease(store)?;
         return Err(refusal);
     }
+    require_lease(store)
+}
+
+/// Publish only after the caller has checked the baseline under the same change lock.
+pub(crate) fn keep_key_after_baseline(
+    surface: &ReadSurface,
+    routes: &RouteEpochs,
+    data_dir: &Path,
+    key: &RecoveryKey,
+    change: RecoveryChange,
+    audit: KeepAudit<'_>,
+) -> Result<(), Refusal> {
+    let store = surface.store();
     require_lease(store)?;
     let mut heal_detail = None;
     let result = stage_and_commit(

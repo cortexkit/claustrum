@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -76,6 +76,31 @@ impl GivingService {
             .map_err(|_| refusal(RefusalCode::StoreError))?;
         let now = self.sample()?;
         update(&mut state, now)
+    }
+
+    /// A snapshot can defer to another pass instead of queuing behind a store write.
+    /// An error is an unknown snapshot, not evidence that the reservation is absent.
+    pub(super) fn try_with_giving<T>(
+        &self,
+        update: impl FnOnce(&mut Giving, TimeSample) -> GivingResult<T>,
+    ) -> GivingResult<T> {
+        let mut state = self
+            .state
+            .try_lock()
+            .map_err(|_| refusal(RefusalCode::StoreError))?;
+        let now = self.sample()?;
+        update(&mut state, now)
+    }
+
+    /// Decisions that cannot be deferred wait off the async runtime.
+    pub(super) async fn on_blocking<T: Send + 'static>(
+        self: &Arc<Self>,
+        update: impl FnOnce(&mut Giving, TimeSample) -> GivingResult<T> + Send + 'static,
+    ) -> GivingResult<T> {
+        let giving = Arc::clone(self);
+        tokio::task::spawn_blocking(move || giving.with_giving(update))
+            .await
+            .map_err(|_| refusal(RefusalCode::StoreError))?
     }
 
     pub(super) fn sample(&self) -> GivingResult<TimeSample> {

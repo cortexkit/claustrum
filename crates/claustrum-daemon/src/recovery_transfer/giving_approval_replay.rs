@@ -30,7 +30,37 @@ pub(crate) struct Replay {
     current: Arc<Mutex<Signers>>,
 }
 
+pub(crate) struct HeldGiving {
+    release: tokio::sync::oneshot::Sender<()>,
+    worker: tokio::task::JoinHandle<()>,
+}
+
+impl HeldGiving {
+    pub(crate) async fn release(self) {
+        self.release.send(()).unwrap();
+        self.worker.await.unwrap();
+    }
+}
+
 impl Replay {
+    pub(crate) async fn hold_giving(&self) -> HeldGiving {
+        let giving = Arc::clone(&self.giving);
+        let (locked, acquired) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            giving
+                .with_giving(|_, _| {
+                    locked.send(()).unwrap();
+                    let _ = released.blocking_recv();
+                    Ok(())
+                })
+                .map_err(|refusal| refusal.code)
+                .unwrap();
+        });
+        acquired.await.unwrap();
+        HeldGiving { release, worker }
+    }
+
     pub(crate) fn new(statement: &str, roster: &Value, desktop: Option<HeldApproverKey>) -> Self {
         let statement = decode_card_statement(statement).unwrap();
         let card = transfer_card(&statement).unwrap();

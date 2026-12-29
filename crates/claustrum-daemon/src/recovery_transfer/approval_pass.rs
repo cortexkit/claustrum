@@ -5,10 +5,7 @@
     reason = "peer admission and desktop signing are not registered yet"
 )]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use credentials_core::{
     recovery_transfer::{AnswerAt, RefusalCode},
@@ -20,7 +17,6 @@ use tokio::{task::JoinSet, time::Instant};
 use crate::{
     access_cingulate::Cingulate,
     federation::{callosum_lookup, OutboundClient, OutboundError, HOME_OP_DEADLINE},
-    secret_switch_preflight::approvals_capabilities,
 };
 
 use super::{
@@ -94,7 +90,7 @@ impl Pass {
 
     pub(crate) fn feed(&self) -> Feed {
         let mut feed = Feed::default();
-        for job in self.jobs() {
+        for job in self.jobs().into_iter().flatten() {
             if let Step::Read(_, id) = job.step {
                 feed.cards.insert(job.key.id, (id, None));
             }
@@ -115,23 +111,22 @@ impl Pass {
         self
     }
 
-    fn jobs(&self) -> Vec<Job> {
-        self.giving
-            .as_ref()
-            .and_then(|giving| {
-                giving
-                    .with_giving(|state, now| Ok(state.approval_jobs(now)))
-                    .ok()
-            })
-            .unwrap_or_default()
+    fn jobs(&self) -> Option<Vec<Job>> {
+        let Some(giving) = &self.giving else {
+            return Some(Vec::new());
+        };
+        giving
+            .try_with_giving(|state, now| Ok(state.approval_jobs(now)))
+            .ok()
     }
 
     pub(crate) async fn run(&self, mut feed: Feed) -> bool {
         let jobs = self.jobs();
+        let retry = jobs.is_none();
         let checking = self.clone();
         let work = async move {
             let mut in_flight = JoinSet::new();
-            for job in jobs {
+            for job in jobs.into_iter().flatten() {
                 let record = feed.for_job(&job);
                 let checking = checking.clone();
                 in_flight.spawn(async move { checking.tend(job, record).await });
@@ -139,10 +134,11 @@ impl Pass {
             while in_flight.join_next().await.is_some() {}
         };
         let ((), withdrawals) = tokio::join!(work, self.reconcile());
-        withdrawals
+        retry
+            || withdrawals
             || self.giving.as_ref().is_some_and(|giving| {
                 giving
-                    .with_giving(|state, now| Ok(state.has_approval_work(now)))
+                    .try_with_giving(|state, now| Ok(state.has_approval_work(now)))
                     .unwrap_or(true)
             })
     }
@@ -150,17 +146,20 @@ impl Pass {
     fn current(&self, job: &Job) -> bool {
         self.giving.as_ref().is_some_and(|giving| {
             giving
-                .with_giving(|state, now| Ok(state.job_is_current(job, now)))
+                .try_with_giving(|state, now| Ok(state.job_is_current(job, now)))
                 .unwrap_or(false)
         })
     }
 
-    fn fail(&self, job: &Job, reason: RefusalCode) {
+    async fn fail(&self, job: &Job, reason: RefusalCode) {
         if let Some(giving) = &self.giving {
-            let _ = giving.with_giving(|state, now| {
-                state.fail_job(job, reason, now);
-                Ok(())
-            });
+            let job = job.clone();
+            let _ = giving
+                .on_blocking(move |state, now| {
+                    state.fail_job(&job, reason, now);
+                    Ok(())
+                })
+                .await;
         }
     }
 
@@ -172,9 +171,9 @@ impl Pass {
             Step::File => self.file(job).await,
             Step::Recover(_) => {
                 let deadline = Instant::now() + HOME_OP_DEADLINE;
-                if catalog(&self.outbound, deadline)
+                if require_capabilities(&self.outbound, deadline, &[GET_BY_KEY_CAPABILITY])
                     .await
-                    .is_ok_and(|caps| caps.contains(GET_BY_KEY_CAPABILITY))
+                    .is_ok()
                     && self.current(&job)
                 {
                     self.lookup(&job, json!({"dedup_key": job.key.id})).await;
@@ -200,7 +199,7 @@ impl Pass {
         let at = match readers(&self.outbound, &signers, deadline).await {
             Ok(at) => at,
             Err(reason) => {
-                self.fail(&job, reason);
+                self.fail(&job, reason).await;
                 return;
             }
         };
@@ -211,7 +210,7 @@ impl Pass {
             return;
         };
         if job.prepared.signers.intersect(&after_features) != signers {
-            self.fail(&job, RefusalCode::TransferNoReader);
+            self.fail(&job, RefusalCode::TransferNoReader).await;
             return;
         }
         let Some(giving) = self.giving.clone() else {
@@ -220,32 +219,40 @@ impl Pass {
         let store = Arc::clone(&self.store);
         let original = job.clone();
         let pass = self.clone();
+        let filing_lock = Arc::clone(&giving);
         let recorded = tokio::task::spawn_blocking(move || {
-            giving.with_giving(|state, _| {
+            filing_lock.with_giving(|state, _| {
                 if let Some(frozen) = job.prepared.evidence.candidate() {
                     pass.peers
                         .check_current(&store, &pass.outbound, Side::Giver, frozen)
                         .map_err(|error| super::giving::refusal(evidence_refusal(error)))?;
                 }
-                state.record_filing(&store, &job, &current, at, giving.sample()?)
+                state.record_filing(&store, &job, &current, at, filing_lock.sample()?)
             })
         })
         .await;
         let recorded = match recorded {
             Ok(Ok(job)) => job,
             Ok(Err(refusal)) => {
-                self.fail(&original, refusal.code);
+                self.fail(&original, refusal.code).await;
                 return;
             }
             Err(_) => {
-                self.fail(&original, RefusalCode::StoreError);
+                self.fail(&original, RefusalCode::StoreError).await;
                 return;
             }
         };
         let Step::Recover(filed) = &recorded.step else {
             return;
         };
-        if !self.current(&recorded) {
+        // A filing already owns its durable obligation. Do not lose its only send
+        // just because another task is briefly using the reservations.
+        let sending = recorded.clone();
+        if !giving
+            .on_blocking(move |state, now| Ok(state.job_is_current(&sending, now)))
+            .await
+            .unwrap_or(false)
+        {
             return;
         }
         let cingulate = Cingulate::new(&self.outbound);
@@ -256,11 +263,13 @@ impl Pass {
                 Instant::now() + HOME_OP_DEADLINE,
             )
             .await;
-        let Some(giving) = &self.giving else { return };
         match reply {
             Ok(reply) if !is_error(&reply) => {
                 if let Some(id) = card_id(&reply) {
-                    let _ = giving.with_giving(|state, now| Ok(state.filed_id(&recorded, id, now)));
+                    let id = id.to_owned();
+                    let _ = giving
+                        .on_blocking(move |state, now| Ok(state.filed_id(&recorded, &id, now)))
+                        .await;
                 }
             }
             Ok(reply)
@@ -271,11 +280,13 @@ impl Pass {
                     == Some("elicitation_request_conflict") =>
             {
                 self.fail(&recorded, RefusalCode::TransferRequestConflict)
+                    .await
             }
             Err(OutboundError::ModuleRefused { code, .. })
                 if code == "elicitation_request_conflict" =>
             {
                 self.fail(&recorded, RefusalCode::TransferRequestConflict)
+                    .await
             }
             _ => {} // A miss does not establish that no card was filed.
         }
@@ -331,7 +342,9 @@ impl Pass {
         let frozen = match &job.prepared.evidence {
             Evidence::Live(frozen) => frozen.as_ref(),
             #[cfg(test)]
-            Evidence::Replay(current) => return current.lock().ok().map(|current| current.clone()),
+            Evidence::Replay(current) => {
+                return current.try_lock().ok().map(|current| current.clone())
+            }
         };
         let fresh = self
             .peers
@@ -350,29 +363,30 @@ impl Pass {
             Ok(fresh) if &fresh == frozen => {}
             Err(EvidenceError::Unavailable) => return None,
             Ok(_) => {
-                self.fail(job, RefusalCode::TransferBindingChanged);
+                self.fail(job, RefusalCode::TransferBindingChanged).await;
                 return None;
             }
             Err(error) => {
-                self.fail(job, evidence_refusal(error));
+                self.fail(job, evidence_refusal(error)).await;
                 return None;
             }
         }
         live_signers(&self.peers, &self.store, &self.outbound, frozen, deadline).await
     }
 
-    fn is_orphan(&self, id: &str) -> bool {
-        self.giving.as_ref().is_none_or(|giving| {
-            giving
-                .with_giving(|state, now| Ok(!state.has_live_id(id, now)))
-                .unwrap_or(false)
-        })
+    fn is_orphan(&self, id: &str) -> Option<bool> {
+        let Some(giving) = &self.giving else {
+            return Some(true);
+        };
+        giving
+            .try_with_giving(|state, now| Ok(!state.has_live_id(id, now)))
+            .ok()
     }
 
     fn wall_ms(&self) -> Option<u64> {
         self.giving.as_ref().map_or_else(
             || TimeSample::now().map(|sample| sample.wall_ms),
-            |giving| giving.with_giving(|_, now| Ok(now.wall_ms)).ok(),
+            |giving| giving.sample().ok().map(|now| now.wall_ms),
         )
     }
 
@@ -388,22 +402,32 @@ impl Pass {
         let Some(entries) = self.withdrawals().await else {
             return true;
         };
+        let mut pending = false;
         let orphans: Vec<_> = entries
             .into_iter()
-            .filter(|entry| self.is_orphan(&entry.request_id))
+            .filter(|entry| match self.is_orphan(&entry.request_id) {
+                Some(orphan) => orphan,
+                None => {
+                    pending = true;
+                    false
+                }
+            })
             .collect();
         if orphans.is_empty() {
-            return false;
+            return pending;
         }
-        let can_lookup = catalog(&self.outbound, Instant::now() + HOME_OP_DEADLINE)
-            .await
-            .is_ok_and(|caps| caps.contains(GET_BY_KEY_CAPABILITY));
+        let can_lookup = require_capabilities(
+            &self.outbound,
+            Instant::now() + HOME_OP_DEADLINE,
+            &[GET_BY_KEY_CAPABILITY],
+        )
+        .await
+        .is_ok();
         let mut in_flight = JoinSet::new();
         for entry in orphans {
             let pass = self.clone();
             in_flight.spawn(async move { pass.withdraw(entry, can_lookup).await });
         }
-        let mut pending = false;
         while let Some(settled) = in_flight.join_next().await {
             pending |= !matches!(settled, Ok(true));
         }
@@ -411,7 +435,7 @@ impl Pass {
     }
 
     async fn withdraw(&self, entry: RecoveryTransferWithdrawal, can_lookup: bool) -> bool {
-        if !self.is_orphan(&entry.request_id) {
+        if self.is_orphan(&entry.request_id) != Some(true) {
             return false;
         }
         let expired = self.wall_ms().is_some_and(|now| now >= entry.expires_at_ms);
@@ -422,7 +446,7 @@ impl Pass {
         } else {
             false
         };
-        if !settled || !self.is_orphan(&entry.request_id) {
+        if !settled || self.is_orphan(&entry.request_id) != Some(true) {
             return false;
         }
         let store = Arc::clone(&self.store);
@@ -449,7 +473,7 @@ impl Pass {
         if record.state != State::Pending {
             return true;
         }
-        if !self.is_orphan(&entry.request_id) {
+        if self.is_orphan(&entry.request_id) != Some(true) {
             return false;
         }
         let Ok(reply) = cingulate
@@ -518,26 +542,63 @@ pub(super) async fn admission(
     })
 }
 
-async fn catalog(
+async fn require_capabilities(
     outbound: &OutboundClient,
     deadline: Instant,
-) -> Result<BTreeSet<String>, RefusalCode> {
-    let unavailable = RefusalCode::TransferApprovalsUnavailable;
+    requested: &[&str],
+) -> Result<(), RefusalCode> {
     let result = outbound
         .control_request(
             &json!({"op":"catalog.list"}),
             deadline.saturating_duration_since(Instant::now()),
         )
         .await
-        .map_err(|_| unavailable)?;
-    if !result["modules"].as_array().is_some_and(|modules| {
-        modules
-            .iter()
-            .any(|entry| entry["module_id"] == "cingulate")
+        .map_err(|_| RefusalCode::TransferApprovalsUnavailable)?;
+    check_provider(&result, requested)
+}
+
+fn check_provider(catalog: &Value, requested: &[&str]) -> Result<(), RefusalCode> {
+    let unavailable = RefusalCode::TransferApprovalsUnavailable;
+    if is_error(catalog) {
+        return Err(unavailable);
+    }
+    let mut providers = catalog["modules"]
+        .as_array()
+        .ok_or(unavailable)?
+        .iter()
+        .filter(|entry| entry["module_id"] == "cingulate");
+    let provider = providers.next().ok_or(unavailable)?;
+    if providers.next().is_some() || is_error(provider) || provider["state"] != "running" {
+        return Err(unavailable);
+    }
+    let provided: &[Value] = match provider.get("capabilities") {
+        None | Some(Value::Null) => &[],
+        Some(Value::Object(capabilities)) => match capabilities.get("provides") {
+            None => &[],
+            Some(values) => values.as_array().ok_or(unavailable)?,
+        },
+        Some(_) => return Err(unavailable),
+    };
+    if provided.iter().any(|item| {
+        !item.as_str().is_some_and(|name| {
+            !name.is_empty() && !name.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        })
     }) {
         return Err(unavailable);
     }
-    approvals_capabilities(&result).ok_or(unavailable)
+    if requested
+        .iter()
+        .all(|cap| provided.iter().any(|item| item == *cap))
+    {
+        return Ok(());
+    }
+    // A running provider's declaration is positive evidence even while the
+    // catalog is filling in. Only a complete catalog makes absence definitive.
+    if catalog["catalog_complete"] == true {
+        Err(RefusalCode::TransferNoReader)
+    } else {
+        Err(unavailable)
+    }
 }
 
 pub(super) async fn readers(
@@ -546,13 +607,7 @@ pub(super) async fn readers(
     deadline: Instant,
 ) -> Result<AnswerAt, RefusalCode> {
     let params = signers.feature_question()?;
-    let caps = catalog(outbound, deadline).await?;
-    if !CARD_CAPABILITIES
-        .into_iter()
-        .all(|capability| caps.contains(capability))
-    {
-        return Err(RefusalCode::TransferNoReader);
-    }
+    require_capabilities(outbound, deadline, &CARD_CAPABILITIES).await?;
     let reply = Cingulate::new(outbound)
         .transfer_call("consent.app_features", params, deadline)
         .await
@@ -594,4 +649,93 @@ pub(super) async fn live_signers(
     let (roster, local) = tokio::join!(roster, local);
     let local = local?.filter(|_| giving_question(candidate.own(), candidate.peer()).is_some());
     Signers::from_roster(&roster?, local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_complete_catalog_can_prove_a_running_provider_lacks_support() {
+        let incomplete = |provider: Value| json!({"modules":[provider]});
+        let complete = |provider: Value| json!({"catalog_complete":true,"modules":[provider]});
+        let running = json!({"module_id":"cingulate","state":"running","capabilities":{"provides":CARD_CAPABILITIES}});
+        let mut filling_in = incomplete(running.clone());
+        filling_in["catalog_complete"] = json!(false);
+        for catalog in [incomplete(running.clone()), filling_in, complete(running)] {
+            assert_eq!(check_provider(&catalog, &CARD_CAPABILITIES), Ok(()));
+        }
+
+        for provider in [
+            json!({"module_id":"cingulate","state":"running"}),
+            json!({"module_id":"cingulate","state":"running","capabilities":null}),
+            json!({"module_id":"cingulate","state":"running","capabilities":{}}),
+            json!({"module_id":"cingulate","state":"running","capabilities":{"provides":["served-time/v1"]}}),
+        ] {
+            assert_eq!(
+                check_provider(&incomplete(provider.clone()), &CARD_CAPABILITIES),
+                Err(RefusalCode::TransferApprovalsUnavailable)
+            );
+            assert_eq!(
+                check_provider(&complete(provider), &CARD_CAPABILITIES),
+                Err(RefusalCode::TransferNoReader)
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_provider_is_unavailable_even_in_a_complete_catalog() {
+        let running = json!({"module_id":"cingulate","state":"running","capabilities":{"provides":CARD_CAPABILITIES}});
+        for field in ["error", "code"] {
+            let mut catalog = json!({"catalog_complete":true,"modules":[running.clone()]});
+            catalog[field] = json!("refused");
+            assert_eq!(
+                check_provider(&catalog, &CARD_CAPABILITIES),
+                Err(RefusalCode::TransferApprovalsUnavailable)
+            );
+        }
+        let duplicate =
+            json!({"catalog_complete":true,"modules":[running.clone(),running.clone()]});
+        assert_eq!(
+            check_provider(&duplicate, &CARD_CAPABILITIES),
+            Err(RefusalCode::TransferApprovalsUnavailable)
+        );
+        assert_eq!(
+            check_provider(
+                &json!({"catalog_complete":true,"modules":[]}),
+                &CARD_CAPABILITIES
+            ),
+            Err(RefusalCode::TransferApprovalsUnavailable)
+        );
+
+        let mut missing_state = running.clone();
+        missing_state.as_object_mut().unwrap().remove("state");
+        let mut provider_error = running.clone();
+        provider_error["error"] = json!({"code":"unavailable"});
+        let mut restarting = running.clone();
+        restarting["state"] = json!("restarting");
+        let mut wrong_caps = running.clone();
+        wrong_caps["capabilities"] = json!([]);
+        let mut wrong_provides = running.clone();
+        wrong_provides["capabilities"]["provides"] = Value::Null;
+        let mut malformed_item = running;
+        malformed_item["capabilities"]["provides"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(true));
+        for provider in [
+            missing_state,
+            provider_error,
+            restarting,
+            wrong_caps,
+            wrong_provides,
+            malformed_item,
+        ] {
+            let catalog = json!({"catalog_complete":true,"modules":[provider]});
+            assert_eq!(
+                check_provider(&catalog, &CARD_CAPABILITIES),
+                Err(RefusalCode::TransferApprovalsUnavailable)
+            );
+        }
+    }
 }

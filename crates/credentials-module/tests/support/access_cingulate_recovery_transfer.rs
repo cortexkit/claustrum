@@ -13,6 +13,15 @@ const CAPS: &[&str] = &[
     "consent-get-by-key/v1",
 ];
 
+fn provider(state: &str, provides: &[&str]) -> Value {
+    json!({"module_id":"cingulate", "state":state, "capabilities":{"provides":provides}})
+}
+
+fn set_provider(f: &Fixture, provides: &[&str]) {
+    f.stand
+        .set_catalog_modules(vec![provider("running", provides)]);
+}
+
 macro_rules! sample {
     ($set:literal, $file:literal) => {
         serde_json::from_str::<Value>(include_str!(concat!(
@@ -102,7 +111,7 @@ fn filing_statement(filing: &Value) -> &str {
 }
 
 fn setup(f: &Fixture) {
-    f.stand.set_catalog_modules(fleet_agent_catalog(CAPS));
+    set_provider(f, CAPS);
     f.answer(ANSWERS, page(0, vec![]));
     f.answer(FEATURES, apps(&[("phone", &[]), ("desktop", &[])]));
 }
@@ -118,6 +127,84 @@ async fn pass(f: &Fixture, transfer: &approval_pass::Pass, acked: &mut Option<i6
         Some(transfer),
     ))
     .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_transfer_duplicate_providers_cannot_combine_capabilities_to_file() {
+    let f = Fixture::new().await;
+    setup(&f);
+    f.stand.set_catalog_modules(vec![
+        provider("running", &["vault-recovery-transfer/v1"]),
+        provider("running", &["served-time/v1"]),
+    ]);
+    f.answer(
+        FILINGS,
+        Reply::Ok(json!({"elicitation_id":"should-not-file"})),
+    );
+    let recorded = phone_samples();
+    let params = &case(&recorded, "file-on-the-vault-route")["request"]["params"];
+    let replay = Replay::new(filing_statement(params), &phone_roster(), Some(desktop()));
+    let transfer = replay.pass(Arc::clone(&f.rig.store), f.client());
+
+    pass(&f, &transfer, &mut Some(0)).await;
+    assert!(
+        f.requests(FILINGS).is_empty(),
+        "split capabilities filed a card"
+    );
+    assert!(f.requests(FEATURES).is_empty());
+    assert_eq!(
+        replay.state(),
+        (
+            json!("failed"),
+            None,
+            Some(RefusalCode::TransferApprovalsUnavailable)
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_transfer_contended_reservations_defer_without_blocking_other_cards() {
+    let f = Fixture::new().await;
+    setup(&f);
+    let recorded = phone_samples();
+    let params = &case(&recorded, "file-on-the-vault-route")["request"]["params"];
+    let answer = read_card(case(&recorded, "vault-winner-get"));
+    let replay = Replay::new(filing_statement(params), &phone_roster(), Some(desktop()));
+    let transfer = replay.pass(Arc::clone(&f.rig.store), f.client());
+    replay.prior_filing(&f.rig.store, params);
+    f.answer(GET, Reply::Ok(pending_record(answer)));
+    let mut acked = Some(0);
+    assert!(pass(&f, &transfer, &mut acked).await);
+    assert_eq!(
+        replay.state(),
+        (json!("waiting"), Some("el_1".into()), None)
+    );
+
+    let lookups = f.requests(GET);
+    let obligation = replay.obligation();
+    f.answer(GET, Reply::Ok(answer.clone()));
+    f.answer(ANSWERS, page(1, vec![]));
+    f.answer(FILINGS, Reply::Ok(json!({"elicitation_id":"other-card"})));
+    f.seed("unrelated-request", "api:unrelated", wall_now_ms());
+    let held = wait_for_signal(replay.hold_giving()).await;
+    assert!(pass(&f, &transfer, &mut acked).await);
+    assert_eq!(acked, Some(1));
+    assert_eq!(f.requests(FILINGS).len(), 1);
+    assert_eq!(f.requests(FILINGS)[0]["kind"], "vault_access");
+    assert_eq!(f.requests(GET), lookups);
+    assert!(f.requests(WITHDRAW).is_empty());
+    assert_eq!(
+        f.rig.store.recovery_transfer_withdrawals().unwrap(),
+        [obligation]
+    );
+
+    held.release().await;
+    assert!(pass(&f, &transfer, &mut acked).await);
+    assert_eq!(
+        replay.claim(),
+        Some(text(&phone_row(), "approval_key_fingerprint").into())
+    );
+    assert!(f.requests(WITHDRAW).is_empty());
 }
 
 #[test]
@@ -237,17 +324,21 @@ async fn recovery_transfer_reader_check_uses_capabilities_and_eligible_app_kinds
         wait_for_signal(check_readers(&client, &phone_roster(), None)).await,
         Err(RefusalCode::TransferNoReader)
     );
-    f.stand
-        .set_catalog_modules(fleet_agent_catalog(&["vault-recovery-transfer/v1"]));
     let prior = f.requests(FEATURES).len();
-    assert_eq!(
-        wait_for_signal(check_readers(&client, &phone_roster(), None)).await,
-        Err(RefusalCode::TransferNoReader)
-    );
+    for row in [
+        provider("running", &["vault-recovery-transfer/v1"]),
+        provider("restarting", CAPS),
+    ] {
+        f.stand.set_catalog_modules(vec![row]);
+        assert_eq!(
+            wait_for_signal(check_readers(&client, &phone_roster(), None)).await,
+            Err(RefusalCode::TransferApprovalsUnavailable)
+        );
+    }
     assert_eq!(f.requests(FEATURES).len(), prior);
     assert!(f.requests(FILINGS).is_empty());
 
-    f.stand.set_catalog_modules(fleet_agent_catalog(CAPS));
+    set_provider(&f, CAPS);
     f.answer(FEATURES, Reply::RouteRefusal("home_unavailable".into()));
     assert_eq!(
         wait_for_signal(check_readers(&client, &phone_roster(), None)).await,
@@ -281,6 +372,18 @@ async fn recovery_transfer_files_once_after_persisting_the_obligation_and_recove
     assert_eq!(replay.state(), (json!("requesting"), None, None));
 
     let mut pending = pending_record(read_card(case(&recorded, "vault-winner-get")));
+    f.answer(GET, Reply::Ok(pending.clone()));
+    f.stand
+        .set_catalog_modules(vec![provider("restarting", CAPS)]);
+    assert!(pass(&f, &transfer, &mut acked).await);
+    assert!(f.requests(GET).is_empty());
+    assert_eq!(replay.state(), (json!("requesting"), None, None));
+    assert_eq!(f.requests(FILINGS), std::slice::from_ref(filing));
+    assert_eq!(
+        f.rig.store.recovery_transfer_withdrawals().unwrap(),
+        [replay.obligation()]
+    );
+    set_provider(&f, CAPS);
     let mut wrong = pending.clone();
     wrong["vault_recovery_transfer"]["eligible_devices"] = json!([]);
     f.answer(GET, Reply::Ok(wrong));
@@ -366,7 +469,7 @@ async fn recovery_transfer_reconnect_reads_by_id_after_the_feed_advanced_and_acc
         case(&older, "allowed-await")["reply"]["error"]["code"],
         "elicitation_not_owner"
     );
-    f.stand.set_catalog_modules(fleet_agent_catalog(&[]));
+    set_provider(&f, &[]);
     f.answer(GET, Reply::RouteRefusal("elicitation_not_found".into()));
     f.answer(
         ANSWERS,
@@ -376,7 +479,7 @@ async fn recovery_transfer_reconnect_reads_by_id_after_the_feed_advanced_and_acc
     assert_eq!(acked, Some(2));
     assert_eq!(replay.claim(), None);
 
-    f.stand.set_catalog_modules(fleet_agent_catalog(CAPS));
+    set_provider(&f, CAPS);
     let new = case(&again, "allowed-get");
     assert_eq!(old["request"], new["request"]);
     f.answer(GET, Reply::Ok(read_card(new).clone()));
@@ -500,7 +603,7 @@ async fn recovery_transfer_withdrawal_survives_unknown_replies_and_restart() {
     let pending = pending_record(read_card(case(&recorded, "vault-winner-get")));
     f.answer(GET, Reply::Ok(pending.clone()));
     pass(&f, &transfer, &mut acked).await;
-    f.stand.set_catalog_modules(fleet_agent_catalog(&CAPS[..2]));
+    set_provider(&f, &CAPS[..2]);
     let late = Held::new();
     f.answer(GET, Reply::Hold(late.clone()));
     let run = transfer.clone();
@@ -514,7 +617,18 @@ async fn recovery_transfer_withdrawal_survives_unknown_replies_and_restart() {
     assert_eq!(replay.claim(), None);
     assert_eq!(replay.state(), (json!("cancelled"), None, None));
 
-    f.stand.set_catalog_modules(fleet_agent_catalog(CAPS));
+    f.stand
+        .set_catalog_modules(vec![provider("restarting", CAPS)]);
+    let queries = f.requests(GET).len();
+    assert!(pass(&f, &transfer, &mut acked).await);
+    assert_eq!(f.requests(GET).len(), queries);
+    assert!(f.requests(WITHDRAW).is_empty());
+    assert_eq!(
+        f.rig.store.recovery_transfer_withdrawals().unwrap(),
+        std::slice::from_ref(&obligation)
+    );
+
+    set_provider(&f, CAPS);
     f.answer(GET, Reply::RouteRefusal("elicitation_not_owner".into()));
     assert!(pass(&f, &transfer, &mut acked).await);
     assert_eq!(

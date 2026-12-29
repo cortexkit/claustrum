@@ -197,7 +197,7 @@ fn replacement_migrates_schema_97_and_rejects_an_older_binary_and_epoch() {
     drop(v97);
     let store = open_store(&desc, SEED);
     let recorded = store.with_raw_conn(read_schema_version).unwrap();
-    assert_eq!(recorded, 101);
+    assert_eq!(recorded, 102);
     assert!(matches!(
         migrations::refuse_store_ahead_of_binary(recorded, 100),
         Err(StoreError::Backend(_))

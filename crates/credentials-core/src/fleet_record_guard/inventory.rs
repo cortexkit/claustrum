@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 
 use super::{effect, Vocabulary, DEFAULT_GITHUB_VOCABULARY};
 use crate::agent_policy::github_vocabulary::{
-    DELETE_COMMENTS_GROUP, DELETE_ISSUE_ACTION, DELETE_REVIEW_ACTION, START_RUNS_ACTION,
-    START_RUNS_GROUP,
+    DELETE_COMMENTS_GROUP, DELETE_ISSUE_ACTION, DELETE_REVIEW_ACTION, LABEL_ISSUES_ACTION,
+    LABEL_ISSUES_GROUP, START_RUNS_ACTION, START_RUNS_GROUP,
 };
 use crate::store::fleet_records::{FleetRecordTransaction, GrantRow, RecordKey};
 
@@ -154,15 +154,17 @@ pub fn is_fleet_permission_id(id: &str) -> bool {
 pub(crate) enum SplitPermissionGroup {
     StartRuns,
     DeleteComments,
+    LabelIssues,
 }
 
 impl SplitPermissionGroup {
-    const ALL: [Self; 2] = [Self::StartRuns, Self::DeleteComments];
+    const ALL: [Self; 3] = [Self::StartRuns, Self::DeleteComments, Self::LabelIssues];
 
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::StartRuns => START_RUNS_GROUP,
             Self::DeleteComments => DELETE_COMMENTS_GROUP,
+            Self::LabelIssues => LABEL_ISSUES_GROUP,
         }
     }
 
@@ -170,6 +172,7 @@ impl SplitPermissionGroup {
         match self {
             Self::StartRuns => &[START_RUNS_ACTION],
             Self::DeleteComments => &[DELETE_ISSUE_ACTION, DELETE_REVIEW_ACTION],
+            Self::LabelIssues => &[LABEL_ISSUES_ACTION],
         }
     }
 

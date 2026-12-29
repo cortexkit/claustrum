@@ -15,6 +15,8 @@ mod removed_computer_tests;
 
 #[path = "comment_permission_tests.rs"]
 mod comment_permission_tests;
+#[path = "issue_label_permission_tests.rs"]
+mod issue_label_permission_tests;
 
 const ROW_KEY: &str =
     "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo";

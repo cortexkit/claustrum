@@ -37,6 +37,8 @@ use super::{canonical_bytes, parse_canonical, PolicyError, RuleSet};
 // It is also selectable, not the default.
 // Release 2026.12.10 adds deletion of discussion and review comments after
 // checking the comment and its author's permission in the same repository.
+// Release 2026.12.11 adds label changes by issue and label IDs. The older
+// name-based edits still require an issue the bot opened.
 const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 const GITHUB_DEFAULT_SHA256: &str =
     "6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515";
@@ -114,6 +116,11 @@ const GITHUB_RELEASES: &[Release] = &[
         release: "cortexkit-defaults-2026.12.10",
         sha256: "50a15d2c8c5dd69195a4ef77b9c0a13cf5504cbbc9d848c41c573f9be15ee018",
         bytes: include_bytes!("../../policy-defaults/github-2026.12.10.json"),
+    },
+    Release {
+        release: "cortexkit-defaults-2026.12.11",
+        sha256: "710dacd0b7ba8bc6d085a419fbf9209f0bd15bc8173098b2e6b49992a39eb248",
+        bytes: include_bytes!("../../policy-defaults/github-2026.12.11.json"),
     },
 ];
 

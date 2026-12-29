@@ -17,6 +17,8 @@ const MAIN_KEY: &str =
 const START_ID: &str = "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.start_runs";
 const DELETE_ID: &str = "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.delete_comments";
 const DELETE: &str = "Delete harmful comments from strangers";
+const LABEL_ID: &str = "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.label_issues";
+const LABEL: &str = "Set labels on other people's issues";
 
 /// A removal that Approvals sends over the message bus.
 #[derive(Clone, Copy)]
@@ -422,12 +424,22 @@ async fn permissions_start_row_samples_are_pinned() {
 }
 
 #[tokio::test]
-async fn six_groups_fill_the_first_card_by_size_before_the_row_limit() {
+async fn six_and_seven_groups_fill_the_first_card_by_size_before_the_row_limit() {
+    check_card_size("read", &["Change", LABEL, "Read", "Send", START, RUNS]).await;
+    check_card_size(
+        "write",
+        &["Change", DELETE, LABEL, "Read", "Send", START, RUNS],
+    )
+    .await;
+}
+
+async fn check_card_size(pulls: &str, expected: &[&str]) {
     let rig = Rig::new().await;
     let repos = long_names(65);
     rig.install(&repos);
     rig.github.change(ONE, |app| {
-        for scope in ["issues", "pull_requests", "actions"] {
+        app.permissions["pull_requests"] = json!(pulls);
+        for scope in ["issues", "actions"] {
             app.permissions[scope] = json!("write");
         }
     });
@@ -446,7 +458,7 @@ async fn six_groups_fill_the_first_card_by_size_before_the_row_limit() {
     let one_more = 1 + serde_json::to_vec(&decoded["rows"][0]).unwrap().len();
     assert!(payload.len() <= 65_536 && payload.len() + one_more > 65_536);
     for (_, groups) in labels {
-        assert_eq!(groups, ["Change", DELETE, "Read", "Send", START, RUNS]);
+        assert_eq!(groups, expected);
     }
     assert_eq!(rig.look_at(&repos).await, asked);
     assert_eq!(rig.open_cards(), [long_card("card-1", &repos[..count])]);
@@ -472,6 +484,9 @@ async fn the_first_bot_card_shows_comment_deletion_only_with_both_writes() {
         rig.look(ONE, &[ALPHA]).await;
         let mut labels = vec!["Change", "Read", "Send", START, RUNS];
         let can_delete = issues == "write" && pulls == "write";
+        if issues == "write" {
+            labels.insert(1, LABEL);
+        }
         if can_delete {
             labels.insert(1, DELETE);
         }
@@ -483,6 +498,13 @@ async fn the_first_bot_card_shows_comment_deletion_only_with_both_writes() {
             )]
         );
         rig.approve("card-1").await;
+        assert_eq!(
+            rig.permissions()
+                .await
+                .iter()
+                .any(|row| row["id"] == LABEL_ID),
+            issues == "write"
+        );
         assert_eq!(
             rig.permissions()
                 .await
@@ -508,14 +530,22 @@ async fn permissions_delete_comments_row_samples_are_pinned() {
                 app.permissions["issues"] = json!(issues);
                 app.permissions["pull_requests"] = json!(pulls);
             });
-            if issues == "read" || pulls == "read" {
+            if issues == "read" {
+                assert_eq!(rig.groups().await, none());
+            } else if pulls == "read" {
+                // Declining the new label permission leaves the original comment-only
+                // approval and its published replies unchanged.
+                assert_eq!(rig.groups().await, pending("card-3", 1));
+                assert_eq!(rig.labels("card-3"), [(ALPHA.into(), vec![LABEL.into()])]);
+                rig.settle("card-3", "answered", Some("decline"));
+                rig.pass().await;
                 assert_eq!(rig.groups().await, none());
             }
         }
-        assert_eq!(rig.groups().await, pending("card-3", 1));
-        assert_eq!(rig.labels("card-3"), [(ALPHA.into(), vec![DELETE.into()])]);
+        assert_eq!(rig.groups().await, pending("card-4", 1));
+        assert_eq!(rig.labels("card-4"), [(ALPHA.into(), vec![DELETE.into()])]);
         assert_eq!(rig.permissions().await, before);
-        rig.approve("card-3").await;
+        rig.approve("card-4").await;
         let rows = rig.permissions().await;
         assert_eq!(rows.len(), 3);
         let separate = rows.iter().find(|row| row["id"] == DELETE_ID).unwrap();
@@ -568,6 +598,80 @@ async fn permissions_delete_comments_row_samples_are_pinned() {
             .await;
     }
     pin("permissions-delete-comments-v1", &record.cases);
+}
+
+#[tokio::test]
+async fn issue_labels_are_offered_on_one_card_across_bots_and_not_granted_by_filing() {
+    let rig = Rig::upgraded(&[(ONE, &[ALPHA, BETA]), (TWO, &[GAMMA])]).await;
+    assert_eq!(rig.groups().await, pending("card-3", 3));
+    rig.approve("card-3").await;
+    let before = rig.permissions().await;
+    for bot in [ONE, TWO] {
+        rig.github.change(bot, |app| {
+            app.permissions["issues"] = json!("write");
+            app.permissions["pull_requests"] = json!("read");
+        });
+    }
+    rig.at(LATER + HOUR_MS);
+    assert_eq!(rig.groups().await, pending("card-4", 3));
+    assert_eq!(
+        rig.labels("card-4"),
+        [ALPHA, BETA, GAMMA].map(|repo| (repo.into(), vec![LABEL.into()]))
+    );
+    assert_eq!(rig.open_cards().len(), 1);
+    assert_eq!(rig.permissions().await, before);
+    rig.settle("card-4", "answered", Some("decline"));
+    rig.pass().await;
+    rig.at(LATER + 2 * HOUR_MS);
+    assert_eq!(rig.groups().await, none());
+    assert_eq!(rig.permissions().await, before);
+}
+
+#[tokio::test]
+async fn permissions_issue_labels_have_their_own_card_row_and_cancellation() {
+    for event in [false, true] {
+        let rig = Rig::with_both_grants().await;
+        let before = rig.permissions().await;
+        let at = LATER + HOUR_MS;
+        rig.at(at);
+        rig.github.change(ONE, |app| {
+            app.permissions["issues"] = json!("write");
+            app.permissions["pull_requests"] = json!("read");
+        });
+        assert_eq!(rig.groups().await, pending("card-3", 1));
+        assert_eq!(rig.labels("card-3"), [(ALPHA.into(), vec![LABEL.into()])]);
+        assert_eq!(rig.permissions().await, before);
+        rig.approve("card-3").await;
+        let rows = rig.permissions().await;
+        assert_eq!(rows.len(), before.len() + 1);
+        let row = rows.iter().find(|row| row["id"] == LABEL_ID).unwrap();
+        assert_eq!(row["scope_label"], LABEL);
+        assert_eq!(row["subject_label"], format!("{} in {ALPHA}", ONE.slug));
+        assert!(row.get("fleet").is_none());
+        assert_eq!(rig.groups().await, none());
+        let removals = if event {
+            let (reply, removals) = rig.event_and_removals(Event {
+                revoke_id: "rvk_label",
+                id: LABEL_ID,
+                requested_at_ms: at + 1,
+                all_computers: None,
+            });
+            assert_eq!(reply["outcome"], "revoked");
+            removals
+        } else {
+            assert_eq!(rig.remove(LABEL_ID).await, json!({"outcome":"revoked"}));
+            rig.unsigned_removals()
+        };
+        assert_eq!(removals.len(), 1);
+        assert_eq!(
+            removals[0]["cancels"],
+            json!([{
+                "grant_id":rig.accepted_grants()[2], "row_key":MAIN_KEY, "action_id":"issue_label"
+            }])
+        );
+        assert_eq!(rig.permissions().await, before);
+        assert_eq!(rig.groups().await, none());
+    }
 }
 
 fn pin(directory: &str, cases: &[Value]) {

@@ -583,6 +583,7 @@ fn github_fallback_mark_appears_from_revision_ten() {
                 | "cortexkit-defaults-2026.12.8"
                 | "cortexkit-defaults-2026.12.9"
                 | "cortexkit-defaults-2026.12.10"
+                | "cortexkit-defaults-2026.12.11"
         ));
         assert_eq!(marks, expected, "{}", entry.release);
     }

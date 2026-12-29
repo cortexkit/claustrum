@@ -7,7 +7,7 @@
   the old connection fails vault calls with Settings protection on. The old calls
   remain available for programs outside CortexKit modules, which lack a module connection.
 
-## 0.27.1 (not published yet)
+## 0.27.1
 
 - The first call after a restart of the vault no longer fails on a `with_consumer`
   resolver. The restart ends the route, and the client noticed it only at the next call.

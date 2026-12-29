@@ -415,6 +415,25 @@ async fn a_press_timed_hour_serves_its_fonso_on_this_computer_and_does_not_repla
 }
 
 #[tokio::test]
+async fn a_clock_rollback_holds_an_accepted_hour_instead_of_confirming_its_removal() {
+    let (_root, store) = vault("hour-use-held");
+    let guard = FleetRecordGuard::new(SSH_MACHINE.into());
+    let hour = SignedHour::for_card(&store, FleetCardMode::GrantHour, false);
+    hour.accept(&guard, &store, hour.start + 1).await;
+    let state = |time| {
+        store
+            .fleet_secret_grant_states(SSH_MACHINE, std::slice::from_ref(&hour.key), time)
+            .unwrap()[0]["state"]
+            .clone()
+    };
+    assert_eq!(state(hour.start + 1), "live");
+    assert_eq!(state(hour.start - 1), "held");
+    assert_eq!(state(hour.start - HOUR), "held");
+    assert_eq!(state(hour.start), "live");
+    assert_eq!(state(hour.start + HOUR), "absent");
+}
+
+#[tokio::test]
 async fn an_accepted_hour_can_be_revoked_while_the_clock_is_before_its_signed_start() {
     for by_deletion in [false, true] {
         let (_root, store) = vault("hour-use-revoke-before-start");

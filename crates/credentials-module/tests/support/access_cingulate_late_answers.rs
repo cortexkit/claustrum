@@ -120,6 +120,16 @@ async fn a_card_counts_as_waited_for_until_30_seconds_after_its_last_call() {
     assert!(t.card_active(&card));
 }
 
+fn enable_hour_cards(t: &Answers, detach: bool) {
+    let mut capabilities = FLEET_AGENT_CARD_CAPABILITIES.to_vec();
+    capabilities.extend(detach.then_some(DETACH_CAPABILITY));
+    capabilities.push("grant-hour/v1");
+    let mut modules = fleet_agent_catalog(&capabilities);
+    modules[0]["state"] = json!("running");
+    t.f.stand.set_catalog_modules(modules);
+    t.f.answer(APP_FEATURES, apps(&[("desktop", &[])]));
+}
+
 fn prepare_hour_card(t: &Answers, agent: &str, now: i64) -> OpenCard {
     let scope = AskingScope {
         owner: "prefrontal".into(),
@@ -169,6 +179,7 @@ fn prepare_hour_card(t: &Answers, agent: &str, now: i64) -> OpenCard {
 
 async fn detach_while_a_previous_detach_is_in_flight(mark_answer_only: bool) {
     let mut t = Answers::with_detach().await;
+    enable_hour_cards(&t, true);
     let first = prepare_hour_card(&t, "first-agent", t.now);
     let second = prepare_hour_card(&t, "second-agent", t.now + 1);
     assert!(first.request_id < second.request_id);
@@ -480,6 +491,7 @@ async fn recorded_press_times_reach_the_agent_card_feed_path() {
         (&login["local-desktop"], 1_700_084_600_000_i64),
     ] {
         let mut t = Answers::new().await;
+        enable_hour_cards(&t, false);
         t.now = 1_700_000_000_000;
         let _at_filing = FixedClock::at(t.now);
         let (card, body) = file_hour_card(&mut t, "recorded-press").await;
@@ -511,6 +523,7 @@ async fn recorded_press_times_reach_the_agent_card_feed_path() {
 #[tokio::test(start_paused = true)]
 async fn invalid_press_times_void_only_their_own_answers_and_do_not_break_the_page() {
     let mut t = Answers::new().await;
+    enable_hour_cards(&t, false);
     let _clock = FixedClock::at(t.now);
     let mut records = Vec::new();
     let mut voided = Vec::new();
@@ -593,6 +606,7 @@ async fn a_detach_permanent_answer_without_a_valid_press_time_waits_for_the_feed
     // A clock set back before 1970 reads zero. Even then the press is valid.
     for (time, valid) in [(Some(0), true), (None, false), (Some(-1), false)] {
         let mut t = Answers::with_detach().await;
+        enable_hour_cards(&t, true);
         let _clock = FixedClock::at(t.now);
         let (_, body) = file_hour_card(&mut t, "detach-press").await;
         let (mut record, signed) = hour_card_permanent_answer(&t, &body);

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     agent_secret::validate_name,
-    store::fleet_records::{FleetRecordTransaction, ShownGrant, ShownHolder},
+    store::fleet_records::{FleetRecordTransaction, RecordKey, ShownGrant, ShownHolder},
     EncryptedStore,
 };
 
@@ -28,7 +28,7 @@ impl FleetRecordTransaction<'_, '_> {
         &self,
         grant: &ShownGrant,
         now: u64,
-    ) -> rusqlite::Result<()> {
+    ) -> rusqlite::Result<RecordKey> {
         let revoke_id = super::fixed_ids::record_id().map_err(|_| rusqlite::Error::InvalidQuery)?;
         self.queue_off_target_removal(
             &grant.fleet,

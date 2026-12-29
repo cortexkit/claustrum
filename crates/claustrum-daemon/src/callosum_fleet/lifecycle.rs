@@ -35,6 +35,8 @@ pub(super) const RESYNC: &str = "callosum.fleet_resync";
 /// How long to wait for the caught-up notice before asking for it again. Each request makes
 /// Connected Devices deliver every record anew, so it isn't repeated at the retry interval.
 pub(super) const RESYNC_INTERVAL: Duration = Duration::from_secs(60);
+/// THRESHOLD: minimum time between background status batches, except after reconnect.
+const MIN_SHOWN_REVOKE_STATUS_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 async fn revoke_store_work<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, StoreOpError> + Send + 'static,
@@ -406,6 +408,8 @@ impl Carrier {
         };
         let carrier = &surface.fleet_carrier;
         let callosum = carrier.callosum(client.as_ref());
+        let mut status_at = None;
+        let mut status_after = None;
         loop {
             let retry = match carrier
                 .send_revokes(surface.store(), guard.machine_id(), &callosum)
@@ -417,12 +421,23 @@ impl Carrier {
                     true
                 }
             };
+            if status_at.is_none_or(|at| Instant::now() >= at) {
+                let waiting = crate::federation::shown_grant_states::poll(
+                    &callosum,
+                    surface.store().clone(),
+                    &mut status_after,
+                    now_ms,
+                )
+                .await;
+                status_at = waiting.then(|| Instant::now() + MIN_SHOWN_REVOKE_STATUS_INTERVAL);
+            }
             #[cfg(test)]
             carrier.revoke_pass_completed.notify_one();
             tokio::select! {
-                _ = carrier.revoke_wake.notified() => {},
+                _ = carrier.revoke_wake.notified() => { status_at = None; },
                 _ = surface.store().local_fleet_revoke_ready() => {},
                 _ = tokio::time::sleep(retry_interval), if retry => {},
+                _ = sleep_until(status_at.unwrap_or_else(Instant::now)), if status_at.is_some() => {},
             }
         }
     }

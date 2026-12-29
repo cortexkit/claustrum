@@ -1174,6 +1174,24 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
 }
 
 #[test]
+fn trimming_keeps_a_waiting_revocation_before_an_earlier_unpressed_row() {
+    let rows = json!([
+        {"computer":"one", "name":"a", "grant":{"state":"live"}, "can_revoke":true},
+        {"computer":"two", "name":"b", "grant":{"state":"live","removing":true,
+          "removing_since_ms":20}, "can_revoke":false},
+    ]);
+    let full = json!({"mode":"fleet", "secrets":[{"name":"checked"}], "shown_grants": rows});
+    let mut fitted = full.clone();
+    fit_shown_grants(&mut fitted, wrapped_page_len(&full), wrapped_page_len);
+    assert_eq!(fitted, full);
+    let mut preferred = full.clone();
+    preferred["shown_grants"] = json!([rows[1]]);
+    fit_shown_grants(&mut fitted, wrapped_page_len(&preferred), wrapped_page_len);
+    assert_eq!(fitted, preferred);
+    assert!(fitted.get("shown_grants_incomplete").is_none());
+}
+
+#[test]
 fn shown_reply_fits_exactly_at_the_frame_body_limit_but_not_one_byte_over() {
     let rows = json!([
         {"computer":"fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name":"café\\first\"",

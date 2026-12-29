@@ -87,14 +87,50 @@ fn shown_grants_recorded_samples_replay_without_permission() {
         let checked = &cases[format!("{route}_checked_revoke")];
         for page in ["offline_page", "restarted_page"] {
             assert!(checked[page]["result"].is_object());
-            assert!(checked[page]["result"].get("shown_grants").is_none());
+            let kept = checked[page]["result"]["shown_grants"].as_array().unwrap();
+            assert_eq!(kept.len(), 3);
+            assert!(kept
+                .iter()
+                .all(|row| row["grant"]["removing_since_ms"] == 1_700_000_000_000_i64));
         }
+        assert!(checked["confirmed_page"]["result"]
+            .get("shown_grants")
+            .is_none());
     }
+    let incomplete = &cases["incomplete_kept_revocations"]["reply"]["result"];
+    assert_eq!(incomplete["shown_grants_incomplete"], true);
+    assert!(!incomplete["secrets"][0]["fleet_grants"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert!(store
         .fleet_secret_inert_listing()
         .unwrap()
         .copies
         .is_empty());
+}
+
+#[test]
+fn before_pending_revocations_a_shown_grant_reader_ignores_the_press_time() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct OldShownGrant {
+        grant_id: String,
+        record_digest: String,
+        holder: Value,
+        state: String,
+        removing: bool,
+    }
+    let cases: Value = serde_json::from_str(ROUTES).unwrap();
+    let mut kept = cases["phone_checked_revoke"]["restarted_page"]["result"]["shown_grants"][0]
+        ["grant"]
+        .clone();
+    assert_eq!(kept["removing_since_ms"], 1_700_000_000_000_i64);
+    let old: OldShownGrant = serde_json::from_value(kept.clone()).unwrap();
+    kept.as_object_mut()
+        .unwrap()
+        .remove("removing_since_ms")
+        .unwrap();
+    assert_eq!(old, serde_json::from_value::<OldShownGrant>(kept).unwrap());
 }
 
 #[test]

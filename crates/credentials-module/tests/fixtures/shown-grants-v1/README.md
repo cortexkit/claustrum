@@ -27,14 +27,20 @@ Success means removal has started, not that Studio has stopped allowing access.
 `record_fields` preserves the full fleet cancellation selector sent by the outbox;
 each actual submission also has a freshly minted `id` and `issued_at_ms`.
 
-The offline example leaves Studio paired and its status applied, but its checked
-revoke suppresses the row, including after a restart and replay of the same
-offer. A row's disappearance does not prove that the target stopped serving.
+The offline example leaves Studio paired. Even after the signed revoke returns to
+the listing vault, Studio still serves the grant. `offline_page` and `restarted_page`
+show the pending revocations with their synthetic `removing_since_ms`; the second
+page has neither the original offers nor a successful status lookup. Studio then
+receives the signed revoke and reports it as applied; `confirmed_page` omits those
+rows. A row's disappearance does not prove that the target stopped serving.
+`incomplete_kept_revocations` has `shown_grants_incomplete: true` next to a normal
+checked grant, as returned when the kept display projection cannot be read.
 Separately, when the signer is paired, send the same bytes via ordinary
 `fleet.record_deliver` to see the checked copy take the place of the shown row.
 
 `terminal.json` records the same terminal wording pinned by the CLI tests,
-including the two actions for the same key and holder. Both `ck auth secret list`
+including the two actions for the same key and holder, and a pending revocation's
+waiting label and press date. Both `ck auth secret list`
 and `ck auth secret grants` have one pasteable reference; the removing row has
 none. Use the full reference in `ck auth secret revoke --grant-id <reference>` for a
 shown permission. There is no last-use claim and no offline fallback.

@@ -35,7 +35,7 @@ pub mod login_sharing;
 pub mod remote_read;
 pub mod secret_grant_states;
 pub mod sharing;
-mod shown_grant_states;
+pub(crate) mod shown_grant_states;
 pub(crate) mod shown_revoke;
 sync_worker_modules! {
     mod sync_handover;

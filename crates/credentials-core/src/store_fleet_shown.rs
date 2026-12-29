@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, MutexGuard, PoisonError},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     computer_was_removed, EncryptedStore, FleetRecordTransaction, RecordKey, StoreOpError,
@@ -22,7 +22,7 @@ const MAX_SHOWN_RECORDS: usize = 256;
 pub const MAX_SHOWN_STATUS_RECORDS: usize = 64;
 
 /// The signed holder's display fields. Omit non-display data such as the flow code hash.
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ShownHolder {
     Agent {

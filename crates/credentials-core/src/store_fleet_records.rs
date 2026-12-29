@@ -45,6 +45,8 @@ mod local_revokes;
 pub(super) use local_revokes::{more_grants, Intent};
 #[path = "store_fleet_off_target.rs"]
 mod off_target;
+#[path = "store_fleet_pending_shown.rs"]
+pub(super) mod pending_shown;
 #[path = "store_fleet_recovered_grants.rs"]
 mod recovered_grants;
 #[path = "store_secret_catch_up.rs"]
@@ -75,6 +77,7 @@ pub use keys::{
 pub use left_out::LeftOut;
 pub use local_revokes::{LocalRevokeSubmission, PendingLocalRevoke};
 pub use off_target::InertSecretListing;
+pub use pending_shown::ShownRevokeProbe;
 pub use secret_catch_up::SecretCatchUpStatus;
 pub use secret_grant_states::{
     CopyKey, GrantStateReport, GrantStateReports, ReportedGrantState, GRANT_STATE_FRESH_MS,

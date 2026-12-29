@@ -103,11 +103,16 @@ impl EncryptedStore {
         }
         let now = u64::try_from(now).unwrap_or_default();
         self.with_shown_read(|tx| {
-            Ok(tx
-                .shown_group_for_revoke(machine, now, &request.grant_id)?
-                .filter(|group| {
-                    group.can_query() && request.member(group).is_some_and(|m| m.locally_eligible)
-                }))
+            let Some(group) = tx.shown_group_for_revoke(machine, now, &request.grant_id)? else {
+                return Ok(None);
+            };
+            let Some(member) = request
+                .member(&group)
+                .filter(|m| m.locally_eligible && group.can_query())
+            else {
+                return Ok(None);
+            };
+            Ok((!tx.has_confirmed_shown_revoke(&member.grant)?).then_some(group))
         })
     }
 
@@ -141,6 +146,9 @@ impl EncryptedStore {
         let Some(member) = request.member(&current).filter(|m| m.locally_eligible) else {
             return not_found();
         };
+        if records.has_confirmed_shown_revoke(&member.grant)? {
+            return not_found();
+        }
         if !request
             .member(queried)
             .is_some_and(|old| Arc::ptr_eq(&old.grant, &member.grant))
@@ -189,7 +197,8 @@ impl EncryptedStore {
 
         let grant = &member.grant;
         if !records.has_open_off_target_removal(&grant.fleet, &grant.key.id, &grant.row_key)? {
-            records.queue_shown_grant_removal(grant, now)?;
+            let revoke = records.queue_shown_grant_removal(grant, now)?;
+            records.keep_pending_shown_revoke(grant, fingerprint, &revoke, now)?;
             self.audit_fleet_grant_revoke(tx, actor, &grant.key.id)?;
         }
         Ok(Ok(json!({"outcome":"revoked"})))

@@ -65,6 +65,7 @@ pub use join::{
     JoinCardAttempt, JoinCounts, JoinEvent, JoinStep, JoinWithdrawal, MAX_JOIN_KEEP_AGE_MS,
     MIN_JOIN_CARD_PAUSE_MS,
 };
+pub(super) use keys::REMOVED_FROM_ACCOUNT_SETTING;
 pub(crate) use keys::{computer_was_removed, desktop_key, discard_for_recovery};
 pub use keys::{
     DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,

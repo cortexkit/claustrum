@@ -11,6 +11,9 @@ use crate::{
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 
+#[path = "store_recovery_transfer_generation.rs"]
+mod generation;
+
 const WITHDRAWALS_SETTING: &str = "recovery.transfer_withdrawals";
 const PROGRESS_SETTING: &str = "recovery.transfer_progress";
 

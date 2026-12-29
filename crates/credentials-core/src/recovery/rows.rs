@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 use std::{fmt, path::Path};
 use zeroize::Zeroizing;
 
-pub(super) const RECOVERY_KEY_ROW: &str = "recovery_key";
-const RECOVERY_KEY_PENDING_ROW: &str = "recovery_key_pending";
+pub(crate) const RECOVERY_KEY_ROW: &str = "recovery_key";
+pub(crate) const RECOVERY_KEY_PENDING_ROW: &str = "recovery_key_pending";
 
 /// A pending change's on-disk op byte, preserved across interrupted changes.
 #[repr(u8)]

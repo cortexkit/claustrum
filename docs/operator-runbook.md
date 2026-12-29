@@ -1181,7 +1181,9 @@ for `revoke`.
 On a checked shared row, `live` means access works, `held` means it is paused, `removed` means it
 has ended and `unconfirmed` means the other computer hasn't given a recent answer.
 `computer=` marks another computer's permission, not access to a local key of the same
-name. `removing=true` means the permission is being revoked and access may still work there.
+name. Its copyable id is followed by the computer's name in parentheses when known; names
+may be shared by multiple computers, so use the id to tell them apart. `removing=true` means
+the permission is being revoked and access may still work there.
 
 Both `ck auth secret list` and `ck auth secret grants` can show separate remote reports with
 a computer, a holder and an unknown signer. For these reports, `live` means the target reports

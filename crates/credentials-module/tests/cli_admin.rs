@@ -10562,9 +10562,41 @@ fn secret_list_and_delete_name_the_computer_of_a_sudo_password() {
     assert!(list.contains("came here with the vault of another computer"));
     assert!(!list.contains(MATERIAL_CANARY));
 
+    let computer = format!("fed-computer:{FIRST}");
+    open_leased_store(&vault.data_dir, &vault.key_path)
+        .record_computer_names(&[(computer.clone(), "Linden".to_owned())].into())
+        .unwrap();
+    let named = ok(&["secret", "list"]);
+    assert!(
+        named.contains(&format!(
+            "computer={computer} (Linden)  (works only on Linden)"
+        )),
+        "{named}"
+    );
+
+    let conn = rusqlite::Connection::open(vault.data_dir.join("store.db")).unwrap();
+    conn.execute(
+        "UPDATE settings SET value = x'ff' WHERE name = 'federation.computer_names'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let unreadable = ok(&["secret", "list"]);
+    assert!(
+        unreadable.lines().any(|line| line == elsewhere),
+        "{unreadable}"
+    );
+
     // Without the computer, the name means this computer's own secret, and it has none.
     assert!(!vault.run(&["secret", "delete", "sudo"]).status.success());
-    let computer = format!("fed-computer:{FIRST}");
+    // The delete lookup also reads computer names, so restore the setting first.
+    let conn = rusqlite::Connection::open(vault.data_dir.join("store.db")).unwrap();
+    conn.execute(
+        "DELETE FROM settings WHERE name = 'federation.computer_names'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
     assert_eq!(
         ok(&["secret", "delete", "sudo", "--computer", &computer]),
         format!("deleted secret sudo of {computer}\n")

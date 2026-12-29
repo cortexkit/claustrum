@@ -1018,6 +1018,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
     {
         reportln!("{NO_SECRETS}")?;
     }
+    let names = computer_names(&db).unwrap_or_default();
     for secret in &listing.secrets {
         let columns = (
             secret.host.as_deref(),
@@ -1129,19 +1130,22 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
                 asking_member(grant.asking_member_id.as_deref())
             )?;
         }
+        if let Some(line) = permissions.remote_hint(&secret.name, &names) {
+            reportln!("{line}")?;
+        }
     }
     if !listing.other_computers.is_empty() {
-        let names = computer_names(&db)?;
         for secret in &listing.other_computers {
             reportln!(
                 "{} {} active {} computer={}  (works only on {})",
                 secret.name,
                 secret.scope.kind(),
                 local_program_tokens(&secret.scope),
-                secret.computer,
-                names
-                    .get(&secret.computer)
-                    .map_or("that computer", String::as_str)
+                super::shown_grants::computer_with_name(&secret.computer, &names, true),
+                names.get(&secret.computer).map_or_else(
+                    || "that computer".to_owned(),
+                    |name| name.escape_debug().to_string()
+                )
             )?;
             if secret.sync_conflict.is_some() {
                 reportln!("  Your computers have different values of it. Choose one on the computer it works on, or delete it.")?;
@@ -1155,7 +1159,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             print_list_grant(grant, &stamp)?;
         }
     }
-    permissions.print(true)?;
+    permissions.print(true, &names)?;
     // Phone keys are reported by their LAST OBSERVED pairing, never by a check made now:
     // this verb does not check the pairing at all, so "superseded" means a lookup saw
     // something else, not that the pairing is known to be dead.
@@ -1306,7 +1310,8 @@ fn grants(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             print_grant(grant, &format!("{} {}", key.credential_id, key.fingerprint))?;
         }
     }
-    permissions.print(false)
+    let names = computer_names(&store_path(global)).unwrap_or_default();
+    permissions.print(false, &names)
 }
 
 fn print_grant(
@@ -1381,7 +1386,7 @@ fn delete(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
 }
 
 /// What the person called their computers, by `fed-computer:` id.
-fn computer_names(
+pub(super) fn computer_names(
     db: &std::path::Path,
 ) -> Result<std::collections::BTreeMap<String, String>, CliError> {
     let conn = credentials_core::usable::open_store_read_only(db)

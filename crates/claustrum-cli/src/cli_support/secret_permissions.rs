@@ -183,12 +183,12 @@ struct ShownGrant {
 }
 
 impl ShownRow {
-    fn line(&self) -> String {
+    fn line(&self, names: &BTreeMap<String, String>) -> String {
         let grant = &self.grant.details;
         let mut line = format!(
             "Remote report: secret|{} computer={} holder={} signer=unknown state={} duration={}",
             self.name,
-            self.computer,
+            shown_grants::computer_with_name(&self.computer, names, false),
             grant.holder.label(),
             grant.state,
             grant.duration,
@@ -199,7 +199,10 @@ impl ShownRow {
                 write!(
                     line,
                     "; {}",
-                    shown_grants::waiting_label(&self.computer, since)
+                    shown_grants::waiting_label(
+                        shown_grants::computer_label(&self.computer, names),
+                        since
+                    )
                 )
                 .unwrap();
             } else {
@@ -215,8 +218,8 @@ impl ShownRow {
         line
     }
 
-    fn print(&self) -> Result<(), CliError> {
-        reportln!("{}", self.line().escape_debug())
+    fn print(&self, names: &BTreeMap<String, String>) -> Result<(), CliError> {
+        reportln!("{}", self.line(names).escape_debug())
     }
 }
 
@@ -336,7 +339,48 @@ impl Permissions {
         Ok(())
     }
 
-    pub(super) fn print(&self, with_inventory: bool) -> Result<(), CliError> {
+    pub(super) fn remote_hint(
+        &self,
+        name: &str,
+        names: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        let computers: BTreeSet<_> = self
+            .shown
+            .iter()
+            .filter(|row| {
+                row.name == name
+                    && (row.grant.details.state == "live" || row.grant.details.removing)
+            })
+            .map(|row| row.computer.as_str())
+            .collect();
+        if computers.is_empty() {
+            return None;
+        }
+        let labels = computers
+            .iter()
+            .take(3)
+            .map(|computer| {
+                shown_grants::computer_label(computer, names)
+                    .escape_debug()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if computers.len() > 3 {
+            format!(" and {} more", computers.len() - 3)
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "  also allowed on {labels}{more}, see the end of this list"
+        ))
+    }
+
+    pub(super) fn print(
+        &self,
+        with_inventory: bool,
+        names: &BTreeMap<String, String>,
+    ) -> Result<(), CliError> {
         if !with_inventory {
             for (name, grants) in &self.by_name {
                 for grant in grants {
@@ -365,7 +409,7 @@ impl Permissions {
                         "{} secret|{} computer={} {}",
                         grant.grant_id,
                         secret.name,
-                        peer.computer,
+                        shown_grants::computer_with_name(&peer.computer, names, true),
                         grant.summary()
                     )?;
                 }
@@ -373,7 +417,7 @@ impl Permissions {
         }
         if !self.shown.is_empty() {
             for row in &self.shown {
-                row.print()?;
+                row.print(names)?;
             }
             reportln!(
                 "In remote reports, live means the other computer reported applying the permission."
@@ -494,5 +538,60 @@ mod tests {
         let line = grants.by_name["root-sudo"][0].summary();
         assert!(line.contains("sudo_password"));
         assert!(!line.contains("not-for-display"));
+    }
+
+    #[test]
+    fn remote_report_escapes_computer_names_and_keeps_unknown_ids() {
+        let row: ShownRow = serde_json::from_value(json!({
+            "computer":"fed-computer:one", "name":"key", "can_revoke":false,
+            "grant":{"grant_id":"g", "record_digest":"d", "holder":{"kind":"agent", "agent_id":"a", "workers":false},
+                     "duration":"always", "state":"live", "removing":true, "removing_since_ms":0}
+        })).unwrap();
+        let empty = BTreeMap::new();
+        let unnamed = row.line(&empty);
+        assert!(unnamed.contains("computer=fed-computer:one holder="));
+        assert!(unnamed.contains("waiting for fed-computer:one (since"));
+        let names = [(row.computer.clone(), "Linden\n\x1b[2J".to_owned())].into();
+        let line = row.line(&names).escape_debug().to_string();
+        assert!(
+            line.contains(r"computer=fed-computer:one (Linden\n\u{1b}[2J)"),
+            "{line}"
+        );
+        assert!(
+            line.contains(r"waiting for Linden\n\u{1b}[2J (since"),
+            "{line}"
+        );
+        assert!(!line.contains(['\n', '\x1b']));
+        assert_eq!(
+            shown_grants::computer_with_name(&row.computer, &names, true),
+            r"fed-computer:one (Linden\n\u{1b}[2J)"
+        );
+    }
+
+    #[test]
+    fn remote_hints_count_distinct_live_or_removing_computers_and_limit_output() {
+        let mut permissions = Permissions::default();
+        for (computer, state, removing) in [
+            ("one", "live", false),
+            ("one", "live", false),
+            ("two", "removed", true),
+            ("three", "live", false),
+            ("four", "live", false),
+            ("ignored", "removed", false),
+        ] {
+            permissions.shown.push(serde_json::from_value(json!({
+                "computer":computer, "name":"key", "can_revoke":false,
+                "grant":{"grant_id":"g", "record_digest":"d", "holder":{"kind":"agent", "agent_id":"a", "workers":false},
+                         "duration":"always", "state":state, "removing":removing}
+            })).unwrap());
+        }
+        let names = [("one".to_owned(), "Linden\n\x1b[2J".to_owned())].into();
+        assert_eq!(
+            permissions.remote_hint("key", &names).as_deref(),
+            Some(
+                r"  also allowed on four, Linden\n\u{1b}[2J, three and 1 more, see the end of this list"
+            )
+        );
+        assert_eq!(permissions.remote_hint("other-key", &names), None);
     }
 }

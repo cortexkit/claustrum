@@ -22,6 +22,8 @@ use crate::federation::{
     OutboundClient,
 };
 
+mod clock;
+mod giving;
 mod publications;
 mod roster;
 #[cfg(test)]

@@ -803,6 +803,7 @@ fn run(version: &'static str) -> Result<(), CliError> {
 }
 
 fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
+    report::begin_invocation();
     // Bare `ck auth` prints the short verb table to stdout and exits 0 — showing
     // usage is not an error (no `error:` prefix, no stderr).
     if args.is_empty() {
@@ -823,24 +824,21 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
     // headline that needed the vault to be readable would fail the probe on exactly the
     // machines where an operator most needs `ck auth` to exist.
     if args.as_slice() == ["--ck-domain"] {
-        println!("provider-credential vault: login, list, put, grants");
-        return Ok(());
+        return report::required(b"provider-credential vault: login, list, put, grants\n");
     }
     if args.as_slice() == ["--causes"] {
-        return report::text(format_args!(
-            "{}",
-            include_str!("../../../causes-claustrum.json")
-        ));
+        return report::required(include_bytes!("../../../causes-claustrum.json"));
     }
     if args.as_slice() == ["--version"] || args.as_slice() == ["-V"] {
         // The package version alone cannot identify a build -- it is a constant that
         // has not moved in the project's lifetime. The revision is what answers "which
         // ck-auth", and it is `unknown` unless this came from the release script.
-        return reportln!(
+        cortexkit_cli_output::outln!(
             "ck-auth {} ({})",
             version,
             credentials_core::contract::BUILD_REV
         );
+        return Ok(());
     }
     if let Some(page) = requested_help(&args) {
         return reportln!("{}", page?);

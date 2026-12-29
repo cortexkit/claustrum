@@ -1,7 +1,7 @@
 use super::super::{
     commit_admin, resolve_store_key, store_path, CliError, FlagSpec, GlobalArgs, ParsedOptions,
 };
-use super::report::reportln;
+use super::report::{reportln, requiredln};
 use credentials_core::{
     admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V1},
     federation::is_lower_hex_16_bytes,
@@ -104,7 +104,7 @@ pub(crate) fn cmd(
     let report = SyncStatus::read(&store_path(global), &resolve_store_key(global)?)
         .map_err(CliError::Store)?;
     if opts.has_flag("--json") {
-        reportln!(
+        requiredln!(
             "{}",
             serde_json::to_string(&report)
                 .map_err(|_| CliError::Io("could not serialize sync status".into()))?

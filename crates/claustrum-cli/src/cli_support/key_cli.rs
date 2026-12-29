@@ -1,6 +1,6 @@
 //! Where the vault keeps its master key: what `bootstrap --check` found, and `key status`.
 
-use crate::cli_support::report::reportln;
+use crate::cli_support::report::{reportln, requiredln};
 
 use super::{
     resolve_data_dir, resolver, store_path_in, CliError, FlagSpec, KeySource, ParsedOptions,
@@ -85,13 +85,12 @@ fn place(source: &KeySource) -> String {
     }
 }
 
-pub(super) fn print_choice(choice: &KeyChoice, json: bool) {
-    let answer = if json {
-        choice_json(choice)
+pub(super) fn print_choice(choice: &KeyChoice, json: bool) -> Result<(), CliError> {
+    if json {
+        requiredln!("{}", choice_json(choice))
     } else {
-        choice_text(choice)
-    };
-    println!("{answer}");
+        reportln!("{}", choice_text(choice))
+    }
 }
 
 fn choice_json(choice: &KeyChoice) -> String {
@@ -140,7 +139,7 @@ fn cmd_status(globals: &ParsedOptions, json: bool) -> Result<(), CliError> {
         if let Some(has_one) = resolver::vault_has_recovery_key(&data_dir) {
             answer["has_recovery_key"] = has_one.into();
         }
-        return reportln!("{answer}");
+        return requiredln!("{answer}");
     }
     match status {
         None => reportln!("This vault has no key yet. Make one with `ck auth bootstrap`."),

@@ -1,6 +1,6 @@
 //! Vault bootstrap, signing, key minting, rotation, and approval commands.
 
-use crate::cli_support::report::reportln;
+use crate::cli_support::report::{reportln, requiredln};
 
 use super::{
     cli_support::make_room::EmptyVault, commit_admin, descriptor_for, has_flag, key_cli,
@@ -57,8 +57,7 @@ pub(super) fn cmd_bootstrap(
     let choice =
         resolver::choose_key_source(&place, key_path.as_deref()).map_err(CliError::MasterKey)?;
     if options.has_flag("--check") {
-        key_cli::print_choice(&choice, options.has_flag("--json"));
-        return Ok(());
+        return key_cli::print_choice(&choice, options.has_flag("--json"));
     }
     let source = choice.source.ok_or(CliError::PasswordNeeded)?;
     if let Some(empty) = empty {
@@ -193,7 +192,7 @@ pub(super) fn cmd_public_key(global: &GlobalArgs, args: &[String]) -> Result<(),
     if !is_hex(&public.public_key_hex, 64) || !is_hex(&public.key_id, 16) {
         return Err(invalid());
     }
-    reportln!(
+    requiredln!(
         "public_key_hex {}\nkey_id {}",
         public.public_key_hex,
         public.key_id
@@ -289,8 +288,7 @@ pub(super) fn cmd_sign(
             "signature_hex": result["signature_hex"],
         })
     };
-    println!("{}", serde_json::to_string(&result).expect("JSON result"));
-    Ok(())
+    requiredln!("{}", serde_json::to_string(&result).expect("JSON result"))
 }
 
 /// Generate a KEM key and publish its public half for enrollment.

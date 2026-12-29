@@ -637,6 +637,7 @@ dependencies = [
  "chrono",
  "claustrum-outbound",
  "console",
+ "cortexkit-cli-output",
  "cortexkit-lease",
  "cortexkit-store",
  "credentials-core",
@@ -919,6 +920,12 @@ dependencies = [
  "tokio",
  "zeroize",
 ]
+
+[[package]]
+name = "cortexkit-cli-output"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b3a29ed8ee311b6ca8cca4696c19a96ca6bcced035e1d61c920ab8005f41a5e"
 
 [[package]]
 name = "cortexkit-doctor"

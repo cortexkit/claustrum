@@ -27,6 +27,7 @@ subc-os = { workspace = true }
 subc-control = { workspace = true }
 subc-client-rs = "0.52.20"
 cortexkit-store = { workspace = true }
+cortexkit-cli-output = "=0.1.0"
 # `durable_replace`: the OpenCode file writers replace a file through it so the
 # replace survives a power loss on Windows as well as Unix.
 cortexkit-lease = { workspace = true }

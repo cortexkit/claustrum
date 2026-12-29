@@ -2219,6 +2219,9 @@ impl AdminSurface {
                 value["fleet_recovery_key_id"] = serde_json::json!(id);
                 value["fleet_recovery_key_conflict"] = serde_json::json!(conflict);
                 value["fleet_recovery_key_known"] = serde_json::json!(known);
+                if self.engine.store().connected_devices_update_needed() {
+                    value["connected_devices"] = serde_json::json!("update_needed");
+                }
             }
             if value
                 .get("declared_grants_incomplete")

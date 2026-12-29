@@ -116,18 +116,22 @@ impl Vault {
         conflict: bool,
         known: Option<bool>,
     ) -> String {
-        let key_id = self.store.key_id().to_hex();
-        let vault_id: String = vault_id_for(&self.dir)
-            .unwrap()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
         let mut result = credentials_core::admin_ops::status_result(&[], &[], 0, false);
         result["fleet_recovery_key_id"] = json!(id);
         result["fleet_recovery_key_conflict"] = json!(conflict);
         if let Some(known) = known {
             result["fleet_recovery_key_known"] = json!(known);
         }
+        self.online_status_with(args, result)
+    }
+
+    fn online_status_with(&self, args: &[&str], result: Value) -> String {
+        let key_id = self.store.key_id().to_hex();
+        let vault_id: String = vault_id_for(&self.dir)
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let peer = route_daemon::spawn_route_server(&self._root, move |mut stream| async move {
             while let Some(request) = read_frame(&mut stream).await.unwrap() {
                 let body: Value = serde_json::from_slice(&request.body).unwrap();
@@ -189,6 +193,27 @@ impl Vault {
         );
         String::from_utf8(output.stdout).unwrap()
     }
+}
+
+#[test]
+fn status_reports_the_connected_devices_update_once_and_only_when_live() {
+    let vault = Vault::with_source("connected-devices-update", true);
+    let mut result = credentials_core::admin_ops::status_result(&[], &[], 0, false);
+    let advice = "Permissions shared between your computers are paused, because Connected \
+        Devices on this computer is too old. Update it with `ck upgrade`.";
+
+    let old = vault.online_status_with(&[], result.clone());
+    assert!(
+        !old.contains(advice),
+        "an older vault omits the member: {old}"
+    );
+    result["connected_devices"] = json!("update_needed");
+    let human = vault.online_status_with(&[], result.clone());
+    assert_eq!(human.lines().filter(|line| *line == advice).count(), 1);
+    let output: Value =
+        serde_json::from_str(&vault.online_status_with(&["--json"], result)).unwrap();
+    assert_eq!(output["connected_devices"], "update_needed");
+    assert!(vault.json_status().get("connected_devices").is_none());
 }
 
 #[test]

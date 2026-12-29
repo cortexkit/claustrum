@@ -73,6 +73,10 @@ pub(crate) struct Carrier {
     pub(super) book_processed: Notify,
     #[cfg(test)]
     pub(super) book_retrying: Notify,
+    #[cfg(test)]
+    pub(super) watch_ended: Notify,
+    #[cfg(test)]
+    pub(super) resync_reply_processed: Notify,
 }
 
 #[cfg(test)]
@@ -148,6 +152,7 @@ impl Resync {
     fn ready(
         store: &EncryptedStore,
         previous: Option<&Self>,
+        retry_delayed: bool,
     ) -> Result<Option<Self>, StoreOpError> {
         if let Some(hold) = store.fleet_guard_hold_ack()? {
             if let Some(previous) = previous.filter(|p| p.hold.as_ref() == Some(&hold)) {
@@ -162,6 +167,9 @@ impl Resync {
                 request: id.iter().map(|byte| format!("{byte:02x}")).collect(),
                 hold: Some(hold),
             }));
+        }
+        if retry_delayed {
+            return Ok(None);
         }
         Ok(store.fleet_guard_catch_up_request()?.map(|request| Self {
             request,
@@ -184,6 +192,10 @@ impl Resync {
     }
 }
 
+fn result_refusal_code(value: &Value) -> Option<&str> {
+    value["error"]["code"].as_str().or(value["code"].as_str())
+}
+
 async fn carrier_resync(surface: &ReadSurface, callosum: &Callosum, retry_interval: Duration) {
     let carrier = &surface.fleet_carrier;
     let store = surface.store();
@@ -192,6 +204,7 @@ async fn carrier_resync(surface: &ReadSurface, callosum: &Callosum, retry_interv
     let mut last_attempt = None;
     let mut acknowledged = false;
     let mut reply = None;
+    let mut refused_at = None;
     loop {
         // A book can become durable while the watch is still processing its frame.
         // Let the watch finish it (and take any already-queued replacement) first.
@@ -199,8 +212,13 @@ async fn carrier_resync(surface: &ReadSurface, callosum: &Callosum, retry_interv
             carrier.resync_changed.notified().await;
             continue;
         }
-        let candidate = Resync::ready(store, previous.as_ref());
-        let mut deadline = None;
+        // A protocol refusal ends the old question immediately, but retries must not spin.
+        // A different wait can still send as soon as its book is ready.
+        let mut deadline = refused_at
+            .filter(|(epoch, _)| store.fleet_guard_question_epoch() == Some(*epoch))
+            .map(|(_, at)| carrier.last_delivery_or_later(at) + retry_interval)
+            .filter(|at| *at > Instant::now());
+        let candidate = Resync::ready(store, previous.as_ref(), deadline.is_some());
         if let Ok(Some(current)) = &candidate {
             if previous.as_ref() != Some(current) {
                 reply = None;
@@ -213,11 +231,7 @@ async fn carrier_resync(surface: &ReadSurface, callosum: &Callosum, retry_interv
                     if current.hold.is_some() {
                         sent + retry_interval
                     } else {
-                        let last_delivery = *carrier
-                            .last_delivery
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        sent.max(last_delivery.unwrap_or(sent)) + retry_interval
+                        carrier.last_delivery_or_later(sent) + retry_interval
                     }
                 });
                 if retry_at.is_none_or(|at| at <= Instant::now()) {
@@ -253,12 +267,49 @@ async fn carrier_resync(surface: &ReadSurface, callosum: &Callosum, retry_interv
             _ = async { sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {},
             result = async { reply.as_mut().unwrap().await }, if reply.is_some() => {
                 reply = None;
-                // A catch-up call's transport reply is never a caught-up notice.
-                if let Some(sent) = previous.as_ref().filter(|sent| sent.hold.is_some()) {
-                    acknowledged = result.is_ok_and(|value| value.is_object() && value.get("error").is_none())
-                        && sent.is_current(store).unwrap_or(false);
+                if let Some(sent) = &previous {
+                    let code = match &result {
+                        Ok(value) => result_refusal_code(value),
+                        Err(OutboundError::ModuleRefused { code, .. }) => Some(code.as_str()),
+                        Err(_) => None,
+                    };
+                    // This call always includes a request ID, and adds a hold ID only
+                    // to acknowledge a hold. Rejecting that format differs from not being ready.
+                    if code == Some("fed_bad_request") && sent.hold.is_none() {
+                        if let Some(epoch) = store.fleet_guard_refuse_request(&sent.request) {
+                            refused_at = Some((epoch, Instant::now()));
+                        }
+                    } else if sent.is_current(store).unwrap_or(false) {
+                        if code == Some("fed_bad_request") {
+                            store.note_fleet_guard_resync_support(false);
+                        } else if code.is_none() && result.is_ok_and(|value| {
+                            value.is_object() && value.get("error").is_none()
+                        }) {
+                            store.note_fleet_guard_resync_support(true);
+                            // Transport success is never itself a caught-up notice.
+                            acknowledged = sent.hold.is_some();
+                        }
+                    }
                 }
+                #[cfg(test)]
+                carrier.resync_reply_processed.notify_one();
             },
+        }
+    }
+}
+
+enum WatchEnd {
+    Lost,
+    Refused,
+    Unsupported,
+}
+
+impl WatchEnd {
+    fn refused(code: Option<&str>) -> Self {
+        if code == Some("unknown_method") {
+            Self::Unsupported
+        } else {
+            Self::Refused
         }
     }
 }
@@ -333,6 +384,13 @@ impl Drop for StartupHold {
 }
 
 impl Carrier {
+    fn last_delivery_or_later(&self, at: Instant) -> Instant {
+        self.last_delivery
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map_or(at, |delivered| at.max(delivered))
+    }
+
     /// Re-evaluate the fleet records with the local store alone, then return the
     /// carrier's task. `None` means that the store failed.
     ///
@@ -449,8 +507,13 @@ impl Carrier {
         let first_wait = WATCH_REOPEN_WAIT.min(retry_interval);
         let mut wait = first_wait;
         loop {
-            let refused = carrier.watch_once(surface, callosum, retry_interval).await;
-            surface.store().fleet_guard_watch_ended(refused);
+            let ended = carrier.watch_once(surface, callosum, retry_interval).await;
+            let store = surface.store();
+            match ended {
+                WatchEnd::Lost => store.fleet_guard_watch_ended(false),
+                WatchEnd::Refused => store.fleet_guard_watch_ended(true),
+                WatchEnd::Unsupported => store.fleet_guard_watch_unsupported(),
+            }
             carrier.resync_changed.notify_one();
             {
                 let _serial = carrier.serial.lock().await;
@@ -459,19 +522,20 @@ impl Carrier {
                 }
                 carrier.replace_rows(None);
             }
+            #[cfg(test)]
+            carrier.watch_ended.notify_one();
             sleep(wait).await;
             wait = wait.saturating_mul(2).min(retry_interval);
             carrier.bookkeeping.notify_one();
         }
     }
 
-    // Return true for a carrier refusal, rather than a stream that was simply lost.
     async fn watch_once(
         &self,
         surface: &Arc<ReadSurface>,
         callosum: &Callosum,
         retry_interval: Duration,
-    ) -> bool {
+    ) -> WatchEnd {
         #[cfg(test)]
         if let Some(stub) = self.watch_stub.get() {
             let mut receiver = stub.lock().await;
@@ -481,17 +545,22 @@ impl Carrier {
                         self.observe_book(surface, callosum, &book, retry_interval)
                             .await
                     }
-                    SubscriptionEvent::End => return false,
-                    SubscriptionEvent::Error { .. } | SubscriptionEvent::Response(_) => {
-                        return true
+                    SubscriptionEvent::End => return WatchEnd::Lost,
+                    SubscriptionEvent::Error { code, .. } => {
+                        return WatchEnd::refused(Some(&code));
+                    }
+                    SubscriptionEvent::Response(value) => {
+                        return WatchEnd::refused(result_refusal_code(&value));
                     }
                 }
             }
-            return false;
+            return WatchEnd::Lost;
         }
         let mut stream = match callosum.subscribe_keys().await {
             Ok(stream) => stream,
-            Err(error) => return !matches!(error, OutboundError::Unavailable(_)),
+            Err(OutboundError::Unavailable(_)) => return WatchEnd::Lost,
+            // Opening the route does not yet test whether its watch operation exists.
+            Err(_) => return WatchEnd::Refused,
         };
         loop {
             match stream.next_event().await {
@@ -499,10 +568,16 @@ impl Carrier {
                     self.observe_book(surface, callosum, &book, retry_interval)
                         .await
                 }
-                Ok(SubscriptionEvent::End) | Err(OutboundError::Unavailable(_)) => return false,
-                Ok(SubscriptionEvent::Error { .. } | SubscriptionEvent::Response(_)) | Err(_) => {
-                    return true
+                Ok(SubscriptionEvent::End) | Err(OutboundError::Unavailable(_)) => {
+                    return WatchEnd::Lost;
                 }
+                Ok(SubscriptionEvent::Error { code, .. }) => {
+                    return WatchEnd::refused(Some(&code));
+                }
+                Ok(SubscriptionEvent::Response(value)) => {
+                    return WatchEnd::refused(result_refusal_code(&value));
+                }
+                Err(_) => return WatchEnd::Refused,
             }
         }
     }

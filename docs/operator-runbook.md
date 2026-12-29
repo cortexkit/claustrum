@@ -1325,8 +1325,10 @@ request still has to end, one when it moves, and an audit row `secret_permission
 `secret-permissions|automatic|<run id>`. A switch by command writes
 `secret-permissions|operator|<run id>`.
 
-`ck auth status` and `ck auth secret switch status` say in one sentence why a vault has
-not moved and what to run.
+`ck auth status` and `ck auth secret switch status` explain why a vault has not moved.
+If the live check finds no blockers, they say it checks again automatically every five
+minutes, without asking you to run a command. If the check cannot complete, they say
+readiness could not be checked and give the reason. A known blocker is still named.
 
 **A vault with old permissions does not move by itself**, because they would stop until
 you approve them again. Decide when that suits you, then switch each such computer with

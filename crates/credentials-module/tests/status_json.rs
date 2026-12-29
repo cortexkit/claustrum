@@ -375,9 +375,10 @@ fn secret_permissions_line(vault: &Vault, refusal: Value) -> String {
         .unwrap()
         .lines()
         .find(|line| {
-            line.starts_with(
-                "your other computers can't see or revoke this computer's secret permissions yet",
-            )
+            line.starts_with("The vault found no blockers")
+                || line.starts_with(
+                    "your other computers can't see or revoke this computer's secret permissions yet",
+                )
         })
         .expect("a vault that did not move says so")
         .to_owned()
@@ -414,8 +415,10 @@ fn status_names_what_the_running_vault_still_waits_for() {
     // Only the command needs the live Fonsos, so they are not why the vault waits.
     let nothing_else = [Value::Null, json!({"code":"agent_heads_unavailable"})];
     for other in nothing_else.clone() {
-        let line = secret_permissions_line(&vault, other);
-        assert!(line.contains("dry-run shows what is missing"), "{line}");
+        assert_eq!(
+            secret_permissions_line(&vault, other),
+            "The vault found no blockers. It checks again automatically every five minutes."
+        );
     }
 
     // A temporary permission must end first; what is missing then is named as well.

@@ -29,6 +29,8 @@ mod hour_answer_only_tests;
 mod hour_creation_tests;
 #[path = "store_fleet_agent_hour_identity_tests.rs"]
 mod hour_identity_tests;
+#[path = "store_fleet_agent_hour_sending_tests.rs"]
+mod hour_sending_tests;
 #[path = "store_fleet_agent_hour_settlement_tests.rs"]
 mod hour_settlement_tests;
 #[path = "store_fleet_agent_card_sign_in_tests.rs"]

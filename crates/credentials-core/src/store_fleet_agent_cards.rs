@@ -658,6 +658,14 @@ impl FleetRecordTransaction<'_, '_> {
 pub struct AgentCardAttempt {
     pub body: Value,
     pub retry: bool,
+    pub attempts: u64,
+}
+
+pub struct AgentCardFilingCandidate {
+    pub request_id: String,
+    pub attempts: u64,
+    pub has_hour: bool,
+    pub unsent_login: bool,
 }
 
 fn store_error(_: impl std::error::Error) -> SecretError {
@@ -698,16 +706,45 @@ impl EncryptedStore {
     }
 
     pub fn agent_card_filing_candidates(&self, now: i64) -> Result<Vec<String>, SecretError> {
-        self.store.with_conn(|conn| {
-            let mut rows = conn.prepare(
-                "SELECT request_id FROM secret_agent_cards WHERE expires_at_ms>?1 AND card_id IS NULL
+        Ok(self
+            .agent_card_filing_plan(now)?
+            .into_iter()
+            .map(|card| card.request_id)
+            .collect())
+    }
+
+    /// A snapshot for choosing which readiness checks to run outside the store.
+    pub fn agent_card_filing_plan(
+        &self,
+        now: i64,
+    ) -> Result<Vec<AgentCardFilingCandidate>, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                let mut rows = conn.prepare(concat!(
+                    "SELECT c.request_id, c.attempts, ",
+                    has_hour!("c"),
+                    ",
+                        c.attempts=0 AND c.local_program=0 AND EXISTS(
+                          SELECT 1 FROM agent_secrets s WHERE s.name=c.secret_name
+                            AND s.incarnation=c.incarnation AND s.kind='site_login')
+                   FROM secret_agent_cards c WHERE expires_at_ms>?1 AND card_id IS NULL
                     AND settled_card_id IS NULL AND answer_until_ms IS NULL
                     AND (active=1 OR (attempts>0 AND recovery_attempted=0))
                  ORDER BY active, request_id",
-            )?;
-            let ids = rows.query_map([now], |r| r.get(0))?.collect();
-            ids
-        }).map_err(store_error)
+                ))?;
+                let candidates = rows
+                    .query_map([now], |r| {
+                        Ok(AgentCardFilingCandidate {
+                            request_id: r.get(0)?,
+                            attempts: get_sql_uint(r, 1)?,
+                            has_hour: r.get(2)?,
+                            unsent_login: r.get(3)?,
+                        })
+                    })?
+                    .collect();
+                candidates
+            })
+            .map_err(store_error)
     }
 
     /// Claim one attempt to send a card, and get the body to send. `sign_in` says that
@@ -738,11 +775,12 @@ impl EncryptedStore {
                     AND (attempts=0 OR ?3) AND ((attempts>0 AND recovery_attempted=0) OR NOT ?5) AND (
                         (active=1 AND fleet_id=(SELECT value FROM settings WHERE name=?4))
                         OR (active=0 AND attempts>0 AND recovery_attempted=0))
-                  RETURNING request_body, attempts>1",
+                   RETURNING request_body, attempts",
                 params![id, now, feed_read, CURRENT_FLEET_SETTING, removed],
-                |r| Ok((r.get::<_,Vec<u8>>(0)?, r.get::<_,bool>(1)?)),
+                |r| Ok((r.get::<_,Vec<u8>>(0)?, get_sql_uint(r, 1)?)),
             ).optional()?;
-            let Some((mut bytes, retry)) = claimed else { return Ok(None); };
+            let Some((mut bytes, attempts)) = claimed else { return Ok(None); };
+            let retry = attempts > 1;
             if !retry {
                 super::approval::record_counting_keys(tx, id)?;
                 if sign_in {
@@ -752,8 +790,39 @@ impl EncryptedStore {
                 }
             }
             let body = serde_json::from_slice(&bytes).map_err(|_| rusqlite_err("fleet card body corrupt"))?;
-            Ok(Some(AgentCardAttempt { body, retry }))
+            Ok(Some(AgentCardAttempt { body, retry, attempts }))
         }).map_err(store_error)
+    }
+
+    /// Retire an unsent or lost hour card after a negative readiness check. `attempts` comes
+    /// from card selection, before the check. A lost filing reply is not a lost card.
+    pub fn end_unsupported_hour_filing(
+        &self,
+        id: &str,
+        now: i64,
+        attempts: u64,
+    ) -> Result<(), SecretError> {
+        self.fenced_write(|tx| {
+            hour::end_filing(tx, id, now, attempts, hour::EndFiling::Unsupported)
+        })
+        .map_err(store_error)
+    }
+
+    /// Retire a failed retry only after its own complete feed read, using the count from the
+    /// claim rather than treating a newer attempt as failed as well.
+    pub fn end_failed_hour_retry(
+        &self,
+        id: &str,
+        now: i64,
+        attempts: u64,
+    ) -> Result<(), SecretError> {
+        if attempts < 2 {
+            return Ok(());
+        }
+        self.fenced_write(|tx| {
+            hour::end_filing(tx, id, now, attempts, hour::EndFiling::FailedRetry)
+        })
+        .map_err(store_error)
     }
 
     /// Record the reply before doing more feed I/O. A retry must cross the feed again

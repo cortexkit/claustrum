@@ -297,6 +297,40 @@ pub(in crate::store) fn guard_has_answer(tx: &Connection, request: &str) -> rusq
     Ok(false)
 }
 
+pub(super) enum EndFiling {
+    Unsupported,
+    FailedRetry,
+}
+
+pub(super) fn end_filing(
+    tx: &Transaction<'_>,
+    request: &str,
+    now: i64,
+    attempts: u64,
+    reason: EndFiling,
+) -> rusqlite::Result<()> {
+    if attempts != 0 && guard_has_answer(tx, request)? {
+        return Ok(());
+    }
+    tx.execute(
+        concat!(
+            "UPDATE secret_agent_cards AS c SET active=0, recovery_attempted=(attempts>0)
+              WHERE c.request_id=?1 AND c.attempts=?3 AND c.active=1 AND c.expires_at_ms>?2
+                AND c.settled_card_id IS NULL AND c.answer_until_ms IS NULL AND ",
+            has_hour!("c"),
+            " AND (NOT ?4 OR (c.card_id IS NULL AND (c.attempts=0 OR c.recovery_attempted=1)))
+                AND EXISTS (SELECT 1 FROM secret_prepared_records p
+                    JOIN secret_agent_card_generations g ON g.computer_id=c.computer_id
+                     AND g.agent_id=c.head_agent_id AND g.secret_name=c.secret_name
+                     AND g.incarnation=c.incarnation AND g.generation=p.generation
+                   WHERE p.request_id=c.request_id AND p.active=1
+                     AND p.record_id=json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.from'))"
+        ),
+        params![request, now, super::sql_i64(attempts)?, matches!(reason, EndFiling::Unsupported)],
+    )?;
+    Ok(())
+}
+
 /// Copy the saved secret binding from the card's Fonso-only permanent option to the exact hour
 /// bytes, without granting use.
 /// The answer hash and deactivation of all other choices are written in this transaction.

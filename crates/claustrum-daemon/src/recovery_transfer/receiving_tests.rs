@@ -273,6 +273,36 @@ fn a_start_is_resent_unchanged_only_before_the_120_second_cutoff() {
 }
 
 #[test]
+fn only_a_poll_outlasts_a_passing_failure_of_the_giver() {
+    let f = Fixture::new();
+    let answer = |code| Err(Failure::Peer(refusal(code)));
+    for (code, passes) in [
+        (RefusalCode::StoreError, true),
+        (RefusalCode::TransferApprovalsUnavailable, true),
+        (RefusalCode::TransferApprovalInvalid, false),
+        (RefusalCode::TransferExpired, false),
+        (RefusalCode::TransferCapacity, false),
+    ] {
+        let mut live = f.live(1);
+        let step = live.apply(Next::Poll, None, answer(code), f.now);
+        if passes {
+            assert!(matches!(step, Ok((Next::Poll, Pace::Backoff))), "{code:?}");
+            assert!(live.private.is_some());
+        } else {
+            assert!(
+                matches!(step, Err(End::Failed(Failure::Peer(_)))),
+                "{code:?}"
+            );
+        }
+        // Nothing is waiting at the giver when it refuses the start itself.
+        assert!(matches!(
+            live.apply(Next::Start, None, answer(code), f.now),
+            Err(End::Failed(Failure::Peer(_)))
+        ));
+    }
+}
+
+#[test]
 fn receiver_poll_delay_doubles_to_thirty_and_resets_on_a_reply() {
     let mut backoff = Backoff::new();
     assert_eq!(backoff.delay(Pace::Normal), Duration::from_secs(2));

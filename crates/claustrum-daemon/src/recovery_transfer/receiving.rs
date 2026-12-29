@@ -695,6 +695,17 @@ impl Live {
 
         match answer {
             Err(Failure::SenderUnavailable) => return Ok((Next::Poll, Pace::Backoff)),
+            // The giver couldn't read something just now and keeps the request. If it had ended
+            // the request, the answer to a poll would be a receipt that says so.
+            Err(Failure::Peer(refused))
+                if matches!(next, Next::Poll)
+                    && matches!(
+                        refused.code,
+                        RefusalCode::StoreError | RefusalCode::TransferApprovalsUnavailable
+                    ) =>
+            {
+                return Ok((Next::Poll, Pace::Backoff))
+            }
             Err(Failure::Peer(refused))
                 if refused.code == RefusalCode::TransferRequestUnknown
                     && matches!(next, Next::Poll)

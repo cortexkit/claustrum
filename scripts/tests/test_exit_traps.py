@@ -131,7 +131,9 @@ class ExitTrapContracts(unittest.TestCase):
 
     def test_workflow_cleanup_rejects_unfinished_exit_and_nounset(self):
         checked = 0
-        for path, step, text in workflow_runs():
+        # The release workflow starts the packaged programs through this script.
+        packaged = SCRIPTS / 'verify-packaged-programs.sh'
+        for path, step, text in [*workflow_runs(), (packaged, '', packaged.read_text())]:
             if not NOUNSET.search(text):
                 continue
             for _offset, action in exit_traps(text):

@@ -2,7 +2,7 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
-use crate::store::{now_ms, payload_hash, StoreOpError};
+use crate::store::{payload_hash, StoreOpError};
 
 const KEY_PREFIX: &str = "signing:ck-account-machine:";
 const DOMAIN: &str = "cortexkit-machine-approve";
@@ -81,6 +81,7 @@ fn parse(payload: &[u8]) -> Option<ApprovalText<'_>> {
     let mut fields = std::str::from_utf8(payload).ok()?.split('|');
     let [domain, version, audience, account, lifecycle, roster, enrollment, enrollment_version, target, fingerprint, predecessor, predecessor_generation, predecessor_fingerprint, approver_roster, approver, approver_generation, actor_key, challenge, challenge_nonce, expiry] =
         std::array::from_fn(|_| fields.next().unwrap_or_default());
+    // Validate the expiry's form, but leave its meaning to the account service's clock.
     (fields.next().is_none()
         && domain == DOMAIN
         && version == "v1"
@@ -101,11 +102,9 @@ fn parse(payload: &[u8]) -> Option<ApprovalText<'_>> {
         && positive_decimal(approver_generation)
         && actor_key == "-"
         && ulid(challenge)
-        && nonce(challenge_nonce))
-    .then_some(ApprovalText {
-        fingerprint,
-        expires_at_ms: decimal(expiry)?,
-    })
+        && nonce(challenge_nonce)
+        && decimal(expiry).is_some())
+    .then_some(ApprovalText { fingerprint })
 }
 
 fn comparison_code(fingerprint: &str) -> String {
@@ -118,7 +117,6 @@ fn comparison_code(fingerprint: &str) -> String {
 
 pub(crate) struct ApprovalText<'a> {
     fingerprint: &'a str,
-    pub(crate) expires_at_ms: u64,
 }
 
 impl ApprovalText<'_> {
@@ -127,18 +125,6 @@ impl ApprovalText<'_> {
             "Let the new device with the code {} into your CortexKit account?",
             comparison_code(self.fingerprint)
         )
-    }
-
-    pub(crate) fn check_deadline(&self) -> Result<(), StoreOpError> {
-        check_deadline(self.expires_at_ms)
-    }
-}
-
-fn check_deadline(expires_at_ms: u64) -> Result<(), StoreOpError> {
-    if expires_at_ms <= now_ms().max(0) as u64 {
-        Err(StoreOpError::ApprovalStale)
-    } else {
-        Ok(())
     }
 }
 
@@ -162,7 +148,6 @@ pub struct AccountApprovalPlan {
     incarnation: String,
     hash: [u8; 32],
     summary: String,
-    expires_at_ms: u64,
 }
 
 impl AccountApprovalPlan {
@@ -179,16 +164,11 @@ impl AccountApprovalPlan {
             incarnation,
             hash: payload_hash(payload),
             summary: text.summary(),
-            expires_at_ms: text.expires_at_ms,
         }
     }
 
     pub fn summary(&self) -> &str {
         &self.summary
-    }
-
-    pub fn check_deadline(&self) -> Result<(), StoreOpError> {
-        check_deadline(self.expires_at_ms)
     }
 
     pub(crate) fn check(
@@ -200,7 +180,7 @@ impl AccountApprovalPlan {
         if !self.matches_key(id, identity) || self.hash != *hash {
             return Err(StoreOpError::ApprovalStale);
         }
-        self.check_deadline()
+        Ok(())
     }
 
     pub(crate) fn matches_key(&self, id: &str, identity: (u64, &str)) -> bool {
@@ -275,6 +255,7 @@ mod tests {
             with_field(16, "01ARZ3NDEKTSV4RRFFQ69G5FAW"),
             with_field(18, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"),
             with_field(19, "-1"),
+            with_field(19, "00"),
         ] {
             assert!(
                 matches!(decode(KEY, bad.as_bytes()), Err(StoreOpError::Encode(_))),

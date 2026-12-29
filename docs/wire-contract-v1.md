@@ -2182,18 +2182,21 @@ big-endian integer modulo 10¹², are printed as twelve digits grouped `dddd-ddd
 Exchange, collect, refresh, withdraw, cancel and removal transcripts are not
 approval transcripts. Other keys keep their existing behavior.
 
-`admin.approval_preview` returns the question for a valid, unexpired transcript;
+`admin.approval_preview` returns the question for a well-formed transcript;
 `ck auth` shows it on stderr. On commit the vault asks the service with
 `kind:"operation"`, `operation:"admin.op"`, `answer_at:"this_computer"` and the
 actual caller route. The management operation is declared in `confirm_operations`,
 not `routine_operations`; ordinary admin questions do not name it and keep their
 existing safety rules. The service must advertise `operator-confirm-answer-at/v1`.
 Only `outcome:"confirmed"`, `answered_at:"this_computer"`, `interactive:true`
-allows one signature. A closed route or cancelled call withdraws a pending question.
-The audit transaction checks the exact payload hash, key version and incarnation,
-and the challenge expiry before the vault signs. A refusal returns no signature
-and writes no signature audit row. The existing approval exits apply: declined 7,
-unavailable or stale 8, and offline `approval_requires_vault` 9.
+allows one signature. The vault waits up to the existing 290-second confirmation
+timeout. A closed route or cancelled call withdraws a pending question.
+The audit transaction checks the exact payload hash and the key's version and
+incarnation before the vault signs. The hash includes the canonical expiry field;
+only the account service decides whether the challenge has expired. The vault
+does not compare that field with its local clock. A vault refusal returns no
+signature and writes no signature audit row. The existing approval exits apply:
+declined 7, unavailable or stale 8, and offline `approval_requires_vault` 9.
 
 ### `admin.signing_public_key` and `ck auth public-key`
 

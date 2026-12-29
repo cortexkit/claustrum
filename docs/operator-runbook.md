@@ -1783,7 +1783,9 @@ Account-device approval is separate from vault access changes. Compare the
 twelve digits in the question with the code on the new device; decline if they
 do not match. This works at Locked without changing the safety level, and on a
 headless Linux computer it uses the terminal where you ran the command. The vault
-must be running, and the local CortexKit service must support this check.
+must be running, and the local CortexKit service must support this check. The
+account service, not this computer's clock, decides whether the challenge has
+expired. If the account service says the challenge expired, run the command again.
 
 Reach means a principal gains a permitted operation on an active or needs-reauth
 credential. This includes access from stored grants, from modules connected now

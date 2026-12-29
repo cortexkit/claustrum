@@ -2503,7 +2503,6 @@ impl AdminOpBody {
     pub fn account_approval_summary(&self) -> Option<String> {
         let (id, payload) = self.account_approval_input()?;
         let text = account_approval::decode(id, &payload).ok()??;
-        text.check_deadline().ok()?;
         Some(text.summary())
     }
 
@@ -2522,7 +2521,6 @@ impl AdminOpBody {
         let Some(text) = account_approval::decode(id, &payload)? else {
             return Ok(None);
         };
-        text.check_deadline()?;
         Ok(Some(AccountApprovalPlan::new(
             id,
             key.record.record_version,
@@ -5811,7 +5809,7 @@ mod operator_sign_tests {
     }
 
     #[test]
-    fn account_approval_cannot_substitute_payload_or_sign_after_expiry() {
+    fn account_approval_cannot_reuse_plan_for_changed_expiry() {
         let (_root, store) = vault();
         put(
             &store,
@@ -5833,36 +5831,6 @@ mod operator_sign_tests {
                 "route-admin",
                 ApprovalContext::Exempt,
                 plan
-            ),
-            Err(StoreOpError::ApprovalStale)
-        ));
-        // Model a plan whose deadline passed while the question was outstanding.
-        let expired = format!("{prefix}|0");
-        let expired_op = account_sign_op(ACCOUNT_KEY, &expired);
-        assert!(matches!(
-            expired_op.plan_account_approval(&store),
-            Err(StoreOpError::ApprovalStale)
-        ));
-        let key = store
-            .get_with_stale_pending_and_digest(ACCOUNT_KEY)
-            .unwrap();
-        let text = account_approval::decode(ACCOUNT_KEY, expired.as_bytes())
-            .unwrap()
-            .unwrap();
-        let expired_plan = AccountApprovalPlan::new(
-            ACCOUNT_KEY,
-            key.record.record_version,
-            key.incarnation,
-            expired.as_bytes(),
-            text,
-        );
-        assert!(matches!(
-            apply_with_confirmed_account_approval(
-                &store,
-                expired_op,
-                "route-admin",
-                ApprovalContext::Exempt,
-                expired_plan
             ),
             Err(StoreOpError::ApprovalStale)
         ));

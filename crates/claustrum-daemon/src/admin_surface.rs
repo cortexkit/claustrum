@@ -1832,8 +1832,6 @@ impl AdminSurface {
             .map(|summary| question.unwrap_or(summary))
             .or_else(|| flow_pins.as_ref().map(FlowPinCarryPlan::summary));
         if let Some(plan) = &account_approval {
-            plan.check_deadline()
-                .map_err(AdminPreparationFailure::Store)?;
             if self.while_direct(channel, epoch, || ()).is_none() {
                 return Err(AdminPreparationFailure::Confirmation(
                     AdminConfirmRefusal::Unavailable("route_closed".into()),
@@ -3334,6 +3332,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn account_approval_uses_the_service_expiry_not_the_vault_clock() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use ring::signature::{UnparsedPublicKey, ED25519};
+        use serde_json::json;
+        use subc_protocol::FrameType;
+
+        let r = rig(0x75);
+        r.admin.record_bind(5, Principal::Direct);
+        r.store
+            .create(ACCOUNT_SIGNING_ID, &account_signing_record())
+            .unwrap();
+        let (control, mut frames) = account_confirm_control(&r, true);
+        let mut op = account_approval_op();
+        let AdminOpBody::OperatorSign { payload_b64, .. } = &mut op else {
+            unreachable!()
+        };
+        let recorded = String::from_utf8(STANDARD.decode(payload_b64.as_bytes()).unwrap()).unwrap();
+        let (prefix, _) = recorded.rsplit_once('|').unwrap();
+        // A canonical epoch-zero expiry is in the past on the vault's clock.
+        let transcript = format!("{prefix}|0");
+        *payload_b64 = STANDARD.encode(&transcript);
+
+        let before = r.store.read_audit(None).unwrap().len();
+        let preview = op
+            .approval_preview()
+            .expect("the vault's clock must not suppress the approval preview");
+        assert!(matches!(execute_direct(&r, &preview).await,
+            AdminOutcome::Ok(value) if value == json!({"confirm":true, "summary":ACCOUNT_APPROVAL_QUESTION})));
+        assert!(frames.try_recv().is_err());
+
+        let mut request = Box::pin(execute_direct(&r, &op));
+        let prompt = tokio::select! {
+            prompt = frames.recv() => prompt.unwrap(),
+            _ = &mut request => panic!("the vault's clock must not suppress the approval question"),
+        };
+        let body: serde_json::Value = serde_json::from_slice(&prompt.body).unwrap();
+        assert_eq!(body["summary"], ACCOUNT_APPROVAL_QUESTION);
+        assert_eq!(r.store.read_audit(None).unwrap().len(), before);
+        assert!(control.dispatch(&account_answer(&prompt, FrameType::Response, yes_here())));
+        let AdminOutcome::Ok(result) = request.await else {
+            panic!("the vault must sign after a local yes regardless of its clock")
+        };
+        let public = decode_hex(result["public_key_hex"].as_str().unwrap()).unwrap();
+        let signature = decode_hex(result["signature_hex"].as_str().unwrap()).unwrap();
+        UnparsedPublicKey::new(&ED25519, public)
+            .verify(transcript.as_bytes(), &signature)
+            .unwrap();
+        let rows = r.store.read_audit(None).unwrap();
+        assert_eq!(rows.len(), before + 1);
+        assert_eq!(rows[before].op, "sign");
+        assert_eq!(result["audit_seq"].as_i64(), Some(rows[before].seq));
+        assert!(frames.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn account_approval_refusals_and_replaced_key_write_no_signature() {
         use serde_json::json;
         use subc_protocol::{error_codes, FrameType};
@@ -3518,7 +3571,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_and_expired_account_approval_texts_never_ask_or_sign() {
+    async fn malformed_account_approval_texts_never_ask_or_sign() {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         let r = rig(0x74);
         r.admin.record_bind(5, Principal::Direct);
@@ -3532,13 +3585,10 @@ mod tests {
         let transcript = String::from_utf8(STANDARD.decode(payload_b64).unwrap()).unwrap();
         let (prefix, _) = transcript.rsplit_once('|').unwrap();
         let before = r.store.audit_tip().unwrap();
-        for (text, expected) in [
-            (format!(" \r\n{transcript}"), "invalid_params/permanent:"),
-            (
-                transcript.replacen("|v1|", "|v2|", 1),
-                "invalid_params/permanent:",
-            ),
-            (format!("{prefix}|0"), "approval_stale/transient"),
+        for text in [
+            format!(" \r\n{transcript}"),
+            transcript.replacen("|v1|", "|v2|", 1),
+            format!("{prefix}|00"),
         ] {
             let op = AdminOpBody::OperatorSign {
                 v: 1,
@@ -3551,7 +3601,7 @@ mod tests {
                 result = &mut request => result,
                 _ = frames.recv() => panic!("invalid approval must not ask"),
             };
-            assert!(approval_refusal(result).starts_with(expected));
+            assert!(approval_refusal(result).starts_with("invalid_params/permanent:"));
             assert_eq!(r.store.audit_tip().unwrap(), before);
         }
     }

@@ -146,10 +146,9 @@ pub struct DecodedMutation {
 
 impl SignedMutation {
     pub fn decode(wire: &[u8]) -> Result<DecodedMutation, ContractError> {
-        let envelope: Self = serde_json::from_slice(wire).map_err(|_| ContractError::Invalid)?;
+        let envelope: Self = decode_named_objects(wire)?;
         let bytes = decode_b64(&envelope.body_b64url, MAX_TRANSFER_REQUEST_BODY_BYTES)?;
-        let body: RequestBody =
-            serde_json::from_slice(&bytes).map_err(|_| ContractError::Invalid)?;
+        let body: RequestBody = decode_named_objects(&bytes)?;
         require(body.canonical_bytes()? == bytes)?;
         let signature = decode_fixed(&envelope.signature_b64url)?;
         Ok(DecodedMutation {
@@ -232,7 +231,7 @@ pub enum CollectRequest {
 
 impl CollectRequest {
     pub fn decode(wire: &[u8]) -> Result<Self, ContractError> {
-        let query = serde_json::from_slice(wire).map_err(|_| ContractError::Invalid)?;
+        let query = decode_named_objects(wire)?;
         require(match &query {
             Self::Offer { recovery_key_id } => lower_hex(recovery_key_id, 32),
             Self::Poll {

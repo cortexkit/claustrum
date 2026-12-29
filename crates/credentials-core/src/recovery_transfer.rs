@@ -12,6 +12,7 @@ pub use request::*;
 pub use cingulate_statements::clean_computer_name;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -109,6 +110,27 @@ fn wire_time(time: u64) -> bool {
 
 fn require(valid: bool) -> Result<(), ContractError> {
     valid.then_some(()).ok_or(ContractError::Invalid)
+}
+
+fn decode_named_objects<T: DeserializeOwned>(wire: &[u8]) -> Result<T, ContractError> {
+    // Serde also accepts positional arrays for structs, but no peer message
+    // allows arrays. Check outside strings, then deserialize the original bytes
+    // so duplicate fields still reach the typed decoder.
+    let mut in_string = false;
+    let mut escaped = false;
+    for &byte in wire {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match byte {
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            b'[' if !in_string => return Err(ContractError::Invalid),
+            _ => {}
+        }
+    }
+    serde_json::from_slice(wire).map_err(|_| ContractError::Invalid)
 }
 
 fn sha256(bytes: &[u8]) -> String {

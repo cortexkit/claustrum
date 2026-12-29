@@ -25,7 +25,7 @@ pub enum ReplyKind {
 
 impl PeerReply {
     pub fn decode(wire: &[u8]) -> Result<Self, ContractError> {
-        let reply = serde_json::from_slice(wire).map_err(|_| ContractError::Invalid)?;
+        let reply = decode_named_objects(wire)?;
         match &reply {
             Self::Kind(kind) => match kind.as_ref() {
                 ReplyKind::Offer(offer) => offer.validate()?,

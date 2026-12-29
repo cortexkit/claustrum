@@ -78,6 +78,110 @@ fn each_endpoint_identity_must_be_distinct() {
 }
 
 #[test]
+fn peer_decoders_reject_positional_struct_equivalents() {
+    fn positional(object: &Value, fields: &[&str]) -> Value {
+        Value::Array(
+            fields
+                .iter()
+                .map(|&field| object.get(field).unwrap().clone())
+                .collect(),
+        )
+    }
+
+    let data = vectors();
+    let mutation = &data["mutations"][0]["wire"];
+    assert!(SignedMutation::decode(&serde_json::to_vec(mutation).unwrap()).is_ok());
+    let mut accepted = Vec::new();
+    let positional_mutation = positional(mutation, &["body_b64url", "signature_b64url"]);
+    if SignedMutation::decode(&serde_json::to_vec(&positional_mutation).unwrap()).is_ok() {
+        accepted.push("mutation wrapper");
+    }
+
+    let replies = data["replies"].as_array().unwrap();
+    for (label, original, member, fields) in [
+        (
+            "offer sender",
+            &replies[0],
+            "sender",
+            &["computer", "machine_id", "name"][..],
+        ),
+        (
+            "receipt answer_at",
+            replies
+                .iter()
+                .find(|row| row["state"] == "waiting")
+                .unwrap(),
+            "answer_at",
+            &["phone", "local_desktop"][..],
+        ),
+        (
+            "sealed context",
+            replies.iter().find(|row| row["kind"] == "sealed").unwrap(),
+            "context",
+            &[
+                "v",
+                "process_id",
+                "request_id",
+                "request_sha256",
+                "statement_sha256",
+                "card_id",
+                "sender",
+                "receiver",
+                "fleet_id",
+                "recovery_key_id",
+                "nonce",
+                "issued_at_ms",
+                "expires_at_ms",
+            ][..],
+        ),
+        (
+            "refusal error",
+            replies
+                .iter()
+                .find(|row| row["error"]["code"] == "transfer_receiver_busy")
+                .unwrap(),
+            "error",
+            &["code", "class", "retry_at_ms"][..],
+        ),
+    ] {
+        assert!(PeerReply::decode(&serde_json::to_vec(original).unwrap()).is_ok());
+        let mut bad = original.clone();
+        bad[member] = positional(&original[member], fields);
+        if PeerReply::decode(&serde_json::to_vec(&bad).unwrap()).is_ok() {
+            accepted.push(label);
+        }
+    }
+    let refusal = replies.iter().find(|row| row["error"].is_object()).unwrap();
+    assert!(PeerReply::decode(&serde_json::to_vec(refusal).unwrap()).is_ok());
+    let positional_refusal = positional(refusal, &["error"]);
+    if PeerReply::decode(&serde_json::to_vec(&positional_refusal).unwrap()).is_ok() {
+        accepted.push("refusal wrapper");
+    }
+
+    let query = &data["collect"][0];
+    assert!(CollectRequest::decode(&serde_json::to_vec(query).unwrap()).is_ok());
+    let positional_query = positional(query, &["action", "recovery_key_id"]);
+    if CollectRequest::decode(&serde_json::to_vec(&positional_query).unwrap()).is_ok() {
+        accepted.push("collect query");
+    }
+    assert!(accepted.is_empty(), "accepted positional {accepted:?}");
+}
+
+#[test]
+fn a_bracket_in_a_string_is_not_a_positional_object() {
+    let data = vectors();
+    let mut offer = data["replies"][0].clone();
+    offer["sender"]["name"] = json!("X1\"[\\]");
+    let encoded = serde_json::to_vec(&offer).unwrap();
+    assert!(PeerReply::decode(&encoded).is_ok());
+
+    let mut poll = data["collect"][2].clone();
+    poll["card_id"] = json!("X1\\[\"]");
+    let encoded = serde_json::to_vec(&poll).unwrap();
+    assert!(CollectRequest::decode(&encoded).is_ok());
+}
+
+#[test]
 fn all_peer_replies_and_queries_round_trip_with_closed_shapes() {
     let data = vectors();
     let replies = data["replies"].as_array().unwrap();

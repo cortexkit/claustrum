@@ -109,6 +109,9 @@ impl Place<'_> {
             // The person can give a password, which is asked for when the key is stored.
             Err(RecoveryCustodyError::Unavailable) if asks_for_password() => Ok(false),
             Err(RecoveryCustodyError::Unavailable) => Err(key_store_unavailable(None)),
+            Err(error @ RecoveryCustodyError::CustodyChanged) => {
+                Err(crate::recovery_cli::scoped_custody_error(error))
+            }
         }
     }
 

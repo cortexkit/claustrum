@@ -67,6 +67,7 @@ mod memory_stores;
 mod native;
 mod operation;
 mod password;
+mod recovery_custody;
 mod setup;
 mod source_record;
 pub use aside::{aside_folder, finish_setting_aside, set_key_aside, set_vault_aside};
@@ -87,12 +88,15 @@ pub use custody::{
 pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;
 pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub(crate) use recovery_custody::select_scoped_recovery_from;
+pub(crate) use recovery_custody::{scoped_recovery_store_state, select_scoped_recovery};
 pub use setup::{ScopedSetup, ScopedSetupLease, SetupOutcome};
-use source_record::StoreKeyState;
 pub use source_record::{
     key_source, key_source_for_open_store, key_source_with_overrides, key_source_without_store,
     parse_key_source_record, read_key_source,
 };
+pub(crate) use source_record::{read_store_key_state, StoreKeyState};
 
 /// How the master key is stored for this vault.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -992,6 +996,7 @@ fn refuse_unsupported_bootstrap(
 pub enum RecoveryCustodyError {
     Unavailable,
     Occupied,
+    CustodyChanged,
 }
 
 pub struct RecoveryCustody {
@@ -999,6 +1004,8 @@ pub struct RecoveryCustody {
     pub current_matches: bool,
     /// The password store writes its key under this new password.
     pub(crate) new_password: Option<NewPassword>,
+    pub(crate) custody: Option<Custody>,
+    needs_password: bool,
 }
 
 /// Create a fresh vault's master key in the selected store. Refuses if a key already

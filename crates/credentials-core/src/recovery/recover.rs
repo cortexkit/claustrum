@@ -7,7 +7,11 @@ use super::{
     WrapOpenError, WrapRead,
 };
 use crate::{
-    resolver::{install_recovered, KeySlot, MasterKeyStore, RecoveryCustody, RecoveryCustodyError},
+    resolver::{
+        install_recovered, read_store_key_state, scoped_recovery_store_state,
+        select_scoped_recovery, Custody, KeySlot, MasterKeyStore, RecoveryCustody,
+        RecoveryCustodyError, StoreKeyState,
+    },
     store::{keys_with_live_handles, restore_resurrection, EncryptedStore, RestoreResurrection},
     usable::read_db_key_id_read_only,
     KeyId, MasterKey,
@@ -18,7 +22,7 @@ use cortexkit_store::{
     StoreLease,
 };
 use rusqlite::{Connection, OpenFlags};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -28,6 +32,7 @@ pub enum PreflightError {
     /// holds the system's reason.
     FolderNotWritable(String),
     StoreUnreadable,
+    StoreNeverKeyed,
     WrapMissing,
     WrapUnreadable,
     /// The entered recovery key is valid, but doesn't open this vault's wrap.
@@ -49,6 +54,7 @@ pub struct RecoveryPreflight {
     conn: Connection,
     wrap: WrapFile,
     lease: StoreLease,
+    data_dir: PathBuf,
 }
 
 pub struct AuthenticatedRecovery {
@@ -62,6 +68,7 @@ pub struct AuthenticatedRecovery {
     /// copy is a backup, it includes what the person took away after the backup.
     pub access: Option<CopiedAccess>,
     lease: StoreLease,
+    data_dir: PathBuf,
 }
 
 /// What programs can use with this copy of the vault, for the person to check.
@@ -78,8 +85,32 @@ pub struct RecoveryAdoption {
 }
 
 impl RecoveryPreflight {
+    /// An existing sealed store is required before scoped recovery can ask for words.
+    pub fn check_scoped_store(custody: &Custody) -> Result<(), PreflightError> {
+        Self::require_keyed(
+            scoped_recovery_store_state(custody).map_err(|_| PreflightError::StoreUnreadable)?,
+        )
+    }
+
+    fn require_keyed(state: StoreKeyState) -> Result<(), PreflightError> {
+        match state {
+            StoreKeyState::Keyed => Ok(()),
+            StoreKeyState::NeverKeyed => Err(PreflightError::StoreNeverKeyed),
+            StoreKeyState::Unverified => Err(PreflightError::StoreUnreadable),
+        }
+    }
+
     /// Find and structurally check the wrap before asking for any recovery input.
     pub fn open(descriptor: &StorageDescriptor) -> Result<Self, PreflightError> {
+        Self::open_inner(descriptor, false)
+    }
+
+    /// Recheck that the store is keyed under the same lease that will cover recovery.
+    pub fn open_scoped(descriptor: &StorageDescriptor) -> Result<Self, PreflightError> {
+        Self::open_inner(descriptor, true)
+    }
+
+    fn open_inner(descriptor: &StorageDescriptor, scoped: bool) -> Result<Self, PreflightError> {
         use PreflightError::*;
 
         let StorageBackend::Sqlite { path } = &descriptor.backend else {
@@ -111,12 +142,20 @@ impl RecoveryPreflight {
                 .map_err(|_| StoreUnreadable)?;
         conn.pragma_update(None, "locking_mode", "EXCLUSIVE")
             .map_err(|_| StoreUnreadable)?;
+        if scoped {
+            Self::require_keyed(read_store_key_state(&conn).map_err(|_| StoreUnreadable)?)?;
+        }
         let key_id = read_db_key_id_read_only(&conn).ok_or(StoreUnreadable)?;
         let wrap = match read_wrap_file(data_dir, key_id).map_err(|_| WrapUnreadable)? {
             WrapRead::Absent | WrapRead::Invalid => return Err(WrapMissing),
             WrapRead::Present(wrap) => wrap,
         };
-        Ok(Self { conn, wrap, lease })
+        Ok(Self {
+            conn,
+            wrap,
+            lease,
+            data_dir: data_dir.to_owned(),
+        })
     }
 
     /// Authenticate the key, then inspect recovery state without healing or migrating.
@@ -164,6 +203,7 @@ impl RecoveryPreflight {
             matching_pending_change,
             access,
             lease: self.lease,
+            data_dir: self.data_dir,
         })
     }
 }
@@ -171,6 +211,50 @@ impl RecoveryPreflight {
 impl AuthenticatedRecovery {
     pub fn key_id(&self) -> KeyId {
         self.master_key.key_id()
+    }
+
+    pub fn scoped_custody(
+        &self,
+        custody: &Custody,
+    ) -> Result<RecoveryCustody, RecoveryCustodyError> {
+        self.check_scoped_custody(custody)?;
+        select_scoped_recovery(custody, &self.master_key)
+    }
+
+    /// Exercise scoped recovery without touching native stores on the test machine.
+    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    pub fn scoped_password_custody_for_test(
+        &self,
+        custody: &Custody,
+    ) -> Result<RecoveryCustody, RecoveryCustodyError> {
+        self.check_scoped_custody(custody)?;
+        crate::resolver::select_scoped_recovery_from(
+            custody,
+            &self.master_key,
+            vec![crate::resolver::KeySource::Password],
+        )
+    }
+
+    fn check_scoped_custody(&self, custody: &Custody) -> Result<(), RecoveryCustodyError> {
+        if custody.scope().is_none() {
+            return Err(RecoveryCustodyError::CustodyChanged);
+        }
+        custody
+            .recheck(&self.data_dir)
+            .map_err(|_| RecoveryCustodyError::CustodyChanged)
+    }
+
+    /// Recheck both slots before reporting that a scoped vault is already recovered.
+    pub fn verify_scoped_current(
+        &self,
+        recovery: &RecoveryCustody,
+    ) -> Result<(), RecoveryCustodyError> {
+        let custody = recovery
+            .custody
+            .as_ref()
+            .ok_or(RecoveryCustodyError::CustodyChanged)?;
+        self.check_scoped_custody(custody)?;
+        recovery.verify_scoped_current(custody, &self.master_key)
     }
 
     /// Record the attempt under the preflight lease, without healing the copied store.
@@ -247,8 +331,16 @@ impl RecoveryCustody {
     /// Install only into the missing Current slot, then verify the installed key by id.
     /// The caller must still hold the lease used for the custody preflight.
     pub fn install_current(&self, key: &MasterKey) -> Result<(), RecoveryCustodyError> {
+        if let Some(custody) = self.custody.as_ref().filter(|_| self.is_scoped()) {
+            return self.install_scoped(custody, key);
+        }
         if let Some(new_password) = &self.new_password {
-            return install_recovered(&self.config.data_dir, new_password, key);
+            return install_recovered(
+                &self.config.data_dir,
+                new_password,
+                key,
+                self.custody.as_ref(),
+            );
         }
         self.install_with_backend(key, self.config.source.backend().as_ref())
     }
@@ -268,16 +360,23 @@ impl RecoveryCustody {
         key: &MasterKey,
         backend: &dyn MasterKeyStore,
     ) -> Result<(), RecoveryCustodyError> {
-        use RecoveryCustodyError::Unavailable;
+        use RecoveryCustodyError::{CustodyChanged, Unavailable};
 
         if self.current_matches {
             return Ok(());
         }
         let dir = &self.config.data_dir;
-        crate::resolver::require_legacy_recovery_source(dir).map_err(|_| Unavailable)?;
+        let check = || {
+            if let Some(custody) = &self.custody {
+                custody.recheck(dir).map_err(|_| CustodyChanged)?;
+            }
+            crate::resolver::require_legacy_recovery_source(dir).map_err(|_| Unavailable)
+        };
+        check()?;
         backend
             .store_slot(dir, KeySlot::Current, key)
             .map_err(|_| Unavailable)?;
+        check()?;
         match backend
             .load_slot(dir, KeySlot::Current)
             .map_err(|_| Unavailable)?

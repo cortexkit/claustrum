@@ -3,7 +3,7 @@
 
 use super::{
     choice::{unrecorded_source, Backends},
-    custody::{read_source_only, CustodyOperation},
+    custody::{read_source_only, CustodyOperation, CustodyState},
     fsync_parent_dir, write_key_file, KeyId, KeySource, MasterKeyError, RecoveryCustody,
     ResolverConfig,
 };
@@ -377,7 +377,7 @@ pub(super) fn has_audit_key(conn: &Connection) -> rusqlite::Result<bool> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum StoreKeyState {
+pub(crate) enum StoreKeyState {
     NeverKeyed,
     Keyed,
     Unverified,
@@ -417,27 +417,25 @@ pub(super) fn owned_by_vault(conn: &Connection) -> rusqlite::Result<bool> {
 }
 
 pub(super) fn store_key_state(data_dir: &Path) -> Result<StoreKeyState, MasterKeyError> {
-    Ok(inspect_store(data_dir, |conn| {
-        if has_audit_key(conn)? {
-            return Ok(StoreKeyState::Keyed);
-        }
-        // Missing the audit-key row alone isn't proof of an empty vault. Only
-        // the ownership metadata from opening SQLite is expected before bootstrap.
-        let has_other_schema: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE NOT (\
+    Ok(inspect_store(data_dir, read_store_key_state)?.unwrap_or(StoreKeyState::NeverKeyed))
+}
+
+pub(crate) fn read_store_key_state(conn: &Connection) -> rusqlite::Result<StoreKeyState> {
+    if has_audit_key(conn)? {
+        return Ok(StoreKeyState::Keyed);
+    }
+    // Missing the audit-key row alone isn't proof of an empty vault. Only
+    // the ownership metadata from opening SQLite is expected before bootstrap.
+    let has_other_schema: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE NOT (\
              type = 'table' AND name = 'cortexkit_owner'))",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_other_schema {
-            return Ok(StoreKeyState::Unverified);
-        }
-        if schema_has_object(conn, "cortexkit_owner")? && !owned_by_vault(conn)? {
-            return Ok(StoreKeyState::Unverified);
-        }
-        Ok(StoreKeyState::NeverKeyed)
-    })?
-    .unwrap_or(StoreKeyState::NeverKeyed))
+        [],
+        |row| row.get(0),
+    )?;
+    if has_other_schema || (schema_has_object(conn, "cortexkit_owner")? && !owned_by_vault(conn)?) {
+        return Ok(StoreKeyState::Unverified);
+    }
+    Ok(StoreKeyState::NeverKeyed)
 }
 
 pub(super) fn scoped_store_key_state(data_dir: &Path) -> Result<StoreKeyState, MasterKeyError> {
@@ -590,6 +588,24 @@ impl RecoveryCustody {
     /// The copied record is not a custody authority; it is read only to avoid rewriting it
     /// when it already names the selected backend.
     pub fn replace_source_record(&self) -> Result<(), MasterKeyError> {
+        if let Some(custody) = &self.custody {
+            let dir = &self.config.data_dir;
+            if !self.is_scoped() {
+                return replace_source_checked(dir, &self.config.source, || custody.recheck(dir));
+            }
+            custody.recheck(dir)?;
+            if custody.state() == &CustodyState::Selected(self.config.source.clone()) {
+                // A failed parent flush can leave a selected record visible to a retry.
+                super::setup::fsync_record_parent(&dir.join("key-source"))?;
+                return custody.recheck(dir);
+            }
+            return super::setup::publish_selection(
+                custody,
+                &self.config.source,
+                super::setup::fsync_record_parent,
+            )
+            .map(drop);
+        }
         replace_source(&self.config.data_dir, &self.config.source)
     }
 }

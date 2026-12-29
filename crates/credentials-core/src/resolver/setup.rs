@@ -548,9 +548,10 @@ impl ScopedSetup<'_> {
     }
 }
 
-/// Only setup under the lease can call this transition. In particular,
-/// record_source's unleased migration can never replace a pending record.
-fn publish_selection(
+/// Publish a selected scoped source under the writer lease. Setup calls this
+/// before its first key write; recovery calls it after reading Current back.
+/// An unleased record migration may not make this transition.
+pub(super) fn publish_selection(
     custody: &Custody,
     source: &KeySource,
     flush: impl Fn(&Path) -> Result<(), MasterKeyError>,
@@ -582,7 +583,7 @@ fn publish_selection(
     custody.read_setup_publication(source, bytes)
 }
 
-fn fsync_record_parent(path: &Path) -> Result<(), MasterKeyError> {
+pub(super) fn fsync_record_parent(path: &Path) -> Result<(), MasterKeyError> {
     super::fsync_parent_dir(path).map_err(MasterKeyError::Io)
 }
 

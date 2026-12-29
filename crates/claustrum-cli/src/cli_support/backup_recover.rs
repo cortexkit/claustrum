@@ -143,12 +143,12 @@ pub(crate) mod flow {
         let data_dir = std::path::absolute(resolve_data_dir(globals)?.0)
             .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
         let key_path = globals.optional("--key-path").map(PathBuf::from);
-        crate::guard_custody(
+        recovery_cli::recovery_records(
             &data_dir,
             key_path.as_deref(),
-            credentials_core::resolver::CustodyOperation::Recovery,
-        )
-        .map_err(CliError::MasterKey)?;
+            options.has_flag("--set-aside"),
+            true,
+        )?;
         if let Some(path) = key_path.as_deref() {
             recovery_cli::check_key_path(&data_dir, path)?;
         }

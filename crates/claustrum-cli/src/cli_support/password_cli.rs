@@ -398,6 +398,14 @@ pub(super) fn recovery_custody(data_dir: &Path) -> Result<resolver::RecoveryCust
     resolver::RecoveryCustody::with_new_password(data_dir, &password).map_err(CliError::MasterKey)
 }
 
+pub(super) fn set_recovery_password(
+    custody: &mut resolver::RecoveryCustody,
+) -> Result<(), CliError> {
+    custody
+        .set_new_password(&prompt_new_password()?)
+        .map_err(CliError::MasterKey)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

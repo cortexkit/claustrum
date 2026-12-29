@@ -74,6 +74,58 @@ pub(in crate::resolver) fn made_for(dir: &Path, names: &SlotNames) -> MadeFor {
 }
 
 impl SystemCredential {
+    pub(in crate::resolver) fn install_recovered(
+        &self,
+        dir: &Path,
+        key: &MasterKey,
+    ) -> Result<(), super::super::RecoveryCustodyError> {
+        use super::super::{
+            recovery_custody::{recovery_slot, RecoverySlot},
+            KeySource,
+            RecoveryCustodyError::{CustodyChanged, Unavailable},
+        };
+
+        let convert = |error| match error {
+            MasterKeyError::KeySourceInvalid(_) => CustodyChanged,
+            _ => Unavailable,
+        };
+        let current = KeySlot::Current;
+        let name = credential_name(&self.names, dir, current).map_err(convert)?;
+        let file = file_name(&self.names, current);
+        let folder = KeyFolder::for_vault(dir).map_err(convert)?;
+        let sealed = self.encrypt(&name, key).map_err(convert)?;
+        let opened = self.decrypt(&name, sealed.to_vec()).map_err(convert)?;
+        if !bool::from(opened.as_bytes().ct_eq(key.as_bytes())) {
+            return Err(Unavailable);
+        }
+        let read =
+            |slot| recovery_slot(&KeySource::SystemCredential, key, self.load_slot(dir, slot));
+        let current = read(current)?;
+        if read(KeySlot::Next)? == RecoverySlot::Unavailable {
+            return Err(Unavailable);
+        }
+        match current {
+            RecoverySlot::Matching => return Ok(()),
+            RecoverySlot::Unavailable => return Err(Unavailable),
+            RecoverySlot::Unopenable => {
+                self.names.check(dir).map_err(convert)?;
+                let bytes = folder
+                    .read(&file, MAX_CREDENTIAL_BYTES)
+                    .map_err(convert)?
+                    .ok_or(Unavailable)?;
+                folder
+                    .copy_from_checked(&folder, &file, &format!("{file}.unopened"), &bytes, || {
+                        self.names.check(dir)
+                    })
+                    .map_err(convert)?;
+            }
+            RecoverySlot::Empty => {}
+        }
+        folder
+            .replace_checked(&file, &sealed, || self.names.check(dir))
+            .map_err(convert)
+    }
+
     pub(in crate::resolver) fn named(names: SlotNames) -> Self {
         Self {
             names,

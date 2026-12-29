@@ -375,6 +375,20 @@ impl Custody {
     ) -> Result<(), MasterKeyError> {
         self.check_operation(has_override, operation, false)
     }
+
+    /// Validate the records before recovery opens the store or touches any key.
+    pub fn validate_recovery(&self, has_override: bool) -> Result<(), MasterKeyError> {
+        if let CustodyState::Invalid {
+            reason,
+            recoverable: false,
+            ..
+        } = self.state()
+        {
+            return Err(MasterKeyError::KeySourceInvalid(reason.clone()));
+        }
+        self.check_scoped_override(has_override)?;
+        self.recheck(&self.vault_dir)
+    }
     pub fn scope(&self) -> Option<KeyScope> {
         self.scope
     }

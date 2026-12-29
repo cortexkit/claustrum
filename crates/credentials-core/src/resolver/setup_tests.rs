@@ -461,3 +461,177 @@ fn a_foreign_change_after_publication_stops_before_the_key_is_written() {
         assert!(!vault.dir.with_file_name("claustrum-key").exists());
     }
 }
+
+#[test]
+fn setup_rejects_a_lease_from_another_vault() {
+    let vault = Vault::new("lease-owner");
+    let other = Vault::new("lease-foreign");
+    let lease = other.custody.acquire_setup_lease().unwrap();
+    let marker = vault.dir.join("key-source");
+    fs::write(
+        &marker,
+        super::super::encode_key_source_v2(SCOPE, Some(&KeySource::Password)).unwrap(),
+    )
+    .unwrap();
+    let selected = Custody::read(&vault.dir, &vault._root);
+    assert!(matches!(selected.plan_scoped_setup(None, true, &lease),
+        Err(MasterKeyError::KeySourceInvalid(reason)) if reason.contains("lease is for another vault folder")
+    ));
+    assert!(!vault.dir.with_file_name("claustrum-key").exists());
+}
+
+#[test]
+fn setup_does_not_publish_when_the_store_became_keyed_after_planning() {
+    let vault = Vault::new("became-keyed");
+    let donor = Vault::new("keyed-donor");
+    super::super::memory_stores::seal(&donor.dir, 0x31);
+    let lease = vault.custody.acquire_setup_lease().unwrap();
+    let plan = vault.plan(&lease, vault.custody.clone());
+    let marker = vault.dir.join("key-source");
+    let original = fs::read(&marker).unwrap();
+    fs::copy(donor.dir.join("store.db"), vault.dir.join("store.db")).unwrap();
+    assert!(matches!(
+        scoped_store_key_state(&vault.dir),
+        Ok(StoreKeyState::Keyed)
+    ));
+    assert!(matches!(
+        plan.finish_with(None, |_| panic!(
+            "a newly keyed store must stop publication"
+        )),
+        Err(MasterKeyError::KeySourceInvalid(reason))
+            if reason.contains("this folder holds a vault whose key isn't set up here")
+    ));
+    assert_eq!(fs::read(marker).unwrap(), original);
+    assert!(!vault.dir.with_file_name("claustrum-key").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_does_not_provision_when_next_arrives_after_the_plan() {
+    use super::super::{MasterKeyStore, NewPassword};
+    use crate::secret::Secret;
+
+    let vault = Vault::new("late-current");
+    let lease = vault.custody.acquire_setup_lease().unwrap();
+    let plan = ScopedSetup {
+        custody: vault.custody.clone(),
+        choice: SetupChoice {
+            source: KeySource::Password,
+            existing: None,
+            refused: vec![],
+        },
+        _lease: &lease,
+    };
+    let password =
+        VaultPassword::new(&Secret::new("synthetic late current password".into())).unwrap();
+    let arrived =
+        VaultPassword::new(&Secret::new("synthetic arrived current password".into())).unwrap();
+    let derived = NewPassword::derive(&arrived).unwrap();
+    let kept = std::cell::OnceCell::new();
+    let path = vault
+        .dir
+        .with_file_name("claustrum-key")
+        .join(format!("sealed-key-{SCOPE}.json"));
+    let result = plan.finish_with(Some(&password), |_| {
+        let selected = Custody::read(&vault.dir, &vault._root);
+        let store = selected.password_store()?;
+        let key = store.first_scoped_key(&vault.dir, &derived)?;
+        store.store_slot(&vault.dir, KeySlot::Next, &key)?;
+        store.clear_slot(&vault.dir, KeySlot::Current)?;
+        assert!(kept.set((key.key_id(), fs::read(&path).unwrap())).is_ok());
+        Ok(())
+    });
+    assert!(
+        matches!(result, Err(MasterKeyError::KeySourceInvalid(reason))
+        if reason.contains("scoped key entries need attention before setup"))
+    );
+    let (id, bytes) = kept.into_inner().unwrap();
+    assert!(fs::read(&path).unwrap() == bytes);
+    let selected = Custody::read(&vault.dir, &vault._root);
+    let store = selected.password_store().unwrap();
+    assert!(store
+        .load_slot(&vault.dir, KeySlot::Current)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        store
+            .load_slot(&vault.dir, KeySlot::Next)
+            .unwrap()
+            .unwrap()
+            .key_id(),
+        id
+    );
+}
+
+#[test]
+fn setup_readback_checks_the_exact_published_bytes() {
+    let vault = Vault::new("selected-readback");
+    let lease = vault.custody.acquire_setup_lease().unwrap();
+    let source = KeySource::SystemCredential;
+    let then = super::super::encode_key_source_v2(SCOPE, Some(&source)).unwrap();
+    let mut different = then.clone();
+    different.push(b'\n');
+    assert!(matches!(
+        vault
+            .plan(&lease, vault.custody.clone())
+            .finish_with(None, |marker| {
+                assert_eq!(fs::read(marker).unwrap(), then);
+                fs::write(marker, &different).unwrap();
+                Ok(())
+            }),
+        Err(MasterKeyError::KeySourceInvalid(_))
+    ));
+    let marker = vault.dir.join("key-source");
+    assert_eq!(fs::read(&marker).unwrap(), different);
+    assert!(!vault.dir.with_file_name("claustrum-key").exists());
+
+    // The strict v2 codec permits only one encoding per scope and source. Independently
+    // exercise the byte check with the expected and actual bytes swapped.
+    fs::write(&marker, &then).unwrap();
+    assert!(vault.custody.read_setup_publication(&source, then).is_ok());
+    assert!(matches!(
+        vault.custody.read_setup_publication(&source, different),
+        Err(MasterKeyError::KeySourceInvalid(_))
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn password_first_scoped_key_never_replaces_a_late_sealed_file() {
+    use super::super::{MasterKeyStore, NewPassword};
+    use crate::secret::Secret;
+
+    for (label, next_only) in [("late-sealed-current", false), ("late-sealed-next", true)] {
+        let vault = Vault::new(label);
+        let _lease = vault.custody.acquire_setup_lease().unwrap();
+        let selected =
+            publish_selection(&vault.custody, &KeySource::Password, fsync_record_parent).unwrap();
+        let store = selected.password_store().unwrap();
+        let password =
+            VaultPassword::new(&Secret::new("synthetic selected password".into())).unwrap();
+        let derived = NewPassword::derive(&password).unwrap();
+        let initial = store.first_scoped_key(&vault.dir, &derived).unwrap();
+        if next_only {
+            store
+                .store_slot(&vault.dir, KeySlot::Next, &initial)
+                .unwrap();
+            store.clear_slot(&vault.dir, KeySlot::Current).unwrap();
+        }
+        store.restart_computer_for_test(&vault.dir);
+        let path = vault
+            .dir
+            .with_file_name("claustrum-key")
+            .join(format!("sealed-key-{SCOPE}.json"));
+        let before = fs::read(&path).unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        assert!(matches!(
+            store.first_scoped_key(&vault.dir, &derived),
+            Err(MasterKeyError::KeyStoreUnwritable(_))
+        ));
+        assert!(fs::read(&path).unwrap() == before);
+        assert_eq!(
+            fs::metadata(path).unwrap().modified().unwrap(),
+            metadata.modified().unwrap()
+        );
+    }
+}

@@ -20,7 +20,9 @@ use crate::{
     federation::hub_recovery_key::FleetRecovery,
     operator_admission,
     read_surface::ReadSurface,
-    recovery_create_route::{keep_key, require_lease, KeepAudit, Refusal},
+    recovery_create_route::{
+        check_keep_baseline, keep_key_after_baseline, require_lease, KeepAudit, Refusal,
+    },
     recovery_create_table::RecoveryBaseline,
     recovery_status_route, RouteEpochs,
 };
@@ -40,6 +42,7 @@ pub(crate) struct ImportHooks {
     pub(crate) while_kdf_permit_held: Option<BlockingHook>,
     pub(crate) before_handoff: Option<fn(&RouteEpochs)>,
     pub(crate) before_lock: Option<BlockingHook>,
+    pub(crate) after_transfer_committing_record: Option<BlockingHook>,
     pub(crate) fail_commit_status_read: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
@@ -187,9 +190,9 @@ fn open_source(source: Source, routes: &RouteEpochs) -> Result<RecoveryKey, Open
     .map_err(|_| OpenRefusal::InputInvalid)
 }
 
-struct StatusView {
-    data_dir: PathBuf,
-    fleet: Arc<FleetRecovery>,
+pub(crate) struct StatusView {
+    pub(crate) data_dir: PathBuf,
+    pub(crate) fleet: Arc<FleetRecovery>,
 }
 
 impl StatusView {
@@ -198,12 +201,12 @@ impl StatusView {
     }
 }
 
-enum Preflight {
+pub(crate) enum Preflight {
     AlreadyKept(Value),
     Confirm(RecoveryBaseline),
 }
 
-fn preflight(
+pub(crate) fn preflight(
     store: &EncryptedStore,
     routes: &RouteEpochs,
     view: &StatusView,
@@ -334,30 +337,60 @@ fn commit(
     let read_refusal = match matches {
         Ok(true) => Refusal::Store,
         Ok(false) | Err(RecoveryRowError::Unreadable) => {
-            let change = if matches!(baseline, RecoveryBaseline::NoKey) {
-                RecoveryChange::Imported
-            } else {
-                RecoveryChange::Replaced
-            };
-            // Confirming the row notifies the fleet fingerprint publisher's store-write subscription.
-            let kept = keep_key(
+            check_keep_baseline(store, baseline)?;
+            return keep_import_after_baseline(
                 surface,
                 routes,
-                &view.data_dir,
+                view,
                 key,
                 baseline,
-                change,
-                KeepAudit {
-                    actor: RecoveryChangeActor::AlfonsoDesktop,
-                    files: &[],
-                },
+                expect_id,
+                RecoveryChangeActor::AlfonsoDesktop,
             );
-            require_lease(store)?;
-            kept?;
-            Refusal::Unfinished
         }
         Err(_) => return Err(Refusal::Store),
     };
+    read_commit_status(store, routes, view, expect_id, read_refusal)
+}
+
+/// Both imports use the same staged write, publication, heal, audit and status reread.
+/// The caller still holds the change lock from the successful baseline check.
+pub(crate) fn keep_import_after_baseline(
+    surface: &ReadSurface,
+    routes: &RouteEpochs,
+    view: &StatusView,
+    key: &RecoveryKey,
+    baseline: &RecoveryBaseline,
+    expect_id: &str,
+    actor: RecoveryChangeActor,
+) -> Result<Value, Refusal> {
+    let change = if matches!(baseline, RecoveryBaseline::NoKey) {
+        RecoveryChange::Imported
+    } else {
+        RecoveryChange::Replaced
+    };
+    // Confirming the row notifies the fleet fingerprint publisher's store-write subscription.
+    let kept = keep_key_after_baseline(
+        surface,
+        routes,
+        &view.data_dir,
+        key,
+        change,
+        KeepAudit { actor, files: &[] },
+    );
+    let store = surface.store();
+    require_lease(store)?;
+    kept?;
+    read_commit_status(store, routes, view, expect_id, Refusal::Unfinished)
+}
+
+fn read_commit_status(
+    store: &EncryptedStore,
+    #[cfg_attr(not(test), allow(unused_variables))] routes: &RouteEpochs,
+    view: &StatusView,
+    expect_id: &str,
+    read_refusal: Refusal,
+) -> Result<Value, Refusal> {
     #[cfg(test)]
     let status = if routes
         .import_hooks()

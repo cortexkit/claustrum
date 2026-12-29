@@ -1,9 +1,5 @@
 //! One live incoming transfer per vault, with independently retried cancellations.
-//! An approved delivery stays in memory; no receiver route or import is registered here.
-#![allow(
-    dead_code,
-    reason = "local receiving routes and the import handoff are not registered yet"
-)]
+#![allow(dead_code, reason = "local receiving routes are not registered yet")]
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -15,17 +11,26 @@ use std::{
 };
 
 use credentials_core::{
-    recovery::RecoveryKey,
+    recovery::{recovery_key_id, RecoveryChangeActor, RecoveryKey},
     recovery_transfer::{
         AnswerAt, CollectRequest, Endpoint, MutationAction, ReceiptState, RefusalBody, RefusalCode,
         ReplyKind, RequestBody, SignedMutation,
     },
+    store::EncryptedStore,
     sync_seal::PrivateKey,
 };
 use ring::rand::SystemRandom;
+use serde_json::Value;
 use tokio::sync::{oneshot, Notify};
 
-use crate::federation::CONSUMER_FACING_DEADLINE;
+use crate::{
+    federation::CONSUMER_FACING_DEADLINE,
+    read_surface::ReadSurface,
+    recovery_create_route::{check_keep_baseline, Refusal},
+    recovery_create_table::RecoveryBaseline,
+    recovery_import_route::{keep_import_after_baseline, StatusView},
+    RouteEpochs,
+};
 
 use super::{
     approvals::sha256,
@@ -36,6 +41,9 @@ use super::{
 };
 
 pub(crate) use super::receiving_peer::{ReceivingPeer, VerifiedOffer};
+
+#[path = "receiving_progress.rs"]
+mod progress;
 
 #[cfg(test)]
 #[path = "receiving_tests.rs"]
@@ -62,6 +70,8 @@ pub(crate) enum Failure {
     InvalidReply,
     UpdateNeeded,
     ComputerRemoved,
+    KeyChanged,
+    Unfinished,
     Store,
     Busy,
     Unknown,
@@ -76,6 +86,14 @@ impl Failure {
             _ => Self::SenderChanged,
         }
     }
+
+    fn from_import(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::KeyChanged => Self::KeyChanged,
+            Refusal::Unfinished => Self::Unfinished,
+            _ => Self::Store,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,10 +102,12 @@ pub(crate) enum Phase {
     Waiting,
     Approved,
     Committing,
+    Imported,
     Declined,
     Expired,
     Cancelled,
     Failed,
+    Unfinished,
 }
 
 #[derive(Clone)]
@@ -116,6 +136,22 @@ pub(crate) enum Carrier {
     Admin,
 }
 
+impl Carrier {
+    fn actor(self) -> RecoveryChangeActor {
+        match self {
+            Self::Desktop => RecoveryChangeActor::AlfonsoDesktop,
+            Self::Admin => RecoveryChangeActor::RouteAdmin,
+        }
+    }
+}
+
+pub(crate) struct ImportTarget {
+    pub(crate) surface: Arc<ReadSurface>,
+    pub(crate) routes: Arc<RouteEpochs>,
+    pub(crate) view: StatusView,
+    pub(crate) baseline: RecoveryBaseline,
+}
+
 pub(crate) struct ReceivingService {
     boot_id: String,
     state: Mutex<State>,
@@ -127,6 +163,7 @@ struct State {
     live: Option<Live>,
     cancels: BTreeMap<String, Cancelling>,
     finals: VecDeque<(TimeSample, AttemptReport)>,
+    unsaved_final: Option<String>,
 }
 
 #[derive(Clone)]
@@ -246,24 +283,33 @@ impl ReceivingService {
         self.state.lock().map_err(|_| Failure::Store)
     }
 
-    /// The caller supplies the fenced `requesting` write through `before_send`. A failed
-    /// write drops the prepared key without installing an attempt or launching IO.
-    /// Call on the blocking pool because that write can wait on the local store.
+    /// Call on the blocking pool: progress must be recorded before starting any peer work.
     pub(crate) fn install_and_drive(
         self: &Arc<Self>,
         peer: ReceivingPeer,
         prepared: Prepared,
         carrier: Carrier,
-        before_send: impl FnOnce(&Report) -> Result<(), Failure>,
+        target: ImportTarget,
     ) -> Result<Report, Failure> {
+        let guard = target
+            .routes
+            .recovery_change_lock()
+            .lock()
+            .map_err(|_| Failure::Store)?;
+        check_keep_baseline(target.surface.store(), &target.baseline)
+            .map_err(Failure::from_import)?;
         peer.check(&prepared.frozen)?;
         let identity = Arc::new(TurnToken::default());
         let live = Live::new(identity.clone(), peer, prepared, carrier);
         let report = live.attempt.report.clone();
-        self.lock()?
-            .install(live, TimeSample::now().ok_or(Failure::Store)?, before_send)?;
+        self.lock()?.install(
+            live,
+            TimeSample::now().ok_or(Failure::Store)?,
+            &self.boot_id,
+        )?;
+        drop(guard);
         let service = self.clone();
-        tokio::spawn(async move { service.drive(identity).await });
+        tokio::spawn(async move { service.drive(identity, target).await });
         Ok(report)
     }
 
@@ -276,6 +322,16 @@ impl ReceivingService {
             .map(|attempt| attempt.report.clone()))
     }
 
+    /// Call on the blocking pool because a past attempt may require a store read.
+    pub(crate) fn progress(&self, store: &EncryptedStore) -> Result<Option<Value>, Failure> {
+        let mut state = self.lock()?;
+        state.prune(TimeSample::now().ok_or(Failure::Store)?);
+        if let Some(attempt) = state.latest.as_deref().and_then(|id| state.find(id)) {
+            return Ok(Some(progress::live(&attempt.report)));
+        }
+        progress::recorded(store)
+    }
+
     /// Cancel is ordered against delivery acceptance and the commit handoff. No
     /// private key or accepted delivery is moved into the cancel worker.
     pub(crate) async fn cancel(
@@ -283,13 +339,25 @@ impl ReceivingService {
         id: &str,
         carrier: Carrier,
     ) -> Result<CancelOutcome, Failure> {
-        let (outcome, work) =
-            self.lock()?
-                .cancel(id, carrier, TimeSample::now().ok_or(Failure::Store)?)?;
-        if let Some(work) = work {
-            let (answer, first) = oneshot::channel();
-            let service = self.clone();
-            tokio::spawn(async move { service.drive_cancel(work, answer).await });
+        let service = self.clone();
+        let id = id.to_owned();
+        let (outcome, first) = tokio::task::spawn_blocking(move || {
+            let (outcome, work) =
+                service
+                    .lock()?
+                    .cancel(&id, carrier, TimeSample::now().ok_or(Failure::Store)?)?;
+            // Once accepted, sending the cancel belongs to the daemon even if
+            // the caller disconnects during the progress write.
+            let first = work.map(|work| {
+                let (answer, first) = oneshot::channel();
+                tokio::spawn(async move { service.drive_cancel(work, answer).await });
+                first
+            });
+            Ok::<_, Failure>((outcome, first))
+        })
+        .await
+        .map_err(|_| Failure::Store)??;
+        if let Some(first) = first {
             if let Ok(Ok(Some(report))) =
                 tokio::time::timeout(CONSUMER_FACING_DEADLINE, first).await
             {
@@ -297,70 +365,6 @@ impl ReceivingService {
             }
         }
         Ok(outcome)
-    }
-
-    pub(crate) fn verified_candidate(&self, id: &str) -> Result<Candidate, Failure> {
-        let state = self.lock()?;
-        let live = state
-            .live
-            .as_ref()
-            .filter(|live| live.matches(id, Phase::Approved))
-            .ok_or(Failure::Unknown)?;
-        Ok(live.frozen.clone())
-    }
-
-    /// Call under the local change lock after a fresh roster read. The callback
-    /// will fence the baseline and record `committing`; no key leaves before it runs.
-    pub(crate) fn take_for_commit(
-        &self,
-        id: &str,
-        before_take: impl FnOnce(&Report) -> Result<(), Failure>,
-    ) -> Result<RecoveryKey, Failure> {
-        let mut state = self.lock()?;
-        let live = state
-            .live
-            .as_mut()
-            .filter(|live| live.matches(id, Phase::Approved))
-            .ok_or(Failure::Unknown)?;
-        let identity = live.identity.clone();
-        let signed = live.signed;
-        let take: Result<Option<RecoveryKey>, Failure> = (|| {
-            live.peer.check(&live.frozen)?;
-            if live
-                .clock
-                .remaining(TimeSample::now().ok_or(Failure::Store)?)
-                .is_zero()
-            {
-                return Ok(None);
-            }
-            before_take(&live.attempt.report)?;
-            live.peer.check(&live.frozen)?;
-            if live
-                .clock
-                .remaining(TimeSample::now().ok_or(Failure::Store)?)
-                .is_zero()
-            {
-                return Ok(None);
-            }
-            live.attempt.report.phase = Phase::Committing;
-            live.identity.stop();
-            Ok(live.delivery.take())
-        })();
-        match take {
-            Ok(Some(key)) => Ok(key),
-            Ok(None) => {
-                state.finish(&identity, End::Expired, TimeSample::now().unwrap_or(signed));
-                Err(Failure::Peer(refusal(RefusalCode::TransferExpired)))
-            }
-            Err(error) => {
-                state.finish(
-                    &identity,
-                    End::Failed(error.clone()),
-                    TimeSample::now().unwrap_or(signed),
-                );
-                Err(error)
-            }
-        }
     }
 }
 
@@ -401,12 +405,36 @@ impl Live {
         }
     }
 
-    fn matches(&self, id: &str, phase: Phase) -> bool {
-        self.attempt.report.request_id == id && self.attempt.report.phase == phase
+    fn ready_to_commit(&mut self, target: &ImportTarget, now: TimeSample) -> Result<(), End> {
+        if self.clock.remaining(now).is_zero() {
+            return Err(End::Expired);
+        }
+        let report = &self.attempt.report;
+        if report.phase != Phase::Approved
+            || self.delivery.as_ref().map(recovery_key_id).as_deref()
+                != Some(report.recovery_key_id.as_str())
+        {
+            return Err(End::Failed(Failure::InvalidReply));
+        }
+        check_keep_baseline(target.surface.store(), &target.baseline).map_err(|error| {
+            match Failure::from_import(error) {
+                Failure::Unfinished => End::Unfinished,
+                failure => End::Failed(failure),
+            }
+        })?;
+        // Only local facts: the last network read finished before taking the change lock.
+        self.peer.check(&self.frozen).map_err(End::Failed)?;
+        let now = TimeSample::now().ok_or(End::Failed(Failure::Store))?;
+        if self.clock.remaining(now).is_zero() {
+            return Err(End::Expired);
+        }
+        Ok(())
     }
 }
 
 enum End {
+    Imported,
+    Unfinished,
     Declined,
     Expired,
     Cancelled,
@@ -416,6 +444,11 @@ enum End {
 impl End {
     fn report(self, report: &mut Report) {
         report.phase = match self {
+            Self::Imported => Phase::Imported,
+            Self::Unfinished => {
+                report.failure = Some(Failure::Unfinished);
+                Phase::Unfinished
+            }
             Self::Declined => Phase::Declined,
             Self::Expired => Phase::Expired,
             Self::Cancelled => Phase::Cancelled,
@@ -430,8 +463,10 @@ impl End {
 
 impl State {
     fn prune(&mut self, now: TimeSample) {
-        self.finals
-            .retain(|(ended, _)| ended.age(now) < RECEIVING_FINAL_RETENTION_LIMIT);
+        self.finals.retain(|(ended, attempt)| {
+            Some(&attempt.report.request_id) == self.unsaved_final.as_ref()
+                || ended.age(now) < RECEIVING_FINAL_RETENTION_LIMIT
+        });
     }
 
     fn find(&self, id: &str) -> Option<&AttemptReport> {
@@ -448,12 +483,7 @@ impl State {
             })
     }
 
-    fn install(
-        &mut self,
-        live: Live,
-        now: TimeSample,
-        before_send: impl FnOnce(&Report) -> Result<(), Failure>,
-    ) -> Result<(), Failure> {
+    fn install(&mut self, live: Live, now: TimeSample, boot_id: &str) -> Result<(), Failure> {
         self.prune(now);
         if self.live.is_some() || self.cancels.len() >= MAX_UNCONFIRMED_CANCELS {
             return Err(Failure::Busy);
@@ -462,7 +492,9 @@ impl State {
         if self.find(&report.request_id).is_some() {
             return Err(Failure::Store);
         }
-        before_send(report)?;
+        progress::start(live.peer.store(), boot_id, report)?;
+        self.unsaved_final = None;
+        self.prune(now);
         self.latest = Some(report.request_id.clone());
         self.live = Some(live);
         Ok(())
@@ -485,12 +517,31 @@ impl State {
 
     fn finish(&mut self, identity: &Arc<TurnToken>, end: End, now: TimeSample) {
         if self.active(identity).is_some() {
-            let mut live = self.live.take().expect("matched live attempt");
-            live.identity.stop();
-            live.private = None;
-            live.delivery = None;
-            end.report(&mut live.attempt.report);
-            self.push_final(now, live.attempt);
+            self.finish_live(end, now);
+        }
+    }
+
+    fn finish_live(&mut self, end: End, now: TimeSample) -> Option<AckWork> {
+        let mut live = self.live.take().expect("matched live attempt");
+        live.identity.stop();
+        live.private = None;
+        live.delivery = None;
+        let ack = matches!(end, End::Imported).then(|| AckWork {
+            peer: live.peer.clone(),
+            start: live.body,
+            digest: live.request_digest,
+        });
+        end.report(&mut live.attempt.report);
+        self.save_final(live.peer.store(), &live.attempt.report);
+        self.push_final(now, live.attempt);
+        ack
+    }
+
+    fn save_final(&mut self, store: &EncryptedStore, report: &Report) {
+        if !matches!(progress::save_final(store, report), Ok(true))
+            && self.latest.as_ref() == Some(&report.request_id)
+        {
+            self.unsaved_final = Some(report.request_id.clone());
         }
     }
 
@@ -542,6 +593,7 @@ impl State {
         drop(live.delivery);
         let mut attempt = live.attempt;
         attempt.report.cancel_unconfirmed = true;
+        self.save_final(live.peer.store(), &attempt.report);
         let (start, digest) = (live.body, live.request_digest);
         let identity = Arc::new(TurnToken::default());
         self.cancels.insert(
@@ -591,6 +643,37 @@ struct CancelWork {
     frozen: Candidate,
     start: RequestBody,
     digest: String,
+}
+
+struct AckWork {
+    peer: ReceivingPeer,
+    start: RequestBody,
+    digest: String,
+}
+
+impl AckWork {
+    async fn send(self) {
+        let mut body = self.start;
+        body.action = MutationAction::Ack;
+        body.request_sha256 = Some(self.digest);
+        body.receive_key_b64url = None;
+        let member = body.sender.computer.clone();
+        let peer = self.peer.clone();
+        // Keeping the key changes the recovery rows checked before commit. For
+        // this acknowledgement, require the current vault identity and signing key.
+        let Ok(Ok(signed)) = tokio::task::spawn_blocking(move || peer.sign_ack(&body)).await else {
+            return;
+        };
+        let Some(now) = TimeSample::now() else { return };
+        let _ = self
+            .peer
+            .call(
+                &member,
+                receiving_peer::mutate(&signed),
+                now.elapsed + CONSUMER_FACING_DEADLINE,
+            )
+            .await;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -756,8 +839,11 @@ impl Live {
                         self.attempt.report.expires_at_ms = card.expires_at_ms;
                         self.attempt.report.answer_at = Some(card.answer_at);
                         self.card = Some(card);
-                        // Local `approved` means a verified delivery is ready for commit.
-                        self.attempt.report.phase = Phase::Waiting;
+                        self.attempt.report.phase = if receipt.state == Approved {
+                            Phase::Approved
+                        } else {
+                            Phase::Waiting
+                        };
                         if receipt.state == Approved && !self.saw_approved_receipt {
                             self.saw_approved_receipt = true;
                             self.saw_start_receipt = true;
@@ -811,7 +897,8 @@ impl Live {
 }
 
 impl ReceivingService {
-    async fn drive(self: Arc<Self>, identity: Arc<TurnToken>) {
+    async fn drive(self: Arc<Self>, identity: Arc<TurnToken>, target: ImportTarget) {
+        let mut target = Some(target);
         let mut next = Next::Start;
         let mut delay = Duration::ZERO;
         let mut backoff = Backoff::new();
@@ -828,7 +915,11 @@ impl ReceivingService {
             let checked_peer = peer.clone();
             let member = frozen.peer().computer.clone();
             let preflight = tokio::task::spawn_blocking(move || {
-                let evidence = checked_peer.check(&frozen);
+                let evidence = if matches!(next, Next::Hold) {
+                    Ok(())
+                } else {
+                    checked_peer.check(&frozen)
+                };
                 turn.before_step(&token, evidence, next, delay)
             });
             match preflight.await {
@@ -869,12 +960,141 @@ impl ReceivingService {
                     let Ok(Some((scheduled, pace))) = step else {
                         return;
                     };
+                    if matches!(scheduled, Next::Hold) {
+                        let target = target
+                            .take()
+                            .expect("only one verified delivery is accepted");
+                        let service = self.clone();
+                        let token = identity.clone();
+                        tokio::spawn(async move {
+                            service.commit_delivery(token, peer, member, target).await
+                        });
+                    }
                     next = scheduled;
                     delay = backoff.delay(pace);
                 }
                 _ => return,
             }
         }
+    }
+
+    async fn commit_delivery(
+        self: Arc<Self>,
+        token: Arc<TurnToken>,
+        peer: ReceivingPeer,
+        member: String,
+        target: ImportTarget,
+    ) {
+        if token.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let refreshed = peer.fresh(&member).await;
+        let service = self.clone();
+        let commit_token = token.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            if let Err(failure) = refreshed {
+                service.end_commit(&commit_token, End::Failed(failure));
+                return None;
+            }
+            service.commit_under_lock(&commit_token, &target)
+        })
+        .await;
+        match result {
+            Ok(Some(ack)) => ack.send().await,
+            Ok(None) => {}
+            Err(_) => {
+                let _ = tokio::task::spawn_blocking(move || {
+                    self.end_commit(&token, End::Unfinished);
+                })
+                .await;
+            }
+        }
+    }
+
+    fn commit_under_lock(&self, token: &Arc<TurnToken>, target: &ImportTarget) -> Option<AckWork> {
+        #[cfg(test)]
+        if let Some(hook) = &target.routes.import_hooks().before_lock {
+            hook();
+        }
+        let lock = target.routes.recovery_change_lock().lock();
+        let Ok(_guard) = lock else {
+            self.end_commit(token, End::Failed(Failure::Store));
+            return None;
+        };
+        let prepared = self.at_commit_fence(token, target, |live| {
+            progress::committing(live.peer.store(), &live.attempt.report).map_err(End::Failed)
+        });
+        prepared?;
+        #[cfg(test)]
+        if let Some(hook) = &target
+            .routes
+            .import_hooks()
+            .after_transfer_committing_record
+        {
+            hook();
+        }
+        // Cancellation remains possible until this check, even after the progress write.
+        let (key, selected, actor) = self.at_commit_fence(token, target, |live| {
+            let key = live
+                .delivery
+                .take()
+                .ok_or(End::Failed(Failure::InvalidReply))?;
+            live.attempt.report.phase = Phase::Committing;
+            live.identity.stop();
+            Ok((
+                key,
+                live.body.recovery_key_id.clone(),
+                live.attempt.carrier.actor(),
+            ))
+        })?;
+        let result = keep_import_after_baseline(
+            &target.surface,
+            &target.routes,
+            &target.view,
+            &key,
+            &target.baseline,
+            &selected,
+            actor,
+        );
+        drop(key);
+        // Once the guarded write was called, only its conclusive reread can report success.
+        let end = if result.is_ok() {
+            End::Imported
+        } else {
+            End::Unfinished
+        };
+        self.end_commit(token, end)
+    }
+
+    fn at_commit_fence<T>(
+        &self,
+        token: &Arc<TurnToken>,
+        target: &ImportTarget,
+        action: impl FnOnce(&mut Live) -> Result<T, End>,
+    ) -> Option<T> {
+        let mut state = self.lock().ok()?;
+        let now = state.time_or_retire(token)?;
+        let live = state.active(token)?;
+        match live
+            .ready_to_commit(target, now)
+            .and_then(|()| action(live))
+        {
+            Ok(value) => Some(value),
+            Err(end) => {
+                state.finish(token, end, now);
+                None
+            }
+        }
+    }
+
+    fn end_commit(&self, token: &Arc<TurnToken>, end: End) -> Option<AckWork> {
+        let mut state = self.lock().ok()?;
+        let live = state
+            .live
+            .as_ref()
+            .filter(|live| Arc::ptr_eq(&live.identity, token))?;
+        let now = TimeSample::now().unwrap_or(live.signed);
+        state.finish_live(end, now)
     }
 
     fn before_step(

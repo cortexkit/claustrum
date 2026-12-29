@@ -1454,15 +1454,97 @@ async fn recovery_peer_ingress_stalled_roster_read_has_bounded_fair_waiters() {
 
 #[tokio::test]
 async fn recovery_receiver_uses_real_carrier_and_stops_before_local_commit() {
+    receiver_commit_case(CommitCase::BindingChanged).await;
+}
+
+#[tokio::test]
+async fn recovery_receiver_confirms_audits_and_sends_one_ack_for_each_carrier() {
+    receiver_commit_case(CommitCase::Confirmed(
+        super::super::receiving::Carrier::Desktop,
+    ))
+    .await;
+    receiver_commit_case(CommitCase::Confirmed(
+        super::super::receiving::Carrier::Admin,
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn recovery_receiver_progress_failures_stop_or_preserve_the_real_outcome() {
+    receiver_commit_case(CommitCase::FailStartRecord).await;
+    receiver_commit_case(CommitCase::FailCommitRecord).await;
+    receiver_commit_case(CommitCase::FailStoredRecord).await;
+    receiver_commit_case(CommitCase::FailStatusReread).await;
+}
+
+#[tokio::test]
+async fn recovery_receiver_can_cancel_after_the_commit_record_but_not_after_staging() {
+    receiver_commit_case(CommitCase::CancelBeforeCommit).await;
+    receiver_commit_case(CommitCase::CancelAfterStage).await;
+}
+
+#[tokio::test]
+async fn recovery_receiver_unfinished_writes_never_ack_and_reopen_uses_the_vault_actor() {
+    use super::super::receiving::Carrier;
+    receiver_commit_case(CommitCase::LoseWriter).await;
+    receiver_commit_case(CommitCase::CrashAfterPublication(Carrier::Desktop)).await;
+    receiver_commit_case(CommitCase::CrashAfterPublication(Carrier::Admin)).await;
+}
+
+#[tokio::test]
+async fn recovery_receiver_refuses_a_changed_unreadable_baseline_without_writing() {
+    receiver_commit_case(CommitCase::UnreadableChanged).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommitCase {
+    BindingChanged,
+    Confirmed(super::super::receiving::Carrier),
+    FailStartRecord,
+    FailCommitRecord,
+    FailStoredRecord,
+    FailStatusReread,
+    CancelBeforeCommit,
+    CancelAfterStage,
+    UnreadableChanged,
+    LoseWriter,
+    CrashAfterPublication(super::super::receiving::Carrier),
+}
+
+async fn receiver_commit_case(case: CommitCase) {
     use super::super::{
         clock::TimeSample,
-        receiving::{Carrier, Failure, Phase, Prepared, ReceivingPeer},
+        receiving::{
+            CancelOutcome, Carrier, Failure, ImportTarget, Phase, Prepared, ReceivingPeer,
+        },
         Side,
     };
-    use crate::federation::remote_read::fed_provider_module;
-    use credentials_core::recovery_transfer::CardBinding;
+    use crate::{
+        federation::remote_read::fed_provider_module,
+        recovery_import_route::{self, ImportHooks, Preflight, StatusView},
+        RouteEpochs,
+    };
+    use credentials_core::{
+        recovery::{
+            inject_wrap_file_fault, overwrite_confirmed_recovery_envelope_for_test,
+            recovery_key_id, WrapFileFault,
+        },
+        recovery_transfer::CardBinding,
+    };
 
     let rig = Rig::new().await;
+    let data_dir = rig.db.parent().unwrap().to_owned();
+    let damage_confirmed = |bytes: &[u8]| {
+        let conn = rusqlite::Connection::open(&rig.db).unwrap();
+        assert_eq!(
+            overwrite_confirmed_recovery_envelope_for_test(&conn, bytes).unwrap(),
+            1
+        );
+    };
+    if case == CommitCase::UnreadableChanged {
+        damage_confirmed(b"unreadable baseline");
+    }
+    let expected = recovery_key_id(&RecoveryKey::new([8; 32]));
     let source = fed_provider_module(CALLER);
     let evidence = &rig.surface.recovery_transfer_peers;
     let outbound = rig.admin.home().outbound().unwrap();
@@ -1526,7 +1608,7 @@ async fn recovery_receiver_uses_real_carrier_and_stops_before_local_commit() {
             ..selected.own().clone()
         },
         fleet_id: selected.fleet().to_owned(),
-        recovery_key_id: rig.key_id.clone(),
+        recovery_key_id: expected.clone(),
         issued_at_ms: TimeSample::now().unwrap().wall_ms,
     };
     let approved_offer = json!(ReplyKind::Offer(offer));
@@ -1535,41 +1617,85 @@ async fn recovery_receiver_uses_real_carrier_and_stops_before_local_commit() {
         OP_RECOVERY_KEY_COLLECT,
         Reply::Ok(approved_offer.clone()),
     );
-    let verified = wait_for_signal(peer.offer(CALLER, &rig.key_id))
-        .await
-        .ok()
-        .unwrap();
-    assert!(!verified.names_match_here());
-    let prepared = wait_for_signal(Prepared::after_confirmation(&peer, verified))
-        .await
-        .ok()
-        .unwrap();
-    assert!(matches!(
-        service.install_and_drive(peer.clone(), prepared, Carrier::Admin, |_| Err(
-            Failure::Store
-        )),
-        Err(Failure::Store)
-    ));
-    assert!(service.report(None).ok().flatten().is_none());
-    assert!(!rig
-        .stand
-        .methods(&source)
-        .contains(&OP_RECOVERY_KEY_REQUEST.to_owned()));
+    let row_fault = match case {
+        CommitCase::FailStartRecord => Some(("INSERT", "requesting")),
+        CommitCase::FailCommitRecord => Some(("UPDATE", "committing")),
+        CommitCase::FailStoredRecord => Some(("UPDATE", "stored")),
+        _ => None,
+    };
+    if let Some((event, phase)) = row_fault {
+        rusqlite::Connection::open(&rig.db).unwrap().execute_batch(&format!(
+            "CREATE TRIGGER refuse_progress BEFORE {event} ON settings
+             WHEN NEW.name = 'recovery.transfer_progress' AND json_extract(NEW.value, '$.state') = '{phase}'
+             BEGIN SELECT RAISE(ABORT, 'fixture refuses progress'); END;"
+        )).unwrap();
+    }
 
     // The test responder holds only public request material; its selected key is
     // an isolated fixture. It first returns a card, then seals for that exact poll.
-    let request = Arc::new(Mutex::new(None));
+    let request: Arc<Mutex<Option<(RequestBody, String, String)>>> = Arc::new(Mutex::new(None));
     let bound = request.clone();
+    let acks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let acks_observed = acks.clone();
+    let receiver = Arc::downgrade(&rig.store);
     rig.stand.answer(
         TARGET_MODULE,
         OP_RECOVERY_KEY_REQUEST,
         Reply::Handler(Responder(Arc::new(move |params| {
             let bound = bound.clone();
+            let acks = acks_observed.clone();
+            let receiver = receiver.clone();
             Box::pin(async move {
                 let mutation =
                     SignedMutation::decode(&serde_json::to_vec(&params).unwrap()).unwrap();
+                if mutation.body().action != MutationAction::Start {
+                    let (start, digest, _) = bound.lock().unwrap().clone().unwrap();
+                    let body = mutation.body();
+                    assert_eq!(body.request_id, start.request_id);
+                    assert_eq!(body.request_sha256.as_deref(), Some(digest.as_str()));
+                    assert!(body.receive_key_b64url.is_none());
+                    let state = match body.action {
+                        MutationAction::Ack => {
+                            let receiver = receiver.upgrade().unwrap();
+                            assert!(!receiver.has_pending_recovery_key().unwrap());
+                            assert_eq!(
+                                recovery_key_id(
+                                    &receiver.read_confirmed_recovery_key().unwrap().unwrap()
+                                ),
+                                start.recovery_key_id
+                            );
+                            assert_eq!(acks.fetch_add(1, std::sync::atomic::Ordering::SeqCst), 0);
+                            // Losing the peer's reply must not cause another ack or another import.
+                            return Reply::RetrySafe("fed_peer_offline".to_owned());
+                        }
+                        MutationAction::Cancel => ReceiptState::Cancelled,
+                        MutationAction::Start => unreachable!(),
+                    };
+                    return Reply::Ok(json!(ReplyKind::Receipt(Receipt {
+                        process_id: start.process_id,
+                        request_id: start.request_id,
+                        request_sha256: digest,
+                        state,
+                        nonce: None,
+                        card_id: None,
+                        statement_b64url: None,
+                        answer_at: None,
+                        reason: None,
+                    })));
+                }
                 let start = mutation.body().clone();
                 assert!(start.action == MutationAction::Start);
+                let saved = receiver
+                    .upgrade()
+                    .unwrap()
+                    .recovery_transfer_progress()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(saved.request_id, start.request_id);
+                assert_eq!(
+                    saved.state,
+                    credentials_core::store::RecoveryTransferProgressState::Requesting
+                );
                 assert_eq!(start.sender.name, "Studio over there");
                 assert_eq!(start.receiver.name, "Home over there");
                 let digest = mutation.start_sha256().unwrap();
@@ -1635,7 +1761,7 @@ async fn recovery_receiver_uses_real_carrier_and_stops_before_local_commit() {
                 issued_at_ms,
                 expires_at_ms: issued_at_ms + 10_000,
             };
-            let key = RecoveryKey::new([9; 32]);
+            let key = RecoveryKey::new([8; 32]);
             let sealed = sync_seal::seal(
                 &start.receive_key().unwrap(),
                 key.expose(),
@@ -1654,38 +1780,274 @@ async fn recovery_receiver_uses_real_carrier_and_stops_before_local_commit() {
     })));
     rig.stand
         .answer(TARGET_MODULE, OP_RECOVERY_KEY_COLLECT, poller);
-    let verified = wait_for_signal(peer.offer(CALLER, &rig.key_id))
+    let mut routes = RouteEpochs::default();
+    let (signal, reached) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let handoff = Mutex::new(Some((signal, resume)));
+    let pause = Box::new(move || {
+        let (signal, resume) = handoff.lock().unwrap().take().unwrap();
+        signal.send(()).unwrap();
+        resume.recv().unwrap();
+    });
+    let wrap_fault = Mutex::new(None);
+    let wrap_fault = Arc::new(wrap_fault);
+    routes.9 = match case {
+        CommitCase::BindingChanged | CommitCase::UnreadableChanged => ImportHooks {
+            before_lock: Some(pause),
+            ..Default::default()
+        },
+        CommitCase::CancelBeforeCommit => ImportHooks {
+            after_transfer_committing_record: Some(pause),
+            ..Default::default()
+        },
+        CommitCase::FailStatusReread => ImportHooks {
+            fail_commit_status_read: Some(Box::new(|| true)),
+            ..Default::default()
+        },
+        CommitCase::CancelAfterStage => {
+            routes.8.after_stage = Some(Box::new(move |_| pause()));
+            ImportHooks::default()
+        }
+        CommitCase::LoseWriter => {
+            let db = rig.db.clone();
+            routes.8.after_stage = Some(Box::new(move |store| {
+                assert_eq!(
+                    rusqlite::Connection::open(&db)
+                        .unwrap()
+                        .execute(
+                            "UPDATE cortexkit_fence SET epoch = epoch + 1 WHERE id = 0",
+                            [],
+                        )
+                        .unwrap(),
+                    1
+                );
+                assert!(store.discard_pending_recovery_key().is_err());
+                assert!(store.is_fenced_out());
+            }));
+            ImportHooks::default()
+        }
+        CommitCase::CrashAfterPublication(_) => {
+            let fault = wrap_fault.clone();
+            let data_dir = data_dir.clone();
+            routes.8.after_stage = Some(Box::new(move |_| {
+                *fault.lock().unwrap() = Some(inject_wrap_file_fault(
+                    &data_dir,
+                    WrapFileFault::ParentSyncAfterRename,
+                ));
+            }));
+            ImportHooks::default()
+        }
+        _ => ImportHooks::default(),
+    };
+    let view = StatusView {
+        data_dir: data_dir.clone(),
+        fleet: rig.admin.fleet_recovery(),
+    };
+    let Preflight::Confirm(baseline) =
+        recovery_import_route::preflight(&rig.store, &routes, &view, &expected).unwrap()
+    else {
+        panic!("the receiver has a different baseline");
+    };
+    let target = ImportTarget {
+        surface: rig.surface.clone(),
+        routes: Arc::new(routes),
+        view,
+        baseline,
+    };
+    let verified = wait_for_signal(peer.offer(CALLER, &expected))
         .await
         .ok()
         .unwrap();
     assert_eq!(verified.offered().process_id, other_boot);
+    assert!(!verified.names_match_here());
     let prepared = wait_for_signal(Prepared::after_confirmation(&peer, verified))
         .await
         .ok()
         .unwrap();
-    let started = service
-        .install_and_drive(peer, prepared, Carrier::Admin, |report| {
-            assert!(report.phase == Phase::Requesting);
-            assert!(report.answer_at.is_none());
-            assert!(!rig
-                .stand
-                .methods(&source)
-                .contains(&OP_RECOVERY_KEY_REQUEST.to_owned()));
-            Ok(())
-        })
-        .ok()
-        .unwrap();
-    wait_until(|| service.verified_candidate(&started.request_id).is_ok()).await;
+    let carrier = match case {
+        CommitCase::Confirmed(carrier) | CommitCase::CrashAfterPublication(carrier) => carrier,
+        _ => Carrier::Admin,
+    };
+    let started = service.install_and_drive(peer, prepared, carrier, target);
+    if case == CommitCase::FailStartRecord {
+        assert!(matches!(started, Err(Failure::Store)));
+        assert!(service.report(None).ok().flatten().is_none());
+        assert!(!rig
+            .stand
+            .methods(&source)
+            .contains(&OP_RECOVERY_KEY_REQUEST.to_owned()));
+        assert!(rig.store.recovery_transfer_progress().unwrap().is_none());
+        return;
+    }
+    let started = started.ok().unwrap();
+    assert!(started.phase == Phase::Requesting);
+    assert!(started.answer_at.is_none());
 
-    // A changed pairing observed after verification still retires the held result.
-    rig.observe_pairing_notice(&rig.repaired_receiver());
-    assert!(matches!(
-        service.take_for_commit(&started.request_id, |_| panic!("lost binding")),
-        Err(Failure::SenderChanged)
-    ));
-    assert!(matches!(
-        service.report(None).ok().flatten().unwrap().failure,
-        Some(Failure::SenderChanged)
-    ));
-    assert!(rig.transfer_rows().is_empty());
+    if matches!(
+        case,
+        CommitCase::BindingChanged
+            | CommitCase::UnreadableChanged
+            | CommitCase::CancelBeforeCommit
+            | CommitCase::CancelAfterStage
+    ) {
+        wait_for_signal(reached).await.unwrap();
+        let paused = service.report(None).ok().flatten().unwrap();
+        assert_eq!(paused.expires_at_ms, started.expires_at_ms - 1);
+        let saved = rig.store.recovery_transfer_progress().unwrap().unwrap();
+        if matches!(
+            case,
+            CommitCase::BindingChanged | CommitCase::UnreadableChanged
+        ) {
+            assert!(paused.phase == Phase::Approved);
+            assert_eq!(saved.expires_at_ms, started.expires_at_ms);
+            if case == CommitCase::BindingChanged {
+                rig.observe_pairing_notice(&rig.repaired_receiver());
+            } else {
+                damage_confirmed(b"different unreadable row");
+            }
+        } else {
+            assert_eq!(saved.expires_at_ms, paused.expires_at_ms);
+            let result = wait_for_signal(service.cancel(&started.request_id, carrier)).await;
+            if case == CommitCase::CancelBeforeCommit {
+                assert!(paused.phase == Phase::Approved);
+                assert!(matches!(result, Ok(CancelOutcome::Cancelled(_))));
+            } else {
+                assert!(paused.phase == Phase::Committing);
+                assert!(matches!(result, Ok(CancelOutcome::Committing(_))));
+            }
+        }
+        release.send(()).unwrap();
+    }
+
+    let (phase, progress, wrote_key, sent_ack) = match case {
+        CommitCase::BindingChanged
+        | CommitCase::FailCommitRecord
+        | CommitCase::UnreadableChanged => (Phase::Failed, "failed", false, false),
+        CommitCase::CancelBeforeCommit => (Phase::Cancelled, "cancelled", false, false),
+        CommitCase::FailStatusReread => (Phase::Unfinished, "unfinished", true, false),
+        CommitCase::LoseWriter | CommitCase::CrashAfterPublication(_) => {
+            (Phase::Unfinished, "unfinished", false, false)
+        }
+        _ => (Phase::Imported, "stored", true, true),
+    };
+    wait_until(|| {
+        service
+            .report(None)
+            .ok()
+            .flatten()
+            .is_some_and(|report| report.phase == phase)
+    })
+    .await;
+    assert_eq!(
+        service.progress(&rig.store).ok().flatten().unwrap()["state"],
+        progress
+    );
+    if case == CommitCase::BindingChanged {
+        assert!(matches!(
+            service.report(None).ok().flatten().unwrap().failure,
+            Some(Failure::SenderChanged)
+        ));
+    }
+    if case == CommitCase::UnreadableChanged {
+        assert!(matches!(
+            service.report(None).ok().flatten().unwrap().failure,
+            Some(Failure::KeyChanged)
+        ));
+    }
+    if sent_ack {
+        wait_until(|| acks.load(std::sync::atomic::Ordering::SeqCst) == 1).await;
+    } else {
+        assert_eq!(acks.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+    let pending = matches!(
+        case,
+        CommitCase::LoseWriter | CommitCase::CrashAfterPublication(_)
+    );
+    let confirmed = rig.store.read_confirmed_recovery_key();
+    if case == CommitCase::UnreadableChanged {
+        assert!(matches!(
+            confirmed,
+            Err(credentials_core::recovery::RecoveryRowError::Unreadable)
+        ));
+    } else {
+        assert_eq!(
+            recovery_key_id(&confirmed.unwrap().unwrap()),
+            if wrote_key { &expected } else { &rig.key_id }.as_str()
+        );
+    }
+    assert_eq!(rig.store.has_pending_recovery_key().unwrap(), pending);
+    let rows = rig.store.read_audit(None).unwrap();
+    let rows: Vec<_> = rows
+        .iter()
+        .filter(|row| row.op == AuditOp::RecoveryKeyReplaced.as_str())
+        .collect();
+    assert_eq!(rows.len(), usize::from(wrote_key));
+    if let Some(row) = rows.first() {
+        assert_eq!(
+            row.actor,
+            match carrier {
+                Carrier::Desktop => "operator_app:alfonso-desktop",
+                Carrier::Admin => "route-admin",
+            }
+        );
+        assert_eq!(row.payload_hash.as_deref(), Some(expected.as_str()));
+    }
+    let restarted = super::super::receiving::ReceivingService::new(service.boot_id().to_owned());
+    let restarted_progress = restarted.progress(&rig.store).ok().flatten().unwrap();
+    assert_eq!(
+        restarted_progress["state"],
+        if case == CommitCase::FailStoredRecord {
+            "unfinished"
+        } else {
+            progress
+        }
+    );
+    assert!(restarted.report(None).ok().flatten().is_none());
+    assert_eq!(rig.store.verify_audit_chain().unwrap(), None);
+
+    if matches!(case, CommitCase::CrashAfterPublication(_)) {
+        use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+        use credentials_core::key::{MasterKey, MASTER_KEY_LEN};
+
+        drop(wrap_fault.lock().unwrap().take());
+        // Reopening acquires a new writer. The normal startup heal, not the progress
+        // record, confirms the pending change and appends the single import audit.
+        let descriptor = StorageDescriptor {
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: rig.db.to_str().unwrap().into(),
+            },
+        };
+        let old_writer = Arc::downgrade(&rig.store);
+        drop((rig.surface, rig.admin, rig.store));
+        wait_until(|| old_writer.upgrade().is_none()).await;
+        let reopened = EncryptedStore::open(
+            open_sqlite(&descriptor).unwrap(),
+            MasterKey::from_bytes([140; MASTER_KEY_LEN]),
+        )
+        .unwrap();
+        reopened
+            .heal_recovery(&data_dir, RecoveryChangeActor::Vault)
+            .unwrap();
+        assert!(!reopened.has_pending_recovery_key().unwrap());
+        assert_eq!(
+            recovery_key_id(&reopened.read_confirmed_recovery_key().unwrap().unwrap()),
+            expected
+        );
+        let rows = reopened.read_audit(None).unwrap();
+        let rows: Vec<_> = rows
+            .iter()
+            .filter(|row| row.op == AuditOp::RecoveryKeyReplaced.as_str())
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].actor, "vault");
+        assert_eq!(reopened.verify_audit_chain().unwrap(), None);
+        assert_eq!(
+            restarted.progress(&reopened).ok().flatten().unwrap()["state"],
+            "unfinished"
+        );
+        assert_eq!(acks.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
 }

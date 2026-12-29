@@ -26,6 +26,7 @@ use serde_json::{json, value::RawValue, Value};
 use tokio::time::Instant;
 
 use crate::federation::{
+    hub_binding::transfer_local_facts,
     ingress::{OP_RECOVERY_KEY_COLLECT, OP_RECOVERY_KEY_REQUEST},
     management_surface,
     remote_read::fed_provider_module,
@@ -72,6 +73,10 @@ impl ReceivingPeer {
             store,
             client,
         }
+    }
+
+    pub(super) fn store(&self) -> &EncryptedStore {
+        &self.store
     }
 
     pub(crate) async fn offer(&self, from: &str, expected: &str) -> Result<VerifiedOffer, Failure> {
@@ -144,6 +149,24 @@ impl ReceivingPeer {
         let signed =
             sign_recovery_transfer_request(&self.store, body).map_err(Failure::from_evidence)?;
         self.check(frozen)?;
+        Ok(signed)
+    }
+
+    pub(super) fn sign_ack(&self, body: &RequestBody) -> Result<SignedMutation, Failure> {
+        let current = transfer_local_facts(&self.store).map_err(|_| Failure::Store)?;
+        if body.action != MutationAction::Ack
+            || current.removed
+            || current.member != body.receiver.computer
+            || current.fleet != body.fleet_id
+            || current.public_key_id != body.receiver_key_id
+        {
+            return Err(Failure::SenderChanged);
+        }
+        let signed =
+            sign_recovery_transfer_request(&self.store, body).map_err(Failure::from_evidence)?;
+        if transfer_local_facts(&self.store).map_err(|_| Failure::Store)? != current {
+            return Err(Failure::SenderChanged);
+        }
         Ok(signed)
     }
 

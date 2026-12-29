@@ -1860,6 +1860,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "callosum_fleet.rs",
         "callosum_fleet/keybook.rs",
         "callosum_fleet/lifecycle.rs",
+        "callosum_fleet/shown.rs",
+        "callosum_fleet/shown_tests.rs",
         "callosum_fleet/tests.rs",
         "module_secret.rs",
         "module_secret_tests.rs",

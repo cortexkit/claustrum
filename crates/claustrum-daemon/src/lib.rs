@@ -2222,6 +2222,7 @@ impl std::fmt::Debug for ReadRequest {
                 | secret_phone::OP_ACCESS_APPROVE
                 | secret_phone::KEY_DEPOSIT_OP
                 | callosum_fleet::DELIVER
+                | callosum_fleet::SHOWN
                 | policy_token::OP_POLICY_TOKEN
                 | policy_token::OP_INSTALLATION_REPOSITORIES
                 | github_app_present::OP
@@ -4687,6 +4688,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
+                name: callosum_fleet::SHOWN.into(),
+                description: Some("Offer a permission a paired computer reports applying.".into()),
+                kind: ManagementOperationKind::Mutate,
+            },
+            ManagementOperation {
                 name: callosum_fleet::HELD.into(),
                 description: Some("List signed fleet record containers held by the vault guard.".into()),
                 kind: ManagementOperationKind::Query,
@@ -5630,6 +5636,7 @@ mod tests {
                 "Sign this computer's permission results",
             ),
             ("fleet.record_deliver", "Receive a shared permission change"),
+            ("fleet.record_shown", "Receive a remote permission report"),
             ("fleet.records_held", "List held permission changes"),
             (
                 "fleet.records_caught_up",

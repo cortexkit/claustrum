@@ -166,6 +166,7 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         "Sign this computer's permission results",
     ),
     ("fleet.record_deliver", "Receive a shared permission change"),
+    ("fleet.record_shown", "Receive a remote permission report"),
     ("fleet.records_held", "List held permission changes"),
     (
         "fleet.records_caught_up",

@@ -1440,6 +1440,7 @@ mod connectors_contract {
                 // Devices by its attested identity, never a grant selector.
                 crate::callosum_fleet::RECORD_SIGN
                 | crate::callosum_fleet::DELIVER
+                | crate::callosum_fleet::SHOWN
                 | crate::callosum_fleet::HELD
                 | crate::callosum_fleet::CAUGHT_UP => None,
                 // Owner-only: a module reaches its own space by its attested identity,

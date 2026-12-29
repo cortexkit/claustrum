@@ -11357,6 +11357,7 @@ fields with the wrong type return `invalid_params`.
 | Method | Parameters | Successful reply |
 |---|---|---|
 | `fleet.record_deliver` | `{container_b64url}` | `{}` after taking in the delivery. The string contains the signed container in unpadded base64url, at most 143,134 characters (107,350 bytes). Delivery is at least once. |
+| `fleet.record_shown` | `{container_b64url}` | `{}` after taking in or discarding a display-only offer. The container has the same encoding and limits as ordinary delivery. |
 | `fleet.records_held` | `{cursor?}` | `{containers_b64url, next_cursor?}`. Up to 64 containers, bounded also by the local route frame's body limit. |
 | `fleet.records_caught_up` | `{through, fleet_id?}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). If present, `fleet_id` must be a string of 32 lowercase hex digits; `null` is invalid. |
 
@@ -11405,6 +11406,35 @@ delivery only and are checked again on redelivery. A display mismatch on a first
 delivery does not hold a record; a display mismatch learned for an already held
 record can change its held answer and be reported. The vault logs rejected
 deliveries without the container.
+
+**Display-only offers (`fleet-guard-shown/v1`).** The capability is not advertised
+until the vault can list and revoke these offers. Only the local Connected Devices
+route may offer them, with the same admission and ingress order as ordinary delivery.
+Connected Devices offers a grant from its record bucket only for an unknown signer
+and no verified revoke, after checking the canonical record, group and issuer and
+the paired target's signed applied result for the exact id and record digest. These
+offers follow ordinary delivery, independently of `fleet.records_caught_up`, once
+per vault start, after `callosum.fleet_resync`, and again ten minutes after an error.
+There is no end-of-snapshot or eviction notice.
+
+The vault first discards malformed containers and grants it cannot show from the
+signed contents alone. It takes only Claustrum grants for one computer, for one
+supported secret action with a website or API-key destination and a valid holder.
+An ended timed permission is discarded; `deliver_until_ms` doesn't limit display.
+If the contents qualify but this vault has no machine id, it replies with transient
+`machine_id_unavailable`. A store failure, a different fleet, or no current fleet
+gets transient `store_error`. Otherwise a grant for this computer or from a known
+or removed signer is discarded. Discards get `{}`; transient replies have the same
+shape as ordinary delivery. In particular, a foreign issuer gets `{}` even when the
+fleet also differs.
+
+A qualifying offer is kept only in memory. An identical resend does not refresh it.
+Temporary local conditions, including a pending catch-up, do not prevent receipt.
+The offer neither verifies the original signer nor changes any permission. It does
+not write a record, provide first-arrival evidence, enter `fleet.records_held`, advance
+catch-up, or send a result or other call to Connected Devices. Ordinary delivery of
+the matching record drops the offer and evaluates the delivery normally. A restart
+starts with no offers.
 
 The vault sends `callosum.fleet_result_report` to Connected Devices locally with
 `{record_id, record_digest, state, reason?, superseded_by?, seq}`. Connected

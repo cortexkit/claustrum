@@ -29,6 +29,8 @@ mod deny_producer;
 mod producer;
 #[path = "../../../credentials-module/tests/fixtures/permissions_secret_fleet_producer.rs"]
 mod secret_producer;
+#[path = "shown_tests.rs"]
+mod shown_tests;
 
 const MACHINE: &str = "0000000000000000000000000000000a";
 const PEER: &str = "0000000000000000000000000000000b";

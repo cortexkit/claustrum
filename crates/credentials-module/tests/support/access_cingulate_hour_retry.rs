@@ -380,6 +380,36 @@ async fn hour_retry_preserves_a_timely_answer_when_state_changes_in_flight() {
 }
 
 #[tokio::test]
+async fn hour_retry_skips_a_still_open_card_when_the_signed_hour_arrives_before_claim() {
+    let mut t = Sending::new().await;
+    let keys = ready_for_guard(&t);
+    let card = t.hour("first", NOW);
+    let body = t.claim(&card);
+    let pressed = NOW + 2;
+    let winner = hour_answer(&body, pressed);
+    // The second card forces an app check after selection but before the retry claim.
+    let unsent = t.hour("unrelated", NOW + 1);
+    let apps = Held::new();
+    t.fixture.answer(APP_FEATURES, Reply::Hold(apps.clone()));
+    let before_claim = async {
+        wait_for_signal(apps.arrived()).await;
+        assert_eq!(t.state(&card), (true, 1, None, None, false));
+        hold_container(&t, &winner, pressed).await;
+        apps.release(Reply::Ok(json!({})));
+    };
+    tokio::join!(t.pass(pressed), before_claim);
+    assert!(t.fixture.requests(FILINGS).is_empty());
+    assert_eq!(t.state(&unsent).1, 0);
+    assert_eq!(t.state(&card), (true, 1, None, None, false));
+    restart_feed(&mut t, pressed + 1, vec![winner.clone()]).await;
+    assert_pinned_hour(&t, &card, &winner, pressed + HOUR_MS);
+    assert_eq!(
+        deliver(&t, &winner, pressed + 2, Some(keys)).await,
+        (ResultState::Applied, None)
+    );
+}
+
+#[tokio::test]
 async fn hour_retry_recovers_a_closed_card_even_with_a_matching_container_held() {
     for reserved in [false, true] {
         let mut t = Sending::new().await;

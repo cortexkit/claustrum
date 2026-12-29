@@ -168,6 +168,10 @@ fn initialize_rows(
         let Some(scope) = scope else { continue };
         let mut ids = BTreeMap::new();
         for rule in canonical_rules(&scope)? {
+            // A key that names a site twice must not keep the vault from opening.
+            if ids.contains_key(&rule) {
+                continue;
+            }
             let local_id = mint_rule_id()?;
             tx.execute(
                 "INSERT INTO agent_secret_rules (incarnation, local_id, rule) VALUES (?1, ?2, ?3)",

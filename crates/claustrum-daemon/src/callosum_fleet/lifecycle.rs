@@ -188,13 +188,14 @@ impl Carrier {
         retry_interval: Duration,
     ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
         let carrier = &surface.fleet_carrier;
+        let _ = surface.store().start_fleet_guard();
         let writes = surface.subscribe_writes();
         let hold = StartupHold::acquire(surface).await;
         let callosum = carrier.callosum(client.as_ref());
-        if !carrier
+        let checked = carrier
             .recheck_with_keys(surface, &callosum, Recheck::Startup, ready(None))
-            .await
-        {
+            .await;
+        if matches!(checked, Err(error) if !error.is_fleet_guard_mark_unpublished()) {
             return None;
         }
         carrier.startup_read_pending.store(true, Ordering::Relaxed);
@@ -311,6 +312,7 @@ impl Carrier {
             keybook::read(&callosum, guard, surface.store()),
         )
         .await
+        .is_ok()
     }
 
     pub(crate) async fn change_desktop_key(
@@ -338,7 +340,8 @@ impl Carrier {
         else {
             return transient("store_error");
         };
-        self.recheck_with_keys(surface, &callosum, Recheck::LocalChange, ready(Some(keys)))
+        let _ = self
+            .recheck_with_keys(surface, &callosum, Recheck::LocalChange, ready(Some(keys)))
             .await;
         if !proved {
             return json!({"error":{"code":"key_not_proven","class":"permanent"}});
@@ -352,9 +355,9 @@ impl Carrier {
         callosum: &Callosum,
         trigger: Recheck,
         keys: impl std::future::Future<Output = Option<FleetKeyBook>>,
-    ) -> bool {
+    ) -> Result<(), StoreOpError> {
         let Some(guard) = surface.fleet_record_guard() else {
-            return true;
+            return Ok(());
         };
         if trigger == Recheck::Adopted {
             self.adoption_pending.store(true, Ordering::Relaxed);
@@ -373,19 +376,20 @@ impl Carrier {
         } else {
             trigger
         };
-        if guard
+        if let Err(error) = guard
             .recheck(surface.store(), now_ms, trigger, ready(keys), &sink)
             .await
-            .is_err()
         {
-            tracing::warn!(target: "ck_claustrum::callosum_fleet::lifecycle", "fleet record re-evaluation failed");
-            return false;
+            if !error.is_fleet_guard_mark_unpublished() {
+                tracing::warn!(target: "ck_claustrum::callosum_fleet::lifecycle", "fleet record re-evaluation failed");
+            }
+            return Err(error);
         }
         self.adoption_pending.store(false, Ordering::Relaxed);
         if have_keys {
             self.startup_read_pending.store(false, Ordering::Relaxed);
         }
-        true
+        Ok(())
     }
 
     pub(crate) fn adoption_pending(&self) -> bool {
@@ -463,9 +467,7 @@ impl Carrier {
         mut writes: watch::Receiver<()>,
         mut last_rechecked: u64,
     ) {
-        let Some(guard) = surface.fleet_record_guard() else {
-            return;
-        };
+        let guard = surface.fleet_record_guard();
         let carrier = &surface.fleet_carrier;
         let mut retry_at = None;
         let mut recheck_failed = false;
@@ -474,7 +476,7 @@ impl Carrier {
         loop {
             // Once for each start, but only when the fleet's records are here. Their arrival is
             // a store write, which wakes this loop.
-            if leftovers_wait {
+            if let Some(guard) = guard.filter(|_| leftovers_wait) {
                 match guard.end_leftover_secret_permissions(surface.store(), now_ms) {
                     Ok(done) => leftovers_wait = !done,
                     Err(_) => recheck_failed = true,
@@ -482,13 +484,21 @@ impl Carrier {
             }
             // A wake after a deadline must not make that deadline disappear
             // from the schedule before evaluation notices the elapsed time.
-            let work = guard.recheck_work(surface.store(), last_rechecked);
+            let work = guard.map(|guard| guard.recheck_work(surface.store(), last_rechecked));
             let needs_retry = recheck_failed
                 || answers_waiting
-                || carrier.startup_read_pending.load(Ordering::Relaxed)
-                || carrier.adoption_pending()
-                || work.as_ref().map_or(true, |work| work.retry);
-            let deadline = work.ok().and_then(|work| work.next_deadline_ms);
+                || surface.store().fleet_guard_mark_pending()
+                || surface.store().fleet_guard_startup_pending()
+                || guard.is_some_and(|_| {
+                    carrier.startup_read_pending.load(Ordering::Relaxed)
+                        || carrier.adoption_pending()
+                })
+                || work
+                    .as_ref()
+                    .is_some_and(|work| work.as_ref().map_or(true, |work| work.retry));
+            let deadline = work
+                .and_then(Result::ok)
+                .and_then(|work| work.next_deadline_ms);
             let retry = if needs_retry {
                 *retry_at.get_or_insert_with(|| Instant::now() + retry_interval)
             } else {
@@ -507,6 +517,17 @@ impl Carrier {
                     Recheck::LocalChange
                 }
             };
+            if matches!(trigger, Recheck::Retry) {
+                let store = surface.store();
+                if store.fleet_guard_startup_pending() {
+                    let _ = store.start_fleet_guard();
+                } else {
+                    let _ = store.retry_fleet_guard_mark();
+                }
+            }
+            if guard.is_none() {
+                continue;
+            }
             let _serial = carrier.serial.lock().await;
             last_rechecked = now_ms();
             // A committed card answer changes the store, which wakes this loop.

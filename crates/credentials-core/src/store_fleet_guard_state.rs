@@ -330,6 +330,19 @@ impl Live {
 }
 
 impl EncryptedStore {
+    /// Arm the watch only after the opening check and any resulting mark write.
+    pub fn start_fleet_guard(&self) -> Result<(), GuardTransitionError> {
+        if self.fleet_guard_startup_pending() {
+            self.prepare_fleet_guard_startup(true, || self.retry_fleet_guard_mark())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn fleet_guard_startup_pending(&self) -> bool {
+        self.fleet_guard_gate.live().startup_mark != StartupMark::Ready
+    }
+
     /// Run once, before reading any book. The caller must compare the existing mark before
     /// writing it. A retry after a publication failure publishes the already committed pause.
     pub fn prepare_fleet_guard_startup(
@@ -343,18 +356,14 @@ impl EncryptedStore {
             return Ok(());
         }
         if startup_mark == StartupMark::Unchecked {
-            let paused = self
-                .fenced_write(|tx| {
+            self.fenced_write_defer_mark(
+                |tx| {
                     // A stored question is never live in a new process, even with a good mark.
                     retire_question(tx)?;
                     let current = current_fleet(tx)?;
                     if !mark_matches {
-                        invalidate_all(tx, PauseCause::MarkMismatch)?;
-                        if let Some(fleet) = current {
-                            invalidate(tx, &fleet, PauseCause::MarkMismatch)?;
-                        }
-                        rotate_mark_and_retire_question(tx)?;
-                        return Ok(true);
+                        invalidate_for_mark_mismatch(tx)?;
+                        return Ok(());
                     }
                     // Only the current fleet's unresolved removals can delay this start.
                     // Selecting another fleet already requires a fresh catch-up for that fleet.
@@ -365,21 +374,14 @@ impl EncryptedStore {
                                 &fleet,
                                 PauseCause::UnresolvedOwnRemoval,
                             )?;
-                            return Ok(true);
                         }
                     }
-                    Ok(false)
-                })
-                .map_err(|error| GuardTransitionError::Store(error.into()))?;
-            self.fleet_guard_gate.live().startup_mark = if paused {
-                StartupMark::Unpublished
-            } else {
-                StartupMark::Ready
-            };
-            if !paused {
-                self.signal_commit(true);
-                return Ok(());
-            }
+                    Ok(())
+                },
+                |_| {},
+            )
+            .map_err(|error| GuardTransitionError::Store(error.into()))?;
+            self.fleet_guard_gate.live().startup_mark = StartupMark::Unpublished;
         }
         publish().map_err(GuardTransitionError::Publish)?;
         self.fleet_guard_gate.live().startup_mark = StartupMark::Ready;
@@ -526,7 +528,7 @@ impl EncryptedStore {
             .clone()
             .expect("transition staged");
         if !pending.committed {
-            self.fenced_write(|tx| pending.write(tx))
+            self.fenced_write_defer_mark(|tx| pending.write(tx), |_| {})
                 .map_err(|error| GuardTransitionError::Store(error.into()))?;
             self.fleet_guard_gate
                 .live()
@@ -693,6 +695,14 @@ pub fn invalidate_for_guard_pause(
     cause: PauseCause,
 ) -> rusqlite::Result<()> {
     invalidate(tx, fleet, cause)?;
+    rotate_mark_and_retire_question(tx)
+}
+
+pub(super) fn invalidate_for_mark_mismatch(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    invalidate_all(tx, PauseCause::MarkMismatch)?;
+    if let Some(fleet) = current_fleet(tx)? {
+        invalidate(tx, &fleet, PauseCause::MarkMismatch)?;
+    }
     rotate_mark_and_retire_question(tx)
 }
 

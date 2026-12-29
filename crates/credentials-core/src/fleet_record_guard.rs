@@ -404,7 +404,7 @@ impl FleetRecordGuard {
         let secret_action = &secret_delivery::SECRET_ACTIONS.only_use;
         #[cfg(test)]
         let secret_action = self.secret_action.unwrap_or(secret_action);
-        let step = store.with_fleet_record_transaction_at(now_ms, |tx, now| {
+        let step = store.fleet_record_commit_at(now_ms, |tx, now| {
             evaluate(
                 tx,
                 &Evaluation {
@@ -426,6 +426,12 @@ impl FleetRecordGuard {
         match step {
             Step::NeedKeys => Ok(None),
             Step::Done(value, batch) => {
+                if let Err(error) = store.retry_fleet_guard_mark() {
+                    if let Some(batch) = batch {
+                        dispatch.defer_unpublished(batch);
+                    }
+                    return Err(error);
+                }
                 if let Some(batch) = batch {
                     dispatch.send(batch, sink);
                 }

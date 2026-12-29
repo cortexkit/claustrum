@@ -3,6 +3,121 @@ use crate::{fleet::RECORD_KEY_ID, signing::ed25519_public_bytes};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
 #[tokio::test]
+async fn fleet_guard_mark_failure_defers_delivery_reply_and_report_until_retry() {
+    let (dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let signer = device(&secret);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &Cell::new(0),
+    };
+    let revoke = revoke(2, 21, vec![cancel(1)]);
+    let removal = signed(&revoke, None, &signer, &secret);
+    let mark_path = dir.join("fleet-guard.mark");
+    store.test_fail_fleet_guard_mark_after_rename();
+
+    let reply = guard
+        .deliver(&store, &removal, || 22, ready(Some(book)), &reports)
+        .await;
+    assert!(
+        reply
+            .as_ref()
+            .is_err_and(StoreOpError::is_fleet_guard_mark_unpublished),
+        "unexpected delivery outcome: {reply:?}",
+    );
+    assert!(reports.sent().is_empty());
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&revoke))
+            .unwrap()
+            .unwrap()
+            .phase,
+        RecordPhase::Accepted
+    );
+    assert!(store.fleet_guard_mark_pending());
+    assert_eq!(
+        guard
+            .deliver(&store, &removal, || 23, unexpected_keybook(), &reports)
+            .await
+            .unwrap(),
+        applied()
+    );
+    assert_eq!(reports.sent().len(), 1);
+    assert!(mark_path.is_file());
+    assert!(!store.fleet_guard_mark_pending());
+}
+
+#[tokio::test]
+async fn fleet_guard_mark_tracks_recheck_verification_without_a_delivery() {
+    let (dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let signer = device(&secret);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &Cell::new(0),
+    };
+    let revoke = revoke(2, 21, vec![cancel(1)]);
+    let removal = signed(&revoke, None, &signer, &secret);
+    let mark_path = dir.join("fleet-guard.mark");
+
+    assert_eq!(
+        guard
+            .deliver(&store, &removal, || 22, ready(None::<Book<'_>>), &reports)
+            .await
+            .unwrap(),
+        answer("keybook_unavailable")
+    );
+    let unverified = std::fs::read(&mark_path).unwrap();
+    let before_reports = reports.sent().len();
+    store.test_fail_fleet_guard_mark_after_rename();
+    let reply = guard
+        .recheck(
+            &store,
+            || 23,
+            Recheck::LocalChange,
+            ready(Some(book)),
+            &reports,
+        )
+        .await;
+    assert_eq!(reports.sent().len(), before_reports);
+    guard
+        .recheck(
+            &store,
+            || 24,
+            Recheck::Retry,
+            ready(None::<Book<'_>>),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert!(!store.fleet_guard_mark_pending());
+    assert!(
+        reply
+            .as_ref()
+            .is_err_and(StoreOpError::is_fleet_guard_mark_unpublished),
+        "unexpected recheck outcome: {reply:?}",
+    );
+    let verified = std::fs::read(&mark_path).unwrap();
+    assert_eq!(&unverified[..32], &verified[..32]);
+    assert_ne!(&unverified[32..], &verified[32..]);
+    assert_eq!(reports.sent().len(), before_reports + 1);
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&revoke))
+            .unwrap()
+            .unwrap()
+            .phase,
+        RecordPhase::Accepted
+    );
+}
+
+#[tokio::test]
 async fn identical_redelivery_dispatches_only_the_current_answer_once() {
     let (_dir, _, store) = rig();
     fleet(&store, FLEET);

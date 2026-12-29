@@ -53,39 +53,44 @@ impl EncryptedStore {
     /// book on this watch, or while the current answer is kept back. An unanswered retry keeps
     /// the same name. Send outside the store transaction; the daemon owns the retry timer.
     pub fn fleet_guard_catch_up_request(&self) -> Result<Option<String>, StoreOpError> {
-        let (mut live, request, minted) = self.fenced_write(|raw| {
-            let live = self.fleet_guard_gate.live();
-            let Some(fleet) = live.question_fleet(raw)? else {
-                return Ok((live, None, false));
-            };
-            let tx = FleetRecordTransaction::for_read(raw, self);
-            if let Some(question) = live.current_question(raw, &fleet)? {
-                let deferred = tx
-                    .kept_back_caught_up()?
-                    .is_some_and(|notice| notice.request == question.request);
-                return Ok((live, (!deferred).then_some(question.request), false));
-            }
-            if !live.readable
-                || super::stored_catch_up(raw, &fleet)?.is_some_and(|caught| {
-                    caught.eligible() && caught.membership == live.accepted.membership
-                })
-            {
-                return Ok((live, None, false));
-            }
-            retire_question(raw)?;
-            let request = raw.query_row(
-                "INSERT INTO fleet_guard_question (singleton, request, fleet_id, membership)
+        let (mut live, request, minted) = self.fenced_write_defer_mark(
+            |raw| {
+                let live = self.fleet_guard_gate.live();
+                let Some(fleet) = live.question_fleet(raw)? else {
+                    return Ok((live, None, false));
+                };
+                let tx = FleetRecordTransaction::for_read(raw, self);
+                if let Some(question) = live.current_question(raw, &fleet)? {
+                    let deferred = tx
+                        .kept_back_caught_up()?
+                        .is_some_and(|notice| notice.request == question.request);
+                    return Ok((live, (!deferred).then_some(question.request), false));
+                }
+                if !live.readable
+                    || super::stored_catch_up(raw, &fleet)?.is_some_and(|caught| {
+                        caught.eligible() && caught.membership == live.accepted.membership
+                    })
+                {
+                    return Ok((live, None, false));
+                }
+                retire_question(raw)?;
+                let request = raw.query_row(
+                    "INSERT INTO fleet_guard_question (singleton, request, fleet_id, membership)
                  VALUES (1, lower(hex(randomblob(16))), ?1, ?2) RETURNING request",
-                rusqlite::params![fleet, live.accepted.membership],
-                |r| r.get::<_, String>(0),
-            )?;
-            Ok((live, Some(request), true))
-        })?;
+                    rusqlite::params![fleet, live.accepted.membership],
+                    |r| r.get::<_, String>(0),
+                )?;
+                Ok((live, Some(request), true))
+            },
+            |_| {},
+        )?;
         if minted {
             live.retire_live_question();
             let epoch = QuestionEpoch(live.question_epoch);
             live.question = request.clone().map(|id| (epoch, id));
         }
+        drop(live);
+        self.publish_fleet_guard_mark_best_effort();
         Ok(request)
     }
 
@@ -117,7 +122,7 @@ impl EncryptedStore {
         through: u64,
         request: Option<&str>,
     ) -> Result<bool, StoreOpError> {
-        let (mut live, outcome) = self.fenced_write_with_change_count(
+        let (mut live, outcome) = self.commit_fenced_write(
             |raw| {
                 let live = self.fleet_guard_gate.live();
                 let tx = FleetRecordTransaction::for_read(raw, self);
@@ -128,13 +133,15 @@ impl EncryptedStore {
             |_| {},
         )?;
         finish_answer(&mut live, outcome);
+        drop(live);
+        self.publish_fleet_guard_mark_best_effort();
         Ok(outcome.switch_opened())
     }
 
     /// Call after the waiting-record recheck using this exact book has committed, with
     /// delivery serialized against that recheck. An older recheck cannot release an answer.
     pub fn fleet_guard_rechecked(&self, book: BookEpoch) -> Result<bool, StoreOpError> {
-        let (mut live, outcome, checked) = self.fenced_write_with_change_count(
+        let (mut live, outcome, checked) = self.commit_fenced_write(
             |raw| {
                 let live = self.fleet_guard_gate.live();
                 if !live.readable || live.book_epoch != book.0 || live.pending.is_some() {
@@ -150,6 +157,8 @@ impl EncryptedStore {
             live.checked_book = Some(book);
         }
         finish_answer(&mut live, outcome);
+        drop(live);
+        self.publish_fleet_guard_mark_best_effort();
         Ok(outcome.switch_opened())
     }
 

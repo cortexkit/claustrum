@@ -222,7 +222,17 @@ impl EncryptedStore {
         clock: impl FnOnce() -> u64,
         f: impl FnOnce(&FleetRecordTransaction<'_, '_>, u64) -> rusqlite::Result<T>,
     ) -> Result<T, StoreOpError> {
-        self.fenced_write_with_change_count(
+        let value = self.fleet_record_commit_at(clock, f)?;
+        self.publish_fleet_guard_mark_best_effort();
+        Ok(value)
+    }
+
+    pub(crate) fn fleet_record_commit_at<T>(
+        &self,
+        clock: impl FnOnce() -> u64,
+        f: impl FnOnce(&FleetRecordTransaction<'_, '_>, u64) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreOpError> {
+        self.commit_fenced_write(
             |tx| {
                 let before = tx.total_changes();
                 let tx = FleetRecordTransaction::for_read(tx, self);

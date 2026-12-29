@@ -51,6 +51,8 @@ pub struct ShownGrant {
     pub holder: ShownHolder,
     pub methods: Option<Vec<String>>,
     pub sign_in: bool,
+    /// Display metadata for a terminal history report; never evidence for applying a grant.
+    pub history_row: Option<serde_json::Value>,
 }
 
 impl ShownGrant {

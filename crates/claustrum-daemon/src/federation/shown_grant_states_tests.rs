@@ -28,6 +28,7 @@ fn grant(id: u8, target: &str) -> ShownGrant {
         },
         methods: None,
         sign_in: false,
+        history_row: None,
     }
 }
 

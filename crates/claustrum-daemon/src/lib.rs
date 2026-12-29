@@ -1142,11 +1142,8 @@ where
     let _login_move_guard = AbortOnDrop(tokio::spawn(Arc::clone(admin.login_moves()).run()));
     let _app_installation_guard =
         AbortOnDrop(tokio::spawn(Arc::clone(&admin).watch_app_installations()));
-    let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
-        Arc::clone(surface.store()),
-        outbound.clone(),
-        Arc::clone(routes.phone_requests()),
-    ));
+    let _approvals =
+        access_cingulate::spawn_workers(surface.store(), &outbound, routes.phone_requests());
     let _join_card_guard = access_cingulate::join::start(
         &surface,
         outbound.clone(),

@@ -112,6 +112,7 @@ impl EncryptedStore {
     }
 
     /// Apply only after the caller's admission checks, in the same transaction as the audit.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn revoke_shown_grant_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -120,6 +121,7 @@ impl EncryptedStore {
         evidence: Option<&ShownRevokeEvidence>,
         actor: &str,
         now: i64,
+        terminal: bool,
     ) -> rusqlite::Result<Result<Value, SecretError>> {
         if !request.is_valid() {
             return Ok(Err(SecretError::InvalidParams));
@@ -191,6 +193,14 @@ impl EncryptedStore {
         if !records.has_open_off_target_removal(&grant.fleet, &grant.key.id, &grant.row_key)? {
             records.queue_shown_grant_removal(grant, now)?;
             self.audit_fleet_grant_revoke(tx, actor, &grant.key.id)?;
+            if terminal {
+                let press = crate::store::terminal_history::Press { verified: false };
+                press.save_remote_removal(
+                    tx,
+                    now as i64,
+                    grant.history_row.iter().cloned().collect(),
+                )?;
+            }
         }
         Ok(Ok(json!({"outcome":"revoked"})))
     }

@@ -1264,6 +1264,7 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
     admin.bind(EPOCH, Principal::Direct, None, None).await;
     let initial_audit = fixture.store.read_audit(None).unwrap();
     let mut count = initial_audit.len();
+    let mut presses = 0;
     for (body, expected_ops) in [
         (json!({"op":"admin.status","v":1}), [].as_slice()),
         (
@@ -1355,8 +1356,28 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
             }
             None => (None, None),
         };
-        let terminal_rows = store_rows_with_sync_item(&admin, true, terminal_item);
-        let desktop_rows = store_rows_with_sync_item(&operator, true, desktop_item);
+        let mut terminal_rows = store_rows_with_sync_item(&admin, true, terminal_item);
+        let mut desktop_rows = store_rows_with_sync_item(&operator, true, desktop_item);
+        // Only a terminal revoke queues Approvals history. Compare all other
+        // durable state, including the sequence counters for other tables.
+        if matches!(
+            name.as_str(),
+            "admin.grant_revoke_v2" | "admin.enroll_revoke"
+        ) {
+            presses += 1;
+        }
+        assert_eq!(
+            terminal_rows
+                .remove("terminal_history_outbox")
+                .unwrap()
+                .len(),
+            presses
+        );
+        assert_eq!(desktop_rows.remove("terminal_history_outbox"), Some(vec![]));
+        let seq = terminal_rows.get_mut("sqlite_sequence").unwrap();
+        let count_before = seq.len();
+        seq.retain(|row| row[0] != rusqlite::types::Value::Text("terminal_history_outbox".into()));
+        assert_eq!(count_before - seq.len(), usize::from(presses > 0));
         assert_eq!(
             desktop_rows.keys().collect::<Vec<_>>(),
             terminal_rows.keys().collect::<Vec<_>>(),

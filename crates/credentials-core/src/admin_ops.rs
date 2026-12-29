@@ -2431,6 +2431,7 @@ pub fn apply_fenced(
     let runtime = ApplyRuntime {
         machine: None,
         fence,
+        terminal: false,
     };
     apply_inner(store, op, actor, context, None, &mut None, runtime)
 }
@@ -2442,6 +2443,7 @@ struct ApplyRuntime<'a> {
     machine: Option<&'a str>,
     /// The row incarnation a paired-device change was reviewed against.
     fence: IncarnationFence<'a>,
+    terminal: bool,
 }
 
 /// Apply an admin operation with the daemon's local fleet machine identity.
@@ -2456,8 +2458,35 @@ pub fn apply_on_machine(
     let runtime = ApplyRuntime {
         machine: Some(machine),
         fence: IncarnationFence::NONE,
+        terminal: false,
     };
     apply_inner(store, op, actor, context, None, &mut None, runtime)
+}
+
+/// Apply an authenticated terminal command, online or holding the offline write lease.
+/// Do not use for an Approvals card answer, an operator page or a paired device.
+pub fn apply_terminal(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+    context: ApprovalContext<'_>,
+    confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
+    machine: Option<&str>,
+) -> Result<serde_json::Value, StoreOpError> {
+    let runtime = ApplyRuntime {
+        machine,
+        terminal: true,
+        ..ApplyRuntime::default()
+    };
+    apply_inner(
+        store,
+        op,
+        actor,
+        context,
+        confirmed_flow_pins,
+        &mut None,
+        runtime,
+    )
 }
 
 impl AdminOpBody {
@@ -2833,7 +2862,11 @@ fn apply_op(
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
     runtime: ApplyRuntime<'_>,
 ) -> Result<serde_json::Value, StoreOpError> {
-    let ApplyRuntime { machine, fence } = runtime;
+    let ApplyRuntime {
+        machine,
+        fence,
+        terminal,
+    } = runtime;
     if !op.has_valid_schema_version() {
         return Err(StoreOpError::Encode(format!(
             "unsupported admin op schema version/variant pairing {}",
@@ -2863,7 +2896,12 @@ fn apply_op(
         .map_or(ApprovalGuard::EXEMPT, |op| {
             ApprovalGuard::for_op(op, context)
         })
-        .with_confirmed_flow_pins(confirmed_flow_pins);
+        .with_confirmed_flow_pins(confirmed_flow_pins)
+        .with_terminal_history(terminal.then_some(crate::store::terminal_history::Press {
+            // Direct admission supplies effects only after the vault checked the person
+            // for this operation. An empty plan and an offline lease are not checks.
+            verified: matches!(context, ApprovalContext::Confirmed { effects, .. } if !effects.is_empty()),
+        }));
     let keeps_only_here = op.keeps_only_here().is_some();
     match op {
         AdminOpBody::ApprovalPreview { .. } => Err(StoreOpError::Encode(
@@ -3027,7 +3065,7 @@ fn apply_op(
         }
         AdminOpBody::EnrollRevoke { name, .. } => {
             let removed_grants: Vec<serde_json::Value> = store
-                .revoke_enrollment(&name, actor)?
+                .revoke_enrollment_with_history(&name, actor, approval.terminal_history())?
                 .iter()
                 .map(|grant| {
                     serde_json::json!({
@@ -3408,13 +3446,14 @@ fn apply_op(
                 &stored_selector,
                 operation,
             );
-            match store.revoke_read_grant_audited(
+            match store.revoke_read_grant_with_history(
                 &principal_kind,
                 &principal_id,
                 selector_kind,
                 &stored_selector,
                 operation,
                 AuditCtx::route_admin(AuditOp::GrantRevoke, actor),
+                approval.terminal_history(),
             ) {
                 Err(StoreOpError::NotFound)
                     if principal_kind == "reserved"
@@ -3704,7 +3743,9 @@ fn apply_op(
         AdminOpBody::SecretRevokeGrant {
             request: SecretRevokeGrantRequest::Plain { grant_id },
             ..
-        } => store.secret_operator_revoke_audited(&grant_id, actor),
+        } => {
+            store.secret_operator_revoke_with_history(&grant_id, actor, approval.terminal_history())
+        }
         op @ AdminOpBody::SecretRevokeGrant {
             request: SecretRevokeGrantRequest::Shown { .. },
             ..

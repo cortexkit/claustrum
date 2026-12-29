@@ -1703,6 +1703,15 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 | `media_keys_for_new_keys` | `"automatic"`: keep the provider's default groups. | `"ask"`: a new key joins the default `media-provider` group only with an explicit Yes. |
 | `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs you to verify it's you. |
 
+Explicit grants and revokes from `ck auth` also appear in Approvals history when
+Approvals supports the reports. This includes grants added by approving a plugin,
+grants removed by revoking it, and secret grant revokes. A remote permission's
+history line records that you asked here to remove it; it does not mean the other
+computer has received the removal. Deleting a saved key, changing GitHub settings,
+and answering an Approvals card do not add a separate permission-history line.
+If the vault or Approvals is offline, the audit log still records the command; up to
+200 recent commands wait to be reported for up to 30 days.
+
 On the phone, a key's plan, "paid by a plan" and a monthly allowance never ask for that check, at any level. In the terminal and the desktop app of this computer the last two ask at `"approve"`. From the desktop app on another computer every change to this vault's sign-ins, keys and secrets asks, at any level, and the question appears on that other computer.
 
 The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced, to "Access changes from ck auth wait until you verify it's you" at Careful, and to "Access changes from ck auth are refused; only the Alfonso app can make them" at Locked. The vault records the same value, `"approve"`, for Careful and Locked. At Locked the service answers the vault's question with `app_only`, and `ck auth` exits 8 with that reason and says what to do.

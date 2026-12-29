@@ -183,6 +183,7 @@ pub struct InertSecretCopyRow {
     /// Whether the signed row also covers pressing the website's sign-in button.
     pub sign_in: bool,
     pub removed: bool,
+    pub(super) history_row: Option<serde_json::Value>,
 }
 
 /// What one cancel takes from a grant: one row or, without a key, every row, and one action
@@ -327,6 +328,14 @@ pub(crate) fn list_inert_secret_copies(
     tx: &FleetRecordTransaction<'_, '_>,
     fleet: &str,
 ) -> rusqlite::Result<Vec<InertSecretCopy>> {
+    list_inert_secret_copies_with_history(tx, fleet, false)
+}
+
+pub(super) fn list_inert_secret_copies_with_history(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    history: bool,
+) -> rusqlite::Result<Vec<InertSecretCopy>> {
     let copies = tx.inert_copies(fleet)?;
     if copies.is_empty() {
         return Ok(Vec::new());
@@ -357,6 +366,16 @@ pub(crate) fn list_inert_secret_copies(
                     holder: row.holder().clone(),
                     methods: row.methods().map(<[String]>::to_vec),
                     sign_in: signed_sign_in(row),
+                    history_row: if history {
+                        super::secret_permission_rows::remote_removal_row(
+                            &copy.key.id,
+                            row,
+                            grant.issued_at_ms,
+                            payload.expires_at_ms(),
+                        )
+                    } else {
+                        None
+                    },
                 })
                 .collect();
             Ok(InertSecretCopy {

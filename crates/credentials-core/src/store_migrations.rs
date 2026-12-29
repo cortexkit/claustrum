@@ -1494,6 +1494,15 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::COPILOT_USAGE_SCHEMA_VERSION,
         statements: "ALTER TABLE credentials ADD COLUMN copilot_usage_attempt_ms INTEGER;",
     },
+    Migration {
+        version: super::TERMINAL_HISTORY_SCHEMA_VERSION,
+        statements: "CREATE TABLE terminal_history_outbox (\
+                         seq INTEGER PRIMARY KEY AUTOINCREMENT,\
+                         pressed_at_ms INTEGER NOT NULL,\
+                         given TEXT,\
+                         removed TEXT\
+                     );",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

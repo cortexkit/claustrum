@@ -204,12 +204,24 @@ impl EncryptedStore {
         agent_id: Option<&str>,
         now: i64,
     ) -> Result<Value, SecretError> {
-        self.store.with_conn(|conn| {
-            let read = conn.unchecked_transaction()?;
-            let conn = &read;
-            let sign_in = crate::store::fleet_records::secrets::grant_sign_in_column(conn)?;
-            let mut stmt = conn.prepare(&format!("SELECT g.grant_id,g.agent_id,g.scope_kind,g.scope_ref,s.name,s.kind,s.host,s.path_prefix,s.origin,g.duration,g.expires_at_ms,g.granted_at_ms,g.card_ref,s.location,s.scope_json,{sign_in} FROM secret_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name WHERE g.local_use IS NULL AND (g.duration='permanent' OR g.expires_at_ms>?1) AND (?2 IS NULL OR g.agent_id=?2) ORDER BY g.grant_id"))?;
-            let rows = stmt.query_map(rusqlite::params![now,agent_id],|r| {
+        self.store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                let grants = self.permission_rows_in_tx(&read, agent_id, now)?;
+                Ok(json!({"grants":grants}))
+            })
+            .map_err(|_| SecretError::StoreError)
+    }
+
+    pub(super) fn permission_rows_in_tx(
+        &self,
+        conn: &rusqlite::Transaction<'_>,
+        agent_id: Option<&str>,
+        now: i64,
+    ) -> rusqlite::Result<Vec<Value>> {
+        let sign_in = crate::store::fleet_records::secrets::grant_sign_in_column(conn)?;
+        let mut stmt = conn.prepare(&format!("SELECT g.grant_id,g.agent_id,g.scope_kind,g.scope_ref,s.name,s.kind,s.host,s.path_prefix,s.origin,g.duration,g.expires_at_ms,g.granted_at_ms,g.card_ref,s.location,s.scope_json,{sign_in} FROM secret_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name WHERE g.local_use IS NULL AND (g.duration='permanent' OR g.expires_at_ms>?1) AND (?2 IS NULL OR g.agent_id=?2) ORDER BY g.grant_id"))?;
+        let rows = stmt.query_map(rusqlite::params![now,agent_id],|r| {
                 let name: String = r.get(4)?;
                 let kind: String = r.get(5)?;
                 let raw: Option<String> = r.get(14)?;
@@ -238,57 +250,58 @@ impl EncryptedStore {
                 if let Some(card) = r.get::<_,Option<String>>(12)? { row["card_ref"]=json!(card); }
                 Ok(row)
             })?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut grants = rows;
-            let mut programs = local_permission_rows(conn, agent_id, now)?;
-            let records = super::super::fleet_records::FleetRecordTransaction::for_read(&read, self);
-            let removed = records.computer_was_removed()?;
-            // Only temporary secret and local program approvals pause with fleet grants.
-            // The module and plugin permissions added below have their own rules.
-            if removed && records.permission_mode_is_fleet()? {
-                for row in grants.iter_mut().chain(&mut programs) {
-                    if row.get("expires_at_ms").is_some() {
-                        row["problem"] = json!({"reason":"computer_removed", "text":COMPUTER_REMOVED});
-                    }
+        let mut grants = rows;
+        let mut programs = local_permission_rows(conn, agent_id, now)?;
+        let records = super::super::fleet_records::FleetRecordTransaction::for_read(conn, self);
+        let removed = records.computer_was_removed()?;
+        // Only temporary secret and local program approvals pause with fleet grants.
+        // The module and plugin permissions added below have their own rules.
+        if removed && records.permission_mode_is_fleet()? {
+            for row in grants.iter_mut().chain(&mut programs) {
+                if row.get("expires_at_ms").is_some() {
+                    row["problem"] = json!({"reason":"computer_removed", "text":COMPUTER_REMOVED});
                 }
             }
-            // Flow grants belong to an installed flow version, not to an agent, so an
-            // agent-filtered listing never contains one (permissions-v1.1).
-            if agent_id.is_none() {
-                grants.extend(flow_permission_rows(conn)?);
-                // Credential grants are appended after the secret and flow rows and
-                // sorted by id among themselves, so the secret and flow rows keep the
-                // order they had before credential grants were listed.
-                let mut credential_rows = credential_permissions::permission_rows(conn)?;
-                credential_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-                grants.extend(credential_rows);
-                grants.extend(super::super::flow_entry_release::entry_permission_rows(conn)?);
-            }
-            grants.extend(programs);
-            let now_ms = u64::try_from(now).unwrap_or_default();
-            // Bot and secret fleet rows share the `fleet:` id space and list together,
-            // sorted by id. Bot rows alone come out in the order they always had.
-            let mut fleet_rows =
-                crate::fleet_record_guard::fleet_permission_rows(&records, agent_id, now_ms)?;
-            fleet_rows.extend(crate::fleet_record_guard::fleet_secret_permission_rows(
-                &records, agent_id, now_ms,
+        }
+        // Flow grants belong to an installed flow version, not to an agent, so an
+        // agent-filtered listing never contains one.
+        if agent_id.is_none() {
+            grants.extend(flow_permission_rows(conn)?);
+            // Credential grants are appended after the secret and flow rows and
+            // sorted by id among themselves, so the secret and flow rows keep the
+            // order they had before credential grants were listed.
+            let mut credential_rows = credential_permissions::permission_rows(conn)?;
+            credential_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            grants.extend(credential_rows);
+            grants.extend(super::super::flow_entry_release::entry_permission_rows(
+                conn,
             )?);
-            fleet_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-            // Catching up doesn't help a removed computer, so its removal is what to say.
-            let problem = if removed {
-                Some(json!({"reason": "computer_removed", "text": COMPUTER_REMOVED}))
-            } else if records.fleet_is_paused(&records.current_fleet()?)? {
-                Some(json!({"reason": "catching_up", "text": CATCHING_UP}))
-            } else {
-                None
-            };
-            if let Some(problem) = problem {
-                for row in &mut fleet_rows {
-                    row["problem"] = problem.clone();
-                }
+        }
+        grants.extend(programs);
+        let now_ms = u64::try_from(now).unwrap_or_default();
+        // Bot and secret fleet rows share the `fleet:` id space and list together,
+        // sorted by id. Bot rows alone come out in the order they always had.
+        let mut fleet_rows =
+            crate::fleet_record_guard::fleet_permission_rows(&records, agent_id, now_ms)?;
+        fleet_rows.extend(crate::fleet_record_guard::fleet_secret_permission_rows(
+            &records, agent_id, now_ms,
+        )?);
+        fleet_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        // Catching up doesn't help a removed computer, so its removal is what to say.
+        let problem = if removed {
+            Some(json!({"reason": "computer_removed", "text": COMPUTER_REMOVED}))
+        } else if records.fleet_is_paused(&records.current_fleet()?)? {
+            Some(json!({"reason": "catching_up", "text": CATCHING_UP}))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            for row in &mut fleet_rows {
+                row["problem"] = problem.clone();
             }
-            grants.extend(fleet_rows);
-            Ok(json!({"grants":grants}))
-        }).map_err(|_|SecretError::StoreError)
+        }
+        grants.extend(fleet_rows);
+        Ok(grants)
     }
 
     /// Shared sink for admitted provider callers; the actor is supplied by the route boundary.
@@ -326,7 +339,7 @@ impl EncryptedStore {
                 .map_err(|_| SecretError::StoreError)?;
             return Ok(json!({"outcome": if removed { "revoked" } else { "not_found" }}));
         }
-        self.fenced_write(|tx| self.revoke_grant_tx(tx, id, actor, now, machine))
+        self.fenced_write(|tx| self.revoke_grant_tx(tx, id, actor, now, machine, None))
             .map_err(|_| SecretError::StoreError)?
     }
 

@@ -514,6 +514,60 @@ fn operator_delete_removes_the_record_its_grants_and_its_pending_requests() {
 }
 
 #[test]
+fn terminal_history_secret_revocation_uses_the_prechange_row_but_phone_and_approvals_do_not_report()
+{
+    use crate::{
+        admin_approval::ApprovalContext,
+        admin_ops::{apply_terminal, AdminOpBody, SecretRevokeGrantRequest},
+        store::terminal_history::Kind,
+    };
+    let (_root, store) = setup("terminal-history-local-secret");
+    store
+        .secret_put_audited(&api_key_put("ops-key", None), "fixture")
+        .unwrap();
+    let apply_at = super::super::now_ms();
+    let permission = || {
+        approve(&store, NOW);
+        let rows = store.secret_permissions_list(None, apply_at).unwrap()["grants"].clone();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        (rows[0]["id"].as_str().unwrap().to_owned(), rows)
+    };
+    let (id, _) = permission();
+    let result = phone(&store, &PhoneOperation::Revoke { grant_id: id }, NOW);
+    assert_eq!(result["outcome"], "revoked");
+    let (id, _) = permission();
+    let result = store
+        .secret_permissions_revoke(&id, "reserved:cingulate", apply_at)
+        .unwrap();
+    assert_eq!(result["outcome"], "revoked");
+    assert_eq!(store.terminal_history_end().unwrap(), 0);
+
+    let (id, before) = permission();
+    let result = apply_terminal(
+        &store,
+        AdminOpBody::SecretRevokeGrant {
+            v: 2,
+            request: SecretRevokeGrantRequest::Plain { grant_id: id },
+        },
+        "offline-cli",
+        ApprovalContext::Offline,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(result["outcome"], "revoked");
+    let end = store.terminal_history_end().unwrap();
+    let (_, report) = store
+        .next_terminal_report(Kind::Removed, 0, end)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report["rows"], before);
+    let text = report.to_string();
+    assert!(!text.contains(std::str::from_utf8(CANARY).unwrap()));
+    assert_eq!(report["by"], json!({"place":"this_computer"}));
+}
+
+#[test]
 fn operator_delete_removes_a_corrupt_row_without_opening_it() {
     let (_root, store) = setup("op-delete-corrupt");
     store

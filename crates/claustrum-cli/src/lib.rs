@@ -3267,11 +3267,13 @@ fn commit_admin_over(
     #[cfg(all(windows, debug_assertions, feature = "windows-runtime-test-seam"))]
     credentials_core::test_support::windows_runtime_pause("writer")
         .map_err(|e| CliError::Io(e.to_string()))?;
-    credentials_core::admin_ops::apply(
+    credentials_core::admin_ops::apply_terminal(
         &store,
         op,
         "offline-cli",
         credentials_core::admin_approval::ApprovalContext::Offline,
+        None,
+        None,
     )
     .map_err(CliError::offline_admin_error)
 }

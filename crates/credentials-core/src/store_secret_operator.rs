@@ -594,7 +594,39 @@ impl EncryptedStore {
         grant_id: &str,
         actor: &str,
     ) -> Result<serde_json::Value, StoreOpError> {
-        match self.fenced_write(|tx| self.revoke_grant_tx(tx, grant_id, actor, now_ms(), None))? {
+        self.secret_operator_revoke_with_history(grant_id, actor, None)
+    }
+
+    pub(crate) fn secret_operator_revoke_with_history(
+        &self,
+        grant_id: &str,
+        actor: &str,
+        history: Option<crate::store::terminal_history::Press>,
+    ) -> Result<serde_json::Value, StoreOpError> {
+        match self.fenced_write(|tx| {
+            let now = now_ms();
+            let mut rows = if history.is_some() {
+                let mut listed = self.permission_rows_in_tx(tx, None, now)?;
+                listed.retain(|row| row["id"] == grant_id || row["fleet"]["grant_id"] == grant_id);
+                listed
+            } else {
+                Vec::new()
+            };
+            let result = self.revoke_grant_tx(tx, grant_id, actor, now, None, history)?;
+            if let Some(press) = history.filter(|_| {
+                !rows.is_empty()
+                    && result
+                        .as_ref()
+                        .is_ok_and(|reply| reply["outcome"] == "revoked")
+            }) {
+                // A signed record can end without removing the listed permission if
+                // another accepted record still serves the same row.
+                let after = self.permission_rows_in_tx(tx, None, now)?;
+                rows.retain(|before| !after.iter().any(|row| row["id"] == before["id"]));
+                press.save(tx, crate::store::terminal_history::Kind::Removed, now, rows)?;
+            }
+            Ok(result)
+        })? {
             Ok(reply) => Ok(reply),
             Err(SecretError::InvalidParams) => Err(StoreOpError::GrantIdAmbiguous),
             Err(_) => Err(StoreOpError::Store("secret grant revoke refused".into())),
@@ -610,8 +642,40 @@ impl EncryptedStore {
         actor: &str,
         clock: impl FnOnce() -> i64,
     ) -> Result<Result<serde_json::Value, SecretError>, StoreOpError> {
+        self.secret_revoke_shown_with_origin(request, machine, evidence, actor, clock, false)
+    }
+
+    /// Record a successful shown removal from an authenticated terminal command.
+    pub fn secret_terminal_revoke_shown(
+        &self,
+        request: &super::ShownRevokeRequest,
+        machine: Option<&str>,
+        evidence: &super::ShownRevokeEvidence,
+        actor: &str,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Result<serde_json::Value, SecretError>, StoreOpError> {
+        self.secret_revoke_shown_with_origin(request, machine, evidence, actor, clock, true)
+    }
+
+    fn secret_revoke_shown_with_origin(
+        &self,
+        request: &super::ShownRevokeRequest,
+        machine: Option<&str>,
+        evidence: &super::ShownRevokeEvidence,
+        actor: &str,
+        clock: impl FnOnce() -> i64,
+        terminal: bool,
+    ) -> Result<Result<serde_json::Value, SecretError>, StoreOpError> {
         Ok(self.fenced_write_or_rollback(|tx| {
-            self.revoke_shown_grant_tx(tx, request, machine, Some(evidence), actor, clock())
+            self.revoke_shown_grant_tx(
+                tx,
+                request,
+                machine,
+                Some(evidence),
+                actor,
+                clock(),
+                terminal,
+            )
         })?)
     }
 }

@@ -404,10 +404,18 @@ fn grant_id(grant: &ReadGrant) -> String {
 const BUILT_IN_TOO: &str = "Nothing stops working: the same permission is built in.";
 
 pub(super) fn permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Value>> {
+    permission_rows_matching(conn, |_| true)
+}
+
+pub(in crate::store) fn permission_rows_matching(
+    conn: &rusqlite::Connection,
+    matches: impl FnMut(&ReadGrant) -> bool,
+) -> rusqlite::Result<Vec<Value>> {
     // Only for the text below, so an unreadable inventory must not hide a permission.
     let declared = crate::store::declared_grants::declared_sets_from_conn(conn).unwrap_or_default();
     visible_grants(conn)?
         .into_iter()
+        .filter(matches)
         .map(|grant| {
             let mut holder = if grant.principal_kind == "reserved" {
                 json!({"kind":"module", "module_id":grant.principal_id})

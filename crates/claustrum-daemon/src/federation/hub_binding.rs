@@ -245,6 +245,82 @@ pub(crate) fn computers_by_machine(peer_keys: &Value) -> BTreeMap<String, String
         .collect()
 }
 
+/// A shown grant needs a unique claim in both directions. Count each side on the raw
+/// roster, before dropping ambiguous peers on either side.
+pub(super) fn shown_computers_by_machine(peer_keys: &Value) -> Option<BTreeMap<String, String>> {
+    shown_pairings(peer_keys).map(|roster| roster.unique)
+}
+
+pub struct ShownPairings {
+    pub(crate) unique: BTreeMap<String, String>,
+    ambiguous: BTreeSet<String>,
+    complete: bool,
+}
+
+impl ShownPairings {
+    pub(super) fn from_unique(unique: BTreeMap<String, String>) -> Self {
+        Self {
+            unique,
+            ambiguous: BTreeSet::new(),
+            complete: true,
+        }
+    }
+
+    pub(super) fn pairing_ended(&self, machine: &str, fingerprint: &str) -> bool {
+        match self.unique.get(machine) {
+            Some(paired) => paired != fingerprint,
+            None => self.complete && !self.ambiguous.contains(machine),
+        }
+    }
+}
+
+pub(super) fn shown_pairings(peer_keys: &Value) -> Option<ShownPairings> {
+    if peer_keys.get("error").is_some() {
+        return None;
+    }
+    let peers = peer_keys.get("peers")?.as_array()?;
+    fn fingerprint(peer: &Value) -> Option<&str> {
+        peer.get("fingerprint")
+            .and_then(Value::as_str)
+            .filter(|value| is_lower_hex_16_bytes(value))
+    }
+    let (mut machines, mut fingerprints) = (BTreeMap::new(), BTreeMap::new());
+    for peer in peers {
+        if let Some(machine) = machine_id(peer) {
+            *machines.entry(machine).or_insert(0) += 1;
+        }
+        if let Some(key) = fingerprint(peer) {
+            *fingerprints.entry(key).or_insert(0) += 1;
+        }
+    }
+    let unique = peers
+        .iter()
+        .filter_map(|peer| {
+            let machine = machine_id(peer)?;
+            let key = fingerprint(peer)?;
+            (peer.get("class")? == "computer" && machines[machine] == 1 && fingerprints[key] == 1)
+                .then(|| (machine.to_owned(), key.to_owned()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let ambiguous = machines
+        .keys()
+        .filter(|machine| !unique.contains_key(**machine))
+        .map(|machine| (*machine).to_owned())
+        .collect();
+    let complete = peers
+        .iter()
+        .all(|peer| match peer.get("class").and_then(Value::as_str) {
+            Some("computer") => machine_id(peer).is_some() && fingerprint(peer).is_some(),
+            Some("phone") => true,
+            _ => false,
+        });
+    Some(ShownPairings {
+        unique,
+        ambiguous,
+        complete,
+    })
+}
+
 fn machine_id(peer: &Value) -> Option<&str> {
     peer.get("machine_id")?
         .as_str()

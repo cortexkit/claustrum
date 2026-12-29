@@ -100,6 +100,8 @@ mod grant_provenance;
 pub mod grant_revoke_barrier;
 #[path = "store_grants.rs"]
 mod grants;
+#[path = "store_terminal_history.rs"]
+pub mod terminal_history;
 use grant_provenance::{grant_install_ms, GrantProvenance};
 
 #[path = "store_charge_basis.rs"]
@@ -152,6 +154,22 @@ const LOST_CARDS_SCHEMA_VERSION: u32 = 95;
 const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
 /// The last attempt to read a local GitHub Copilot login's quota.
 const COPILOT_USAGE_SCHEMA_VERSION: u32 = 97;
+/// Terminal permission changes that Approvals has not taken yet.
+const TERMINAL_HISTORY_SCHEMA_VERSION: u32 = 99;
+/// A durable result for each restore run that committed to this vault.
+const RESTORE_RECEIPTS_SCHEMA_VERSION: u32 = 100;
+/// The old computer stops using logins after a replacement notice.
+const REPLACEMENT_SCHEMA_VERSION: u32 = 101;
+/// Revocations of shown grants that the other computer has not confirmed yet.
+const PENDING_SHOWN_REVOKES_SCHEMA_VERSION: u32 = 102;
+
+#[path = "store_replacement.rs"]
+mod replacement;
+pub use replacement::{
+    check_provider_sign_in_start_read_only, ReplacementEvent, ReplacementLoginBlock,
+    ReplacementOutcome, ReplacementState,
+};
+
 #[path = "store_copilot_usage.rs"]
 mod copilot_usage;
 pub use copilot_usage::CopilotUsageTarget;
@@ -159,10 +177,10 @@ pub(crate) use copilot_usage::UsageAttempt;
 #[path = "store_login_moves.rs"]
 mod login_moves;
 pub use login_moves::{
-    check_movable, leaving_logins_read_only, login_has_ended, login_move_message,
-    IncomingLoginMove, LeavingLogin, LoginMoveBody, LoginMoveOut, LoginMovePlan, LoginMoveRefusal,
-    LoginMoveState, LoginMoveTake, MovedFromHere, NewLoginMove, PastHome, PastHomes,
-    LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
+    check_movable, leaving_login_replacement_read_only, leaving_logins_read_only, login_has_ended,
+    login_move_message, IncomingLoginMove, LeavingLogin, LoginMoveBeginError, LoginMoveBody,
+    LoginMoveOut, LoginMovePlan, LoginMoveRefusal, LoginMoveState, LoginMoveTake, MovedFromHere,
+    NewLoginMove, PastHome, PastHomes, LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
 };
 #[path = "store_local_programs.rs"]
 mod local_programs;
@@ -214,12 +232,27 @@ pub use conditions::{
 
 #[path = "store_refresh.rs"]
 mod refresh;
+pub(crate) use refresh::{ReplacementReconciliation, StartupIntentAction};
 
 #[path = "store_handles.rs"]
 mod handles;
 
 #[path = "store_audit.rs"]
 mod audit_store;
+
+#[path = "store_restore.rs"]
+mod restore;
+pub use restore::{RestoreError, RestoreMode, RestoreReport};
+
+#[path = "store_restore_source.rs"]
+mod restore_source;
+pub use restore_source::RestoreSourceError;
+
+#[path = "store_restore_keys.rs"]
+mod restore_keys;
+
+#[path = "store_restore_items.rs"]
+mod restore_items;
 
 #[path = "store_home_watch.rs"]
 mod home_watch;
@@ -562,6 +595,8 @@ pub struct StoredRead {
     pub record: VaultRecord,
     /// Internal row identity, stable across refresh and replacement but not removal.
     pub incarnation: String,
+    /// Identity of the sign-in, read alongside the opened record.
+    pub(crate) sign_in_id: String,
     pub(crate) mark: StaleMark,
     /// Whether a refresh intent was present in the same snapshot as the record.
     pub(crate) has_refresh_intent: bool,
@@ -1232,6 +1267,8 @@ pub enum StoreOpError {
     Quarantined,
     /// The record is `needs_reauth` and must not be served until re-authenticated.
     NeedsReauth,
+    /// A credential write or provider sign-in start was refused by replacement.
+    ReplacementLoginBlocked(ReplacementLoginBlock),
     /// The id is held by a remote record (a login whose home is another member's vault),
     /// so no local record may be created under it. The database check knows only that;
     /// [`EncryptedStore::name_shared_copy`] adds which login it is and where it lives.
@@ -1494,6 +1531,7 @@ impl std::fmt::Display for StoreOpError {
             }
             StoreOpError::Quarantined => f.write_str("credential is quarantined (corrupt)"),
             StoreOpError::NeedsReauth => f.write_str("credential needs re-authentication"),
+            StoreOpError::ReplacementLoginBlocked(block) => f.write_str(block.message()),
             StoreOpError::CredentialIdIsRemote(copy) => f.write_str(&copy.as_ref().map_or_else(
                 crate::shared_copy::unknown_copy_refusal,
                 |copy| copy.refusal(),
@@ -1601,6 +1639,7 @@ impl StoreOpError {
                 Some("scope_not_granted")
             }
             StoreOpError::OwnClientRefreshTokenMissing => Some("refresh_token_missing"),
+            StoreOpError::ReplacementLoginBlocked(_) => Some("needs_reauth"),
             StoreOpError::OwnClientIdentityMissing => Some("identity_missing"),
             StoreOpError::InvalidCredentialId => Some("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => Some("invalid_category_name"),
@@ -1653,6 +1692,7 @@ impl StoreOpError {
                 Some("transient")
             }
             Self::ModuleSecret(error) => Some(error.class()),
+            Self::ReplacementLoginBlocked(_) => Some("auth_required"),
             _ => self.wire_code().map(|_| "permanent"),
         }
     }
@@ -1728,6 +1768,7 @@ pub struct EncryptedStore {
     #[cfg(feature = "test-support")]
     fixture_root: std::sync::OnceLock<crate::test_support::TestTempDir>,
     writes: tokio::sync::watch::Sender<()>,
+    replacement: replacement::ReplacementRuntime,
     grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier,
     local_fleet_revoke_ready: tokio::sync::Notify,
     /// Set while a transaction queues a fleet revoke; its commit turns it into the wake above.
@@ -1736,13 +1777,14 @@ pub struct EncryptedStore {
     closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64,
     /// When each open approval card for a saved secret was last asked for.
     agent_card_asks: store_agent_secrets::fleet_agent_cards::CardAsks,
+    shown_grants: Mutex<fleet_records::shown::ShownProjection>,
     grant_revoke_finalization_ready: tokio::sync::Notify,
     safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
     mapping_gate_writes: Mutex<()>,
     token_keys: Mutex<token_serving::TokenRuntime>,
     active_sync_sends: std::sync::Arc<AtomicU64>,
-    /// Whether Approvals and Code Tools on this computer read a rule with a port or an IP
+    /// Whether Approvals and Agent Foundational Toolkit on this computer read a rule with a port or an IP
     /// address.
     port_rules_ready: AtomicBool,
     key: MasterKey,
@@ -1789,7 +1831,7 @@ pub struct EncryptedStore {
     // deploy acceptance reads the fence epoch across a restart, so a reused epoch
     // would show up as a value that failed to rise — caught by a human comparing two
     // numbers, if they compare them.
-    fenced_out: AtomicBool,
+    fenced_out_epoch: AtomicU64,
     catalog_copy_confirmation: Mutex<Option<charge_basis_store::CatalogConfirmation>>,
     catalog_trust: crate::catalog_trust::CatalogTrustGate,
     /// Held while the saved catalog copy is written and `catalog_trust` is told about it,
@@ -1804,6 +1846,8 @@ pub struct EncryptedStore {
     deposit_cookie_audit_fault: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     next_push_record: Mutex<Option<VaultRecord>>,
+    #[cfg(test)]
+    restore_test_hooks: restore::RestoreTestHooks,
 }
 
 // None means the settings query was unreadable. An unreadable phone value on
@@ -2138,6 +2182,10 @@ impl<'a> AuthEventPrincipal<'a> {
 mod tests;
 
 #[cfg(test)]
+#[path = "store_restore_receipt_tests.rs"]
+mod restore_receipt_tests;
+
+#[cfg(test)]
 #[path = "store_sign_in_tests.rs"]
 mod sign_in_tests;
 
@@ -2401,9 +2449,10 @@ pub use store_agent_secrets::{
     secret_local_programs_status_read_only, secret_multi_host_status_read_only,
     secret_phone_gate_status_read_only, CatalogConnections, DesktopApproval, DesktopApprovalBatch,
     DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck, DesktopBatchItem,
-    EntryApprovalSelector, FleetAgentUse, FleetPageInputs, KeyDeposit, KeyDepositEnvelope,
-    LocalUseOutcome, OpenCard, OwnCardLifetime, PhoneDeposit, PhoneOperation,
-    SecretDepositPublicKey, SecretUseOutcome, SignedDesktopApproval,
+    EntryApprovalSelector, FleetAgentUse, FleetAgentUseAttempt, FleetCardMode, FleetPageInputs,
+    KeyDeposit, KeyDepositEnvelope, LocalUseOutcome, OpenCard, OwnCardLifetime, PhoneDeposit,
+    PhoneOperation, SecretDepositPublicKey, SecretUseOutcome, ShownRevokeEvidence,
+    ShownRevokeReply, ShownRevokeRequest, SignedDesktopApproval,
 };
 
 /// Sealed releases to paired computers and the receipts that answer their retries.
@@ -2466,6 +2515,7 @@ impl EncryptedStore {
             store,
             opened_at_ms,
             writes: tokio::sync::watch::channel(()).0,
+            replacement: Default::default(),
             grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
             local_fleet_revoke_ready: tokio::sync::Notify::new(),
             fleet_revoke_queued: AtomicBool::new(false),
@@ -2473,6 +2523,7 @@ impl EncryptedStore {
                 store_agent_secrets::fleet_agent_cards::NEVER_CLEANED,
             ),
             agent_card_asks: Default::default(),
+            shown_grants: Mutex::default(),
             grant_revoke_finalization_ready: tokio::sync::Notify::new(),
             safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]
@@ -2485,7 +2536,7 @@ impl EncryptedStore {
             key,
             key_id,
             audit_key,
-            fenced_out: AtomicBool::new(false),
+            fenced_out_epoch: AtomicU64::new(0),
             catalog_copy_confirmation: Mutex::default(),
             catalog_trust: Default::default(),
             catalog_writes: Mutex::default(),
@@ -2494,6 +2545,8 @@ impl EncryptedStore {
             deposit_cookie_audit_fault: AtomicBool::new(false),
             #[cfg(any(test, feature = "test-support"))]
             next_push_record: Mutex::default(),
+            #[cfg(test)]
+            restore_test_hooks: Default::default(),
         }
     }
 
@@ -2604,7 +2657,7 @@ impl EncryptedStore {
     /// a newer writer holds the lease. Once true it stays true (the fence epoch only
     /// rises). The health probe reads it to report a precise fenced-out state.
     pub fn is_fenced_out(&self) -> bool {
-        self.fenced_out.load(Ordering::Relaxed)
+        self.fenced_out_epoch.load(Ordering::Relaxed) != 0
     }
 
     /// Let a fixture's store own its directory when a test helper returns only store handles.
@@ -2670,16 +2723,27 @@ impl EncryptedStore {
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<(T, bool)>,
         after_commit: impl FnOnce(&T),
     ) -> Result<T, StoreError> {
-        let out = self.store.with_conn_fenced(f);
-        if matches!(out, Err(StoreError::Fenced { .. })) {
-            self.fenced_out.store(true, Ordering::Relaxed);
-        }
-        out.map(|(value, changed)| {
+        self.epoch_fenced_transaction(f).map(|(value, changed)| {
             after_commit(&value);
             self.signal_queued_fleet_revoke();
             self.signal_commit(changed);
             value
         })
+    }
+
+    fn epoch_fenced_transaction<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreError> {
+        // Order every write, including a restore, against replacement notices.
+        // Cleanup and notifications run after this function releases the lock.
+        let _order = self.replacement.write_order.lock().unwrap();
+        let out = self.store.with_conn_fenced(f);
+        if let Err(StoreError::Fenced { db_epoch, .. }) = &out {
+            self.fenced_out_epoch
+                .fetch_max(*db_epoch, Ordering::Relaxed);
+        }
+        out
     }
 
     /// Abort on a domain refusal as well as on a SQLite error. Use only when a
@@ -2955,6 +3019,21 @@ impl EncryptedStore {
         credential_id: &str,
         record: &VaultRecord,
     ) -> Result<Vec<u8>, StoreOpError> {
+        Self::validate_record_for_sealing(credential_id, record)?;
+        let body = record
+            .encode()
+            .map_err(|e| StoreOpError::Encode(e.to_string()))?;
+        let binding = RecordBinding {
+            credential_id,
+            record_version: record.record_version,
+        };
+        envelope::seal(&self.key, &body, &binding).map_err(StoreOpError::Decrypt)
+    }
+
+    fn validate_record_for_sealing(
+        credential_id: &str,
+        record: &VaultRecord,
+    ) -> Result<(), StoreOpError> {
         if let Some(enrollment) = &record.agent_ssh {
             if !credential_id.starts_with("signing:")
                 || record.kind != CredentialKind::SigningKey
@@ -3048,13 +3127,6 @@ impl EncryptedStore {
                 "cookie credentials must not declare an expiry".into(),
             ));
         }
-        let body = record
-            .encode()
-            .map_err(|e| StoreOpError::Encode(e.to_string()))?;
-        let binding = RecordBinding {
-            credential_id,
-            record_version: record.record_version,
-        };
-        envelope::seal(&self.key, &body, &binding).map_err(StoreOpError::Decrypt)
+        Ok(())
     }
 }

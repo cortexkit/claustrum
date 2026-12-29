@@ -1,0 +1,799 @@
+{
+  "reporter": {
+    "harness": "",
+    "principal": "reserved:claustrum",
+    "scoped": false
+  },
+  "reports": [
+    {
+      "call": {
+        "method": "permissions.report_removed",
+        "params": {
+          "by": {
+            "place": "this_computer"
+          },
+          "id": "8bc78e8860f7cf92006e0ed3b3ed57286e3f7d224b56e8d9881e95f022ff1154",
+          "more": 2,
+          "pressed": "command_line",
+          "removed_at_ms": 1798568533903,
+          "rows": [
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_04c1ce3b17dd9487f4255abd415a7b19c8499a9161d6d63f8c755577deac7932",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-47"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_05f3ef07e7cd40a7b464a91706e6be2617367b3817ed752d84a27860335612b8",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-50"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_076229f72edd20935be6b1c72696a692ea8ad5bb3599cb2c172e4288dc977696",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-61"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_079bae167704cc1100b3b7bb9a7edf938a32ad3450887a5d2781c1852805e3a1",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-54"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_0900d4c41ca06f036d5f179416bd6f169fe0658f9b69d4fa88266e93c93025fb",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-63"
+            },
+            {
+              "granted_at_ms": 1798568533896,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_0eec7ebdfa186be330e3aa305925bcdb053cb14d4a0bad4cfaeb707b695c4b6a",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-15"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_1266a1fe34c2bebcb91af9dd42677045b077f3b13c29ad55580198616154d7be",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-51"
+            },
+            {
+              "granted_at_ms": 1798568533896,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_13aa48d56c38733c9d5f7dc56cda1e311ae492e909b5cde1eb4d10e0fcb2b75d",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-11"
+            },
+            {
+              "granted_at_ms": 1798568533897,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_13fe898d6a209cb0964579afa82bfc8dc2348cbc96344893b3a9cc6f19f0e92b",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-19"
+            },
+            {
+              "granted_at_ms": 1798568533899,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_157f211ea51ab77429173d5f0e645cbdad122e4f388931ec27ce3b9dfcd5193b",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-34"
+            },
+            {
+              "granted_at_ms": 1798568533895,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_173300661809b3ddd70d77145b4c516be9a809c23a2c66fbf919814a4b16fe71",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-5"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_17ec74134fe2a312954f8e170e8bc5c8791bf2f341dd027e0e4a774c7bed969b",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-40"
+            },
+            {
+              "granted_at_ms": 1798568533896,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_2247d8c3de716f4c62eb7566449f0ceb9f2e151866cfe34a0ee712de8265a7ac",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-18"
+            },
+            {
+              "granted_at_ms": 1798568533894,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_245e50b5dd35a5081a53ca2f2d258da84b01e819a1fbcf7e831dc9c99fe8d400",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-3"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_26d427fc31ee95fde2ea4a52b818cda7d2f69cbcce17b8331f7b653eaaa72de9",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-42"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_2d020ced977005d0e601ccfc69a96e36d445ecc3d7374b42886c1d2b5aabd7f8",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-53"
+            },
+            {
+              "granted_at_ms": 1798568533895,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_2f2ac9c0a0d28f4af372e55cc8b6bb02a85bca103ee6abec2aa7cd99ac69bf68",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-8"
+            },
+            {
+              "granted_at_ms": 1798568533897,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_32a3f4b19520cc9fab71d5aa53e2f54cc7278350385ef11e3614ec5f3a25330f",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-21"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_33830b2554d82705cda11de73cc1b80aac0e524b618a64a0c2d11020668c7132",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-64"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_3d3488e2986ef526c99e2b6af07c6cd03cfead75f22f5b86e414284986cfe51a",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-44"
+            },
+            {
+              "granted_at_ms": 1798568533897,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_45bf225b7b3d8939d2fac61302a6fef712b5333bdc89b808af4b6f38b9e237e8",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-22"
+            },
+            {
+              "granted_at_ms": 1798568533899,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_56fa6bf19ed506cefa794f6a235c3e3e8d6a857bdfc5b552d5f2a4b5b56b619c",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-36"
+            },
+            {
+              "granted_at_ms": 1798568533898,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_5dc76f1390fa938047bd437f98779e23ed6e5231c99733aa2c2a7556492b05ff",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-26"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_5ed896365c918c0aa4f944886fd8b856e3319f1c7afc8dee0e49e195d120178b",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-65"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_5f9c35de55955f37149bbd33c9c854ea7f2da99e41e58bdf2dac452fff1ed4d8",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-38"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_607224ae4f69d99c38f9cfaf541c33cf9b295410f7d188a8a7a6ab23ebbb8781",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-46"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_62184437aca819514f9ad47464efcc85eb520d2a665f0c33ca055a9de1dac961",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-49"
+            },
+            {
+              "granted_at_ms": 1798568533895,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_6896c0606913c1dbf77104b93b2a4670df4620d2ae21a2a030c4e85c32f26a81",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-7"
+            },
+            {
+              "granted_at_ms": 1798568533895,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_699456375aa01a32001bc4fafff9366c8faa74847234726247363da1e86fe076",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-6"
+            },
+            {
+              "granted_at_ms": 1798568533899,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_717f7f9b425cd9d913075b73baedd37effb76648e9537bcfcdde6731a77b180b",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-30"
+            },
+            {
+              "granted_at_ms": 1798568533898,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_73065326baa4d9c046d28c91de8b0d3648fb5db8d372330b7f9c66268eecccf5",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-24"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_7f6ed2da615cd9bb12e2cc0ac8f3c4346763409b278ed9d3beb76902de1321d6",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-58"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_821579da8f16608a8de7f1acc888e551cc66ffdcd688f98f80b6d1ccbb81c403",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-41"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_82b50150d316acdad13cd3aaeb22b40a04aedbea57ebe96fefb2e45c6899f07b",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-55"
+            },
+            {
+              "granted_at_ms": 1798568533895,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_8bd05a492c61c430d33fde9c93466c5b6361ebdc60d3dfce341cbfb0050e21ea",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-9"
+            },
+            {
+              "granted_at_ms": 1798568533894,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_8cfabc448f0ebc69f4f67dacbcdb7e56437b00d9d6970876436e6c8b1808f9ea",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-2"
+            },
+            {
+              "granted_at_ms": 1798568533899,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_920ead4a7e762beb2629dc1dd92cbfcdb8f6815c6d05fde5ff1a1f538a2b6b39",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-32"
+            },
+            {
+              "granted_at_ms": 1798568533895,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_928ae54ccb4ebba205949c9b358a2f680954a8a031f5ad98cb3f1d2044563dff",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-4"
+            },
+            {
+              "granted_at_ms": 1798568533898,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_93e7a8f5d1d6217f44a806c4e73ad6f418b0a4f193f15954ff48900230b1d3c5",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-23"
+            },
+            {
+              "granted_at_ms": 1798568533896,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_95042dcc1773c7d80b4d59367adf041181bfbd1aae3474ffe227ade30e5b3ded",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-14"
+            },
+            {
+              "granted_at_ms": 1798568533899,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_9eea79daf8725efc77917062e14b7bb60d1f219f172bba3b68cea72f285ec6fa",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-33"
+            },
+            {
+              "granted_at_ms": 1798568533894,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_a6ebabbc23e524241698e327dbbcc173551d6066429f86e24bea6594ad1c3adc",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-0"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_a8d906a623fc42948fbee8e9291ea658aaa65a836de8bc483d8765db8dd4e1c0",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-43"
+            },
+            {
+              "granted_at_ms": 1798568533899,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_b024c2dde02ed3accd8c806eea50af64dc3b6c9f23380c5cba1dfc0946a6df06",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-35"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_b16f37850a714c508fc35ed232ecb258d9382e97741f6b1ff8cadf54709912ae",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-56"
+            },
+            {
+              "granted_at_ms": 1798568533896,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_b19f8c595e77ee9284d32b8bff8c0e03d00de5bcfbcdf3e1fd1601da1e9d1a85",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-12"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_b5358e397ee181373daf66a1e3246ba664ac5cce2cbf6d4b1340250e4be89403",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-39"
+            },
+            {
+              "granted_at_ms": 1798568533896,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_b730b71c0a1344894e821f0bd12d1fae4606499fd2794a405491d8d647ace76e",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-17"
+            },
+            {
+              "granted_at_ms": 1798568533899,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_bb08831e06ec7872b0ee79ac4edbbdb08bb55991d0567f118abf757e774e1f6d",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-29"
+            },
+            {
+              "granted_at_ms": 1798568533898,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_bbc526971df74b8f4424613d537a3f819cf4aabd72ae95ec6ea708267caa15fe",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-28"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_c92d389597756d6b2f2b6e0eba360a8fc61b64cea7ff675bcb954ec37da11ffa",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-57"
+            },
+            {
+              "granted_at_ms": 1798568533897,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_cd3060028c780022ea3811e9c3821863a4a888f92f16fc7652c2708fd51f24c0",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-20"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_ce3f4826dde7f24781e57ffe90dd2f93382a950309824f353851587832f96ba4",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-60"
+            },
+            {
+              "granted_at_ms": 1798568533898,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_d0bb7c517e24a206b3f57ba70ae81a2d1af73feb886372ab65886a0893d0ab8e",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-27"
+            },
+            {
+              "granted_at_ms": 1798568533894,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_d5bbc160b069373f34dac75a22b7484d12550c16ce377278cad57b957969f8fc",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-1"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_d896d146a3ea6773ba7c015e0adecd58fd865f127e0f4b03cf9b3b15abb93ef9",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-52"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_e5fc70427574692d450985175816e42c52552d2bb635d9813e971256584ad372",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-45"
+            },
+            {
+              "granted_at_ms": 1798568533899,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_e6c9bec7d429db53be3e7cdbbd8abf14ff7bf09103b46196a3f65739d34fc016",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-37"
+            },
+            {
+              "granted_at_ms": 1798568533896,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_e7226979c65bea2d46f0582f87e0db3aec706646b03c2ce6221c338ebecc4614",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-16"
+            },
+            {
+              "granted_at_ms": 1798568533899,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_ea30ec8060b307da6831f889107f4a818cad55f17056678ad07942362c479e9d",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-31"
+            },
+            {
+              "granted_at_ms": 1798568533900,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_ea4ef367f5b3220b4cbe12ff79fb41822c7d8702b122f6698e1765954acc0f47",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-48"
+            },
+            {
+              "granted_at_ms": 1798568533901,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_eac2f43df5a5555deab385b30fd6f3e5549db9f8fb71afc90b076f764847ad98",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-62"
+            },
+            {
+              "granted_at_ms": 1798568533898,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_eda9fde0ed005a71b97e4f5222e6ed65c8a010f75eeb4a0a27a3a1ff8c821011",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-25"
+            },
+            {
+              "granted_at_ms": 1798568533896,
+              "holder": {
+                "kind": "enrolled",
+                "name": "notes-plugin"
+              },
+              "id": "cg_f24bc77bc50ebbfb09452582a7de9250fa0de819cb2fc1959eb0823e522ab828",
+              "module": "claustrum",
+              "scope": "read",
+              "scope_label": "can read the secret of this credential",
+              "subject_label": "apikey:openai:sample-13"
+            }
+          ],
+          "scope": "this_computer"
+        }
+      },
+      "reply": {
+        "result": {
+          "recorded": true
+        }
+      }
+    }
+  ]
+}

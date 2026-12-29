@@ -6,7 +6,7 @@ use std::io::{IsTerminal, Write};
 use credentials_core::admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2};
 use credentials_core::store::module_secrets::validate_module_secret_name;
 
-use crate::{commit_admin, CliError, GlobalArgs};
+use crate::{cli_support::report::reportln, commit_admin, CliError, GlobalArgs};
 
 pub(crate) fn value_flags(verb: &str) -> Option<&'static [&'static str]> {
     Some(match verb {
@@ -111,12 +111,12 @@ pub fn cmd_module_secret(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     let list = matches!(op, AdminOpBody::ModuleSecretList { .. });
     let result = commit_admin(global, op)?;
     if list {
-        println!("MODULE\tNAME\tVERSION\tPROTECTED\tSTATE\tUPDATED");
+        reportln!("MODULE\tNAME\tVERSION\tPROTECTED\tSTATE\tUPDATED")?;
         let items = result["items"]
             .as_array()
             .ok_or_else(|| CliError::Io("invalid module-secret list reply".into()))?;
         for item in items {
-            println!(
+            reportln!(
                 "{}\t{}\t{}\t{}\t{}\t{}",
                 item["module"].as_str().unwrap_or(""),
                 item["name"].as_str().unwrap_or(""),
@@ -124,7 +124,7 @@ pub fn cmd_module_secret(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 item["protected"],
                 item["state"].as_str().unwrap_or(""),
                 item["updated_at_ms"]
-            );
+            )?;
         }
     } else if let Some(moved) = result.get("moved") {
         println!("moved {moved} module secrets");

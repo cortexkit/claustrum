@@ -169,11 +169,11 @@ fn approver_text_questions_for_every_kind() {
         [
             (
                 "permission-bot",
-                "Allow Fonso agent_4444444444444444 to use the bot github_app:20418 in example-org/demo until you remove it. Allowed: Change, Read, Send",
+                "Allow Fonso agent_4444444444444444 to use the bot github_app:20418 in example-org/demo until you revoke it. Allowed: Change, Read, Send",
             ),
             (
                 "permission-keep",
-                "Let Fonso agent_4444444444444444 keep using the bot github_app:20418 in example-org/demo until you remove it. Allowed: Change, Read, Send",
+                "Let Fonso agent_4444444444444444 keep using the bot github_app:20418 in example-org/demo until you revoke it. Allowed: Change, Read, Send",
             ),
             (
                 "permission-secret-until",
@@ -181,11 +181,11 @@ fn approver_text_questions_for_every_kind() {
             ),
             (
                 "permission-automation-secret",
-                "Allow the automation daily-report (version 7) to use the secret hetzner for api.hetzner.cloud until you remove it.",
+                "Allow the automation daily-report (version 7) to use the secret hetzner for api.hetzner.cloud until you revoke it.",
             ),
             (
                 "permission-bundle",
-                "Allow Fonso agent_4444444444444444 to use the bot github_app:20418 in example-org/repo-01 until you remove it, and 38 more. 39 permissions, listed in Alfonso.",
+                "Allow Fonso agent_4444444444444444 to use the bot github_app:20418 in example-org/repo-01 until you revoke it, and 38 more. 39 permissions, listed in Alfonso.",
             ),
             (
                 "secret-once",
@@ -197,7 +197,7 @@ fn approver_text_questions_for_every_kind() {
             ),
             (
                 "secret-several-hosts",
-                "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud, dns.hetzner.com until you remove it.",
+                "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud, dns.hetzner.com until you revoke it.",
             ),
             (
                 "local-sudo",
@@ -233,19 +233,19 @@ fn approver_text_questions_for_every_kind() {
             ),
             (
                 "plugin-connect",
-                "Connect the plugin sample-plugin and give it read access to apikey:openai until you remove it, and 1 more. 2 permissions, listed in Alfonso.",
+                "Connect the plugin sample-plugin and give it read access to apikey:openai until you revoke it, and 1 more. 2 permissions, listed in Alfonso.",
             ),
             (
                 "plugin-more-access",
-                "Give the plugin sample-plugin read access to apikey:openai until you remove it.",
+                "Give the plugin sample-plugin read access to apikey:openai until you revoke it.",
             ),
             (
                 "card-six-records",
-                "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud until you remove it, and 5 more. 6 permissions, listed in Alfonso.",
+                "Allow Fonso agent_4444444444444444 to use the secret hetzner for api.hetzner.cloud until you revoke it, and 5 more. 6 permissions, listed in Alfonso.",
             ),
             (
                 "card-keys-and-connection",
-                "Allow the automation report-1 (version 7) to use the secret hetzner for api.hetzner.cloud until you remove it, and 3 more. 4 permissions, listed in Alfonso.",
+                "Allow the automation report-1 (version 7) to use the secret hetzner for api.hetzner.cloud until you revoke it, and 3 more. 4 permissions, listed in Alfonso.",
             ),
             (
                 "recovery-passkey",
@@ -284,22 +284,22 @@ fn approver_text_says_when_a_yes_also_covers_signing_in() {
         (
             permission(&one, false, true, Decision::Use),
             "Allow Fern (agent …4444) to sign in to https://example.com with the secret \
-             example-login until you remove it.",
+             example-login until you revoke it.",
         ),
         (
             permission(&two, true, true, Decision::Use),
             "Allow Fern (agent …4444) and its workers to sign in to https://a.example.com and \
-             https://b.example.com with the secret example-login until you remove it.",
+             https://b.example.com with the secret example-login until you revoke it.",
         ),
         (
             permission(&one, false, true, Decision::KeepExisting),
             "Let Fern (agent …4444) keep signing in to https://example.com with the secret \
-             example-login until you remove it.",
+             example-login until you revoke it.",
         ),
         (
             permission(&one, false, false, Decision::Use),
             "Allow Fern (agent …4444) to use the secret example-login for https://example.com \
-             until you remove it.",
+             until you revoke it.",
         ),
         (
             answer(&one, "once"),
@@ -957,7 +957,7 @@ fn approver_text_reads_a_card_only_with_the_list_of_all_its_parts() {
         rig.question(&six),
         format!(
             "Allow Fonso {AGENT} to use the secret hetzner for api.hetzner.cloud until you \
-             remove it, and 5 more. 6 permissions, listed in Alfonso."
+             revoke it, and 5 more. 6 permissions, listed in Alfonso."
         )
     );
     let with_list = |list: Vec<String>| ApproverText {
@@ -1058,7 +1058,7 @@ fn approver_text_names_two_permissions_of_a_card_when_they_fit() {
             })
             .collect()
     };
-    let one = "llow the plugin p0 to use the secret hetzner for a.example until you remove it";
+    let one = "llow the plugin p0 to use the secret hetzner for a.example until you revoke it";
     let two = one.replace("p0", "p1");
     assert_eq!(
         rig.question(&texts::card(fp, grants(2), None)),
@@ -1080,7 +1080,7 @@ fn approver_text_reads_records_and_an_envelope_as_one_card() {
     assert_eq!(
         rig.question(&card),
         "Allow the automation report-1 (version 7) to use the secret hetzner for \
-         api.hetzner.cloud until you remove it, and 3 more. 4 permissions, listed in Alfonso."
+         api.hetzner.cloud until you revoke it, and 3 more. 4 permissions, listed in Alfonso."
     );
     let with = |change: &dyn Fn(&mut Value), statements: Option<Vec<Vec<u8>>>| {
         let mut text = card.clone();
@@ -1190,7 +1190,7 @@ fn approver_text_reads_a_real_plugin_statement() {
     let question = rig.question(&texts::access(&rig.fingerprint, &statement));
     assert_eq!(
         question,
-        "Give the CortexKit module sample-module read access to apikey:openai until you remove it."
+        "Give the CortexKit module sample-module read access to apikey:openai until you revoke it."
     );
 }
 

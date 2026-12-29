@@ -1,7 +1,11 @@
 //! Durable filing for fleet agent approval cards. A broker settlement alone grants nothing.
 
 use super::super::{
-    fleet_records::{computer_was_removed, secrets::SecretPin, FleetRecordTransaction},
+    fleet_records::{
+        computer_was_removed,
+        secrets::{secret_permission_schema_present, SecretPin},
+        FleetRecordTransaction, RecordKey,
+    },
     fleet_store::CURRENT_FLEET_SETTING,
     get_sql_uint,
     lost_cards::CardTable,
@@ -11,13 +15,10 @@ use super::{phone, use_secret::Record};
 use crate::{
     agent_secret::{
         fleet_approval_statement, fleet_local_approval_statement, request_id, AskingScope,
-        LocalUse, SecretError, SecretScope, SecretUse, SecretUseRefusal, UseRefusalReason,
-        UseTarget, SECRET_PENDING_LIFETIME_LIMIT_MS, USE_SECRET_PENDING_LIFETIME_LIMIT_MS,
+        LocalUse, SecretError, SecretUse, SecretUseRefusal, UseRefusalReason, UseTarget,
+        SECRET_PENDING_LIFETIME_LIMIT_MS, USE_SECRET_PENDING_LIFETIME_LIMIT_MS,
     },
-    fleet_record_guard::{
-        AgentPermissionDuration, BuiltSecretPermission, FleetRecordGuard, SecretPermissionInput,
-        VerifiedAgentStamp,
-    },
+    fleet_record_guard::{FleetRecordGuard, VerifiedAgentStamp},
 };
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -32,21 +33,44 @@ pub(in crate::store) use asks::{CardAsks, CountedCard};
 #[path = "store_secret_card_cleanup.rs"]
 mod cleanup;
 pub(in crate::store) use cleanup::NEVER_CLEANED;
+#[path = "store_fleet_agent_hour.rs"]
+mod hour;
+pub(in crate::store) use hour::{guard_has_answer, has_hour};
 #[path = "store_fleet_agent_card_sign_in.rs"]
 mod sign_in;
+use hour::{HeadAsks, HourChoice};
 
 #[cfg(test)]
 #[path = "store_fleet_ssh_card_tests.rs"]
 mod ssh_card_tests;
+
+#[cfg(test)]
+#[path = "store_fleet_agent_hour_recordings_tests.rs"]
+mod hour_recordings_tests;
 
 /// The card that a call without a permission waits for. A repeat of the call gets the same
 /// card while it is open, so another `request_id` means that the earlier one is over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenCard {
     pub request_id: String,
-    /// When the card stops being open: its deadline or, while the person's answer is being
-    /// checked, the end of the time in which that answer can still give the permission.
+    /// The question deadline. Older card formats may instead report how long the person's
+    /// answer can still give permission while that answer is being checked.
     pub expires_at_ms: i64,
+}
+
+/// The format to use only if a fleet head needs a new card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FleetCardMode {
+    Old,
+    GrantHour,
+    /// Ask for readiness before saving a new head card.
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CardPreparation {
+    Done(Option<OpenCard>),
+    NeedsCardMode,
 }
 
 impl OpenCard {
@@ -148,72 +172,15 @@ pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> 
     members.to_string()
 }
 
-/// What the card of a head asks for. All its lasting choices sign the same action.
-struct HeadAsks<'a> {
-    fleet: &'a str,
-    agent_id: &'a str,
-    name: &'a str,
-    scope: &'a SecretScope,
-    /// Whether the card also offers a permission that covers the head's workers.
-    workers: bool,
-    sign_in: bool,
-}
-
-impl HeadAsks<'_> {
-    /// The unsigned record of each lasting choice, in the order of the card.
-    fn alternatives(
-        &self,
-        guard: &FleetRecordGuard,
-        now: i64,
-    ) -> Result<Vec<BuiltSecretPermission>, SecretError> {
-        [
-            AgentPermissionDuration::Hour,
-            AgentPermissionDuration::Permanent { workers: false },
-        ]
-        .into_iter()
-        .chain(
-            self.workers
-                .then_some(AgentPermissionDuration::Permanent { workers: true }),
-        )
-        .map(|duration| {
-            guard.build_secret_permission(
-                self.fleet,
-                now,
-                vec![],
-                SecretPermissionInput::Agent {
-                    name: self.name,
-                    agent_id: self.agent_id,
-                    duration,
-                    destination: self.scope,
-                    sign_in: self.sign_in,
-                },
-            )
-        })
-        .collect()
-    }
-}
-
-fn encoded_alternatives(alternatives: &[BuiltSecretPermission]) -> Value {
-    alternatives
-        .iter()
-        .map(|alternative| {
-            json!({
-                "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(&alternative.record_bytes),
-                "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(&alternative.payload_bytes),
-            })
-        })
-        .collect()
-}
-
 /// Store the statement and all unsigned alternatives in the transaction that found no live grant.
 /// The forwarded approval path cannot settle fleet requests. Only a head's card, which never
 /// asks for a local program, reads `stamp`.
 ///
 /// Returns the card the call waits for, new or already open, or `None` when none was saved:
 /// the group of computers has no name yet, or the caller's stamp is older than one already
-/// seen. A pending card for the same request is reused until it expires, also while its
-/// answer is being checked. After the deadline a held answer stays until a new card replaces
-/// it for that request. It no longer takes a place among open cards.
+/// seen. A pending card for the same request is reused while its answer can still apply.
+/// A card whose hour starts at approval always reports its question deadline, even if it stays current
+/// to check a settled grant. It no longer takes a place among open cards after that deadline.
 ///
 /// At a limit, the oldest unanswered card that nobody waits for gives way. If there is no
 /// such card, the caller gets `pending_limit`. The same refusal carries `declined` for one
@@ -232,7 +199,8 @@ pub(super) fn prepare(
     call: &SecretUse,
     subject: CardSubject<'_>,
     now: i64,
-) -> rusqlite::Result<Result<Option<OpenCard>, SecretUseRefusal>> {
+    mode: FleetCardMode,
+) -> rusqlite::Result<Result<CardPreparation, SecretUseRefusal>> {
     // Admission may have read forwarded mode just before the vault switched to fleet.
     let Some(agent) = call.agent_id.as_deref() else {
         return Ok(Err(SecretError::NotFound.into()));
@@ -244,7 +212,7 @@ pub(super) fn prepare(
     }
     let fleet = records.current_fleet()?;
     if fleet.is_empty() {
-        return Ok(Ok(None));
+        return Ok(Ok(CardPreparation::Done(None)));
     }
     let incarnation = subject.incarnation();
     let local_program = matches!(call.target, UseTarget::LocalProgram(_));
@@ -253,8 +221,10 @@ pub(super) fn prepare(
     } else {
         stamp.and_then(|stamp| stamp.preparation_agent_id())
     };
+    let probe = head.is_some() && mode == FleetCardMode::Unknown;
     let machine = guard.machine_id();
     let epoch = sql_i64(asking.epoch)?;
+    hour::observe_deadline(tx, now, None)?;
     let latest: Option<i64> = tx.query_row(
         "SELECT MAX(epoch) FROM (
             SELECT asking_epoch AS epoch FROM secret_agent_cards
@@ -266,7 +236,7 @@ pub(super) fn prepare(
         |r| r.get(0),
     )?;
     if latest.is_some_and(|latest| epoch < latest) {
-        return Ok(Ok(None));
+        return Ok(Ok(CardPreparation::Done(None)));
     }
     answers::close_ended_answers(tx, now)?;
     // A head card whose local answer still awaits its signature check stays current. One whose
@@ -295,37 +265,44 @@ pub(super) fn prepare(
         ],
     )?;
     let mut replaced = None;
+    let mut probe_exclusion = None;
     if let UseTarget::LocalProgram(local) = &call.target {
         let reviewed = subject.stored_local_use(&call.name, local);
         let open = answers::open_local_card(tx, machine, asking, call, incarnation, &reviewed)?;
         if open.is_some() {
-            return Ok(Ok(open));
+            return Ok(Ok(CardPreparation::Done(open)));
         }
     } else {
         // The open card of a join already asks to keep a permission that covers this caller.
         if let Some(stamp) = stamp {
             for (open, row) in records.asked_secret_rows(&call.name, incarnation, now)? {
                 if stamp.matches(records, &row)? {
-                    return Ok(Ok(Some(open)));
+                    return Ok(Ok(CardPreparation::Done(Some(open))));
                 }
             }
         }
-        let prior: Option<(OpenCard, bool)> = tx.query_row(
-            "SELECT request_id, COALESCE(answer_until_ms,expires_at_ms), asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7
-                                AND asking_epoch=?8 AND coverage=?9
-               FROM secret_agent_cards WHERE active=1 AND computer_id=?1 AND secret_name=?2
+        let prior: Option<(OpenCard, bool, bool)> = tx.query_row(
+            concat!("SELECT request_id, CASE WHEN ", has_hour!("c"), " THEN expires_at_ms
+                          ELSE COALESCE(answer_until_ms,expires_at_ms) END,
+                    asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND asking_epoch=?8 AND coverage=?9,
+                    (settled_card_id IS NULL AND answer_until_ms IS NOT NULL)
+                      OR COALESCE(answer_until_ms,expires_at_ms)<=?10
+               FROM secret_agent_cards c WHERE active=1 AND computer_id=?1 AND secret_name=?2
                 AND incarnation=?3 AND head_agent_id IS ?4
-                AND (?4 IS NOT NULL OR (asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND local_program=0))",
+                 AND (?4 IS NOT NULL OR (asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND local_program=0))"),
             params![machine, call.name, incarnation, head, asking.owner, asking.scope_ref,
-                asking.kind, epoch, call.coverage],
-            |r| Ok((OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? }, r.get(2)?)),
+                asking.kind, epoch, call.coverage, now],
+            |r| Ok((OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? }, r.get(2)?, r.get(3)?)),
         ).optional()?;
         match prior {
-            // Its deadline is over and only its held answer keeps it. Nobody can answer it any
-            // more, so it goes, but not before the new card is certain.
-            Some((held, _)) if held.expires_at_ms <= now => replaced = Some(held.request_id),
-            Some((open, true)) => return Ok(Ok(Some(open))),
-            Some((other, false)) => close(tx, &other.request_id)?,
+            // A card past its question deadline can still have an answer in transit or waiting
+            // for verification. Replace it only once the new card is certain.
+            Some((late, _, true)) => {
+                replaced = Some(late.request_id);
+            }
+            Some((open, true, false)) => return Ok(Ok(CardPreparation::Done(Some(open)))),
+            Some((other, false, false)) if probe => probe_exclusion = Some(other.request_id),
+            Some((other, false, false)) => close(tx, &other.request_id)?,
             None => {}
         }
     }
@@ -333,14 +310,23 @@ pub(super) fn prepare(
         return Ok(Err(SecretUseRefusal::declined()));
     }
     let open = tx
-        .prepare(
+        .prepare(concat!(
             "SELECT request_id, asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3,
                     settled_card_id IS NOT NULL
-               FROM secret_agent_cards WHERE active=1 AND COALESCE(answer_until_ms,expires_at_ms)>?4
-               ORDER BY request_id",
-        )?
+               FROM secret_agent_cards c WHERE active=1 AND COALESCE(answer_until_ms,expires_at_ms)>?4
+                  AND (expires_at_ms>?4 OR NOT ", has_hour!("c"), ")
+                  AND (settled_card_id IS NOT NULL OR answer_until_ms IS NULL)
+                 AND request_id IS NOT ?5
+               ORDER BY request_id"
+        ))?
         .query_map(
-            params![asking.owner, asking.scope_ref, asking.kind, now],
+            params![
+                asking.owner,
+                asking.scope_ref,
+                asking.kind,
+                now,
+                probe_exclusion
+            ],
             |r| {
                 Ok(CountedCard {
                     request_id: r.get(0)?,
@@ -350,7 +336,7 @@ pub(super) fn prepare(
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let gives_way = match records.vault().agent_card_asks.room(&open, now) {
+    let gives_way = match records.vault().agent_card_asks.room(&open, now, probe) {
         Ok(gives_way) => gives_way,
         Err(error) => return Ok(Err(error.into())),
     };
@@ -360,12 +346,16 @@ pub(super) fn prepare(
         Err(SecretError::StoreError) => return Err(rusqlite_err("member lookup failed")),
         Err(error) => return Ok(Err(error.into())),
     };
+    if probe {
+        return Ok(Ok(CardPreparation::NeedsCardMode));
+    }
     let id = request_id(now).map_err(|_| rusqlite_err("request id generation failed"))?;
-    let Some(mut expiry) = now.checked_add(card_lifetime_ms(local_program, head.is_some())) else {
+    let grant_hour = head.is_some() && mode == FleetCardMode::GrantHour;
+    let lifetime = card_lifetime_ms(local_program, head.is_some() && !grant_hour);
+    let Some(mut expiry) = now.checked_add(lifetime) else {
         return Ok(Err(SecretError::InvalidParams.into()));
     };
-    let mut alternatives = Vec::new();
-    if let Some(head) = head {
+    let choices = if let Some(head) = head {
         let CardSubject::Secret(secret) = &subject else {
             return Ok(Err(SecretError::InvalidParams.into()));
         };
@@ -377,14 +367,22 @@ pub(super) fn prepare(
             workers: call.coverage == "agent_and_workers",
             sign_in: false,
         };
-        alternatives = match asks.alternatives(guard, now) {
-            Ok(alternatives) => alternatives,
+        let hour = if grant_hour {
+            HourChoice::AtAnswer { reserved: None }
+        } else {
+            HourChoice::Prepared
+        };
+        let choices = match asks.choices(guard, now, hour) {
+            Ok(choices) => choices,
             Err(error) => return Ok(Err(error.into())),
         };
-        for built in &alternatives {
+        for built in &choices.alternatives {
             expiry = expiry.min(built.deliver_until_ms);
         }
-    }
+        Some(choices)
+    } else {
+        None
+    };
     let statement = match subject.statement(&id, &member, call, expiry) {
         Ok(statement) => statement,
         Err(error) => return Ok(Err(error.into())),
@@ -397,7 +395,7 @@ pub(super) fn prepare(
         close(tx, &replaced)?;
     }
     let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(&bytes);
-    let body = if let Some(head) = head {
+    let body = if let (Some(head), Some(choices)) = (head, choices) {
         let generation: u64 = tx.query_row(
             "INSERT INTO secret_agent_card_generations (computer_id,agent_id,secret_name,incarnation,generation)
                 VALUES (?1,?2,?3,?4,1) ON CONFLICT DO UPDATE SET generation=generation+1 RETURNING generation",
@@ -412,7 +410,7 @@ pub(super) fn prepare(
             generation
         ]))?);
         let pin = SecretPin::Secret(incarnation.to_owned());
-        for alternative in &alternatives {
+        for alternative in &choices.alternatives {
             records.save_secret_preparation(
                 alternative,
                 &pin,
@@ -422,10 +420,11 @@ pub(super) fn prepare(
                 Some((&id, generation)),
             )?;
         }
-        json!({"kind":"grant", "dedup_key":dedup_key, "grant":{
-            "alternatives": encoded_alternatives(&alternatives),
-            "local_choices":["once","session"], "local_statement_b64url":statement_b64url,
-        }})
+        let mut grant = json!({
+            "alternatives": null, "local_choices": ["once", "session"], "local_statement_b64url": null,
+        });
+        choices.write_to(&mut grant, &statement_b64url);
+        json!({"kind":"grant", "dedup_key":dedup_key, "grant":grant})
     } else {
         json!({"kind":"secret_use", "dedup_key":id, "secret_use":{"items":[{
             "request_id":id, "statement_b64url":statement_b64url,
@@ -438,25 +437,23 @@ pub(super) fn prepare(
     )?;
     tx.execute(
         "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,secret_name,incarnation,
-             asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program)
-           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+             asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,sudo_start_id)
+           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         params![id, fleet, machine, head, call.name, incarnation, asking.owner, asking.kind,
-            asking.scope_ref, epoch, call.coverage, encode(&body)?, expiry, local_program],
+            asking.scope_ref, epoch, call.coverage, encode(&body)?, expiry, local_program,
+            call.target.sudo_start_id()],
     )?;
-    Ok(Ok(Some(OpenCard {
+    Ok(Ok(CardPreparation::Done(Some(OpenCard {
         request_id: id,
         expires_at_ms: expiry,
-    })))
+    }))))
 }
 
 /// How long a card waits for its answer. A program or an SSH connection waits for a minute or
 /// two at most, so nobody wants its question hours later.
 ///
-/// The card of a head (`prepared`) has its lasting permissions prepared when it is filed. "For
-/// an hour" is one of them, and that hour begins at the filing. After it, the card would still
-/// offer a choice that gives nothing. "Once" and "for a day" need no prepared permission: the
-/// person's device signs their time, which begins with the yes. When "for an hour" works like
-/// them, this card can wait for a day too.
+/// A head card with a `prepared` hour also waits ten minutes, since its hour starts at filing.
+/// A card whose hour starts at the yes can wait a day without offering a choice that has ended.
 fn card_lifetime_ms(local_program: bool, prepared: bool) -> i64 {
     if local_program || prepared {
         SECRET_PENDING_LIFETIME_LIMIT_MS
@@ -498,7 +495,7 @@ pub(in crate::store) const CARDS: CardTable = CardTable {
     request: "request_id",
     card_id: "card_id",
     // The card of a head is over once none of its lasting choices can be signed any more.
-    open: "active=1 AND settled_card_id IS NULL AND expires_at_ms>?1
+    open: "active=1 AND settled_card_id IS NULL AND answer_until_ms IS NULL AND expires_at_ms>?1
             AND (head_agent_id IS NULL OR EXISTS (SELECT 1 FROM secret_prepared_records p
                   WHERE p.request_id=secret_agent_cards.request_id AND p.active=1))",
     records: Some(
@@ -513,6 +510,118 @@ pub(in crate::store) const CARDS: CardTable = CardTable {
 };
 
 impl FleetRecordTransaction<'_, '_> {
+    pub(crate) fn held_hour_deadlines(
+        &self,
+        now: u64,
+        deadline: impl FnMut(u64),
+    ) -> rusqlite::Result<()> {
+        let tx = self.transaction();
+        if !secret_permission_schema_present(tx)? {
+            return Ok(());
+        }
+        let Ok(now) = i64::try_from(now) else {
+            return Ok(());
+        };
+        hour::held_deadlines(tx, now, deadline)
+    }
+
+    /// The exact container pinned by a new-format card for this record and digest.
+    /// The boolean says whether the choice was the reserved hour rather than a permanent grant.
+    pub(crate) fn pinned_card_answer(
+        &self,
+        key: &RecordKey,
+    ) -> rusqlite::Result<Option<(String, bool)>> {
+        Ok(self
+            .new_format_answer(key)?
+            .map(|(_, hash, hour)| (hash, hour)))
+    }
+
+    /// A bad signature concerns one container; a final record refusal concerns every
+    /// signature on these record bytes. Neither is evidence against another digest.
+    pub(crate) fn void_pinned_card_answer(
+        &self,
+        key: &RecordKey,
+        rejected_hash: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        if let Some((request, hash, _)) = self.new_format_answer(key)? {
+            if rejected_hash.is_none_or(|rejected| rejected == hash) {
+                answers::reject(self.transaction(), &request)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn new_format_answer(
+        &self,
+        key: &RecordKey,
+    ) -> rusqlite::Result<Option<(String, String, bool)>> {
+        let tx = self.transaction();
+        if !secret_permission_schema_present(tx)? {
+            return Ok(None);
+        }
+        tx.query_row(
+            concat!(
+                "SELECT a.request_id, a.container_hash,
+                        p.record_id IS json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id')
+                   FROM secret_prepared_records p JOIN secret_agent_cards c USING(request_id)
+                   JOIN secret_pending_answers a USING(request_id)
+                  WHERE p.record_id=?1 AND p.record_digest=?2 AND c.active=1
+                    AND a.answered_choice_id='grant:' || p.record_id AND a.container_hash IS NOT NULL AND ",
+                has_hour!("c")
+            ),
+            params![key.id, key.digest],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()
+    }
+
+    pub(crate) fn matches_outstanding_hour(
+        &self,
+        key: &RecordKey,
+        record: &[u8],
+        payload: &[u8],
+        now: u64,
+    ) -> rusqlite::Result<bool> {
+        let tx = self.transaction();
+        if !secret_permission_schema_present(tx)? {
+            return Ok(false);
+        }
+        hour::outstanding_delivery(tx, &key.id, record, payload, sql_i64(now)?)
+    }
+
+    /// Visit the card this record concerns before the guard holds or evaluates the record.
+    /// The hour's grant ID in the request body can find an outstanding card, but it does not
+    /// prove a grant was prepared.
+    pub(crate) fn observe_agent_card_delivery(
+        &self,
+        key: &RecordKey,
+        fleet: &str,
+        now: u64,
+    ) -> rusqlite::Result<()> {
+        let tx = self.transaction();
+        if !secret_permission_schema_present(tx)? {
+            return Ok(());
+        }
+        let now = sql_i64(now)?;
+        let request: Option<String> = tx.query_row(
+            concat!(
+                "SELECT c.request_id FROM secret_agent_cards c WHERE c.active=1 AND c.attempts>0
+                   AND c.settled_card_id IS NULL AND (c.expires_at_ms<=?4 OR c.answer_until_ms IS NOT NULL)
+                   AND c.fleet_id=?3 AND ",
+                has_hour!("c"),
+                " AND (json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id')=?1
+                        OR EXISTS (SELECT 1 FROM secret_prepared_records p
+                                    WHERE p.request_id=c.request_id AND p.active=1
+                                      AND p.record_id=?1 AND p.record_digest=?2))"
+            ),
+            params![key.id, key.digest, fleet, now],
+            |r| r.get(0),
+        ).optional()?;
+        if let Some(request) = request {
+            hour::observe_deadline(tx, now, Some(&request))?;
+        }
+        Ok(())
+    }
+
     /// Whether the person has answered the head's open card for this secret and the answer
     /// is still on its way.
     pub(crate) fn agent_card_answered(
@@ -550,6 +659,14 @@ impl FleetRecordTransaction<'_, '_> {
 pub struct AgentCardAttempt {
     pub body: Value,
     pub retry: bool,
+    pub attempts: u64,
+}
+
+pub struct AgentCardFilingCandidate {
+    pub request_id: String,
+    pub attempts: u64,
+    pub has_hour: bool,
+    pub unsent_login: bool,
 }
 
 fn store_error(_: impl std::error::Error) -> SecretError {
@@ -563,6 +680,7 @@ impl EncryptedStore {
         let clean = self.closed_card_step_due(now);
         let finished = self
             .fenced_write(|tx| {
+                hour::observe_deadline(tx, now, None)?;
                 tx.execute(
                     concat!(
                         "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND
@@ -588,16 +706,47 @@ impl EncryptedStore {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn agent_card_filing_candidates(&self, now: i64) -> Result<Vec<String>, SecretError> {
-        self.store.with_conn(|conn| {
-            let mut rows = conn.prepare(
-                "SELECT request_id FROM secret_agent_cards WHERE expires_at_ms>?1 AND card_id IS NULL
-                    AND settled_card_id IS NULL AND (active=1 OR (attempts>0 AND recovery_attempted=0))
+        Ok(self
+            .agent_card_filing_plan(now)?
+            .into_iter()
+            .map(|card| card.request_id)
+            .collect())
+    }
+
+    /// A snapshot for choosing which readiness checks to run outside the store.
+    pub fn agent_card_filing_plan(
+        &self,
+        now: i64,
+    ) -> Result<Vec<AgentCardFilingCandidate>, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                let mut rows = conn.prepare(concat!(
+                    "SELECT c.request_id, c.attempts, ",
+                    has_hour!("c"),
+                    ",
+                        c.attempts=0 AND c.local_program=0 AND EXISTS(
+                          SELECT 1 FROM agent_secrets s WHERE s.name=c.secret_name
+                            AND s.incarnation=c.incarnation AND s.kind='site_login')
+                   FROM secret_agent_cards c WHERE expires_at_ms>?1 AND card_id IS NULL
+                    AND settled_card_id IS NULL AND answer_until_ms IS NULL
+                    AND (active=1 OR (attempts>0 AND recovery_attempted=0))
                  ORDER BY active, request_id",
-            )?;
-            let ids = rows.query_map([now], |r| r.get(0))?.collect();
-            ids
-        }).map_err(store_error)
+                ))?;
+                let candidates = rows
+                    .query_map([now], |r| {
+                        Ok(AgentCardFilingCandidate {
+                            request_id: r.get(0)?,
+                            attempts: get_sql_uint(r, 1)?,
+                            has_hour: r.get(2)?,
+                            unsent_login: r.get(3)?,
+                        })
+                    })?
+                    .collect();
+                candidates
+            })
+            .map_err(store_error)
     }
 
     /// Claim one attempt to send a card, and get the body to send. `sign_in` says that
@@ -617,18 +766,23 @@ impl EncryptedStore {
             // `recovery_attempted` is one that Approvals has lost. This attempt clears the
             // mark, because from now on Approvals may have the card again.
             let removed = computer_was_removed(tx)?;
+            if guard_has_answer(tx, id)? {
+                return Ok(None);
+            }
             let claimed = tx.query_row(
                 "UPDATE secret_agent_cards
                     SET attempts=attempts+1, recovery_attempted=(active=0)
                   WHERE request_id=?1 AND expires_at_ms>?2 AND card_id IS NULL AND settled_card_id IS NULL
+                     AND answer_until_ms IS NULL
                     AND (attempts=0 OR ?3) AND ((attempts>0 AND recovery_attempted=0) OR NOT ?5) AND (
                         (active=1 AND fleet_id=(SELECT value FROM settings WHERE name=?4))
                         OR (active=0 AND attempts>0 AND recovery_attempted=0))
-                  RETURNING request_body, attempts>1",
+                   RETURNING request_body, attempts",
                 params![id, now, feed_read, CURRENT_FLEET_SETTING, removed],
-                |r| Ok((r.get::<_,Vec<u8>>(0)?, r.get::<_,bool>(1)?)),
+                |r| Ok((r.get::<_,Vec<u8>>(0)?, get_sql_uint(r, 1)?)),
             ).optional()?;
-            let Some((mut bytes, retry)) = claimed else { return Ok(None); };
+            let Some((mut bytes, attempts)) = claimed else { return Ok(None); };
+            let retry = attempts > 1;
             if !retry {
                 super::approval::record_counting_keys(tx, id)?;
                 if sign_in {
@@ -638,8 +792,39 @@ impl EncryptedStore {
                 }
             }
             let body = serde_json::from_slice(&bytes).map_err(|_| rusqlite_err("fleet card body corrupt"))?;
-            Ok(Some(AgentCardAttempt { body, retry }))
+            Ok(Some(AgentCardAttempt { body, retry, attempts }))
         }).map_err(store_error)
+    }
+
+    /// Retire an unsent or lost hour card after a negative readiness check. `attempts` comes
+    /// from card selection, before the check. A lost filing reply is not a lost card.
+    pub fn end_unsupported_hour_filing(
+        &self,
+        id: &str,
+        now: i64,
+        attempts: u64,
+    ) -> Result<(), SecretError> {
+        self.fenced_write(|tx| {
+            hour::end_filing(tx, id, now, attempts, hour::EndFiling::Unsupported)
+        })
+        .map_err(store_error)
+    }
+
+    /// Retire a failed retry only after its own complete feed read, using the count from the
+    /// claim rather than treating a newer attempt as failed as well.
+    pub fn end_failed_hour_retry(
+        &self,
+        id: &str,
+        now: i64,
+        attempts: u64,
+    ) -> Result<(), SecretError> {
+        if attempts < 2 {
+            return Ok(());
+        }
+        self.fenced_write(|tx| {
+            hour::end_filing(tx, id, now, attempts, hour::EndFiling::FailedRetry)
+        })
+        .map_err(store_error)
     }
 
     /// Record the reply before doing more feed I/O. A retry must cross the feed again
@@ -699,8 +884,13 @@ impl EncryptedStore {
 
 pub(in crate::store) fn feed_needed(conn: &Connection, now: i64) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM secret_agent_cards WHERE expires_at_ms>?1
-                        AND (active=1 OR (attempts>0 AND (card_id IS NOT NULL OR recovery_attempted=0))))",
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM secret_agent_cards c WHERE (expires_at_ms>?1
+               AND (active=1 OR (attempts>0 AND (card_id IS NOT NULL OR recovery_attempted=0))))
+               OR (active=1 AND attempts>0 AND settled_card_id IS NULL AND ",
+            has_hour!("c"),
+            "))"
+        ),
         [now],
         |r| r.get(0),
     )
@@ -714,6 +904,65 @@ pub(in crate::store) fn observe_feed_record(
     tx: &Transaction<'_>,
     record: &Value,
     now: i64,
+) -> rusqlite::Result<()> {
+    observe_record(tx, record, now, AnswerSource::Feed)
+}
+
+enum AnswerSource {
+    Feed,
+    Detach,
+}
+
+struct MatchedCard {
+    request_id: String,
+    filed: Option<String>,
+    settled: Option<String>,
+    expiry: i64,
+    has_hour: bool,
+    reserved_hour: Option<String>,
+    exact_statement: bool,
+}
+
+// A filed or settled ID binds even a closed card. Only an unknown ID may fall back to the
+// statement, since Approvals may have filed the card without the vault receiving its reply.
+fn match_card(
+    tx: &Transaction<'_>,
+    card_id: &str,
+    statement: Option<&[u8]>,
+) -> rusqlite::Result<Option<MatchedCard>> {
+    tx.query_row(
+        concat!(
+            "SELECT c.request_id,c.card_id,c.settled_card_id,c.expires_at_ms, ",
+            has_hour!("c"),
+            ", json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id'),
+               COALESCE(f.statement_bytes=?3,0)
+             FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
+            WHERE c.card_id=?1 OR c.settled_card_id=?1
+               OR (c.attempts>0 AND f.statement_sha256=?2 AND f.statement_bytes=?3)
+            ORDER BY CASE WHEN c.settled_card_id=?1 THEN 0 WHEN c.card_id=?1 THEN 1 ELSE 2 END
+            LIMIT 1"
+        ),
+        params![card_id, statement.map(sha256_hex_of_bytes), statement],
+        |r| {
+            Ok(MatchedCard {
+                request_id: r.get(0)?,
+                filed: r.get(1)?,
+                settled: r.get(2)?,
+                expiry: r.get(3)?,
+                has_hour: r.get(4)?,
+                reserved_hour: r.get(5)?,
+                exact_statement: r.get(6)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn observe_record(
+    tx: &Transaction<'_>,
+    record: &Value,
+    now: i64,
+    source: AnswerSource,
 ) -> rusqlite::Result<()> {
     let Some(card_id) = record["elicitation_id"]
         .as_str()
@@ -735,28 +984,43 @@ pub(in crate::store) fn observe_feed_record(
     let statement = statement
         .and_then(Value::as_str)
         .and_then(|b64| BASE64_URL_SAFE_NO_PAD.decode(b64).ok());
-    let own: Option<(String, Option<String>, Option<String>, i64)> = tx.query_row(
-        "SELECT c.request_id,c.card_id,c.settled_card_id,c.expires_at_ms FROM secret_agent_cards c
-            JOIN secret_filed_requests f USING(request_id)
-           WHERE c.attempts>0 AND (c.card_id=?1 OR (f.statement_sha256=?2 AND f.statement_bytes=?3))",
-        params![card_id, statement.as_deref().map(sha256_hex_of_bytes), statement],
-        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-    ).optional()?;
-    let Some((id, filed, settled, expiry)) = own else {
+    let Some(card) = match_card(tx, card_id, statement.as_deref())? else {
         return Ok(());
     };
-    match record["state"].as_str() {
+    let state = record["state"].as_str();
+    let choice = record["answered_choice_id"].as_str().unwrap_or_default();
+    if state == Some("answered") && card.has_hour && choice != "decline" {
+        if !card.exact_statement {
+            return Ok(());
+        }
+        // A detach reply without the press time leaves a permanent choice to the feed.
+        if matches!(source, AnswerSource::Detach)
+            && choice
+                .strip_prefix("grant:")
+                .is_some_and(|id| Some(id) != card.reserved_hour.as_deref())
+            && answers::answered_at_ms(record).is_none()
+        {
+            return Ok(());
+        }
+    }
+    let id = card.request_id;
+    hour::observe_deadline(tx, now, Some(&id))?;
+    match state {
         Some("answered") => {
-            if settled.is_some() {
+            if card.settled.is_some() {
                 // A second settlement cannot replace the first or cause another filing.
                 return Ok(());
             }
-            let until = answers::commit(tx, &id, card_id, record, now)?.unwrap_or(expiry);
-            tx.execute(
-                "UPDATE secret_agent_cards SET settled_card_id=?2,answer_until_ms=?3 WHERE request_id=?1",
+            let until = answers::commit(tx, &id, card_id, record, now)?.unwrap_or(card.expiry);
+            let recorded = tx.execute(
+                "UPDATE secret_agent_cards SET settled_card_id=?2,answer_until_ms=?3 WHERE request_id=?1
+                   AND (active=1 OR answer_until_ms IS NULL)",
                 params![id, card_id, until],
             )?;
-            if let Some(other) = filed.filter(|filed| filed != card_id) {
+            if recorded == 0 {
+                return Ok(());
+            }
+            if let Some(other) = card.filed.filter(|filed| filed != card_id) {
                 tx.execute(
                     "INSERT OR IGNORE INTO secret_agent_card_withdrawals (card_id,request_id) VALUES (?1,?2)",
                     params![other,id],
@@ -764,7 +1028,7 @@ pub(in crate::store) fn observe_feed_record(
             }
         }
         Some("expired" | "withdrawn") => {
-            if settled.is_none() {
+            if card.settled.is_none() {
                 close(tx, &id)?;
             }
             forget_closed_card(tx, &id, card_id)?;

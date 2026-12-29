@@ -91,6 +91,32 @@ fn desktop_reply(vault: &GrantCliVault, cases: &Value, case: &str) -> Value {
 }
 
 fn list_online(vault: &GrantCliVault, verb: &str, reply: Value) -> std::process::Output {
+    // The operator route uses the Desktop's complete result envelope, not another
+    // object nested inside an admin result.
+    admin_online(
+        vault,
+        &["secret", verb],
+        json!({"op":"secret.list","v":1}),
+        Some((FrameType::Response, reply)),
+    )
+}
+
+fn admin_online(
+    vault: &GrantCliVault,
+    args: &[&str],
+    expected: Value,
+    reply: Option<(FrameType, Value)>,
+) -> std::process::Output {
+    admin_online_with_stdout(vault, args, expected, reply, std::process::Stdio::piped())
+}
+
+fn admin_online_with_stdout(
+    vault: &GrantCliVault,
+    args: &[&str],
+    expected: Value,
+    reply: Option<(FrameType, Value)>,
+    stdout: std::process::Stdio,
+) -> std::process::Output {
     let key = resolver::resolve(
         &ResolverConfig {
             data_dir: vault.data_dir.clone(),
@@ -117,23 +143,30 @@ fn list_online(vault: &GrantCliVault, verb: &str, reply: Value) -> std::process:
                 break;
             };
             let body: Value = serde_json::from_slice(&frame.body).unwrap();
-            let response = match (body["op"].as_str(), body["method"].as_str()) {
-                (Some("catalog.list"), _) => {
-                    json!({"modules":[{"module_id":credentials_core::MODULE_ID}]})
-                }
+            let (ty, response) = match (body["op"].as_str(), body["method"].as_str()) {
+                (Some("catalog.list"), _) => (
+                    FrameType::Response,
+                    json!({"modules":[{"module_id":credentials_core::MODULE_ID}]}),
+                ),
                 (Some("route.open"), _) => {
                     assert_eq!(body["target"]["module_id"], credentials_core::MODULE_ID);
-                    json!({"route_channel":7,"route_epoch":3})
+                    (
+                        FrameType::Response,
+                        json!({"route_channel":7,"route_epoch":3}),
+                    )
                 }
                 (_, Some("admin.challenge")) => {
                     assert_eq!((frame.header.channel, frame.header.epoch), (7, 3));
                     let fresh = generate_admin_nonce().unwrap();
                     nonce = Some(fresh);
                     recorded.lock().unwrap().push("admin.challenge");
-                    json!({"result": {
-                        "nonce_hex": hex(&fresh), "key_id_hex": key_id.to_hex(),
-                        "vault_id_hex": hex(&vault_id),
-                    }})
+                    (
+                        FrameType::Response,
+                        json!({"result": {
+                            "nonce_hex": hex(&fresh), "key_id_hex": key_id.to_hex(),
+                            "vault_id_hex": hex(&vault_id),
+                        }}),
+                    )
                 }
                 (_, Some("admin.op")) => {
                     assert_eq!((frame.header.channel, frame.header.epoch), (7, 3));
@@ -149,19 +182,15 @@ fn list_online(vault: &GrantCliVault, verb: &str, reply: Value) -> std::process:
                         },
                         &tag,
                     ));
-                    assert_eq!(
-                        serde_json::from_str::<Value>(signed).unwrap(),
-                        json!({"op":"secret.list","v":1})
-                    );
+                    assert_eq!(serde_json::from_str::<Value>(signed).unwrap(), expected);
                     recorded.lock().unwrap().push("admin.op");
-                    // This is the Desktop's complete result envelope, not another
-                    // object nested inside an admin result.
+                    let Some(reply) = &reply else { break };
                     reply.clone()
                 }
-                _ => panic!("expected a vault route and its signed secret.list operation"),
+                _ => panic!("expected a vault route and its signed operator request"),
             };
             let response = Frame::build(
-                FrameType::Response,
+                ty,
                 Flags::new(false, Priority::Passive, false),
                 frame.header.channel,
                 frame.header.epoch,
@@ -175,7 +204,8 @@ fn list_online(vault: &GrantCliVault, verb: &str, reply: Value) -> std::process:
     let mut command = cli();
     isolated_cli::assert_isolated(&command);
     let out = command
-        .args(["secret", verb])
+        .stdout(stdout)
+        .args(args)
         .arg("--data-dir")
         .arg(&vault.data_dir)
         .arg("--key-path")
@@ -189,7 +219,7 @@ fn list_online(vault: &GrantCliVault, verb: &str, reply: Value) -> std::process:
     assert_eq!(
         *seen.lock().unwrap(),
         ["admin.challenge", "admin.op"],
-        "secret {verb} did not read the running vault's Secrets page:\n{stdout}{stderr}"
+        "{args:?} did not send one authenticated admin request:\n{stdout}{stderr}"
     );
     out
 }
@@ -446,4 +476,242 @@ fn live_fleet_catch_up_does_not_mean_no_permissions() {
             assert!(!out.status.success());
         }
     }
+}
+
+const SHOWN_ID: &str = "0102030405060708090a0b0c0d0e0f10";
+const SHOWN_DIGEST: &str = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+const REMOVING_ID: &str = "abbaabbaabbaabbaabbaabbaabbaabba";
+const REMOVING_DIGEST: &str = "cddccddccddccddccddccddccddccddccddccddccddccddccddccddccddccddc";
+
+fn shown_reference() -> String {
+    let fingerprint = STUDIO.strip_prefix("fed-computer:").unwrap();
+    format!("shown:{fingerprint}:{SHOWN_ID}:{SHOWN_DIGEST}")
+}
+
+fn terminal_samples() -> Value {
+    serde_json::from_str(include_str!("../fixtures/shown-grants-v1/terminal.json")).unwrap()
+}
+
+fn shown_page() -> Value {
+    json!({"result": {
+        "mode": "fleet", "catch_up": {"complete": true}, "secrets": [], "ssh_keys": [],
+        "shown_grants": [
+            {"computer": LAPTOP, "name": "build-key", "can_revoke": false,
+             "grant": {"grant_id": REMOVING_ID, "record_digest": REMOVING_DIGEST,
+                       "holder": {"kind": "agent", "agent_id": "build-agent", "workers": false},
+                       "duration": "always", "state": "live", "removing": true}},
+            {"computer": STUDIO, "name": "deploy-key", "can_revoke": true,
+             "grant": {"grant_id": SHOWN_ID, "record_digest": SHOWN_DIGEST,
+                       "holder": {"kind": "flow", "flow_id": "deploy", "version": 2,
+                                  "install_id": "studio-install"},
+                       "duration": "version", "methods": ["GET"], "state": "live"}}
+        ]
+    }})
+}
+
+#[test]
+fn remote_permission_reports_keep_success_when_the_reader_has_gone() {
+    let vault = GrantCliVault::new("closed-shown-reports");
+    vault.bootstrap();
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    secret_page::switched(&store, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+    drop(store);
+    for verb in ["list", "grants"] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = admin_online_with_stdout(
+            &vault,
+            &["secret", verb],
+            json!({"op":"secret.list","v":1}),
+            Some((FrameType::Response, shown_page())),
+            writer.into(),
+        );
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{verb}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn both_secret_list_commands_print_remote_reports_and_only_one_revocation_reference() {
+    let vault = GrantCliVault::new("shown-only-remote-reports");
+    vault.bootstrap();
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    secret_page::switched(&store, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+    drop(store);
+
+    let expected = format!(
+        "Remote report: secret|build-key computer={LAPTOP} holder=agent:build-agent agent_only signer=unknown state=live duration=always expiry=none; removal has started\n\
+         Remote report: secret|deploy-key computer={STUDIO} holder=flow:deploy@2/studio-install signer=unknown state=live duration=version methods=GET expiry=none {}\n\
+         In remote reports, live means the other computer reported applying the permission.\n\
+         This vault cannot confirm whether access still works there, even if the row disappears.\n",
+        shown_reference()
+    );
+    for verb in ["list", "grants"] {
+        let out = list_online(&vault, verb, shown_page());
+        let (stdout, stderr) = checked_text(&out);
+        assert!(out.status.success(), "secret {verb}: {stderr}");
+        assert_eq!(stdout, expected, "secret {verb}");
+        assert_eq!(terminal_samples()[verb]["stdout"], stdout);
+        assert!(stderr.is_empty(), "secret {verb}: {stderr}");
+    }
+}
+
+#[test]
+fn remote_revocation_waiting_date_and_incomplete_warning_are_printed_once() {
+    let vault = GrantCliVault::new("pending-shown-reports");
+    vault.bootstrap();
+    let mut page = shown_page();
+    page["result"]["shown_grants"][0]["grant"]["removing_since_ms"] = json!(1_700_000_000_000_i64);
+    page["result"]["shown_grants_incomplete"] = json!(true);
+    for verb in ["list", "grants"] {
+        let out = list_online(&vault, verb, page.clone());
+        let (stdout, stderr) = checked_text(&out);
+        assert!(out.status.success() && stderr.is_empty(), "{verb}: {out:?}");
+        assert_eq!(
+            terminal_samples()["waiting_and_incomplete"]["stdout"],
+            stdout
+        );
+    }
+    page["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("shown_grants");
+    let out = list_online(&vault, "grants", page);
+    let (stdout, stderr) = checked_text(&out);
+    assert!(out.status.success() && stderr.is_empty(), "{out:?}");
+    assert_eq!(
+        stdout,
+        "Some revocations may still be waiting for another computer.\n"
+    );
+}
+
+#[test]
+fn remote_reports_distinguish_permissions_for_the_same_holder_and_key() {
+    let vault = GrantCliVault::new("shown-same-holder");
+    vault.bootstrap();
+    let mut page = shown_page();
+    let rows = page["result"]["shown_grants"].as_array_mut().unwrap();
+    rows[0]["computer"] = json!(STUDIO);
+    rows[0]["name"] = json!("deploy-key");
+    rows[0]["grant"]["holder"] = rows[1]["grant"]["holder"].clone();
+    rows[0]["grant"]["duration"] = json!("version");
+    rows[0]["grant"]["methods"] = json!(["POST"]);
+    let out = list_online(&vault, "grants", page);
+    let (stdout, stderr) = checked_text(&out);
+    assert!(out.status.success(), "{stderr}");
+    let mut lines = stdout.lines();
+    let removing = lines.next().unwrap();
+    let live = lines.next().unwrap();
+    assert!(removing.contains("methods=POST"));
+    assert!(!removing.contains("shown:") && !removing.contains(REMOVING_ID));
+    assert!(live.contains("methods=GET") && live.ends_with(&shown_reference()));
+    assert_eq!(terminal_samples()["same_key_and_holder"]["stdout"], stdout);
+    assert!(!stdout.contains("last_use"));
+}
+
+#[test]
+fn shown_report_labels_cannot_write_terminal_controls() {
+    let vault = GrantCliVault::new("shown-labels-terminal-controls");
+    vault.bootstrap();
+    let mut page = shown_page();
+    let row = &mut page["result"]["shown_grants"][0];
+    row["name"] = json!("build\nforged-row");
+    row["computer"] = json!(format!("{LAPTOP}\x1b[2J"));
+    row["grant"]["holder"]["agent_id"] = json!("build\ragent");
+    let out = list_online(&vault, "grants", page);
+    let (stdout, stderr) = checked_text(&out);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stdout.contains(r"secret|build\nforged-row"), "{stdout}");
+    assert!(stdout.contains(r"agent:build\ragent"), "{stdout}");
+    assert!(stdout.contains(r"\u{1b}[2J"), "{stdout}");
+    assert!(!stdout.contains(['\x1b', '\r']), "{stdout}");
+    assert!(
+        !stdout.lines().any(|line| line.starts_with("forged-row")),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn shown_revoke_sends_the_exact_nested_v2_request_and_reports_the_outcome() {
+    let vault = GrantCliVault::new("shown-revoke-replies");
+    vault.bootstrap();
+    let reference = shown_reference();
+    let args = ["secret", "revoke", "--grant-id", &reference];
+    let request = json!({
+        "op": "admin.secret_revoke_grant", "v": 2,
+        "shown": {"grant_id": SHOWN_ID, "computer": STUDIO, "record_digest": SHOWN_DIGEST},
+    });
+    let samples = terminal_samples();
+    let shown = &samples["shown_revoke"];
+    assert_eq!(
+        shown["args"],
+        json!(["ck", "auth", "secret", "revoke", "--grant-id", reference])
+    );
+    assert_eq!(shown["op_body"], request);
+    for (case, reply, code, message) in [
+        ("revoked", Some((FrameType::Response, json!({"result": {"outcome": "revoked"}}))), 0,
+         "Revocation has started. Access may still work on the other computer.\n"),
+        ("not_found", Some((FrameType::Response, json!({"result": {"outcome": "not_found"}}))), 6,
+         "Removal did not start: the shown grant was not found or is no longer revocable."),
+        ("transient", Some((FrameType::Error, json!({"code": "admin_refused", "message": "callosum_unavailable/transient"}))), 6,
+         "Removal did not start: could not check the shown grant (callosum_unavailable/transient)."),
+        ("lost", None, 5, "Revocation may have started. Check `ck auth secret grants` before retrying."),
+    ] {
+        let out = admin_online(&vault, &args, request.clone(), reply);
+        let (stdout, stderr) = checked_text(&out);
+        assert_eq!(out.status.code(), Some(code), "{stdout}{stderr}");
+        if code == 0 {
+            assert_eq!(stdout, message);
+            assert_eq!(shown[case]["exit"], code);
+            assert_eq!(shown[case]["stdout"], stdout);
+            assert!(stderr.is_empty(), "{stderr}");
+        } else {
+            assert!(stdout.is_empty(), "{stdout}");
+            assert!(stderr.contains(message), "{stderr}");
+            if code == 5 {
+                assert!(!stderr.contains("did not start"), "{stderr}");
+            } else {
+                assert_eq!(shown[case]["exit"], code);
+                assert_eq!(shown[case]["message"], message);
+            }
+        }
+    }
+}
+
+#[test]
+fn malformed_or_offline_shown_revoke_never_uses_the_plain_writer() {
+    let vault = GrantCliVault::new("shown-revoke-no-offline");
+    vault.bootstrap();
+    let fingerprint = STUDIO.strip_prefix("fed-computer:").unwrap();
+    for value in [
+        "shown:".to_owned(),
+        format!("shown:{fingerprint}:{SHOWN_ID}"),
+        format!("shown:{fingerprint}:{SHOWN_ID}:{SHOWN_DIGEST}:extra"),
+        format!("shown:{STUDIO}:{SHOWN_ID}:{SHOWN_DIGEST}"),
+        format!(
+            "shown:{}:{SHOWN_ID}:{SHOWN_DIGEST}",
+            fingerprint.to_uppercase()
+        ),
+        format!("shown:{fingerprint}:01HF7YB0000000000000000001:{SHOWN_DIGEST}"),
+        format!("shown:{fingerprint}:{}:{SHOWN_DIGEST}", &SHOWN_ID[1..]),
+        format!("shown:{fingerprint}:{SHOWN_ID}:{}", &SHOWN_DIGEST[1..]),
+        format!("shown:{fingerprint}:{SHOWN_ID}:{SHOWN_DIGEST}\x1b"),
+    ] {
+        let out = vault.run(&["secret", "revoke", "--grant-id", &value]);
+        let (stdout, stderr) = checked_text(&out);
+        assert!(!out.status.success(), "{stdout}{stderr}");
+        assert!(stdout.is_empty(), "{stdout}");
+        assert!(stderr.contains("Invalid shown grant reference"), "{stderr}");
+        assert!(!stderr.contains('\x1b'), "{stderr}");
+    }
+    let reference = shown_reference();
+    let out = vault.run(&["secret", "revoke", "--grant-id", &reference]);
+    let (stdout, stderr) = checked_text(&out);
+    assert_eq!(out.status.code(), Some(6), "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(
+        stderr.contains("A running vault is required for a shown grant. Removal did not start.")
+    );
 }

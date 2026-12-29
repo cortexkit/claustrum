@@ -346,6 +346,9 @@ fn every_admin_variant_matches_the_widening_table() {
                 .extend(extra.as_object().unwrap().clone());
             match name {
                 "approval_preview" => fields["body"] = json!({"op":"admin.status", "v":1}),
+                "secret_revoke_grant" => {
+                    fields = json!({"v": 2, "grant_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"});
+                }
                 "secret_switch_status" => fields = json!({"v": 2}),
                 "secret_switch_dry_run" | "secret_switch_start" => {
                     fields = json!({"v": 2, "confirmed_readers": []});

@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, sync::LazyLock};
 
-use cingulate_grant::{GrantPayload, Holder, Row, SecretKind, SubjectKind};
+use cingulate_grant::{Action, GrantPayload, Holder, Row, SecretKind, SubjectKind};
 use cortexkit_fleet_records::Grant;
 
 use super::{
@@ -96,6 +96,38 @@ fn wait(
     Ok(result)
 }
 
+/// Check the signed action vocabulary and single-row shape without looking up a preparation.
+pub(super) fn single_secret_row<'a>(
+    payload: &'a GrantPayload,
+    use_action: &Action,
+) -> Result<&'a Row, &'static str> {
+    let mut unknown = false;
+    for row in payload.rows() {
+        unknown |= !row.groups().is_empty();
+        for action in row.actions() {
+            let sign_in = &SECRET_ACTIONS.sign_in;
+            let fits = if action.id == sign_in.id {
+                action == sign_in && can_sign_in(row)
+            } else if action.id == use_action.id {
+                action == use_action
+            } else {
+                unknown = true;
+                continue;
+            };
+            if !fits {
+                return Err("display_mismatch");
+            }
+        }
+    }
+    if unknown {
+        return Err("vocabulary_unknown");
+    }
+    match payload.rows() {
+        [row] => Ok(row),
+        _ => Err("not_prepared"),
+    }
+}
+
 pub(super) fn settle_verified(
     tx: &FleetRecordTransaction<'_, '_>,
     env: &Evaluation<'_>,
@@ -114,30 +146,11 @@ pub(super) fn settle_verified(
     if tx.secret_catch_up_status()? != SecretCatchUpStatus::Complete {
         return wait(tx, key, "awaiting_switch");
     }
-    let mut unknown = false;
-    for row in payload.rows() {
-        unknown |= !row.groups().is_empty();
-        for action in row.actions() {
-            let sign_in = &SECRET_ACTIONS.sign_in;
-            let fits = if action.id == sign_in.id {
-                action == sign_in && can_sign_in(row)
-            } else if action.id == env.secret_action.id {
-                action == env.secret_action
-            } else {
-                unknown = true;
-                continue;
-            };
-            if !fits {
-                return finalize(tx, key, hash, "display_mismatch");
-            }
-        }
-    }
-    if unknown {
-        return wait(tx, key, "vocabulary_unknown");
-    }
     // Preparations are minted only for a single local row and a single local computer.
-    let [row] = payload.rows() else {
-        return finalize(tx, key, hash, "not_prepared");
+    let row = match single_secret_row(&payload, env.secret_action) {
+        Ok(row) => row,
+        Err("vocabulary_unknown") => return wait(tx, key, "vocabulary_unknown"),
+        Err(reason) => return finalize(tx, key, hash, reason),
     };
     if !matches!(payload.computers(), [machine] if machine == env.machine) {
         return finalize(tx, key, hash, "not_prepared");
@@ -171,6 +184,9 @@ pub(super) fn settle_verified(
         accepted_before,
     )?
     else {
+        if tx.matches_outstanding_hour(key, record_bytes, &payload_bytes, env.now)? {
+            return wait(tx, key, "answer_pending");
+        }
         return finalize(tx, key, hash, "not_prepared");
     };
     if let Some(signed) = &row.subject().destination {
@@ -233,6 +249,12 @@ pub(super) fn settle_verified(
     } else {
         hash.to_owned()
     };
+    if !accepted_before
+        && env.now < grant.issued_at_ms
+        && tx.pinned_card_answer(key)?.is_some_and(|(_, hour)| hour)
+    {
+        return wait(tx, key, "answer_pending");
+    }
     let accepted = accepted_grant(header, grant, &payload, env)?;
     let result = applied();
     if !tx.accept_secret_grant(&accepted, &payload, &hash, &result, accepted_before)? {

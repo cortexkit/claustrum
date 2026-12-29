@@ -243,6 +243,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_safety_choice_uses_balanced_defaults() {
+        let schema = schema();
+        let effective = review_input(&Input::Missing).unwrap().effective;
+        for (name, setting) in schema["properties"].as_object().unwrap() {
+            if let Some(levels) = setting.get("x-ck-safety") {
+                let balanced = &levels["balanced"]["value"];
+                assert!(!balanced.is_null(), "{name} has no Balanced value");
+                assert_eq!(&setting["default"], balanced, "{name} schema default");
+                assert_eq!(&effective[name], balanced, "{name} without a settings file");
+            }
+        }
+        let defaults = SafetySettings::default();
+        let actual: SafetySettings = serde_json::from_value(effective).unwrap();
+        assert_eq!(actual, defaults);
+        let absent = SafetySettings {
+            media_keys_for_new_keys: MediaKeysForNewKeys::from_stored(None),
+            terminal_widening: TerminalWidening::from_stored(None),
+        };
+        assert_eq!(absent, defaults);
+    }
+
+    #[test]
     fn a_local_safety_value_can_tighten_the_one_for_all_computers_but_not_loosen_it() {
         let safety = |local: Option<&str>, fleet: Option<&str>| {
             let document = |media: &str, terminal: &str| {

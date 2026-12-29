@@ -286,6 +286,50 @@ async fn module_secret_first_call_after_a_vault_restart_uses_a_new_route_and_is_
     rig.consumer.close().await;
 }
 
+/// The scoped reads don't repeat by themselves either, so they rely on the new route, too.
+#[tokio::test]
+async fn first_call_after_a_vault_restart_of_each_scoped_read_is_answered() {
+    let mut rig = Rig::new().await;
+    let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));
+    let calls = async {
+        for operation in 0..3 {
+            resolver.get_scoped("opens the route").await.unwrap();
+            // Its reply follows the notice that ends the route, so the SDK knows of it.
+            resolver.module_secret_list().await.unwrap();
+            match operation {
+                0 => drop(resolver.get_scoped("id").await.unwrap()),
+                1 => drop(resolver.list_scoped().await.unwrap()),
+                _ => drop(resolver.status_scoped("id").await.unwrap()),
+            }
+        }
+    };
+    let server = async {
+        for operation in 0..3 {
+            let (first, _) = rig.next().await;
+            rig.reply(&first, FrameType::Response, served(b"first"))
+                .await;
+            let (barrier, _) = rig.next().await;
+            rig.end_route(first.header.channel).await;
+            rig.reply(
+                &barrier,
+                FrameType::Response,
+                json!({"result":{"items":[]}}),
+            )
+            .await;
+            let (after, _) = rig.next().await;
+            assert_ne!(after.header.channel, first.header.channel);
+            let reply = match operation {
+                0 => served(b"after"),
+                1 => json!({"result":{"view":"view","credentials":[]}}),
+                _ => json!({"result":{"ready":true,"record_version":1}}),
+            };
+            rig.reply(&after, FrameType::Response, reply).await;
+        }
+    };
+    tokio::join!(calls, server);
+    rig.consumer.close().await;
+}
+
 #[tokio::test]
 async fn module_secret_consumer_returns_transport_route_busy_as_transient_without_replaying() {
     let mut rig = Rig::new().await;
@@ -1152,6 +1196,30 @@ async fn policy_token_uses_the_attested_route_and_preserves_refusals() {
         .await;
     };
     tokio::join!(calls, server);
+    rig.consumer.close().await;
+}
+
+#[tokio::test]
+async fn phone_alert_keys_use_the_existing_sdk_route() {
+    let mut rig = Rig::new().await;
+    let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));
+    let calls = async {
+        assert!(resolver.push_sender_keys().await.unwrap().is_empty());
+        assert_eq!(resolver.get_scoped("id").await.unwrap().expose(), b"sdk");
+    };
+    let server = async {
+        let (first, body) = rig.next().await;
+        assert_eq!(body, json!({"method":"push.sender_keys_read","params":{}}));
+        rig.reply(&first, FrameType::Response, json!({"result":{"keys":[]}}))
+            .await;
+        let (second, body) = rig.next().await;
+        assert_eq!(body, credential_get_scoped_request("id", None));
+        assert_eq!(first.header.channel, second.header.channel);
+        rig.reply(&second, FrameType::Response, served(b"sdk"))
+            .await;
+    };
+    tokio::join!(calls, server);
+    assert_eq!(rig.route_opens.len(), 1);
     rig.consumer.close().await;
 }
 

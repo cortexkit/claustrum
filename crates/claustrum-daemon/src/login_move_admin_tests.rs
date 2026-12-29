@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::federation::login_move::tests::{
-    login, member, serve, Fault, Net, StubAdapter, Vault, ID,
+    hold_vault, login, member, serve, Fault, Net, StubAdapter, Vault, ID,
 };
+use crate::federation::login_move::RouteStub;
 use crate::operator_confirmation::{confirmed, refused as declined, StandIn};
 use crate::operator_op_tests::Rig;
 use credentials_core::audit::{AuditCtx, AuditOp};
@@ -20,6 +21,10 @@ const CANCEL: &str = "federation.login_move_cancel";
 
 /// The desktop app of vault `a`, over the same store as in `net`.
 async fn desktop(net: &Net) -> Rig {
+    desktop_with_routes(net, net.routes(&member('a'))).await
+}
+
+async fn desktop_with_routes(net: &Net, routes: RouteStub) -> Rig {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let root = TestTempDir::new(format!(
         "login-move-admin-{}-{}",
@@ -33,10 +38,7 @@ async fn desktop(net: &Net) -> Rig {
         root,
         vec![Arc::new(StubAdapter(Arc::clone(&net.provider)))],
     );
-    assert!(rig
-        .admin
-        .login_moves
-        .attach_route_stub(net.routes(&vault.member)));
+    assert!(rig.admin.login_moves.attach_route_stub(routes));
     rig.bind_desktop().await;
     rig
 }
@@ -234,6 +236,87 @@ async fn a_sign_in_that_has_ended_is_refused_with_the_reason() {
     );
     assert!(asked.requests.lock().unwrap().is_empty());
     assert_eq!(net.count(READY), 0);
+}
+
+#[tokio::test]
+async fn replacement_ready_refusal_names_the_other_computer() {
+    let net = Net::with_login(&['a', 'b']);
+    let rig = desktop(&net).await;
+    hold_vault(&net, 'b');
+
+    let op = move_to("Mac Studio");
+    let why = "The other computer can't take this sign-in now.";
+    assert_eq!(
+        ask(&rig, op.clone()).await,
+        json!({ "error": {
+            "code": "needs_reauth", "class": "auth_required", "message": why,
+        }})
+    );
+    let params = rig.signed_admin_params(&op).await;
+    let frame = rig.request(crate::OP_ADMIN_OP, params).await;
+    let refused = String::from_utf8(frame.body.to_vec()).unwrap();
+    assert!(
+        refused.contains(&format!("needs_reauth/auth_required: {why}")),
+        "{refused}"
+    );
+    assert_eq!(net.count(TAKE), 0);
+}
+
+#[tokio::test]
+async fn replacement_at_begin_and_at_prepare_both_explain_the_local_refusal() {
+    for (state, why) in [
+        (
+            "replaced",
+            "This computer was replaced. Keep it as a new computer before signing in again.",
+        ),
+        ("kept", "Sign in again on this computer."),
+    ] {
+        let net = Net::with_login(&['a', 'b']);
+        let routes = net.routes(&member('a'));
+        let file = net.root.join("a").join("store.db");
+        let ready = AtomicU64::new(0);
+        let rig = desktop_with_routes(
+            &net,
+            Arc::new(move |route, request| {
+                // The second ready checks the destination again just before the move begins.
+                let before_begin =
+                    request["method"] == READY && ready.fetch_add(1, Ordering::Relaxed) == 1;
+                let reply = routes(route, request);
+                let file = file.clone();
+                Box::pin(async move {
+                    let reply = reply.await;
+                    if before_begin {
+                        assert_eq!(reply.as_ref().unwrap()["ready"], true);
+                        let db = rusqlite::Connection::open(file).unwrap();
+                        db.execute(
+                            "INSERT INTO replacement_ledger (id, at_ms, original_state, state) \
+                         VALUES ('dddddddddddddddddddddddddddddddd', 10, 'replaced', ?1)",
+                            [state],
+                        )
+                        .unwrap();
+                        db.execute(
+                            "INSERT INTO replacement_sign_in_fence (sign_in_id) \
+                         SELECT COALESCE(sign_in_id, incarnation) FROM credentials \
+                         WHERE credential_id = ?1",
+                            [ID],
+                        )
+                        .unwrap();
+                    }
+                    reply
+                })
+            }),
+        )
+        .await;
+        let expected = json!({ "error": {
+            "code": "needs_reauth", "class": "auth_required", "message": why,
+        }});
+        assert_eq!(ask(&rig, move_to("Mac Studio")).await, expected);
+        assert_eq!(net.count(READY), 2);
+        assert!(rig.store.open_login_moves().unwrap().is_empty());
+        assert_eq!(ask(&rig, move_to("Mac Studio")).await, expected);
+        assert_eq!(net.count(READY), 2, "prepare already has the local answer");
+        assert_eq!(net.count(TAKE), 0);
+    }
 }
 
 /// The login leaves for good between the moment a program's read found it here and the

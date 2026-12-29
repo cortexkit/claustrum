@@ -77,6 +77,19 @@ class FastScope(unittest.TestCase):
                     fast.run('probe', ['printf', '%s', message], tests=True)
             fast.run('probe', ['printf', 'test result: ok. 1 passed\n'], tests=True)
 
+    def test_bun_counts_passes_once_and_does_not_count_skips(self):
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(fast, 'receipt') as receipt:
+            for passed, skipped in [(96, 0), (3, 2), (0, 2)]:
+                summary = (f' {passed} pass\n {skipped} skip\n 0 fail\n'
+                           f'Ran {passed + skipped} tests across 4 files. [157.00ms]\n')
+                with self.subTest(passed=passed, skipped=skipped):
+                    if passed:
+                        fast.run('probe', ['printf', '%s', summary], tests=True)
+                        self.assertEqual(receipt.call_args.args[2], passed)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'no passing tests'):
+                            fast.run('probe', ['printf', '%s', summary], tests=True)
+
     def test_the_daemon_tests_are_the_library_built_for_testing(self):
         def artifact(name, kind, test, path):
             return json.dumps({'reason': 'compiler-artifact', 'target': {'name': name, 'kind': [kind]},

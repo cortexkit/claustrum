@@ -1,0 +1,149 @@
+{
+  "no-signature": {
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "grant:39393939393939393939393939393939",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-alternatives",
+        "secret-use-approval",
+        "secret-use-envelope",
+        "served-time",
+        "grant-hour"
+      ],
+      "elicitationId": "el_1",
+      "issuedAtMs": 1700000000000
+    },
+    "reply": {
+      "error": {
+        "code": "elicitation_invalid_answer",
+        "message": "approve requires grantSignatures: [{grant_id, signer, signature_b64url}], one for every grant entry"
+      }
+    }
+  },
+  "no-time": {
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "grant:39393939393939393939393939393939",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-alternatives",
+        "secret-use-approval",
+        "secret-use-envelope",
+        "served-time",
+        "grant-hour"
+      ],
+      "elicitationId": "el_1",
+      "grantSignatures": [
+        {
+          "grant_id": "39393939393939393939393939393939",
+          "signature_b64url": "MEQCID2WtwkV2YZKIqj_LpwSkqI0qGqqrXA75VqqCqweE3dVAiAruBvojufJW7MOABTsYii6wLNNusD5f_uFTVfOEvF3Rw",
+          "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+        }
+      ]
+    },
+    "reply": {
+      "error": {
+        "code": "elicitation_invalid_answer",
+        "message": "an hour from the yes requires issuedAtMs, the time of the yes"
+      }
+    }
+  },
+  "signature-of-another-record": {
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "grant:39393939393939393939393939393939",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-alternatives",
+        "secret-use-approval",
+        "secret-use-envelope",
+        "served-time",
+        "grant-hour"
+      ],
+      "elicitationId": "el_1",
+      "grantSignatures": [
+        {
+          "grant_id": "37373737373737373737373737373737",
+          "signature_b64url": "MEQCID2WtwkV2YZKIqj_LpwSkqI0qGqqrXA75VqqCqweE3dVAiAruBvojufJW7MOABTsYii6wLNNusD5f_uFTVfOEvF3Rw",
+          "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+        }
+      ],
+      "issuedAtMs": 1700000000000
+    },
+    "reply": {
+      "error": {
+        "code": "elicitation_invalid_answer",
+        "message": "grantSignatures[0].grant_id names no grant entry on this card"
+      }
+    }
+  },
+  "time-as-text": {
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "grant:39393939393939393939393939393939",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-alternatives",
+        "secret-use-approval",
+        "secret-use-envelope",
+        "served-time",
+        "grant-hour"
+      ],
+      "elicitationId": "el_1",
+      "grantSignatures": [
+        {
+          "grant_id": "39393939393939393939393939393939",
+          "signature_b64url": "MEQCID2WtwkV2YZKIqj_LpwSkqI0qGqqrXA75VqqCqweE3dVAiAruBvojufJW7MOABTsYii6wLNNusD5f_uFTVfOEvF3Rw",
+          "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+        }
+      ],
+      "issuedAtMs": "1700000000000"
+    },
+    "reply": {
+      "error": {
+        "code": "elicitation_invalid_answer",
+        "message": "an hour from the yes requires issuedAtMs, the time of the yes"
+      }
+    }
+  },
+  "time-on-a-lasting-permission": {
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "grant:37373737373737373737373737373737",
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-alternatives",
+        "secret-use-approval",
+        "secret-use-envelope",
+        "served-time",
+        "grant-hour"
+      ],
+      "elicitationId": "el_1",
+      "grantSignatures": [
+        {
+          "grant_id": "37373737373737373737373737373737",
+          "signature_b64url": "MEUCIQCrjo-mE1hBPL6kIyzX69cdnfBYgmhaMigGRLALz4_RzAIgeOd42tdQAYRj3bsg6j1_pmgQ0ZSeiEDgza_L7nEgKQ8",
+          "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+        }
+      ],
+      "issuedAtMs": 1700000000000
+    },
+    "reply": {
+      "error": {
+        "code": "elicitation_invalid_answer",
+        "message": "answer carries members not permitted for this grant choice"
+      }
+    }
+  }
+}

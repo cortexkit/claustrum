@@ -149,6 +149,29 @@ pub fn record_renewal(record: &crate::record::VaultRecord) -> Option<Renewal> {
         .map(|adapter| adapter.renewal(oauth))
 }
 
+/// Whether the provider permits carrying this sign-in from a backup without a
+/// fresh sign-in. The store still checks ownership, state and pending operations.
+/// A recent backup and a valid access token say nothing about whether a renewal
+/// token was spent after capture. Never try the exchange to find out.
+pub fn can_restore_sign_in(record: &crate::record::VaultRecord, now_ms: i64) -> bool {
+    match record_renewal(record) {
+        Some(Renewal::SignInAgainAt(end)) => end > now_ms,
+        Some(Renewal::UntilReported(_)) => true,
+        // These exchanges mint short-lived access using a reusable credential.
+        // A GitHub App belongs to a Fonso, not to the person signing in.
+        Some(Renewal::Renewable) => {
+            matches!(
+                record.refresh_adapter.as_deref(),
+                Some(github_copilot::ADAPTER_NAME | meta::ADAPTER_NAME)
+            ) && record
+                .oauth
+                .as_ref()
+                .is_some_and(|oauth| !oauth.refresh_token.expose().trim().is_empty())
+        }
+        None => false,
+    }
+}
+
 /// The outcome of a non-mutating validity check (the recovery probe).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidityOutcome {
@@ -617,6 +640,39 @@ mod renewal_tests {
     }
 
     #[test]
+    fn backup_never_spends_an_uncertain_renewal_token() {
+        for adapter in registered_refresh_adapters(Default::default()) {
+            let name = adapter.name();
+            let reusable = matches!(name, "github-copilot" | "meta" | "devin" | "digitalocean");
+            assert_eq!(
+                can_restore_sign_in(&login(name, "renewal", Some(END)), END - 1),
+                reusable,
+                "{name}"
+            );
+        }
+        for (adapter, refresh, end, expected) in [
+            ("unknown", "renewal", Some(END + 1), false),
+            ("anthropic", "renewal", Some(END + 1), false),
+            ("anthropic", "", None, false),
+            ("anthropic", "", Some(END), true),
+            ("github-copilot", "", Some(END + 1), false),
+            ("meta", "", Some(END + 1), false),
+            ("mcp", "", None, true),
+            ("mcp", "", Some(END), false),
+            ("mcp", "", Some(END + 1), true),
+            ("mcp", "renewal", Some(END + 1), false),
+            ("digitalocean", "", Some(END - 1), false),
+            ("devin", "access", Some(END), false),
+        ] {
+            assert_eq!(
+                can_restore_sign_in(&login(adapter, refresh, end), END),
+                expected,
+                "{adapter}"
+            );
+        }
+    }
+
+    #[test]
     fn a_record_that_is_no_sign_in_or_has_an_unknown_adapter_has_no_answer() {
         assert_eq!(record_renewal(&login("unknown", "r", Some(END))), None);
         let key = VaultRecord::new_static(
@@ -626,6 +682,7 @@ mod renewal_tests {
             Some(END),
         );
         assert_eq!(record_renewal(&key), None);
+        assert!(!can_restore_sign_in(&key, END));
     }
 }
 

@@ -1174,10 +1174,13 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     );
     let mut after = every_table_row(&store.store);
     remove_grant_revocation_additions(&mut after);
+    assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
     remove_move_additions(&mut after);
+    remove_replacement_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
+    assert_eq!(after.remove("restore_receipts"), Some(vec![]));
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
@@ -1357,10 +1360,13 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         );
         let mut after = every_table_row(&copy);
         remove_grant_revocation_additions(&mut after);
+        assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
         remove_move_additions(&mut after);
+        remove_replacement_additions(&mut after);
         remove_secret_permission_additions(&mut after);
         remove_sync_additions(&mut after);
         remove_fleet_record_and_charge_basis_additions(&mut after);
+        assert_eq!(after.remove("restore_receipts"), Some(vec![]));
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
         assert_eq!(after.remove("stored_tokens"), Some(vec![]));
         assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
@@ -1636,11 +1642,22 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
+    // The column binds sudo approvals to a single start; pre-existing rows must stay unbound.
+    for table in ["secret_grants", "secret_pending_requests"] {
+        assert_eq!(after[table].len(), 1);
+        assert_eq!(
+            after.get_mut(table).unwrap()[0].pop(),
+            Some(rusqlite::types::Value::Null)
+        );
+    }
     remove_grant_revocation_additions(&mut after);
+    assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
     remove_move_additions(&mut after);
+    remove_replacement_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
+    assert_eq!(after.remove("restore_receipts"), Some(vec![]));
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     remove_access_request_additions(&mut after);
@@ -1743,6 +1760,16 @@ fn remove_move_additions(tables: &mut TableRows) {
     }
 }
 
+fn remove_replacement_additions(tables: &mut TableRows) {
+    for table in [
+        "replacement_ledger",
+        "replacement_sign_in_fence",
+        "replacement_token_fence",
+    ] {
+        assert_eq!(tables.remove(table), Some(vec![]), "{table}");
+    }
+}
+
 fn remove_secret_permission_additions(tables: &mut TableRows) {
     use super::secret_permission_schema_tests::{initial_rows, TABLES};
 
@@ -1794,6 +1821,7 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "fleet_join_cards",
         "fleet_join_keep",
         "fleet_peer_key_versions",
+        "fleet_pending_shown_revokes",
         "fleet_record_arrivals",
         "fleet_record_containers",
         "fleet_record_removals",
@@ -2808,6 +2836,15 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
             ],
         ),
         (
+            "terminal_history_outbox",
+            vec![
+                column("seq", "INTEGER", false, None, true),
+                column("pressed_at_ms", "INTEGER", true, None, false),
+                column("given", "TEXT", false, None, false),
+                column("removed", "TEXT", false, None, false),
+            ],
+        ),
+        (
             "stored_tokens",
             vec![
                 column("credential_id", "TEXT", true, None, true),
@@ -2920,6 +2957,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("settlement_destination", "TEXT", false, None, false),
                 column("provenance", "TEXT", true, Some("'legacy_unproved'"), false),
                 column("sign_in", "INTEGER", true, Some("0"), false),
+                column("sudo_start_id", "TEXT", false, None, false),
             ],
         ),
         (
@@ -2947,6 +2985,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("methods", "TEXT", false, None, false),
                 column("asking_member_id", "TEXT", true, Some("''"), false),
                 column("local_use", "TEXT", false, None, false),
+                column("sudo_start_id", "TEXT", false, None, false),
             ],
         ),
         (
@@ -3140,6 +3179,26 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("box_id", "TEXT", true, None, true),
                 column("pairing_id", "TEXT", true, None, false),
                 column("seq", "INTEGER", true, None, false),
+            ],
+        ),
+        (
+            "replacement_ledger",
+            vec![
+                column("id", "TEXT", true, None, true),
+                column("at_ms", "INTEGER", true, None, false),
+                column("original_state", "TEXT", true, None, false),
+                column("state", "TEXT", true, None, false),
+            ],
+        ),
+        (
+            "replacement_sign_in_fence",
+            vec![column("sign_in_id", "TEXT", true, None, true)],
+        ),
+        (
+            "replacement_token_fence",
+            vec![
+                column("sign_in_id", "TEXT", true, None, true),
+                column("fingerprint", "BLOB", true, None, true),
             ],
         ),
     ] {

@@ -81,6 +81,7 @@ struct Pending {
     /// request's approval creates records the same asker.
     asking_member: String,
     local_use: Option<String>,
+    sudo_start_id: Option<String>,
 }
 
 enum ItemMode<'a, 'tx> {
@@ -204,12 +205,24 @@ impl EncryptedStore {
         agent_id: Option<&str>,
         now: i64,
     ) -> Result<Value, SecretError> {
-        self.store.with_conn(|conn| {
-            let read = conn.unchecked_transaction()?;
-            let conn = &read;
-            let sign_in = crate::store::fleet_records::secrets::grant_sign_in_column(conn)?;
-            let mut stmt = conn.prepare(&format!("SELECT g.grant_id,g.agent_id,g.scope_kind,g.scope_ref,s.name,s.kind,s.host,s.path_prefix,s.origin,g.duration,g.expires_at_ms,g.granted_at_ms,g.card_ref,s.location,s.scope_json,{sign_in} FROM secret_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name WHERE g.local_use IS NULL AND (g.duration='permanent' OR g.expires_at_ms>?1) AND (?2 IS NULL OR g.agent_id=?2) ORDER BY g.grant_id"))?;
-            let rows = stmt.query_map(rusqlite::params![now,agent_id],|r| {
+        self.store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                let grants = self.permission_rows_in_tx(&read, agent_id, now)?;
+                Ok(json!({"grants":grants}))
+            })
+            .map_err(|_| SecretError::StoreError)
+    }
+
+    pub(super) fn permission_rows_in_tx(
+        &self,
+        conn: &rusqlite::Transaction<'_>,
+        agent_id: Option<&str>,
+        now: i64,
+    ) -> rusqlite::Result<Vec<Value>> {
+        let sign_in = crate::store::fleet_records::secrets::grant_sign_in_column(conn)?;
+        let mut stmt = conn.prepare(&format!("SELECT g.grant_id,g.agent_id,g.scope_kind,g.scope_ref,s.name,s.kind,s.host,s.path_prefix,s.origin,g.duration,g.expires_at_ms,g.granted_at_ms,g.card_ref,s.location,s.scope_json,{sign_in} FROM secret_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name WHERE g.local_use IS NULL AND (g.duration='permanent' OR g.expires_at_ms>?1) AND (?2 IS NULL OR g.agent_id=?2) ORDER BY g.grant_id"))?;
+        let rows = stmt.query_map(rusqlite::params![now,agent_id],|r| {
                 let name: String = r.get(4)?;
                 let kind: String = r.get(5)?;
                 let raw: Option<String> = r.get(14)?;
@@ -238,57 +251,58 @@ impl EncryptedStore {
                 if let Some(card) = r.get::<_,Option<String>>(12)? { row["card_ref"]=json!(card); }
                 Ok(row)
             })?.collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut grants = rows;
-            let mut programs = local_permission_rows(conn, agent_id, now)?;
-            let records = super::super::fleet_records::FleetRecordTransaction::for_read(&read, self);
-            let removed = records.computer_was_removed()?;
-            // Only temporary secret and local program approvals pause with fleet grants.
-            // The module and plugin permissions added below have their own rules.
-            if removed && records.permission_mode_is_fleet()? {
-                for row in grants.iter_mut().chain(&mut programs) {
-                    if row.get("expires_at_ms").is_some() {
-                        row["problem"] = json!({"reason":"computer_removed", "text":COMPUTER_REMOVED});
-                    }
+        let mut grants = rows;
+        let mut programs = local_permission_rows(conn, agent_id, now)?;
+        let records = super::super::fleet_records::FleetRecordTransaction::for_read(conn, self);
+        let removed = records.computer_was_removed()?;
+        // Only temporary secret and local program approvals pause with fleet grants.
+        // The module and plugin permissions added below have their own rules.
+        if removed && records.permission_mode_is_fleet()? {
+            for row in grants.iter_mut().chain(&mut programs) {
+                if row.get("expires_at_ms").is_some() {
+                    row["problem"] = json!({"reason":"computer_removed", "text":COMPUTER_REMOVED});
                 }
             }
-            // Flow grants belong to an installed flow version, not to an agent, so an
-            // agent-filtered listing never contains one (permissions-v1.1).
-            if agent_id.is_none() {
-                grants.extend(flow_permission_rows(conn)?);
-                // Credential grants are appended after the secret and flow rows and
-                // sorted by id among themselves, so the secret and flow rows keep the
-                // order they had before credential grants were listed.
-                let mut credential_rows = credential_permissions::permission_rows(conn)?;
-                credential_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-                grants.extend(credential_rows);
-                grants.extend(super::super::flow_entry_release::entry_permission_rows(conn)?);
-            }
-            grants.extend(programs);
-            let now_ms = u64::try_from(now).unwrap_or_default();
-            // Bot and secret fleet rows share the `fleet:` id space and list together,
-            // sorted by id. Bot rows alone come out in the order they always had.
-            let mut fleet_rows =
-                crate::fleet_record_guard::fleet_permission_rows(&records, agent_id, now_ms)?;
-            fleet_rows.extend(crate::fleet_record_guard::fleet_secret_permission_rows(
-                &records, agent_id, now_ms,
+        }
+        // Flow grants belong to an installed flow version, not to an agent, so an
+        // agent-filtered listing never contains one.
+        if agent_id.is_none() {
+            grants.extend(flow_permission_rows(conn)?);
+            // Credential grants are appended after the secret and flow rows and
+            // sorted by id among themselves, so the secret and flow rows keep the
+            // order they had before credential grants were listed.
+            let mut credential_rows = credential_permissions::permission_rows(conn)?;
+            credential_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            grants.extend(credential_rows);
+            grants.extend(super::super::flow_entry_release::entry_permission_rows(
+                conn,
             )?);
-            fleet_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-            // Catching up doesn't help a removed computer, so its removal is what to say.
-            let problem = if removed {
-                Some(json!({"reason": "computer_removed", "text": COMPUTER_REMOVED}))
-            } else if records.fleet_is_paused(&records.current_fleet()?)? {
-                Some(json!({"reason": "catching_up", "text": CATCHING_UP}))
-            } else {
-                None
-            };
-            if let Some(problem) = problem {
-                for row in &mut fleet_rows {
-                    row["problem"] = problem.clone();
-                }
+        }
+        grants.extend(programs);
+        let now_ms = u64::try_from(now).unwrap_or_default();
+        // Bot and secret fleet rows share the `fleet:` id space and list together,
+        // sorted by id. Bot rows alone come out in the order they always had.
+        let mut fleet_rows =
+            crate::fleet_record_guard::fleet_permission_rows(&records, agent_id, now_ms)?;
+        fleet_rows.extend(crate::fleet_record_guard::fleet_secret_permission_rows(
+            &records, agent_id, now_ms,
+        )?);
+        fleet_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        // Catching up doesn't help a removed computer, so its removal is what to say.
+        let problem = if removed {
+            Some(json!({"reason": "computer_removed", "text": COMPUTER_REMOVED}))
+        } else if records.fleet_is_paused(&records.current_fleet()?)? {
+            Some(json!({"reason": "catching_up", "text": CATCHING_UP}))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            for row in &mut fleet_rows {
+                row["problem"] = problem.clone();
             }
-            grants.extend(fleet_rows);
-            Ok(json!({"grants":grants}))
-        }).map_err(|_|SecretError::StoreError)
+        }
+        grants.extend(fleet_rows);
+        Ok(grants)
     }
 
     /// Shared sink for admitted provider callers; the actor is supplied by the route boundary.
@@ -318,15 +332,19 @@ impl EncryptedStore {
             {
                 return reply;
             }
-            let removed = self
+            let ended = self
                 .with_fleet_record_transaction_at(
                     || u64::try_from(now).unwrap_or_default(),
                     |tx, now| tx.revoke_local_fleet_row(id, machine, now),
                 )
                 .map_err(|_| SecretError::StoreError)?;
-            return Ok(json!({"outcome": if removed { "revoked" } else { "not_found" }}));
+            return Ok(match ended {
+                None => json!({"outcome":"not_found"}),
+                Some(ids) if ids.is_empty() => json!({"outcome":"revoked"}),
+                Some(ids) => json!({"outcome":"revoked", "ended":ids}),
+            });
         }
-        self.fenced_write(|tx| self.revoke_grant_tx(tx, id, actor, now, machine))
+        self.fenced_write(|tx| self.revoke_grant_tx(tx, id, actor, now, machine, None))
             .map_err(|_| SecretError::StoreError)?
     }
 
@@ -957,7 +975,7 @@ impl EncryptedStore {
         now: i64,
         sync_refusal: &mut Option<SecretError>,
     ) -> rusqlite::Result<bool> {
-        let pending = conn.query_row("SELECT request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,flow_id,flow_version,flow_code_hash,flow_install_id,methods,asking_member_id,local_use FROM secret_pending_requests WHERE request_id=?1",[&item.request_id],|r| Ok(Pending {kind:r.get(0)?,name:r.get(1)?,incarnation:r.get(2)?,member:r.get(3)?,owner:r.get(4)?,scope_kind:r.get(5)?,scope_ref:r.get(6)?,epoch:super::get_sql_optional_uint(r, 7)?,coverage:r.get(8)?,agent_id:r.get(9)?,bytes:r.get(10)?,digest:r.get(11)?,expiry:r.get(12)?,consumed:r.get(13)?,flow_id:r.get(14)?,flow_version:super::get_sql_optional_uint(r, 15)?,flow_code_hash:r.get(16)?,flow_install_id:r.get(17)?,methods:r.get(18)?,asking_member:r.get(19)?,local_use:r.get(20)?})).optional()?;
+        let pending = conn.query_row("SELECT request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,flow_id,flow_version,flow_code_hash,flow_install_id,methods,asking_member_id,local_use,sudo_start_id FROM secret_pending_requests WHERE request_id=?1",[&item.request_id],|r| Ok(Pending {kind:r.get(0)?,name:r.get(1)?,incarnation:r.get(2)?,member:r.get(3)?,owner:r.get(4)?,scope_kind:r.get(5)?,scope_ref:r.get(6)?,epoch:super::get_sql_optional_uint(r, 7)?,coverage:r.get(8)?,agent_id:r.get(9)?,bytes:r.get(10)?,digest:r.get(11)?,expiry:r.get(12)?,consumed:r.get(13)?,flow_id:r.get(14)?,flow_version:super::get_sql_optional_uint(r, 15)?,flow_code_hash:r.get(16)?,flow_install_id:r.get(17)?,methods:r.get(18)?,asking_member:r.get(19)?,local_use:r.get(20)?,sudo_start_id:r.get(21)?})).optional()?;
         let Some(p) = pending else {
             return Ok(false);
         };
@@ -1430,7 +1448,7 @@ impl EncryptedStore {
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
         )?;
-        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id,local_use,provenance) VALUES (?1,?2,?3,?4,?5,?6,'scope',?7,?8,?9,?10,?11,?12,?13,?14,'card')", rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member,granted.to_string()])?;
+        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,card_ref,asking_member_id,local_use,provenance,sudo_start_id) VALUES (?1,?2,?3,?4,?5,?6,'scope',?7,?8,?9,?10,?11,?12,?13,?14,'card',?15)", rusqlite::params![id,p.name,p.incarnation,p.owner,p.scope_kind,p.scope_ref,e.duration,super::sql_i64(e.grant_expires_at_ms)?,now,envelope_hash,p.agent_id,card_ref,p.asking_member,granted.to_string(),p.sudo_start_id])?;
         envelope_audit(
             tx,
             &self.audit_key,
@@ -2125,6 +2143,101 @@ mod v2_approval_tests {
             let bytes = serde_json::to_vec(&envelope).unwrap();
             let sig: p256::ecdsa::Signature = v2_signer().sign(&bytes);
             (bytes, sig.to_der().as_bytes().to_vec())
+        }
+
+        fn sudo_start(id: &str) -> agent_secret::SecretUse {
+            let mut call = sudo("apt upgrade");
+            let UseTarget::LocalProgram(local) = call.target else {
+                unreachable!()
+            };
+            call.target = UseTarget::LocalProgram(
+                local
+                    .with_sudo_start_id(agent_secret::SudoStartId::parse(id).unwrap())
+                    .unwrap(),
+            );
+            call
+        }
+
+        #[test]
+        fn sudo_start_home_keeps_unused_and_reverse_order_approvals_separate_after_restart() {
+            let (root, store) = setup("sudo-start-home");
+            let legacy = sudo("apt upgrade");
+            let first = sudo_start("11111111111111111111111111111111");
+            let second = sudo_start("22222222222222222222222222222222");
+            let third = sudo_start("33333333333333333333333333333333");
+            let request =
+                |store: &EncryptedStore, call| store.secret_use(call, || V2_NOW).unwrap().reply;
+            let approve = |reply: &Value| {
+                assert_eq!(
+                    v2_approve(&store, reply, "once")["results"][0]["outcome"],
+                    "granted"
+                );
+            };
+
+            let a = request(&store, &first);
+            assert_eq!(request(&store, &first), a);
+            let b = request(&store, &second);
+            assert_ne!(a["request_id"], b["request_id"]);
+            approve(&b);
+            approve(&a);
+            // Touch ID satisfied the first command: neither grant has been spent.
+            let c = request(&store, &third);
+            let unbound = request(&store, &legacy);
+            for pending in [&c, &unbound] {
+                assert_eq!(pending["status"], "approval_required");
+            }
+            assert_ne!(c["request_id"], unbound["request_id"]);
+            approve(&unbound);
+            assert_eq!(request(&store, &third), c);
+            assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_grants"), 3);
+
+            drop(store);
+            let store = crate::store::taxonomy_tests::reopen(&root, 67);
+            assert_eq!(request(&store, &third), c);
+            assert_eq!(request(&store, &first)["status"], "released");
+            let repeats = std::thread::scope(|s| {
+                let a = s.spawn(|| request(&store, &first));
+                let b = s.spawn(|| request(&store, &first));
+                [a.join().unwrap(), b.join().unwrap()]
+            });
+            assert_eq!(repeats[0], repeats[1]);
+            assert_eq!(repeats[0]["status"], "approval_required");
+            assert_ne!(repeats[0]["request_id"], a["request_id"]);
+            assert_eq!(request(&store, &second)["status"], "released");
+            assert_eq!(request(&store, &legacy)["status"], "released");
+            assert_eq!(request(&store, &third), c);
+        }
+
+        #[test]
+        fn sudo_start_home_counts_distinct_starts_against_the_existing_quota_until_expiry() {
+            let (_root, store) = setup("sudo-start-home-quota");
+            let first = sudo_start(&format!("{:032x}", 0));
+            let pending = store.secret_use(&first, || V2_NOW).unwrap().reply;
+            for i in 1..agent_secret::MAX_SECRET_PENDING_PER_SCOPE {
+                let reply = store
+                    .secret_use(&sudo_start(&format!("{i:032x}")), || V2_NOW)
+                    .unwrap()
+                    .reply;
+                assert_eq!(reply["status"], "approval_required");
+                assert_ne!(reply["request_id"], pending["request_id"]);
+            }
+            assert_eq!(store.secret_use(&first, || V2_NOW).unwrap().reply, pending);
+            let extra = sudo_start(&format!(
+                "{:032x}",
+                agent_secret::MAX_SECRET_PENDING_PER_SCOPE
+            ));
+            let expiry = pending["expires_at_ms"].as_i64().unwrap();
+            assert_eq!(
+                store.secret_use(&extra, || expiry - 1).err().unwrap().error,
+                SecretError::PendingLimit
+            );
+            let new = store.secret_use(&first, || expiry).unwrap().reply;
+            assert_eq!(new["status"], "approval_required");
+            assert_ne!(new["request_id"], pending["request_id"]);
+            assert_eq!(
+                count(&store, "SELECT COUNT(*) FROM secret_pending_requests"),
+                1
+            );
         }
         fn submit(store: &EncryptedStore, bytes: Vec<u8>, signature: Vec<u8>) -> Value {
             store

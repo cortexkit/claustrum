@@ -53,6 +53,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use claustrum_outbound::{admin_refusal::AdminRefusal, data_home, engram_catalog, login_shared};
+use cli_support::report::{self, reportln};
 #[path = "cli_support/module_secret_cli.rs"]
 mod module_secret_cli;
 #[path = "cli_support/provider_cli.rs"]
@@ -802,11 +803,11 @@ fn run(version: &'static str) -> Result<(), CliError> {
 }
 
 fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
+    report::begin_invocation();
     // Bare `ck auth` prints the short verb table to stdout and exits 0 — showing
     // usage is not an error (no `error:` prefix, no stderr).
     if args.is_empty() {
-        println!("{}", usage_short());
-        return Ok(());
+        return reportln!("{}", usage_short());
     }
     // THE `ck` DISPATCHER'S OPT-IN PROBE. Until this answers, `ck auth …` refuses as
     // "not a command" and this binary is absent from `ck --help`.
@@ -823,18 +824,16 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
     // headline that needed the vault to be readable would fail the probe on exactly the
     // machines where an operator most needs `ck auth` to exist.
     if args.as_slice() == ["--ck-domain"] {
-        println!("provider-credential vault: login, list, put, grants");
-        return Ok(());
+        return report::required(b"provider-credential vault: login, list, put, grants\n");
     }
     if args.as_slice() == ["--causes"] {
-        print!("{}", include_str!("../../../causes-claustrum.json"));
-        return Ok(());
+        return report::required(include_bytes!("../../../causes-claustrum.json"));
     }
     if args.as_slice() == ["--version"] || args.as_slice() == ["-V"] {
         // The package version alone cannot identify a build -- it is a constant that
         // has not moved in the project's lifetime. The revision is what answers "which
         // ck-auth", and it is `unknown` unless this came from the release script.
-        println!(
+        cortexkit_cli_output::outln!(
             "ck-auth {} ({})",
             version,
             credentials_core::contract::BUILD_REV
@@ -842,8 +841,7 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
         return Ok(());
     }
     if let Some(page) = requested_help(&args) {
-        println!("{}", page?);
-        return Ok(());
+        return reportln!("{}", page?);
     }
 
     let Invocation {
@@ -854,8 +852,7 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
     } = parse_invocation(args)?;
 
     if command == "help" {
-        println!("{}", explicit_help_page(&args)?);
-        return Ok(());
+        return reportln!("{}", explicit_help_page(&args)?);
     }
 
     if command == "recovery-key" {
@@ -2035,7 +2032,8 @@ fn help_verb(verb: &str) -> String {
              exactly one of --display-name or --clear. An identical label is a no-op.\n\
              Requests are short-lived and stay on the vault on the computer\n\
              where the consumer ran setup. Approve there; `enroll list` shows pending ones.\n\
-             revoke removes all the consumer's grants and lists them, auditing each one.\n\
+             `enroll revoke` ends all the consumer's grants. It lists each revoked grant\n\
+             and records it in the audit log.\n\
              approve lists existing grants on an unused name and refuses unless you revoke\n\
              them first or pass --keep-grants to explicitly give them to the new consumer.\n\
              Token rotation keeps the same consumer and preserves its grants.\n\
@@ -3270,11 +3268,13 @@ fn commit_admin_over(
     #[cfg(all(windows, debug_assertions, feature = "windows-runtime-test-seam"))]
     credentials_core::test_support::windows_runtime_pause("writer")
         .map_err(|e| CliError::Io(e.to_string()))?;
-    credentials_core::admin_ops::apply(
+    credentials_core::admin_ops::apply_terminal(
         &store,
         op,
         "offline-cli",
         credentials_core::admin_approval::ApprovalContext::Offline,
+        None,
+        None,
     )
     .map_err(CliError::offline_admin_error)
 }
@@ -3392,20 +3392,27 @@ fn resolve_store_key(global: &GlobalArgs) -> Result<MasterKey, CliError> {
     .map_err(CliError::MasterKey)
 }
 
+enum LoginMethod {
+    ProviderSignIn,
+    StaticKey,
+}
+
 /// Refuse login failures that are knowable before an authorization code or device
 /// code is spent. The read-only probes take no writer lease, so this stays compatible
 /// with both the online commit path and the daemon-stopped fallback.
 fn preflight_login(
     global: &GlobalArgs,
+    method: LoginMethod,
     id: &str,
     replace: bool,
     already_exists_message: String,
 ) -> Result<MasterKey, CliError> {
-    preflight_login_with_resource(global, id, replace, already_exists_message, None)
+    preflight_login_with_resource(global, method, id, replace, already_exists_message, None)
 }
 
 fn preflight_login_with_resource(
     global: &GlobalArgs,
+    method: LoginMethod,
     id: &str,
     replace: bool,
     already_exists_message: String,
@@ -3436,7 +3443,13 @@ fn preflight_login_with_resource(
     match (replace, exists) {
         (false, true) => Err(CliError::Usage(already_exists_message)),
         (true, false) => Err(CliError::Store(StoreOpError::NotFound)),
-        _ => Ok(key),
+        _ => {
+            if matches!(method, LoginMethod::ProviderSignIn) {
+                credentials_core::store::check_provider_sign_in_start_read_only(&path)
+                    .map_err(CliError::Store)?;
+            }
+            Ok(key)
+        }
     }
 }
 
@@ -4687,6 +4700,14 @@ mod tests {
     }
 }
 
+#[cfg(all(test, debug_assertions))]
+#[path = "cli_support/login_replacement_tests.rs"]
+mod login_replacement_tests;
+
+#[cfg(test)]
+#[path = "../../credentials-module/tests/support/isolated_home.rs"]
+mod isolated_home;
+
 #[cfg(test)]
 mod deposit_cli_tests {
     use super::*;
@@ -4706,7 +4727,7 @@ mod deposit_cli_tests {
         std::process::exit(i32::from(value));
     }
 
-    fn invoke(root: &std::path::Path, args: &[&str]) -> Output {
+    pub(super) fn command(root: &std::path::Path, args: &[&str]) -> Command {
         let mut argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         argv.extend([
             "--data-dir".into(),
@@ -4714,16 +4735,52 @@ mod deposit_cli_tests {
             "--key-path".into(),
             root.join("master.key").display().to_string(),
         ]);
-        Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        isolated_home::isolate_in(&mut command, &root.join("cli-home"));
+        command
             .args([
                 "--ignored",
                 "--exact",
                 "deposit_cli_tests::cli_child",
                 "--nocapture",
             ])
-            .env("CK_AUTH_TEST_ARGV", serde_json::to_string(&argv).unwrap())
-            .output()
-            .unwrap()
+            .env("CK_AUTH_TEST_ARGV", serde_json::to_string(&argv).unwrap());
+        command
+    }
+
+    #[test]
+    fn child_commands_cannot_discover_the_real_vault() {
+        let root = credentials_core::test_support::TestTempDir::new("deposit-child-isolation");
+        let command = command(&root, &["status"]);
+        let home = root.join("cli-home");
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_DATA_HOME",
+            "TMPDIR",
+        ] {
+            let path = command
+                .get_envs()
+                .find(|(k, _)| *k == key)
+                .unwrap()
+                .1
+                .unwrap();
+            assert!(std::path::Path::new(path).starts_with(&home), "{key}");
+        }
+        for key in ["CK_MASTER_KEY_PATH", "SUBC_CONNECTION_FILE"] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(k, value)| k == key && value.is_none()),
+                "{key}"
+            );
+        }
+    }
+
+    fn invoke(root: &std::path::Path, args: &[&str]) -> Output {
+        command(root, args).output().unwrap()
     }
 
     fn success(root: &std::path::Path, args: &[&str]) -> String {
@@ -4748,7 +4805,7 @@ mod deposit_cli_tests {
         root
     }
 
-    fn global(root: &std::path::Path) -> GlobalArgs {
+    pub(super) fn global(root: &std::path::Path) -> GlobalArgs {
         GlobalArgs {
             data_dir: root.join("vault"),
             key_source: KeySource::OperatorPath {

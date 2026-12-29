@@ -207,20 +207,54 @@ impl StoredModuleSecret {
         if self.state == ModuleSecretState::Corrupt {
             return Err(ModuleSecretError::Corrupt);
         }
-        let id = binding_id(&self.module_id, &self.name);
-        envelope::open(
+        open_module_secret_read_only(
             key,
+            &self.module_id,
+            &self.name,
+            self.version,
             &self.envelope,
-            &RecordBinding {
-                credential_id: &id,
-                record_version: self.version,
-            },
         )
-        .map_err(|error| match error {
-            EnvelopeError::KeyMismatch { .. } => ModuleSecretError::VaultLocked,
-            _ => ModuleSecretError::Corrupt,
-        })
     }
+}
+
+pub(super) fn open_module_secret_read_only(
+    key: &MasterKey,
+    module_id: &str,
+    name: &str,
+    version: u64,
+    envelope: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, ModuleSecretError> {
+    let id = binding_id(module_id, name);
+    envelope::open(
+        key,
+        envelope,
+        &RecordBinding {
+            credential_id: &id,
+            record_version: version,
+        },
+    )
+    .map_err(|error| match error {
+        EnvelopeError::KeyMismatch { .. } => ModuleSecretError::VaultLocked,
+        _ => ModuleSecretError::Corrupt,
+    })
+}
+
+pub(super) fn validate_module_secret_value(value: &[u8]) -> Result<(), ModuleSecretError> {
+    if value.is_empty() || value.len() > MODULE_SECRET_MAX_VALUE_BYTES {
+        return Err(ModuleSecretError::InvalidParams);
+    }
+    Ok(())
+}
+
+pub(super) fn module_secret_count(
+    conn: &rusqlite::Connection,
+    owner: &ModuleSecretOwner,
+) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT count(*) FROM module_secrets WHERE module_id = ?1",
+        [owner.as_str()],
+        |r| r.get(0),
+    )
 }
 
 fn read_item(
@@ -241,6 +275,16 @@ fn validate_expected_version(version: Option<u64>) -> Result<(), ModuleSecretErr
         return Err(ModuleSecretError::InvalidParams);
     }
     Ok(())
+}
+
+struct ModuleSecretWrite<'a> {
+    owner: &'a ModuleSecretOwner,
+    name: &'a str,
+    value: &'a [u8],
+    version: u64,
+    protected: bool,
+    created_at_ms: i64,
+    created: bool,
 }
 
 impl EncryptedStore {
@@ -270,9 +314,7 @@ impl EncryptedStore {
     ) -> Result<ModuleSecretWritten, ModuleSecretError> {
         validate_module_secret_name(name)?;
         validate_expected_version(expected_version)?;
-        if value.is_empty() || value.len() > MODULE_SECRET_MAX_VALUE_BYTES {
-            return Err(ModuleSecretError::InvalidParams);
-        }
+        validate_module_secret_value(value)?;
         self.module_secret_write(|tx| {
             let existing = read_item(tx, owner, name)?;
             let (version, protected, created_at_ms, created) = match existing {
@@ -286,7 +328,10 @@ impl EncryptedStore {
                     if protected == Some(true) {
                         return Err(ModuleSecretError::InvalidParams);
                     }
-                    let version = row.version.checked_add(1).filter(|v| *v <= i64::MAX as u64)
+                    let version = row
+                        .version
+                        .checked_add(1)
+                        .filter(|v| *v <= i64::MAX as u64)
                         .ok_or(ModuleSecretError::Store)?;
                     (version, row.protected, row.created_at_ms, false)
                 }
@@ -294,41 +339,117 @@ impl EncryptedStore {
                     if expected_version.is_some() {
                         return Err(ModuleSecretError::VersionConflict);
                     }
-                    let count: i64 = tx.query_row(
-                        "SELECT count(*) FROM module_secrets WHERE module_id = ?1",
-                        [owner.as_str()],
-                        |r| r.get(0),
-                    )?;
+                    let count = module_secret_count(tx, owner)?;
                     if count >= MODULE_SECRET_MAX_ITEMS as i64 {
                         return Err(ModuleSecretError::Limit);
                     }
                     (1, protected.unwrap_or(false), now_ms(), true)
                 }
             };
-            let id = binding_id(owner.as_str(), name);
-            let sealed = envelope::seal(&self.key, value, &RecordBinding {
+            let actor = owner.actor();
+            let op = if created {
+                AuditOp::ModuleSecretCreate
+            } else {
+                AuditOp::ModuleSecretReplace
+            };
+            self.write_module_secret_tx(
+                tx,
+                ModuleSecretWrite {
+                    owner,
+                    name,
+                    value,
+                    version,
+                    protected,
+                    created_at_ms,
+                    created,
+                },
+                AuditCtx {
+                    actor: &actor,
+                    ..AuditCtx::vault(op)
+                },
+            )?;
+            Ok(ModuleSecretWritten {
+                name: name.to_owned(),
+                version,
+                created,
+            })
+        })
+    }
+
+    /// Create-only after the restore classifier has validated the item and reserved a place.
+    pub(super) fn insert_prepared_module_secret_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        owner: &ModuleSecretOwner,
+        name: &str,
+        value: &[u8],
+        ctx: AuditCtx<'_>,
+    ) -> Result<(), ModuleSecretError> {
+        self.write_module_secret_tx(
+            tx,
+            ModuleSecretWrite {
+                owner,
+                name,
+                value,
+                version: 1,
+                protected: false,
+                created_at_ms: now_ms(),
+                created: true,
+            },
+            ctx,
+        )
+    }
+
+    fn write_module_secret_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        row: ModuleSecretWrite<'_>,
+        ctx: AuditCtx<'_>,
+    ) -> Result<(), ModuleSecretError> {
+        let ModuleSecretWrite {
+            owner,
+            name,
+            value,
+            version,
+            protected,
+            created_at_ms,
+            created,
+        } = row;
+        let id = binding_id(owner.as_str(), name);
+        let sealed = envelope::seal(
+            &self.key,
+            value,
+            &RecordBinding {
                 credential_id: &id,
                 record_version: version,
-            }).map_err(|_| ModuleSecretError::Store)?;
-            tx.execute(
-                "INSERT INTO module_secrets
-                 (module_id, name, version, protected, state, key_id, envelope, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7, ?8)
-                 ON CONFLICT(module_id, name) DO UPDATE SET
-                 version = excluded.version, state = 'active', key_id = excluded.key_id,
-                 envelope = excluded.envelope, updated_at_ms = excluded.updated_at_ms",
-                rusqlite::params![owner.as_str(), name, version as i64, protected,
-                    self.key_id.to_hex(), sealed, created_at_ms, now_ms()],
-            )?;
-            append_audit_tx(tx, &self.audit_key, &AuditRecord {
-                op: if created { AuditOp::ModuleSecretCreate } else { AuditOp::ModuleSecretReplace },
+            },
+        )
+        .map_err(|_| ModuleSecretError::Store)?;
+        let changed = tx.execute(
+            "INSERT INTO module_secrets
+             (module_id, name, version, protected, state, key_id, envelope, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7, ?8)
+             ON CONFLICT(module_id, name) DO UPDATE SET
+              version = excluded.version, state = 'active', key_id = excluded.key_id,
+              envelope = excluded.envelope, updated_at_ms = excluded.updated_at_ms WHERE NOT ?9",
+            rusqlite::params![owner.as_str(), name, version as i64, protected,
+                self.key_id.to_hex(), sealed, created_at_ms, now_ms(), created],
+        )?;
+        if changed != 1 {
+            return Err(ModuleSecretError::Store);
+        }
+        append_audit_tx(
+            tx,
+            &self.audit_key,
+            &AuditRecord {
+                op: ctx.op,
                 credential_id: Some(id),
                 payload_hash: Some(hex32(&audit::payload_fingerprint(&self.audit_key, value))),
-                actor: owner.actor(),
-                alarm: None,
-            })?;
-            Ok(ModuleSecretWritten { name: name.to_owned(), version, created })
-        })
+                actor: ctx.actor.to_owned(),
+                alarm: ctx.alarm,
+            },
+        )?;
+        Ok(())
     }
 
     pub fn get_module_secret(

@@ -1,5 +1,7 @@
 //! Enrollment commands, pending-request checks, and enrollment rendering.
 
+use crate::cli_support::report::reportln;
+
 use super::{
     commit_admin, has_flag, optional, parse_grants, render_grant_reach,
     request_admin_status_with_schema, required, store_path, AdminOpBody, CliError, GlobalArgs,
@@ -222,7 +224,7 @@ pub(super) fn cmd_enroll(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             }))?;
             for grant in grants {
                 println!(
-                    "removed grant {}:{} {} {}:{}",
+                    "revoked grant {}:{} {} {}:{}",
                     grant.principal_kind,
                     grant.principal_id,
                     grant.operation,
@@ -248,7 +250,7 @@ pub(super) fn cmd_enroll(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 .ok_or_else(|| CliError::Usage("reissue returned no token".into()))?;
             // Stdout carries the token ALONE so it can be piped into a 0600 file
             // without a shell dance; everything else goes to stderr.
-            println!("{token}");
+            super::report::requiredln!("{token}")?;
             eprintln!(
                 "reissued enrolled:{name} at generation {}. The previous token stopped \
                  working the moment this one was minted.",
@@ -277,11 +279,11 @@ fn cmd_enroll_list(global: &GlobalArgs) -> Result<(), CliError> {
     let (rows, schema) = credentials_core::store::list_enrollments_read_only_with_schema(&db)
         .map_err(|error| CliError::Usage(format!("read enrollments: {error}")))?;
     for line in render_enroll_list(&rows) {
-        println!("{line}");
+        reportln!("{line}")?;
     }
     for row in &rows {
         if let Some(grants) = &row.requested_grants {
-            print_requested_grants(global, &row.key, grants)?;
+            show_requested_grants(global, &row.key, grants, |line| reportln!("{line}"))?;
         }
     }
     print_enroll_store_behind_note(schema);
@@ -293,19 +295,31 @@ fn print_requested_grants(
     request_id: &str,
     grants: &[credentials_core::enrollment::RequestedGrant],
 ) -> Result<(), CliError> {
+    show_requested_grants(global, request_id, grants, |line| {
+        println!("{line}");
+        Ok(())
+    })
+}
+
+fn show_requested_grants(
+    global: &GlobalArgs,
+    request_id: &str,
+    grants: &[credentials_core::enrollment::RequestedGrant],
+    mut line: impl FnMut(&str) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     let (status, _) = request_admin_status_with_schema(global)?;
-    println!("requested grants for {request_id}:");
+    line(&format!("requested grants for {request_id}:"))?;
     for grant in grants {
         let (kind, selector) = grant.selector.parts();
-        println!(
+        line(&format!(
             "  {} {}:{}",
             grant.operation.as_str(),
             kind.as_str(),
             selector.escape_debug()
-        );
+        ))?;
         let report = render_grant_reach(&status, kind, selector, grant.operation);
-        for line in report.stdout {
-            println!("{line}");
+        for text in report.stdout {
+            line(&text)?;
         }
         for line in report.stderr {
             eprintln!("{line}");

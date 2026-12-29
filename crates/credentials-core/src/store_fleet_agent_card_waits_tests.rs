@@ -288,6 +288,7 @@ async fn a_removal_between_question_and_answer_does_not_take_the_new_permission(
                 &removed_id,
                 Some(SSH_MACHINE),
                 (NOW + 3 * MINUTE) as u64,
+                None,
             )
         })
         .unwrap();

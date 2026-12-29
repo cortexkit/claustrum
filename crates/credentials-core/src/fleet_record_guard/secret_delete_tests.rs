@@ -220,6 +220,53 @@ async fn sender_was_woken(store: &EncryptedStore) -> bool {
 }
 
 #[tokio::test]
+async fn revoking_a_flow_permission_from_either_page_keeps_the_secret_but_ends_the_grant() {
+    for from_secrets in [true, false] {
+        let vault = Vault::new(Way::Operator).await;
+        let store = &vault.store;
+        assert_eq!(vault.status("sample"), "granted");
+        assert_eq!(vault.listed("sample").unwrap(), ["live"]);
+        let result = if from_secrets {
+            let page = FleetPageInputs {
+                machine: Some(MACHINE),
+                ..FleetPageInputs::default()
+            };
+            let list = store.secret_desktop_list_with(page, || NOW).unwrap();
+            let row = list["secrets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == "sample")
+                .unwrap();
+            let id = row["fleet_grants"][0]["grant_id"].as_str().unwrap();
+            assert_eq!(id, vault.sample.id);
+            store
+                .secret_operator_revoke_audited(id, "operator")
+                .unwrap()
+        } else {
+            let list = store.secret_permissions_list(None, NOW).unwrap();
+            let row = list["grants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["subject_label"] == "sample")
+                .unwrap();
+            let id = row["id"].as_str().unwrap();
+            assert!(id.starts_with("fleet:"));
+            store
+                .secret_permissions_revoke(id, "operator", NOW)
+                .unwrap()
+        };
+        assert_eq!(result, json!({"outcome": "revoked"}));
+        assert_eq!(vault.status("sample"), "ended");
+        assert_eq!(vault.listed("sample").unwrap(), ["removed"]);
+        assert_eq!(vault.permissions(), ["other"]);
+        assert_eq!(vault.status("other"), "granted");
+        assert_eq!(local_intents(store).len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn deleting_a_secret_each_way_ends_its_permission_and_queues_one_revoke() {
     for way in [Way::Operator, Way::Phone, Way::Sync] {
         let vault = Vault::new(way).await;

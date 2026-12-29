@@ -385,6 +385,8 @@ async fn a_recovery_forgets_the_arrivals_with_the_held_records() {
 /// for its check.
 #[tokio::test]
 async fn an_answered_card_waits_with_its_held_answer() {
+    use crate::agent_secret::{fleet_approval_statement, SecretSender, SecretUse, UseTarget};
+
     for answered in [true, false] {
         let (_dir, _, store) = secret_rig();
         seed_secret(&store);
@@ -413,13 +415,57 @@ async fn an_answered_card_waits_with_its_held_answer() {
             .unwrap();
         let deadline = built.deliver_until_ms;
         let (key, bytes) = signed_preparation(&built, &signer());
+        let destination = crate::fleet_record_guard::signed_scope(&built.destination).unwrap();
+        let fields = destination.use_fields();
+        let call = SecretUse {
+            name: "sample".into(),
+            sender: SecretSender::Aft,
+            scope,
+            worker_parent: None,
+            coverage: "scope".into(),
+            agent_id: Some(AGENT.into()),
+            target: UseTarget::ApiKey {
+                scheme: "https".into(),
+                host: fields["host"].as_str().unwrap().into(),
+                port: 443,
+                path: fields["path_prefix"].as_str().unwrap().into(),
+                query: None,
+            },
+        };
+        let statement = fleet_approval_statement(
+            "request-1",
+            &format!("fed-computer:{MACHINE}"),
+            SECRET_INC,
+            &call,
+            &destination,
+            deadline,
+        )
+        .unwrap();
+        let statement = serde_json::to_vec(&statement).unwrap();
+        let statement_digest = crate::store::sha256_hex_of_bytes(&statement);
+        let dedup_key = crate::store::sha256_hex_of_bytes(
+            &serde_json::to_vec(&json!([MACHINE, AGENT, "sample", SECRET_INC, 1])).unwrap(),
+        );
+        // The sweep reads the saved request to distinguish an old grant card from one whose
+        // hour starts at approval. Use valid JSON with the prepared grant and no reserved hour.
+        let request_body = serde_json::to_vec(&json!({"kind":"grant", "dedup_key":dedup_key,
+            "grant":{
+                "local_statement_b64url": URL_SAFE_NO_PAD.encode(&statement),
+                "local_choices":["once", "session"],
+                "alternatives":[{
+                    "record_b64url":URL_SAFE_NO_PAD.encode(&built.record_bytes),
+                    "payload_b64url":URL_SAFE_NO_PAD.encode(&built.payload_bytes),
+                }],
+            },
+        }))
+        .unwrap();
         store
             .with_fleet_record_transaction(|tx| {
                 tx.test_execute(
                     "INSERT INTO secret_filed_requests
                         (request_id, statement_bytes, statement_sha256, request_expires_at_ms, mode)
-                     VALUES ('request-1', x'00', '', ?1, 'fleet')",
-                    [deadline],
+                     VALUES ('request-1', ?1, ?2, ?3, 'fleet')",
+                    params![statement, statement_digest, deadline],
                 )?;
                 tx.test_execute(
                     "INSERT INTO secret_agent_cards
@@ -427,8 +473,8 @@ async fn an_answered_card_waits_with_its_held_answer() {
                          asking_owner, asking_kind, asking_ref, asking_epoch, coverage, request_body,
                          expires_at_ms, local_program)
                      VALUES ('request-1', ?1, ?2, ?3, 'sample', ?4, 'reserved:prefrontal', 'head',
-                             'head-scope', 1, 'scope', x'00', ?5, 0)",
-                    params![FLEET, MACHINE, AGENT, SECRET_INC, deadline],
+                              'head-scope', 1, 'scope', ?5, ?6, 0)",
+                    params![FLEET, MACHINE, AGENT, SECRET_INC, request_body, deadline],
                 )?;
                 if answered {
                     tx.test_execute(

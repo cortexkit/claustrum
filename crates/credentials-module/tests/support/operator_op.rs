@@ -273,6 +273,11 @@ impl Rig {
             .await;
     }
 
+    pub(crate) async fn rebind_desktop(&self) {
+        self.bind(EPOCH + 1, Principal::Direct, Some(DESKTOP), None)
+            .await;
+    }
+
     pub(super) async fn bind_basal(&self) {
         self.bind(
             EPOCH,
@@ -286,17 +291,18 @@ impl Rig {
     }
 
     pub(super) async fn request(&self, method: &str, params: Value) -> Frame {
-        let (control, _) = mpsc::channel(1);
-        let (route, mut replies) = mpsc::channel(1);
-        handle_frame(
-            frame(method, params),
-            &Egress { control, route },
-            &self.surface,
-            &self.admin,
-            &self.routes,
-        )
+        self.reply_to(frame(method, params)).await
+    }
+
+    pub(crate) async fn request_raw(&self, method: &str, params: &str) -> Frame {
+        self.reply_to(frame_body(
+            format!(r#"{{"method":"{method}","params":{params}}}"#).into_bytes(),
+        ))
         .await
-        .unwrap();
+    }
+
+    async fn reply_to(&self, frame: Frame) -> Frame {
+        let mut replies = self.start_request_frame(frame).await;
         // The request task owns the last sender; a silent drop can't hang this test.
         let reply = replies.recv().await.expect("route reply");
         assert_eq!(
@@ -306,7 +312,30 @@ impl Rig {
         reply
     }
 
+    pub(crate) async fn start_request(&self, method: &str, params: Value) -> mpsc::Receiver<Frame> {
+        self.start_request_frame(frame(method, params)).await
+    }
+
+    async fn start_request_frame(&self, frame: Frame) -> mpsc::Receiver<Frame> {
+        let (control, _) = mpsc::channel(1);
+        let (route, replies) = mpsc::channel(1);
+        handle_frame(
+            frame,
+            &Egress { control, route },
+            &self.surface,
+            &self.admin,
+            &self.routes,
+        )
+        .await
+        .unwrap();
+        replies
+    }
+
     pub(super) async fn signed_admin_params(&self, op: &Value) -> Value {
+        self.signed_admin_params_raw(&op.to_string()).await
+    }
+
+    pub(crate) async fn signed_admin_params_raw(&self, body: &str) -> Value {
         let challenge = self.request(OP_ADMIN_CHALLENGE, json!({})).await;
         let challenge: Value = serde_json::from_slice(&challenge.body).unwrap();
         let nonce =
@@ -314,7 +343,6 @@ impl Rig {
         let vault_id =
             decode_lower_hex_32(challenge["result"]["vault_id_hex"].as_str().unwrap()).unwrap();
         let key = MasterKey::from_bytes([SEED; MASTER_KEY_LEN]);
-        let body = op.to_string();
         let tag = AdminMacKey::derive(&key).sign(&TranscriptParts {
             vault_id: &vault_id,
             key_id: key.key_id(),
@@ -434,6 +462,10 @@ async fn claude_token_inventory_samples_are_recorded_through_handlers() {
 }
 
 fn frame(method: &str, params: Value) -> Frame {
+    frame_body(serde_json::to_vec(&json!({"method": method, "params": params})).unwrap())
+}
+
+fn frame_body(body: Vec<u8>) -> Frame {
     Frame::build_with_version(
         PROTOCOL_VERSION,
         FrameType::Request,
@@ -441,7 +473,7 @@ fn frame(method: &str, params: Value) -> Frame {
         CHANNEL,
         EPOCH,
         1,
-        serde_json::to_vec(&json!({"method": method, "params": params})).unwrap(),
+        body,
     )
     .unwrap()
 }
@@ -1031,6 +1063,10 @@ async fn operator_op_agent_secret_put_and_revoke_match_authenticated_admin() {
              VALUES (?1,?2,?3,'reserved:aft','head','fixture','scope','permanent',0,0,?4)",
             [GRANT, NAME, "0123456789abcdef0123456789abcdef", &"00".repeat(32)],
         ).unwrap(), 1);
+        rig.db().execute(
+            "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.computer_removed_from_account', 'true', 0)",
+            [],
+        ).unwrap();
     }
 
     let revoke = json!({"op":"admin.secret_revoke_grant","v":2,"grant_id":GRANT});
@@ -1228,6 +1264,7 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
     admin.bind(EPOCH, Principal::Direct, None, None).await;
     let initial_audit = fixture.store.read_audit(None).unwrap();
     let mut count = initial_audit.len();
+    let mut presses = 0;
     for (body, expected_ops) in [
         (json!({"op":"admin.status","v":1}), [].as_slice()),
         (
@@ -1319,8 +1356,28 @@ async fn check_operator_parity(mut capture: impl FnMut(&str, Frame)) {
             }
             None => (None, None),
         };
-        let terminal_rows = store_rows_with_sync_item(&admin, true, terminal_item);
-        let desktop_rows = store_rows_with_sync_item(&operator, true, desktop_item);
+        let mut terminal_rows = store_rows_with_sync_item(&admin, true, terminal_item);
+        let mut desktop_rows = store_rows_with_sync_item(&operator, true, desktop_item);
+        // Only a terminal revoke queues Approvals history. Compare all other
+        // durable state, including the sequence counters for other tables.
+        if matches!(
+            name.as_str(),
+            "admin.grant_revoke_v2" | "admin.enroll_revoke"
+        ) {
+            presses += 1;
+        }
+        assert_eq!(
+            terminal_rows
+                .remove("terminal_history_outbox")
+                .unwrap()
+                .len(),
+            presses
+        );
+        assert_eq!(desktop_rows.remove("terminal_history_outbox"), Some(vec![]));
+        let seq = terminal_rows.get_mut("sqlite_sequence").unwrap();
+        let count_before = seq.len();
+        seq.retain(|row| row[0] != rusqlite::types::Value::Text("terminal_history_outbox".into()));
+        assert_eq!(count_before - seq.len(), usize::from(presses > 0));
         assert_eq!(
             desktop_rows.keys().collect::<Vec<_>>(),
             terminal_rows.keys().collect::<Vec<_>>(),

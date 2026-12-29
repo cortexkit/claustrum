@@ -75,11 +75,20 @@ mod health_summary;
 mod hub_nats;
 #[path = "federation/hub_tasks.rs"]
 mod hub_tasks;
+mod launch_args;
 mod limiter;
 mod login_daemon;
 mod login_end_notice;
 mod long_lived_plan;
 mod manage_phone;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "managed restore is not dispatched until it is integrated"
+    )
+)]
+mod managed_restore;
 mod manifest;
 mod manifest_identity;
 mod manifest_propose;
@@ -149,11 +158,12 @@ use credentials_core::enrollment::{EnrollmentDisposition, EnrollmentError, Enrol
 use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
 use credentials_core::recovery::RecoveryChangeActor;
 use credentials_core::refresh_adapters::registered_refresh_adapters;
-use credentials_core::resolver::{self, ResolverConfig};
+use credentials_core::resolver;
 use credentials_core::store::EncryptedStore;
 #[cfg(test)]
 use credentials_core::store::SelectorKind;
 use hub_tasks::AbortOnDrop;
+use launch_args::{key_path_from_args, parse_launch_args, resolver_config_from_env};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subc_client_rs::{registration, ModuleStream};
@@ -313,8 +323,10 @@ async fn run_from_args(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError>
     // what it is without a connection file or a live supervisor. A probe next to
     // any other argument is refused below like any extra argument.
     if args.len() == 1 {
+        // The manifest and cause list are machine inputs, so a partial write must fail.
+        let failed = |e| ModuleError::Message(format!("could not write to stdout: {e}"));
         if args[0] == "--version" {
-            println!(
+            cortexkit_cli_output::outln!(
                 "ck-claustrum {} ({})",
                 program_version(),
                 credentials_core::contract::BUILD_REV
@@ -322,21 +334,19 @@ async fn run_from_args(args: Vec<std::ffi::OsString>) -> Result<(), ModuleError>
             return Ok(());
         }
         if args[0] == "--causes" {
-            print!("{}", include_str!("../../../causes-claustrum.json"));
-            return Ok(());
+            let causes = include_bytes!("../../../causes-claustrum.json");
+            return cortexkit_cli_output::write_all(causes).map_err(failed);
         }
         if args[0] == "--manifest" {
             // The supervisor normally passes an inherited registration channel, which
             // identifies the module. Channel registration declares no nonce source.
             let manifest = manifest(&module_id_from_env(), None);
-            println!(
-                "{}",
-                serde_json::to_string(&manifest).map_err(ModuleError::Json)?
-            );
-            return Ok(());
+            let mut bytes = serde_json::to_vec(&manifest).map_err(ModuleError::Json)?;
+            bytes.push(b'\n');
+            return cortexkit_cli_output::write_all(&bytes).map_err(failed);
         }
         if args[0] == "--help" || args[0] == "-h" {
-            println!("{DAEMON_HELP}");
+            cortexkit_cli_output::outln!("{DAEMON_HELP}");
             return Ok(());
         }
     }
@@ -540,7 +550,7 @@ type WatchDrainTask = tokio::task::JoinHandle<Result<(), ModuleError>>;
 const SHUTDOWN_EGRESS_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl RouteEpochs {
-    fn confirmed_tokens(&self) -> &read_surface::confirmed_account_token::Requests {
+    fn pending_confirmations(&self) -> &read_surface::confirmed_account_token::Requests {
         let Self(.., requests, _, _) = self;
         requests
     }
@@ -593,7 +603,7 @@ impl RouteEpochs {
             .filter(|previous| *previous != epoch)
         {
             self.3.close((channel, previous));
-            self.confirmed_tokens().close(channel, previous);
+            self.pending_confirmations().close(channel, previous);
         }
         self.1
             .lock()
@@ -656,7 +666,7 @@ impl RouteEpochs {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(epoch) = map.remove(&channel) {
             self.3.close((channel, epoch));
-            self.confirmed_tokens().close(channel, epoch);
+            self.pending_confirmations().close(channel, epoch);
         }
         self.1
             .lock()
@@ -669,7 +679,7 @@ impl RouteEpochs {
         self.3.begin_shutdown();
         for (&channel, &epoch) in map.iter() {
             self.3.close((channel, epoch));
-            self.confirmed_tokens().close(channel, epoch);
+            self.pending_confirmations().close(channel, epoch);
         }
     }
 
@@ -1142,11 +1152,8 @@ where
     let _login_move_guard = AbortOnDrop(tokio::spawn(Arc::clone(admin.login_moves()).run()));
     let _app_installation_guard =
         AbortOnDrop(tokio::spawn(Arc::clone(&admin).watch_app_installations()));
-    let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
-        Arc::clone(surface.store()),
-        outbound.clone(),
-        Arc::clone(routes.phone_requests()),
-    ));
+    let _approvals =
+        access_cingulate::spawn_workers(surface.store(), &outbound, routes.phone_requests());
     let _join_card_guard = access_cingulate::join::start(
         &surface,
         outbound.clone(),
@@ -1170,7 +1177,7 @@ where
         .account_finish
         .clone()
         .map(|place| AbortOnDrop(tokio::spawn(account_finish::run(place))));
-    let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
+    let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound.clone()));
     // `remote add` fetches through this same reader, so it validates a home reply
     // against exactly the adapter set and reply type a consumer read uses.
     admin.attach_remote_reader(Arc::clone(surface.remote()));
@@ -1244,7 +1251,16 @@ where
     // their worker. They never occupy this reader while awaiting a reply, so probes
     // remain responsive and the supervisor still detects a silent half-open link.
     let _plan_reader_guard = AbortOnDrop(plan_reader.spawn(started_at));
-    frame_loop::serve_until_closed(startup).await
+    let (stop_replacement, replacement_stop) = tokio::sync::oneshot::channel();
+    let replacement_watch = tokio::spawn(federation::replacement_watch::run(
+        Arc::clone(surface.store()),
+        outbound,
+        replacement_stop,
+    ));
+    let result = frame_loop::serve_until_closed(startup).await;
+    let _ = stop_replacement.send(());
+    let _ = replacement_watch.await;
+    result
 }
 
 /// Route this process's log lines into the fleet's dated segments (fleet-logging r2):
@@ -1498,7 +1514,8 @@ async fn build_surface(
     let engine = Arc::new(RefreshEngine::new(store, adapters, http.clone()));
     let plan_reader = long_lived_plan::PlanReader::new(Arc::clone(&engine), http);
 
-    // THE BOOT GATE: resolve every dangling intent before serving any read.
+    // Reconcile dangling intents before serving reads. An intent that cannot be
+    // resolved still blocks the affected credential without blocking startup.
     //
     // Each outcome names WHY a credential was forced to needs_reauth, and that reason
     // is otherwise unrecoverable: the store's audit entry for these is a generic
@@ -1508,10 +1525,9 @@ async fn build_surface(
     // credential needed re-login after a crash gets no answer unless the reason is
     // recorded here.
     //
-    // Written to `auth_events` rather than the chain: the chain already holds the
-    // authoritative invalidate, and this is the explanation, which is exactly the
-    // split that table exists for. Best-effort -- a diagnostics write must never fail
-    // the boot gate, whose job is to resolve intents before serving reads.
+    // Record the reason in `auth_events`: the audit chain records state changes,
+    // including the replacement that may already have parked the credential.
+    // Diagnostics are best-effort and must not prevent startup.
     let outcomes = engine
         .reconcile()
         .await
@@ -1885,14 +1901,8 @@ async fn handle_frame(
                 return Ok(true);
             }
             let mut request = RouteRequest::decode(frame);
-            if request.body.as_ref().is_ok_and(|body| {
-                read_surface::confirmed_account_token::is_request(&body.method, &body.params)
-                    || body.method == approver_key::SIGN
-            }) {
-                request.confirmed_token = routes.confirmed_tokens().register(request.header);
-                if request.confirmed_token.is_none() {
-                    return Ok(true);
-                }
+            if !routes.pending_confirmations().track_route(&mut request) {
+                return Ok(true);
             }
             if let Some(method) = request
                 .body
@@ -1997,7 +2007,7 @@ async fn handle_frame(
         FrameType::Cancel => {
             let header = frame.header;
             routes.3.cancel_watch(header);
-            routes.confirmed_tokens().cancel(header);
+            routes.pending_confirmations().cancel(header);
             surface.watches.cancel(header.channel, header.corr);
             Ok(true)
         }
@@ -2173,7 +2183,7 @@ struct RouteRequest {
     body: Result<ReadRequest, serde_json::Error>,
     bus_hub_tls_body: Option<Box<[u8]>>,
     fleet_ticket: Option<callosum_fleet::Ticket>,
-    confirmed_token: Option<read_surface::confirmed_account_token::Pending>,
+    pending_confirmation: Option<read_surface::confirmed_account_token::Pending>,
 }
 
 #[cfg(test)]
@@ -2189,7 +2199,8 @@ fn count_route_decode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String,
 
 impl RouteRequest {
     fn decode(frame: Frame) -> Self {
-        let body = serde_json::from_slice::<ReadRequest>(&frame.body);
+        let mut body = serde_json::from_slice::<ReadRequest>(&frame.body);
+        federation::shown_revoke::check_raw_params(&mut body, &frame.body);
         // Keep the original rotation request so its strict decoder can reject
         // duplicate parameter names instead of seeing a last-value-wins JSON map.
         let bus_hub_tls_body = body
@@ -2202,7 +2213,7 @@ impl RouteRequest {
             body,
             bus_hub_tls_body,
             fleet_ticket: None,
-            confirmed_token: None,
+            pending_confirmation: None,
         }
     }
 }
@@ -2222,6 +2233,7 @@ impl std::fmt::Debug for ReadRequest {
                 | secret_phone::OP_ACCESS_APPROVE
                 | secret_phone::KEY_DEPOSIT_OP
                 | callosum_fleet::DELIVER
+                | callosum_fleet::SHOWN
                 | policy_token::OP_POLICY_TOKEN
                 | policy_token::OP_INSTALLATION_REPOSITORIES
                 | github_app_present::OP
@@ -2961,7 +2973,7 @@ async fn serve_read_request_inner(
         header,
         body,
         grant_deadline,
-        confirmed_token,
+        pending_confirmation,
         ..
     } = decoded;
     let barrier = surface.store().grant_revoke_barrier();
@@ -3278,7 +3290,7 @@ async fn serve_read_request_inner(
         OP_ACCOUNT_TOKEN => {
             match (
                 serde_json::from_value::<read_surface::AccountTokenParams>(request.params),
-                confirmed_token,
+                pending_confirmation,
             ) {
                 (Ok(params), Some(pending)) => {
                     return read_surface::confirmed_account_token::serve(
@@ -3791,6 +3803,7 @@ async fn serve_read_request_inner(
                     principal.as_ref(),
                     p.op_body.as_bytes(),
                     &p.tag_hex,
+                    pending_confirmation,
                     |op| recovery_create_route::serve_admin(op, surface, routes, admin, header),
                 )
                 .await
@@ -4123,51 +4136,6 @@ fn sqlite_data_dir(descriptor: &StorageDescriptor) -> Result<PathBuf, ModuleErro
     }
 }
 
-/// Read the master-key backend recorded in `key-source`; file overrides from the
-/// flag and environment must agree with it, using the same resolver as `ck auth`.
-fn resolver_config_from_env(data_dir: PathBuf) -> Result<ResolverConfig, ModuleError> {
-    resolver_config_from_args(data_dir, std::env::args_os().skip(1))
-}
-
-fn resolver_config_from_args(
-    data_dir: PathBuf,
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<ResolverConfig, ModuleError> {
-    let key_path = key_path_from_args(args)?;
-    let source = resolver::key_source(&data_dir, key_path.as_deref())
-        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
-    Ok(ResolverConfig { data_dir, source })
-}
-
-/// The key file that `--key-path` names.
-fn key_path_from_args(
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<Option<PathBuf>, ModuleError> {
-    let mut args = args.into_iter();
-    let mut key_path = None;
-    while let Some(arg) = args.next() {
-        let value = if arg == "--key-path" {
-            Some(
-                args.next()
-                    .ok_or_else(|| ModuleError::Message("--key-path requires a value".into()))?,
-            )
-        } else {
-            arg.to_str()
-                .and_then(|s| s.strip_prefix("--key-path="))
-                .map(Into::into)
-        };
-        if let Some(value) = value {
-            if value.is_empty() || key_path.is_some() {
-                return Err(ModuleError::Message(
-                    "--key-path requires one non-empty value".into(),
-                ));
-            }
-            key_path = Some(PathBuf::from(value));
-        }
-    }
-    Ok(key_path)
-}
-
 /// The module's capability manifest: a ManagementSurface exposing its read
 /// and authenticated operator operations. Storage is `owns_schema: true` (the vault owns its schema). The
 /// `reserved: true` binding lives in the daemon's subc.jsonc config, not here; the
@@ -4265,10 +4233,12 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             subc_protocol::peer::CALLER_ATTESTATION_CAPABILITY.to_owned(),
             "secret-use-query/v1".to_owned(),
             "secret-use-credential/v1".to_owned(),
+            secret_use::SUDO_START_CAPABILITY.to_owned(),
             "token-key-local-create/v1".to_owned(),
             "connect-ref-bound/v1".to_owned(),
             "login-move/v1".to_owned(),
             "approval-key-rsa/v1".to_owned(),
+            "account-approve-check/v1".to_owned(),
             "policy-token-action/v1".to_owned(),
             "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
@@ -4288,6 +4258,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // Connected Devices also delivers the vault's grants and revokes that name only
             // other computers. The vault keeps them as copies for the Secrets page.
             "fleet-guard-others/v1".to_owned(),
+            callosum_fleet::SHOWN_CAPABILITY.to_owned(),
             // Accepts one device signature over a list of digests, in fleet record
             // containers and on `secret.approve`.
             "signature-list/v1".to_owned(),
@@ -4506,7 +4477,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on the phone or a Desktop.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Remove a Fonso's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Revoke a Fonso's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             // Which vault holds this account's secrets, so a phone finds the home from a field it reads.
             ManagementOperation { name: "secret.home".into(), description: Some("Show which computer holds this account's Fonso secrets.".into()), kind: ManagementOperationKind::Query },
             // A use can consume a grant with duration `once`, so it must not be relayed as a retryable query.
@@ -4522,7 +4493,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "github_app.present".into(), description: Some("Check whether this vault holds a GitHub App for a Fonso.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.request_flow_approval".into(), description: Some("Ask a person to approve an automation's use of a saved secret.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "secret.revoke_flow_grants".into(), description: Some("Remove an automation's permission to use saved secrets.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.revoke_flow_grants".into(), description: Some("Revoke an automation's permission to use saved secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.flow_install_status".into(), description: Some("Check which secret approvals an automation has received on this vault.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "permissions.list".into(), description: Some("List which modules and plugins may use each sign-in, key or secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "connectors.list".into(), description: Some("Show the saved sign-ins and keys available on this device.".into()), kind: ManagementOperationKind::Query },
@@ -4585,7 +4556,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "push.secrets_read".into(), description: Some("Give a paired phone the secrets that protect its alerts from this computer.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "push.sender_keys_read".into(), description: Some("List the public keys this computer seals phone alerts with.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "push.sender_key_next".into(), description: Some("Make the next key for phone alerts, or return the one already made.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "push.sender_key_retire".into(), description: Some("Remove an old key for phone alerts and every permission to use it.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "push.sender_key_retire".into(), description: Some("Remove an old key for phone alerts and revoke every permission to use it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_prepare".into(), description: Some("Prepare a passkey recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },
@@ -4684,6 +4655,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation {
                 name: callosum_fleet::DELIVER.into(),
                 description: Some("Deliver a signed fleet record to the vault guard.".into()),
+                kind: ManagementOperationKind::Mutate,
+            },
+            ManagementOperation {
+                name: callosum_fleet::SHOWN.into(),
+                description: Some("Offer a permission a paired computer reports applying.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
@@ -4847,7 +4823,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             },
             ManagementOperation {
                 name: federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS.to_string(),
-                description: Some("Remove a paired computer task's permission to use saved secrets.".to_string()),
+                description: Some("Revoke a paired computer task's permission to use saved secrets.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             // A query that writes nothing: it reports which of this computer's permissions
@@ -4888,7 +4864,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             .operation_title(name, title)
             .expect("operation titles are valid literals for declared operations");
     }
-    builder
+    let mut manifest = builder
         .operation_requires("connectors.watch", vec!["connectors.list".to_owned()])
         .expect("connectors.watch requires a declared inventory read")
         .operation_requires("secret.deposit", vec!["secret.deposit_keys".to_owned()])
@@ -4900,63 +4876,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             vec!["operator.request".to_owned()],
         )
         .expect("operator.request_status requires a declared request")
-        .build()
-}
-
-fn parse_launch_args(args: &[std::ffi::OsString]) -> PathBuf {
-    if args.is_empty() {
-        refuse_launch("--subc <connection-file> is required");
-    }
-    let mut first: Option<PathBuf> = None;
-    let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
-        if arg == "--version"
-            || arg == "--manifest"
-            || arg == "--causes"
-            || arg == "--help"
-            || arg == "-h"
-        {
-            refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
-        } else if arg == "--subc" {
-            let value: &std::ffi::OsString = match args.get(index + 1) {
-                Some(value) => value,
-                None => refuse_launch("--subc requires a value"),
-            };
-            if value.is_empty() || value.to_string_lossy().trim().is_empty() {
-                refuse_launch("--subc requires a value");
-            }
-            if value.to_string_lossy().starts_with('-') {
-                refuse_launch(&format!(
-                    "unexpected argument '{}'",
-                    value.to_string_lossy()
-                ));
-            }
-            if first.is_none() {
-                first = Some(PathBuf::from(value));
-            }
-            index += 2;
-            continue;
-        } else if let Some(raw) = arg.to_str().and_then(|a| a.strip_prefix("--subc=")) {
-            if raw.is_empty() {
-                refuse_launch("--subc= requires a value");
-            }
-            if raw.starts_with('-') {
-                refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
-            }
-            if first.is_none() {
-                first = Some(PathBuf::from(raw));
-            }
-            index += 1;
-            continue;
-        } else {
-            refuse_launch(&format!("unexpected argument '{}'", arg.to_string_lossy()));
-        }
-    }
-    match first {
-        Some(path) => path,
-        None => refuse_launch("--subc <connection-file> is required"),
-    }
+        .build();
+    // Only the enrollment signing question names this operation. Ordinary admin
+    // questions remain undeclared and still follow the terminal safety level.
+    manifest.confirm_operations = Some(vec![OP_ADMIN_OP.to_owned()]);
+    manifest
 }
 
 #[derive(Debug)]
@@ -5174,11 +5098,11 @@ mod tests {
         )
         .unwrap();
         let args = vec!["--key-path".into(), key_path.clone().into_os_string()];
-        let daemon = super::resolver_config_from_args(data_dir.clone(), args).unwrap();
+        let daemon = super::launch_args::resolver_config_from_args(data_dir.clone(), args).unwrap();
         let shared = credentials_core::resolver::key_source(&data_dir, Some(&key_path)).unwrap();
         assert_eq!(daemon.source, shared);
         assert_eq!(daemon.source, KeySource::OperatorPath { path: key_path });
-        assert!(super::resolver_config_from_args(
+        assert!(super::launch_args::resolver_config_from_args(
             data_dir,
             vec!["--key-path".into(), root.join("other.key").into_os_string()]
         )
@@ -5257,10 +5181,12 @@ mod tests {
                 "caller-attestation/v1",
                 "secret-use-query/v1",
                 "secret-use-credential/v1",
+                "sudo-start/v1",
                 "token-key-local-create/v1",
                 "connect-ref-bound/v1",
                 "login-move/v1",
                 "approval-key-rsa/v1",
+                "account-approve-check/v1",
                 "policy-token-action/v1",
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
@@ -5276,6 +5202,7 @@ mod tests {
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "fleet-guard-others/v1",
+                "fleet-guard-shown/v1",
                 "signature-list/v1",
                 "secret-rule-port/v1",
                 "push-psk/v1",
@@ -5287,6 +5214,13 @@ mod tests {
                 "secret-delete-elsewhere/v1",
             ]
         );
+    }
+
+    #[test]
+    fn the_manifest_confirms_admin_op_without_a_routine_shortcut() {
+        let value = serde_json::to_value(manifest("claustrum", None)).unwrap();
+        assert_eq!(value["confirm_operations"], json!(["admin.op"]));
+        assert!(value["routine_operations"].is_null());
     }
 
     #[test]
@@ -5472,6 +5406,40 @@ mod tests {
         }
     }
 
+    /// A person revokes a permission but removes a thing such as a key.
+    #[test]
+    fn manifest_descriptions_say_revoke_for_permissions() {
+        let manifest = manifest("claustrum", None);
+        let ProviderRole::ManagementSurface { operations, .. } = &manifest.provides[0] else {
+            panic!("management surface")
+        };
+        for (name, expected) in [
+            (
+                "secret.revoke_grant",
+                "Revoke a Fonso's permission to use a saved secret.",
+            ),
+            (
+                "secret.revoke_flow_grants",
+                "Revoke an automation's permission to use saved secrets.",
+            ),
+            (
+                "federation.secret_revoke_flow_grants",
+                "Revoke a paired computer task's permission to use saved secrets.",
+            ),
+            (
+                "push.sender_key_retire",
+                "Remove an old key for phone alerts and revoke every permission to use it.",
+            ),
+        ] {
+            let operation = operations.iter().find(|op| op.name == name);
+            assert_eq!(
+                operation.and_then(|op| op.description.as_deref()),
+                Some(expected),
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn manifest_operation_titles_match_snapshot() {
         let expected: BTreeMap<String, String> = [
@@ -5535,7 +5503,7 @@ mod tests {
             ("apikey.create", "Add a named API key"),
             ("key.create", "Add or replace a token key"),
             ("connectors.watch", "Watch sign-ins and keys"),
-            ("permissions.revoke", "Remove access"),
+            ("permissions.revoke", "Revoke access"),
             ("credential.account_token", "Get a CortexKit account token"),
             ("account.identity", "Show this computer's CortexKit account"),
             ("admin.challenge", "Start a change from the terminal"),
@@ -5630,6 +5598,7 @@ mod tests {
                 "Sign this computer's permission results",
             ),
             ("fleet.record_deliver", "Receive a shared permission change"),
+            ("fleet.record_shown", "Receive a remote permission report"),
             ("fleet.records_held", "List held permission changes"),
             (
                 "fleet.records_caught_up",
@@ -5706,7 +5675,7 @@ mod tests {
             ("manage.set_plan", "Set a plan"),
             ("manage.set_charge_basis", "Set how a key is charged"),
             ("manage.clear_condition", "Clear a sign-in problem"),
-            ("manage.revoke_grant", "Remove access to a sign-in or key"),
+            ("manage.revoke_grant", "Revoke access to a sign-in or key"),
             ("manage.sync_resolve", "Keep one synced key copy"),
             (
                 "manage.set_this_computer_only",
@@ -11604,6 +11573,146 @@ mod tests {
             }
             assert_eq!(conn.query_row("SELECT count(*) FROM audit_log WHERE op = 'secret_deposit_key_create' AND actor = 'vault' AND credential_id = 'kem:secret-deposit:1'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
             drop((conn, surface, admin, poll));
+        }
+    }
+
+    fn held_startup_fixture(
+        label: &str,
+        with_login: bool,
+    ) -> (TestTempDir, PathBuf, ModuleHelloAckBody) {
+        let root = TestTempDir::new(format!("held-startup-{label}-{}", std::process::id()));
+        let data_dir = root.join("vault");
+        let key =
+            credentials_core::resolver::bootstrap(&credentials_core::resolver::ResolverConfig {
+                data_dir: data_dir.clone(),
+                source: credentials_core::resolver::KeySource::OperatorPath {
+                    path: root.join("master.key"),
+                },
+            })
+            .unwrap();
+        let db_path = data_dir.join("store.db");
+        let descriptor = StorageDescriptor {
+            module_id: credentials_core::MODULE_ID.into(),
+            storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: db_path.to_string_lossy().into_owned(),
+            },
+        };
+        let sql_store = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
+        EncryptedStore::migrate_with_key(&sql_store, &key).unwrap();
+        let store = EncryptedStore::open(sql_store, key).unwrap();
+        if with_login {
+            store
+                .create("oauth:interrupted", &held_startup_login())
+                .unwrap();
+            let hash = credentials_core::store::refresh_token_hash("fixture-refresh");
+            store.open_intent("oauth:interrupted", 1, &hash).unwrap();
+            store
+                .mark_needs_reauth_retaining_intent("oauth:interrupted")
+                .unwrap();
+        }
+        drop(store);
+        // Seed the durable state directly: this startup fixture has no Connected Devices.
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute("INSERT INTO replacement_ledger (id, at_ms, original_state, state) VALUES (?1, 10, 'replaced', 'replaced')", ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]).unwrap();
+        let ack = serde_json::from_value(json!({
+            "negotiated_ver": PROTOCOL_VERSION, "subc_ops": [], "subc_capabilities": [],
+            "storage": serde_json::to_value(descriptor).unwrap(),
+        }))
+        .unwrap();
+        (root, db_path, ack)
+    }
+
+    fn held_startup_login() -> VaultRecord {
+        VaultRecord::new_oauth(
+            "test",
+            "stub",
+            OAuthCredential {
+                access_token: "fixture-access".to_owned().into(),
+                refresh_token: "fixture-refresh".to_owned().into(),
+                expires_at_ms: Some(0),
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                service_resource: None,
+                scopes: Vec::new(),
+            },
+            b"fixture-access".to_vec(),
+        )
+    }
+
+    #[tokio::test]
+    async fn held_startup_records_the_reconciliation_reason_once_across_reopens() {
+        let (root, _, ack) = held_startup_fixture("reason", true);
+        for _ in 0..2 {
+            let (surface, _, _, _) = build_surface(&ack, root.join("claustrum.jsonc"))
+                .await
+                .unwrap();
+            let store = surface.store();
+            assert_eq!(
+                store.meta("oauth:interrupted").unwrap().state,
+                RecordState::NeedsReauth
+            );
+            assert!(store.read_intent("oauth:interrupted").unwrap().is_none());
+            let events = store.recent_auth_events(10).unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].credential_id, "oauth:interrupted");
+            assert_eq!(events[0].kind, "reconcile_needs_reauth");
+            assert_eq!(events[0].detail.as_deref(), Some("computer_replaced"));
+        }
+    }
+
+    #[tokio::test]
+    async fn held_startup_bootstraps_the_builtin_row_even_if_the_ledger_cannot_be_read() {
+        use credentials_core::store::{
+            ReplacementLoginBlock, StoreOpError, CORTEXKIT_GITHUB_RECORD_ID,
+        };
+
+        for (label, unreadable) in [("readable", false), ("unreadable", true)] {
+            let (root, db_path, ack) = held_startup_fixture(label, false);
+            let conn = rusqlite::Connection::open(db_path).unwrap();
+            assert_eq!(
+                conn.query_row("SELECT count(*) FROM credentials", [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            if unreadable {
+                conn.execute_batch("ALTER TABLE replacement_ledger RENAME TO unreadable_ledger")
+                    .unwrap();
+            }
+            let (surface, _, _, _) = build_surface(&ack, root.join("claustrum.jsonc"))
+                .await
+                .unwrap();
+            let store = surface.store();
+            assert_eq!(
+                store.get(CORTEXKIT_GITHUB_RECORD_ID).unwrap().kind,
+                CredentialKind::Opaque
+            );
+            assert!(store.list_intents().unwrap().is_empty());
+            if unreadable {
+                assert!(matches!(
+                    store.create("oauth:first", &held_startup_login()),
+                    Err(StoreOpError::Store(_))
+                ));
+                assert!(matches!(
+                    store.meta("oauth:first"),
+                    Err(StoreOpError::NotFound)
+                ));
+                conn.execute_batch("ALTER TABLE unreadable_ledger RENAME TO replacement_ledger")
+                    .unwrap();
+            }
+            assert!(matches!(
+                store.create("oauth:first", &held_startup_login()),
+                Err(StoreOpError::ReplacementLoginBlocked(
+                    ReplacementLoginBlock::Held
+                ))
+            ));
+            assert!(matches!(
+                store.meta("oauth:first"),
+                Err(StoreOpError::NotFound)
+            ));
         }
     }
 
@@ -24886,10 +24995,10 @@ mod tests {
     /// can repair the record or update the pricing map without exposing private bytes.
     /// The sites are:
     ///
-    ///   print!    `--causes`: the embedded public cause list, before any connection exists
-    ///   println!  `--version`, before any connection exists
-    ///   println!  constant `--help` usage, before any connection exists
-    ///   println!  `--manifest`: the registration manifest JSON (module id, operation
+    ///   write_all `--causes`: the embedded public cause list, before any connection exists
+    ///   outln!    `--version`, before any connection exists
+    ///   outln!    constant `--help` usage, before any connection exists
+    ///   write_all `--manifest`: the registration manifest JSON (module id, operation
     ///             names and titles), before any connection exists; no store is read
     ///   writeln!  startup thread protection failed; reports only the OS error
     ///   writeln!  offline copy check: fixed status, reason and possible remedies only
@@ -25128,13 +25237,23 @@ mod tests {
             .map(|level| count(level))
             .sum();
         let print = count("print") - count("eprint");
-        let other = count("eprint") + count("dbg");
+        let other = count("eprint") + count("dbg") + count("out") + count("errln");
+        let reports = count("outln");
+        let required = sources
+            .iter()
+            .map(|s| {
+                s.matches(concat!("cortexkit_cli_output::write_all", "("))
+                    .count()
+            })
+            .sum::<usize>();
 
-        let observed = (println, eprintln, writeln, tracing, print, other);
+        let observed = (
+            println, eprintln, writeln, tracing, print, other, reports, required,
+        );
         assert_eq!(
             observed,
-            (3, 4, 2, 78, 1, 0),
-            "the daemon's output sites changed (println, eprintln, writeln, tracing, print, other). Before \
+            (0, 4, 2, 78, 0, 0, 2, 2),
+            "the daemon's output sites changed (println, eprintln, writeln, tracing, print, other, reports, required). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
              this test's doc comment. Log lines are durable files since fleet-logging r2."
@@ -25149,7 +25268,19 @@ mod tests {
 
         // WHAT each site logs: no argument may read a secret.
         let shapes = [
-            "println", "print", "eprintln", "writeln", "trace", "debug", "info", "warn", "error",
+            "println",
+            "print",
+            "eprintln",
+            "writeln",
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "error",
+            "outln",
+            "out",
+            "errln",
+            "cortexkit_cli_output::write_all",
         ];
         for source in mcp_sources {
             assert!(output_site_arguments(source, &shapes).is_empty());
@@ -25358,7 +25489,7 @@ mod tests {
         // passing because it read nothing. Each counted site belongs to exactly one shape.
         assert_eq!(
             sites,
-            println + print + eprintln + writeln + tracing,
+            println + print + eprintln + writeln + tracing + reports + required,
             "control: the argument reader missed output sites the count found"
         );
         // And it must flag a planted read, so a reader that never matches cannot pass.
@@ -25418,14 +25549,19 @@ mod tests {
         }
     }
 
-    /// Each `<shape>!(` call in `source` and the text of its arguments, read up to the
+    /// Each output macro or required stdout call and its arguments, read up to the
     /// matching close paren so multi-line format arguments are included. A shape is
     /// matched only at a word boundary, so `eprintln` is not also counted as `println`.
     fn output_site_arguments(source: &str, shapes: &[&str]) -> Vec<(String, String)> {
         let bytes = source.as_bytes();
         let mut found = Vec::new();
         for shape in shapes {
-            let pattern = format!("{shape}{}", "!(");
+            let suffix = if *shape == "cortexkit_cli_output::write_all" {
+                "("
+            } else {
+                "!("
+            };
+            let pattern = format!("{shape}{suffix}");
             for (at, _) in source.match_indices(&pattern) {
                 if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_') {
                     continue;

@@ -23,6 +23,7 @@ RUN = 51772777788
 MATRIX = json.dumps({'include': [{'platform': platform} for platform in contracts.RELEASE_RUNNERS]})
 ARTIFACTS = ['rehearsal-manifest', 'rehearsal-module-page', 'rehearsal-causes',
              *(f'rehearsal-{platform}' for platform in contracts.RELEASE_RUNNERS)]
+PROOF = {'name': 'Verify Intel macOS packages and tests', 'conclusion': 'success'}
 MANIFEST = '{"requires_core":"1.2.3","stores":{"store.db":7}}\n'
 
 RELEASE = {}
@@ -49,6 +50,10 @@ if args[0] == "api":
     if "/artifacts?" in path:
         for artifact in state["artifacts"][path.split("/runs/")[1].split("/")[0]]:
             print(json.dumps(artifact))
+    elif "/jobs?" in path:
+        run_id, attempt = path.split("/runs/")[1].split("/attempts/")
+        for job in state["jobs"].get(f"{run_id}/{attempt.split('/')[0]}", []):
+            print(json.dumps(job))
     elif "/runs?" in path:
         for run in state["runs"]:
             print(json.dumps(run))
@@ -173,14 +178,17 @@ class TestedRun(unittest.TestCase):
 
     def run_of(self, run_id, **changes):
         return {'id': run_id, 'path': '.github/workflows/release.yml', 'event': 'workflow_dispatch',
-                'head_sha': self.sha, 'status': 'completed', 'conclusion': 'success', **changes}
+                'head_sha': self.sha, 'status': 'completed', 'conclusion': 'success', 'run_attempt': 1, **changes}
 
     def artifacts_of(self, *names, expired=()):
         return [{'name': name, 'expired': name in expired} for name in names]
 
-    def set_runs(self, *runs):
+    def set_runs(self, *runs, jobs=None):
+        if jobs is None:
+            jobs = {f"{run['id']}/{run['run_attempt']}": [PROOF] for run, _ in runs}
         (self.root / 'state.json').write_text(json.dumps({
-            'runs': [run for run, _ in runs], 'artifacts': {str(run['id']): artifacts for run, artifacts in runs}}))
+            'runs': [run for run, _ in runs], 'artifacts': {str(run['id']): artifacts for run, artifacts in runs},
+            'jobs': jobs}))
 
     def calls(self, verb):
         log = self.root / 'calls'
@@ -274,6 +282,37 @@ class TestedRun(unittest.TestCase):
                     self.set_runs((self.run_of(RUN), artifacts))
                     self.assert_no_run_picked(self.pick(), 'run a rehearsal of that commit first')
                     self.assert_no_run_picked(self.pick(str(RUN)), artifact)
+
+    def test_picking_requires_one_successful_intel_proof_in_the_latest_attempt(self):
+        rehearsal = self.run_of(RUN, run_attempt=2), self.artifacts_of(*ARTIFACTS)
+        for proof in ([], [{**PROOF, 'conclusion': 'skipped'}], [{**PROOF, 'conclusion': 'failure'}], [PROOF, PROOF]):
+            with self.subTest(proof=proof):
+                self.set_runs(rehearsal, jobs={f'{RUN}/1': [PROOF], f'{RUN}/2': proof})
+                self.assert_no_run_picked(self.pick(str(RUN)), PROOF['name'])
+                self.assert_no_run_picked(self.pick(), 'run a rehearsal of that commit first')
+        self.set_runs(rehearsal)
+        result = self.pick(str(RUN))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.calls(['release']), [])
+
+    def test_release_and_rehearsal_require_the_sixth_platform_zip_pairs(self):
+        rehearsal_files = self.package_files()
+        self.assertEqual(len(rehearsal_files), 29)
+        result = self.run_job('tested_packages', RELEASE)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        digests = (self.root / 'output').read_text()[len('sha256='):]
+        self.assertEqual(len(json.loads(digests)), 29)
+        self.assertEqual(self.run_job('verify', RELEASE, digests).returncode, 0)
+
+        name = 'ck-auth-darwin-x64.zip'
+        (self.root / 'draft' / name).unlink()
+        self.artifact_file(name).unlink()
+        shutil.rmtree(self.work / JOBS['verify']['env']['ASSET_DIR'])
+        for inputs in (RELEASE, REHEARSAL):
+            with self.subTest(inputs=inputs):
+                result = self.run_job('verify', inputs, digests)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f'missing {"rehearsal-darwin-x64/" if inputs is REHEARSAL else ""}{name}', result.stdout)
 
     def test_several_rehearsals_need_a_named_one(self):
         self.set_runs(*((self.run_of(run_id), self.artifacts_of(*ARTIFACTS)) for run_id in (11, 22)))
@@ -407,7 +446,7 @@ class TestedRun(unittest.TestCase):
             (draft / (name + '.sha256')).write_text(f"{digest(b'built again')}  {name}\n")
 
         cases = ((replaced, digests, f'other bytes than the tested run for {name}'),
-                 (lambda: (draft / 'ck-auth-darwin-x64.zip').write_bytes(b'left over'), digests, 'unexpected ck-auth-darwin-x64.zip'),
+                 (lambda: (draft / 'ck-auth-darwin-arm64.zip.old').write_bytes(b'left over'), digests, 'unexpected ck-auth-darwin-arm64.zip.old'),
                  (lambda: (draft / 'unrelated.txt').write_bytes(b'left over'), digests, 'unexpected unrelated.txt'),
                  (lambda: None, '{}', 'missing'), (lambda: None, '', 'REFUSING'))
         for change, tested, message in cases:
@@ -494,7 +533,7 @@ class TestedRun(unittest.TestCase):
                 ({'tag': 'v1.2.3', 'rehearse': False, 'rehearse_publish': False},
                  {'prepare', 'tested_packages', 'verify', 'publish'}),
                 (TRIAL, {'prepare', 'tested_packages', 'verify'}),
-                (REHEARSAL, {'prepare', 'assets', 'module_page', 'verify'})):
+                (REHEARSAL, {'prepare', 'assets', 'intel_proof', 'module_page', 'verify'})):
             with self.subTest(inputs=inputs):
                 results = job_results(inputs)
                 self.assertEqual({name for name, result in results.items() if result == 'success'}, running)
@@ -510,6 +549,12 @@ class TestedRun(unittest.TestCase):
                             self.assertEqual(results['verify'], 'skipped')
                         self.assertEqual(results['publish'], 'skipped')
 
+    def test_rehearsal_verification_needs_intel_proof_even_when_github_skips_it(self):
+        results = job_results(REHEARSAL, {'intel_proof': 'skipped'})
+        self.assertEqual(results['assets'], 'success')
+        self.assertEqual(results['module_page'], 'success')
+        self.assertEqual(results['verify'], 'skipped')
+
     def test_a_rehearsal_needs_no_tested_run(self):
         steps = {step.get('name'): step for job in JOBS.values() for step in job['steps']}
         for name in ('Find the tested run', 'Compare the draft with the tested run'):
@@ -519,6 +564,7 @@ class TestedRun(unittest.TestCase):
         self.assertEqual({name: job['permissions'] for name, job in JOBS.items()}, {
             'prepare': {'contents': 'write', 'actions': 'read'},
             'assets': {'contents': 'read'},
+            'intel_proof': {'contents': 'read'},
             'module_page': {'contents': 'read'},
             'tested_packages': {'contents': 'write', 'actions': 'read'},
             # GitHub shows a draft release only to a token that may write.

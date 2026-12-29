@@ -6,7 +6,7 @@ members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/crede
 requires_core = "0.25.48"
 # The newest store migration. `ck upgrade` copies store.db before an update, and can put
 # program and store back together, only because the release declares this number.
-store_format = 97
+store_format = 102
 
 # cortexkit-credentials — a subc-supervised module that holds credentials
 # (OAuth tokens, API keys, DSNs) encrypted at rest and serves each consumer the
@@ -52,7 +52,7 @@ cortexkit-test-support = "0.1.0"
 cortexkit-role-llm-runner = "=0.10.48"
 subc-protocol = "0.40.19"
 subc-transport = "0.20.0"
-subc-os = { version = ">=0.1.82", features = ["tokio"] }
+subc-os = { version = ">=0.1.95", features = ["tokio"] }
 subc-config = "0.2.12"
 # The control-plane request bodies (`route.open` carries the consumer identity).
 # Pinned to the release line subc-client-rs requires alongside subc-protocol.

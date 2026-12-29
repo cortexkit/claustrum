@@ -33,8 +33,11 @@ pub mod ingress;
 pub mod login_move;
 pub mod login_sharing;
 pub mod remote_read;
+pub(crate) mod replacement_watch;
 pub mod secret_grant_states;
 pub mod sharing;
+pub(crate) mod shown_grant_states;
+pub(crate) mod shown_revoke;
 sync_worker_modules! {
     mod sync_handover;
     mod sync_reader;

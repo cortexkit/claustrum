@@ -146,12 +146,24 @@ impl FleetRecordTransaction<'_, '_> {
         now: u64,
     ) -> rusqlite::Result<()> {
         let RecordHeader { fleet_id, key, .. } = header;
-        self.tx.execute(
+        let changed = self.tx.execute(
             "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms = ?5
              WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4
                  AND completed_at_ms IS NULL",
             params![fleet_id, key.id, key.digest, record, sql_i64(now)?],
         )?;
+        if changed != 0 {
+            self.tx.execute(
+                "DELETE FROM fleet_pending_shown_revokes AS kept
+                 WHERE kept.fleet_id = ?1 AND kept.confirmed_at_ms IS NOT NULL AND EXISTS (
+                     SELECT 1 FROM fleet_secret_off_target_removal_intents AS intent
+                     WHERE intent.fleet_id = kept.fleet_id AND intent.grant_id = kept.grant_id
+                       AND intent.target_computer_id = kept.target_computer_id
+                       AND intent.record_id = ?2 AND intent.record_digest = ?3 AND intent.record = ?4
+                 )",
+                params![fleet_id, key.id, key.digest, record],
+            )?;
+        }
         Ok(())
     }
 
@@ -185,10 +197,8 @@ impl FleetRecordTransaction<'_, '_> {
 
     /// Queue this vault's removal of another computer's secret grant: one claustrum revoke
     /// addressed to the whole fleet, cancelling `grant_id` (one row when `row_key` is set).
-    /// Connected Devices takes a revoke only when it is addressed to the fleet or to this
-    /// computer, and the grant lists only `target`, so no other grant is touched. It is
-    /// signed with this vault's key and delivered to every computer, and is completed when
-    /// the signed revoke comes back here.
+    /// The target is for the outbox; the fleet-scope revoke covers all versions of the
+    /// grant ID. The intent completes when the signed revoke comes back here.
     pub(crate) fn queue_off_target_removal(
         &self,
         fleet: &str,
@@ -197,7 +207,7 @@ impl FleetRecordTransaction<'_, '_> {
         row_key: Option<&str>,
         record_id: &str,
         issued_at_ms: u64,
-    ) -> rusqlite::Result<()> {
+    ) -> rusqlite::Result<RecordKey> {
         let intent = Intent::with_id(record_id, grant_id, row_key, issued_at_ms);
         let (bytes, digest) = intent.build_with_scope(fleet, Computers::Fleet)?;
         self.tx.execute(
@@ -207,7 +217,25 @@ impl FleetRecordTransaction<'_, '_> {
             params![fleet, target, record_id, digest, bytes, grant_id, row_key],
         )?;
         self.store.note_fleet_revoke_queued();
-        Ok(())
+        Ok(RecordKey {
+            id: record_id.to_owned(),
+            digest,
+        })
+    }
+
+    pub(in crate::store) fn has_open_off_target_removal(
+        &self,
+        fleet: &str,
+        grant_id: &str,
+        row_key: &str,
+    ) -> rusqlite::Result<bool> {
+        self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM fleet_secret_off_target_removal_intents
+             WHERE fleet_id = ?1 AND grant_id = ?2 AND completed_at_ms IS NULL
+             AND (row_key IS NULL OR row_key = ?3))",
+            params![fleet, grant_id, row_key],
+            |r| r.get(0),
+        )
     }
 
     /// Address the open removals an earlier version queued to the fleet. Those listed only the

@@ -33,7 +33,7 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
         ),
         "enroll revoke" => (
             " --name <name>",
-            "  --name <name>  approved consumer whose access should end\n\nRevoke a consumer's enrollment and remove its grants.",
+            "  --name <name>  approved consumer whose access should end\n\nRevoke a consumer's enrollment and its grants.",
         ),
         "enroll reissue" => (
             " --name <name>",
@@ -78,7 +78,7 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
             if path == "member grant" {
                 "  --member <member>  paired member to give access\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  grant remote_read for one login\n  --category <name>  grant remote_read for logins in a category\n\nLet a paired vault read login tokens, send transfers, or use Fonso secrets.\nThe daemon must be running. Grant again if the member pairs again."
             } else {
-                "  --member <member>  member whose access should end\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  remove remote_read for one login\n  --category <name>  remove remote_read for logins in a category\n\nRemove another vault's grant to read login tokens, send transfers, or\nuse Fonso secrets."
+                "  --member <member>  member whose access should end\n  --operation <op>   remote_read, transfer_deliver or secret_use\n  --id <credential>  revoke remote_read for one login\n  --category <name>  revoke remote_read for logins in a category\n\nRevoke another vault's grant to read login tokens, send transfers, or\nuse Fonso secrets."
             },
         ),
         "member list" => ("", "List the access grants this vault has given to other members."),
@@ -135,19 +135,19 @@ fn secret_help(path: &str) -> Option<String> {
             " (<name> | --name <name>) --kind <kind> [flags]",
             "  --kind <kind>           api-key, site-login, or local-program\n  --name <name>           secret name, if not given as the first argument\n  --host <host[:port]>    API key: allow requests to this host or IP address\n  --rule <host[:port][/prefix]>\n                          API key: allow this host and path (repeatable)\n  --path-prefix <path>    API key: narrow --host to paths with this prefix\n  --location <where>      API key: where to put it (default: bearer header)\n  --origin <https://host> site login: allow sign-in at this origin (repeatable)\n  --program <sudo>        local program that receives the value\n  --use <use>             optional use, which must match the program\n  --target <user>         approved local user (repeatable)\n  --material-file <path>  read the secret from a private file (mode 0600)\n  --this-computer-only    keep the new secret on this computer; it never syncs\n\nStore a Fonso secret under a new name. Omit --material-file to enter the\nsecret without echoing it. Use --rule or --host with an optional prefix,\nnot both.\n\nFor a service on another port or without a name, write nas.home.example:8443,\n192.0.2.10 or [2001:db8::1]:8443, and leave out port 443. The service must use\nhttps with a certificate this computer trusts.",
         ),
-        "secret list" => ("", "List stored Fonso secrets, where they can be used, and their grants.\nSynced names show the owning computer and version of each item.\nA secret kept on this computer only ends with (this computer only).\nA sudo password of another computer is listed with the computer it works on."),
+        "secret list" => ("", "List stored Fonso secrets, where they can be used, and their grants.\nSynced names show the owning computer and version of each item.\nA secret kept on this computer only ends with (this computer only).\nA sudo password of another computer is listed with the computer it works on.\nThe running vault may also show separate remote reports with unknown signers."),
         "secret this-computer-only" => (
             " --name <name> [--off]",
             "  --name <name>  secret to keep on this computer\n  --off          clear the mark and allow the secret to sync again\n\nNOTES\nA marked secret never syncs or conflicts with another computer's secret.\nMarking a synced secret keeps its value here and deletes it from your other\ncomputers, with their grants and pending requests for it; the CLI reads the\nlatest set without an extra flag. If the others have different values, they\nkeep theirs. Marking a synced secret and clearing the mark both require\nconfirmation at Careful and Locked. Mark a sudo password on the computer that\nit belongs to: no other computer can use it.\nUse ck auth secret list to see the mark.",
         ),
-        "secret grants" => ("", "List live grants to use Fonso secrets."),
+        "secret grants" => ("", "List grants to use Fonso secrets. The running vault may also show separate\nremote reports with unknown signers. A shown: reference is for secret revoke."),
         "secret delete" => (
             " (<name> | --name <name>) [--computer <id or name>]",
             "  --name <name>            secret name, instead of giving it as the first\n                           argument\n  --computer <id or name>  delete the sudo password of this other computer, as\n                           ck auth secret list names it\n\nDelete a Fonso secret along with its grants and pending requests.\nFor a synced secret, this deletes the value on all your computers.\nResolve different live values before deleting.\nWithout --computer, a sudo password is the one of this computer.",
         ),
         "secret revoke" => (
-            " --grant-id <id>",
-            "  --grant-id <id>  grant to remove, from ck auth secret grants\n\nRemove one grant without deleting the Fonso secret.",
+            " --grant-id <id-or-reference>",
+            "  --grant-id <id-or-reference>  a plain ID or the full shown: reference\n\nRevoke a permission without deleting the Fonso secret. For a permission on\nanother computer with an unknown signer, copy the full shown: reference from\nsecret list or secret grants. That form needs the running vault. Success means\nrevocation has started, not that access has already stopped.",
         ),
         "secret home" => (
             " <show|set|unset>",

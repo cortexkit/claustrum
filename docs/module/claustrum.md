@@ -99,7 +99,7 @@ What you turn off stays off, also after an update. Run the same command with `on
 - **Protection while it runs.** On all three systems, other programs can't easily read the vault's memory. This doesn't stop everything: an administrator can get past it, and see [Known limits](#security) for what a program that runs as you can do.
 - **Vault actions in the Alfonso app** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
 - **Linux without a screen:** "Verify it's you" asks for your account's password in the terminal where you run `ck auth`. The `polkit` package must be installed and the account needs a password.
-- **Supported systems:** Apple Silicon Macs, and Linux and Windows on x64 and ARM64. Intel Macs aren't supported.
+- **Supported systems:** macOS 15 or later on Apple Silicon and Intel Macs, and Linux and Windows on x64 and ARM64.
 
 **Warnings about your account.** When this computer is signed in to a CortexKit account, the vault checks about once an hour for requests to add or remove a device, link another account or delete the account. `ck health`, `ck doctor` and the computer's page in Alfonso show the request and what to do if it wasn't you. The vault itself neither approves nor stops a request.
 
@@ -165,7 +165,7 @@ Syncs saved keys and secrets between your paired computers. Default: `true`. Set
 
 You can set it for all your paired computers; a value in this computer's file wins here.
 
-While keys don't sync, your phone can still sign out, turn a login on again, clear a problem and remove access on this computer, and change keys that only this computer has. To delete a synced key or change its plan or charge label, turn the sync on again first.
+While keys don't sync, your phone can still sign out, turn a login on again, clear a problem and revoke access on this computer, and change keys that only this computer has. To delete a synced key or change its plan or charge label, turn the sync on again first.
 
 ## Commands
 
@@ -182,7 +182,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `put` | Store a key, connection string, cookie or secret; replace a key in place with `--replace` | `ck auth put` |
 | `grants` | List the access you granted | `ck auth grants` |
 | `grant` | Let a module or plugin use a credential or category | `ck auth grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read` |
-| `revoke-grant` | Remove one grant, given the same flags | `ck auth revoke-grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read` |
+| `revoke-grant` | Revoke one grant, given the same flags | `ck auth revoke-grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read` |
 | `enroll` | List, approve, deny or revoke plugins | `ck auth enroll approve --request-id <id> --grant-requested` |
 | `remote list` | Logins this vault uses from another computer | `ck auth remote list` |
 | `move` | Let another of your computers hold a sign-in | `ck auth move --id chatgpt:openai --to "Mac Studio"` |
@@ -213,7 +213,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | A login couldn't be renewed for more than a day | Check the internet connection. `ck auth events` shows the provider's answer. |
 | A login "is on its way to" another computer | Turn that computer on. The move then ends by itself. To stop it: `ck auth move --cancel --id <id>`. If that computer is gone for good, sign in again here with `--replace`. |
 | "Your computers can't share right now" | Changes may take longer to reach your other computers. If this continues, run `ck doctor`. |
-| "Some permissions you already gave are on hold" | Before using those permissions, the vault checks which ones you removed while it was off. If this continues, run `ck doctor`. |
+| "Some permissions you already gave are on hold" | Before using those permissions, the vault checks which ones you revoked while it was off. If this continues, run `ck doctor`. |
 | `failing` | The vault can't read its data. Check that the disk isn't full, then run `ck module restart claustrum`. |
 
 **`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login --provider <provider> --id <id> --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. If it shows `ck auth usable` instead, run that: it looks into each login and says how to sign in again. Credentials it says can't be read must be added again.

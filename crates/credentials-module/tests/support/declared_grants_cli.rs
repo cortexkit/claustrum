@@ -413,6 +413,20 @@ fn declared_flag_is_in_the_verb_table_and_wrapped_help_page() {
     }
 }
 
+fn stdout_text(output: &std::process::Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+/// The stand-in for the vault can't check the switch of saved-key permissions. The online
+/// status says so in one sentence at the end of a line, which the offline one can't have.
+fn without_readiness(output: &std::process::Output) -> String {
+    let shown = stdout_text(output);
+    match shown.split_once(". The vault's readiness could not be checked: ") {
+        Some((start, rest)) => format!("{start}\n{}", rest.split_once('\n').unwrap().1),
+        None => shown,
+    }
+}
+
 #[test]
 fn declared_online_inventory_matches_offline_and_corruption_is_advisory() {
     let vault = migrated_vault("declared-cli-online");
@@ -454,7 +468,7 @@ fn declared_online_inventory_matches_offline_and_corruption_is_advisory() {
     for (args, before) in &baseline {
         let output = online(&vault, &peer, args);
         assert_ok(&output);
-        assert_eq!(output.stdout, before.stdout, "{args:?}");
+        assert_eq!(without_readiness(&output), stdout_text(before), "{args:?}");
         assert_eq!(
             output.stderr,
             if args[0] == "grants" {
@@ -517,7 +531,7 @@ fn declared_online_inventory_matches_offline_and_corruption_is_advisory() {
         for (args, expected) in &baseline[..3] {
             let actual = online(&vault, &peer, args);
             assert_ok(&actual);
-            assert_eq!(actual.stdout, expected.stdout);
+            assert_eq!(without_readiness(&actual), stdout_text(expected));
             assert_eq!(actual.stderr, expected.stderr);
         }
     }

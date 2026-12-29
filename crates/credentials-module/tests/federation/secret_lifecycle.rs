@@ -184,6 +184,183 @@ async fn restart_home(mut rig: Rig) -> Rig {
 }
 
 #[tokio::test]
+async fn sudo_start_samples_forward_binding_and_explain_an_old_home() {
+    let rig = Rig::new("sudo-start-samples").await;
+    for store in [&rig.a.store, &rig._b.store] {
+        store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+    }
+    put_secret(
+        &rig.a.store,
+        SecretPut {
+            kind: "local_program".into(),
+            name: "sudo".into(),
+            host: None,
+            path_prefix: None,
+            location: None,
+            program: Some("sudo".into()),
+            r#use: Some("sudo_password".into()),
+            targets: Some(json!([{"user":"root"}])),
+            material_b64url: b64url(
+                deposit_plaintext(&SecretMaterial::LocalProgram(Secret::new(
+                    "fixture password".into(),
+                )))
+                .expose(),
+            ),
+            ..api_key_put()
+        },
+    );
+    let legacy = golden("use.request.local_program");
+    let mut first = legacy.clone();
+    first["target"]["start_id"] = json!("11111111111111111111111111111111");
+    let pending = rig.use_on_b("aft", &first).await;
+    assert_eq!(pending["status"], "approval_required");
+    let reviewed = statement(&pending);
+    assert_eq!(reviewed["asking_member_id"], rig.requester());
+    assert!(!reviewed.to_string().contains("start_id"));
+    assert!(!reviewed
+        .to_string()
+        .contains(first["target"]["start_id"].as_str().unwrap()));
+    assert_eq!(rig.use_on_b("aft", &first).await, pending);
+    rig.grant(&pending, "once");
+
+    let rig = restart_home(rig).await;
+    let mut second = first.clone();
+    second["target"]["start_id"] = json!("22222222222222222222222222222222");
+    let second_pending = rig.use_on_b("aft", &second).await;
+    let legacy_pending = rig.use_on_b("aft", &legacy).await;
+    for reply in [&second_pending, &legacy_pending] {
+        assert_eq!(reply["status"], "approval_required");
+        assert_ne!(reply["request_id"], pending["request_id"]);
+    }
+    assert_ne!(second_pending["request_id"], legacy_pending["request_id"]);
+    let released = rig.use_on_b("aft", &first).await;
+    assert_eq!(
+        released,
+        json!({"status":"released","kind":"local_program","use":"sudo_password","value":"fixture password"})
+    );
+    let repeat = rig.use_on_b("aft", &first).await;
+    assert_eq!(repeat["status"], "approval_required");
+    assert_ne!(repeat["request_id"], pending["request_id"]);
+    assert_eq!(rig.use_on_b("aft", &first).await, repeat);
+
+    let invalid = |call: Value| {
+        let reader = &rig.reader;
+        async move {
+            let principal = Principal::Reserved {
+                module_id: "aft".into(),
+            };
+            let call = claustrum_daemon::test_access::secret_use::sender_call(
+                "secret.use",
+                Some(&principal),
+                &call,
+            )
+            .unwrap();
+            assert!(matches!(
+                reader.route_secret_call(call).await,
+                SecretRoute::Answer(SecretForwardAnswer::InvalidParams)
+            ));
+        }
+    };
+    let mut malformed_id = first.clone();
+    malformed_id["target"]["start_id"] = json!("ABC");
+    invalid(malformed_id.clone()).await;
+
+    let expected_id = first["target"]["start_id"].clone();
+    rig.vaults.callosum.answer(
+        TARGET_MODULE,
+        OP_SECRET_USE,
+        Reply::Handler(Responder(Arc::new(move |params| {
+            // An older home's closed target parser sees the extra member and refuses it.
+            assert_eq!(params["call"]["target"]["start_id"], expected_id);
+            Box::pin(async { Reply::RouteRefusal("invalid_params".into()) })
+        }))),
+    );
+    let mut malformed_command = first.clone();
+    malformed_command["target"]["workdir"] = json!("relative");
+    invalid(malformed_command).await;
+    let update = rig.use_on_b("aft", &first).await;
+    assert_eq!(
+        update,
+        json!({"error":{"code":"vault_update_needed","class":"permanent","remedy_member":rig.home_id()}})
+    );
+    assert_eq!(count(&rig, "SELECT COUNT(*) FROM secret_grants"), 0);
+
+    let sample = |case, params, response| {
+        json!({"case":case, "caller":"reserved:aft",
+        "request":{"method":"secret.use","params":params},"response":response})
+    };
+    let result = |reply| json!({"result":reply});
+    let samples = [
+        sample(
+            "first_start_pending",
+            &first,
+            result(stable_sudo_pending(pending, 1)),
+        ),
+        sample("approved_start_used", &first, result(released)),
+        sample(
+            "same_start_after_use",
+            &first,
+            result(stable_sudo_pending(repeat, 4)),
+        ),
+        sample(
+            "second_start_while_first_grant_unused",
+            &second,
+            result(stable_sudo_pending(second_pending, 2)),
+        ),
+        sample(
+            "unbound_with_capability",
+            &legacy,
+            result(stable_sudo_pending(legacy_pending, 3)),
+        ),
+        sample(
+            "invalid_start_id",
+            &malformed_id,
+            json!({"code":"invalid_params"}),
+        ),
+        sample("older_home", &first, result(update)),
+    ];
+    pin_sudo_start_samples(&json!({"capabilities":["sudo-start/v1"],"cases":samples}));
+}
+
+fn stable_sudo_pending(mut reply: Value, sequence: u32) -> Value {
+    let mut reviewed = statement(&reply);
+    let id = reply["request_id"].as_str().unwrap();
+    assert_eq!(reviewed["request_id"], id);
+    // Keep the ULID timestamp; replace the random suffix and the test secret's incarnation.
+    let stable_id = format!("{}{:016}", &id[..10], sequence);
+    reply["request_id"] = json!(stable_id);
+    reviewed["request_id"] = reply["request_id"].clone();
+    reviewed["secret"]["incarnation"] = json!("00000000000000000000000000000001");
+    reply["statement_b64url"] = json!(b64url(&serde_json::to_vec(&reviewed).unwrap()));
+    reply
+}
+
+fn pin_sudo_start_samples(samples: &Value) {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sudo-start-v1");
+    let sample_bytes = format!("{}\n", serde_json::to_string_pretty(samples).unwrap());
+    let readme = std::fs::read(path.join("README.md")).unwrap();
+    let hashes = format!(
+        "{}  README.md\n{}  samples.json\n",
+        sha256_hex(&readme),
+        sha256_hex(sample_bytes.as_bytes())
+    );
+    for (name, bytes) in [("samples.json", sample_bytes), ("SHA256SUMS", hashes)] {
+        let path = path.join(name);
+        if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+            std::fs::write(path, bytes).unwrap();
+        } else {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), bytes, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_dropped_once_release_survives_restart_and_two_gated_duplicates() {
     let rig = Rig::new("secret-once-restart").await;
     let params = approved_agent(&rig, "once").await;

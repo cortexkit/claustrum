@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
 
 use super::super::approval::requested_at_ms;
+use super::hour::{has_hour, materialize_answer, HourContainer};
 use super::OpenCard;
 
 #[path = "store_fleet_agent_claims.rs"]
@@ -57,8 +58,12 @@ struct Card {
     statement: Vec<u8>,
     statement_sha256: String,
     filing_destination: Option<String>,
+    sudo_start_id: Option<String>,
     /// Whether Approvals reported an answer to this card, verified or not.
     settled: bool,
+    answer_only: bool,
+    has_hour: bool,
+    reserved_hour: Option<String>,
 }
 
 impl Card {
@@ -73,12 +78,14 @@ impl Card {
 
 fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
     tx.query_row(
-        "SELECT c.request_id, c.active, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
+        concat!("SELECT c.request_id, c.active, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
                 c.asking_owner, c.asking_kind, c.asking_ref, c.asking_epoch, c.expires_at_ms,
                 c.local_program, f.statement_bytes, f.statement_sha256, f.filing_destination,
-                c.settled_card_id IS NOT NULL
+                c.settled_card_id IS NOT NULL,
+                c.settled_card_id IS NULL AND c.answer_until_ms IS NOT NULL, ",
+                has_hour!("c"), ", json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id'), c.sudo_start_id
            FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
-          WHERE c.request_id = ?1",
+          WHERE c.request_id = ?1"),
         [request_id],
         |r| {
             Ok(Card {
@@ -98,6 +105,10 @@ fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
                 statement_sha256: r.get(13)?,
                 filing_destination: r.get(14)?,
                 settled: r.get(15)?,
+                answer_only: r.get(16)?,
+                has_hour: r.get(17)?,
+                reserved_hour: r.get(18)?,
+                sudo_start_id: r.get(19)?,
             })
         },
     )
@@ -128,7 +139,7 @@ pub(super) fn commit(
         return Ok(Some(card.expires_at_ms));
     }
     let until = match choice.strip_prefix("grant:") {
-        Some(record_id) => grant_answer(tx, &card, card_id, choice, record_id, record)?,
+        Some(record_id) => grant_answer(tx, &card, card_id, choice, record_id, record, now)?,
         None => local_answer(tx, &card, card_id, choice, record, now)?,
     };
     match until {
@@ -149,7 +160,7 @@ pub(super) fn commit(
 /// request inactive and consumes the request (trigger `secret_agent_card_closed`), so a
 /// head's next call files the next generation and a local-only, worker or sudo caller's
 /// next call files a fresh request, neither after a pause.
-fn reject(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<()> {
+pub(super) fn reject(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE secret_agent_cards SET active = 0 WHERE request_id = ?1 AND active = 1",
         [request_id],
@@ -200,7 +211,7 @@ pub(super) fn open_local_card(
         "SELECT request_id, COALESCE(answer_until_ms, expires_at_ms) FROM secret_agent_cards
           WHERE active = 1 AND local_program = 1 AND computer_id = ?1 AND secret_name = ?2
             AND incarnation = ?3 AND asking_owner = ?4 AND asking_ref = ?5 AND asking_kind = ?6
-            AND asking_epoch = ?7 AND coverage = ?8",
+            AND asking_epoch = ?7 AND coverage = ?8 AND sudo_start_id IS ?9",
     )?;
     let cards = open
         .query_map(
@@ -212,7 +223,8 @@ pub(super) fn open_local_card(
                 asking.scope_ref,
                 asking.kind,
                 sql_i64(asking.epoch)?,
-                call.coverage
+                call.coverage,
+                call.target.sudo_start_id(),
             ],
             |r| {
                 Ok(OpenCard {
@@ -270,6 +282,12 @@ struct Container<'a> {
     record: &'a RawValue,
 }
 
+pub(super) fn answered_at_ms(record: &Value) -> Option<i64> {
+    // Approvals clamps pre-epoch clocks to zero. A clock rollback can put a valid
+    // press before the card's creation, but never before the Unix epoch.
+    record["answered_at_ms"].as_i64().filter(|ms| *ms >= 0)
+}
+
 /// Check the answer's container names the chosen alternative exactly: its record id,
 /// record digest and payload digest. Its signature is left to the guard.
 fn grant_answer(
@@ -279,10 +297,79 @@ fn grant_answer(
     choice: &str,
     record_id: &str,
     record: &Value,
+    now: i64,
 ) -> rusqlite::Result<Option<i64>> {
     if card.head_agent_id.is_none() {
         return Ok(None);
     }
+    let Some(container) = record["grant_container_b64url"]
+        .as_str()
+        .filter(|encoded| encoded.len() <= MAX_CONTAINER_B64URL)
+        .and_then(|encoded| BASE64_URL_SAFE_NO_PAD.decode(encoded).ok())
+    else {
+        return Ok(None);
+    };
+    let until = if card.reserved_hour.as_deref() == Some(record_id) {
+        let Ok(wire) = serde_json::from_slice::<HourContainer<'_>>(&container) else {
+            return Ok(None);
+        };
+        let Ok(payload) = BASE64_URL_SAFE_NO_PAD.decode(wire.payload) else {
+            return Ok(None);
+        };
+        materialize_answer(
+            tx,
+            &card.request_id,
+            record_id,
+            wire.record.get().as_bytes(),
+            &payload,
+            now,
+        )?
+    } else {
+        let Ok(wire) = serde_json::from_slice::<Container<'_>>(&container) else {
+            return Ok(None);
+        };
+        prepared_answer_end(
+            tx,
+            card,
+            record_id,
+            wire.record.get().as_bytes(),
+            record,
+            now,
+        )?
+    };
+    let Some(answer_until) = until else {
+        return Ok(None);
+    };
+    tx.execute(
+        "INSERT INTO secret_pending_answers
+            (card_id, request_id, answered_choice_id, expires_at_ms, container, container_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            card_id,
+            card.request_id,
+            choice,
+            answer_until,
+            container,
+            sha256_hex_of_bytes(&container)
+        ],
+    )?;
+    // The chosen record still needs the guard's acceptance; its siblings never apply.
+    tx.execute(
+        "UPDATE secret_prepared_records SET active = 0
+          WHERE request_id = ?1 AND record_id != ?2 AND active = 1",
+        params![card.request_id, record_id],
+    )?;
+    Ok(Some(answer_until))
+}
+
+fn prepared_answer_end(
+    tx: &Transaction<'_>,
+    card: &Card,
+    record_id: &str,
+    raw: &[u8],
+    record: &Value,
+    now: i64,
+) -> rusqlite::Result<Option<i64>> {
     let prepared: Option<(String, String, i64)> = tx
         .query_row(
             "SELECT record_digest, payload_digest, deliver_until_ms FROM secret_prepared_records
@@ -294,44 +381,23 @@ fn grant_answer(
     let Some((record_digest, payload_digest, deliver_until_ms)) = prepared else {
         return Ok(None);
     };
-    let Some(container) = record["grant_container_b64url"]
-        .as_str()
-        .filter(|encoded| encoded.len() <= MAX_CONTAINER_B64URL)
-        .and_then(|encoded| BASE64_URL_SAFE_NO_PAD.decode(encoded).ok())
-    else {
-        return Ok(None);
-    };
-    let names_choice = serde_json::from_slice::<Container<'_>>(&container)
-        .ok()
-        .is_some_and(|wire| {
-            let raw = wire.record.get().as_bytes();
-            records::fingerprint(raw) == record_digest
-                && matches!(Record::decode(raw), Ok(Record::Grant(grant))
-                    if grant.id == record_id && grant.payload_digest == payload_digest)
-        });
-    if !names_choice {
+    if records::fingerprint(raw) != record_digest
+        || !matches!(Record::decode(raw), Ok(Record::Grant(grant))
+            if grant.id == record_id && grant.payload_digest == payload_digest)
+    {
         return Ok(None);
     }
-    tx.execute(
-        "INSERT INTO secret_pending_answers
-            (card_id, request_id, answered_choice_id, expires_at_ms, container, container_hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            card_id,
-            card.request_id,
-            choice,
-            deliver_until_ms,
-            container,
-            sha256_hex_of_bytes(&container)
-        ],
-    )?;
-    // The chosen record still needs the guard's acceptance; its siblings never apply.
-    tx.execute(
-        "UPDATE secret_prepared_records SET active = 0
-          WHERE request_id = ?1 AND record_id != ?2 AND active = 1",
-        params![card.request_id, record_id],
-    )?;
-    Ok(Some(deliver_until_ms))
+    if card.has_hour {
+        if answered_at_ms(record).is_none_or(|answered| answered >= card.expires_at_ms)
+            || now > deliver_until_ms
+        {
+            return Ok(None);
+        }
+        // Delivery at the last millisecond is in time, but the saved answer's end is exclusive.
+        Ok(deliver_until_ms.checked_add(1))
+    } else {
+        Ok(Some(deliver_until_ms))
+    }
 }
 
 fn duration_ms(duration: &str) -> Option<u64> {
@@ -387,7 +453,7 @@ fn local_answer(
     record: &Value,
     now: i64,
 ) -> rusqlite::Result<Option<i64>> {
-    if now >= card.expires_at_ms {
+    if card.answer_only || now >= card.expires_at_ms {
         return Ok(None);
     }
     let (Some(envelope), Some(signature)) = (
@@ -441,8 +507,8 @@ fn local_answer(
     Ok(Some(card.expires_at_ms))
 }
 
-/// Whether the signed answer to a card has reached the guard and waits there for its check. The
-/// guard judges it by its arrival, so the card's deadline ends neither the answer nor the card.
+/// Whether the guard holds the exact answer and can still apply it after the answer deadline.
+/// An hour that starts at approval ends at its signed expiry even if it reached the guard in time.
 macro_rules! answer_is_held {
     ($table:literal) => {
         concat!(
@@ -452,7 +518,9 @@ macro_rules! answer_is_held {
                 AND h.record_digest = p.record_digest AND h.phase = 'held'
                JOIN fleet_record_containers c ON c.record_id = p.record_id
                 AND c.record_digest = p.record_digest AND c.container_hash = held.container_hash
-              WHERE held.request_id = ",
+                JOIN secret_agent_cards card ON card.request_id = held.request_id
+               WHERE p.record_id IS NOT json_extract(CAST(card.request_body AS TEXT), '$.grant.hour.grant_id')
+                 AND held.request_id = ",
             $table,
             ".request_id)"
         )
@@ -460,25 +528,41 @@ macro_rules! answer_is_held {
 }
 pub(super) use answer_is_held;
 
+macro_rules! answer_is_final {
+    ($table:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM secret_prepared_records p JOIN fleet_held_records h
+                    ON h.record_id = p.record_id AND h.record_digest = p.record_digest
+                  WHERE h.phase = 'final' AND p.request_id = ",
+            $table,
+            ".request_id
+                    AND ",
+            $table,
+            ".answered_choice_id = 'grant:' || p.record_id)"
+        )
+    };
+}
+
 /// Close each card whose chosen record ended without being Applied, so the next call files
 /// the next generation without the pause a decline starts. Cards whose answer can no longer be
-/// verified are closed when their answer deadline passes, and expired answers are dropped. An
-/// answer that the guard holds stays with its card.
+/// verified are closed when their answer deadline passes, and expired answers are dropped
+/// unless the guard holds a container that may still apply.
 pub(super) fn close_ended_answers(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE secret_agent_cards SET active = 0 WHERE active = 1 AND request_id IN (
-            SELECT a.request_id FROM secret_pending_answers a
-              JOIN secret_prepared_records p
-                ON p.request_id = a.request_id AND a.answered_choice_id = 'grant:' || p.record_id
-              JOIN fleet_held_records h
-                ON h.record_id = p.record_id AND h.record_digest = p.record_digest
-             WHERE a.container_hash IS NOT NULL AND h.phase = 'final')",
+        concat!(
+            "UPDATE secret_agent_cards SET active = 0 WHERE active = 1 AND request_id IN (
+                SELECT a.request_id FROM secret_pending_answers a WHERE a.container_hash IS NOT NULL AND ",
+            answer_is_final!("a"), ")"
+        ),
         [],
     )?;
     tx.execute(
         concat!(
-            "DELETE FROM secret_pending_answers WHERE expires_at_ms <= ?1 AND NOT ",
-            answer_is_held!("secret_pending_answers")
+            "DELETE FROM secret_pending_answers AS a WHERE (expires_at_ms <= ?1 AND NOT ",
+            answer_is_held!("a"),
+            ") OR (a.container_hash IS NOT NULL AND ", answer_is_final!("a"),
+            " AND EXISTS (SELECT 1 FROM secret_agent_cards c WHERE c.request_id = a.request_id AND ",
+            has_hour!("c"), "))"
         ),
         [now],
     )?;
@@ -580,8 +664,8 @@ impl EncryptedStore {
         tx.execute(
             "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind, scope_ref,
                  coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id, card_ref,
-                 asking_member_id, local_use, session_epoch, settlement_destination, provenance)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scope', ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?14, ?15, 'card')",
+                 asking_member_id, local_use, session_epoch, settlement_destination, provenance, sudo_start_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'scope', ?7, ?8, ?9, ?10, ?11, ?12, '', ?13, ?14, ?15, 'card', ?16)",
             params![
                 id,
                 card.secret_name,
@@ -598,6 +682,7 @@ impl EncryptedStore {
                 local_use,
                 session_epoch,
                 card.filing_destination,
+                card.sudo_start_id,
             ],
         )?;
         // From the filed statement alone: it is what the person signed.

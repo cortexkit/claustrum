@@ -1,0 +1,29 @@
+{
+  "list": {
+    "args": ["ck", "auth", "secret", "list"],
+    "stdout": "Remote report: secret|build-key computer=fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb holder=agent:build-agent agent_only signer=unknown state=live duration=always expiry=none; removal has started\nRemote report: secret|deploy-key computer=fed-computer:3333cccc3333cccc3333cccc3333cccc holder=flow:deploy@2/studio-install signer=unknown state=live duration=version methods=GET expiry=none shown:3333cccc3333cccc3333cccc3333cccc:0102030405060708090a0b0c0d0e0f10:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\nIn remote reports, live means the other computer reported applying the permission.\nThis vault cannot confirm whether access still works there, even if the row disappears.\n"
+  },
+  "grants": {
+    "args": ["ck", "auth", "secret", "grants"],
+    "stdout": "Remote report: secret|build-key computer=fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb holder=agent:build-agent agent_only signer=unknown state=live duration=always expiry=none; removal has started\nRemote report: secret|deploy-key computer=fed-computer:3333cccc3333cccc3333cccc3333cccc holder=flow:deploy@2/studio-install signer=unknown state=live duration=version methods=GET expiry=none shown:3333cccc3333cccc3333cccc3333cccc:0102030405060708090a0b0c0d0e0f10:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\nIn remote reports, live means the other computer reported applying the permission.\nThis vault cannot confirm whether access still works there, even if the row disappears.\n"
+  },
+  "same_key_and_holder": {
+    "args": ["ck", "auth", "secret", "grants"],
+    "stdout": "Remote report: secret|deploy-key computer=fed-computer:3333cccc3333cccc3333cccc3333cccc holder=flow:deploy@2/studio-install signer=unknown state=live duration=version methods=POST expiry=none; removal has started\nRemote report: secret|deploy-key computer=fed-computer:3333cccc3333cccc3333cccc3333cccc holder=flow:deploy@2/studio-install signer=unknown state=live duration=version methods=GET expiry=none shown:3333cccc3333cccc3333cccc3333cccc:0102030405060708090a0b0c0d0e0f10:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\nIn remote reports, live means the other computer reported applying the permission.\nThis vault cannot confirm whether access still works there, even if the row disappears.\n"
+  },
+  "waiting_and_incomplete": {
+    "args": ["ck", "auth", "secret", "grants"],
+    "stdout": "Remote report: secret|build-key computer=fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb holder=agent:build-agent agent_only signer=unknown state=live duration=always expiry=none; Revoking… waiting for fed-computer:2222bbbb2222bbbb2222bbbb2222bbbb (since 2023-11-14 22:13:20 UTC)\nRemote report: secret|deploy-key computer=fed-computer:3333cccc3333cccc3333cccc3333cccc holder=flow:deploy@2/studio-install signer=unknown state=live duration=version methods=GET expiry=none shown:3333cccc3333cccc3333cccc3333cccc:0102030405060708090a0b0c0d0e0f10:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\nIn remote reports, live means the other computer reported applying the permission.\nThis vault cannot confirm whether access still works there, even if the row disappears.\nSome revocations may still be waiting for another computer.\n"
+  },
+  "plain_revoke": {
+    "args": ["ck", "auth", "secret", "revoke", "--grant-id", "0102030405060708090a0b0c0d0e0f10"],
+    "op_body": {"op":"admin.secret_revoke_grant","v":2,"grant_id":"0102030405060708090a0b0c0d0e0f10"}
+  },
+  "shown_revoke": {
+    "args": ["ck", "auth", "secret", "revoke", "--grant-id", "shown:3333cccc3333cccc3333cccc3333cccc:0102030405060708090a0b0c0d0e0f10:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"],
+    "op_body": {"op":"admin.secret_revoke_grant","v":2,"shown":{"computer":"fed-computer:3333cccc3333cccc3333cccc3333cccc","grant_id":"0102030405060708090a0b0c0d0e0f10","record_digest":"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"}},
+    "revoked": {"exit":0,"stdout":"Revocation has started. Access may still work on the other computer.\n"},
+    "not_found": {"exit":6,"message":"Removal did not start: the shown grant was not found or is no longer revocable."},
+    "transient": {"exit":6,"message":"Removal did not start: could not check the shown grant (callosum_unavailable/transient)."}
+  }
+}

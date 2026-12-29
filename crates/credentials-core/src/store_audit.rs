@@ -13,7 +13,7 @@ use crate::recovery::{
 /// version 0, is the additional authenticated data (AAD) the seal is bound to. On an
 /// existing row: decrypt it (a wrong master key fails closed here). On no row: only
 /// create a fresh key from the operating system's secure random generator if the vault
-/// is genuinely EMPTY (no credentials, no audit entries); otherwise the row's absence
+/// is genuinely empty; otherwise the row's absence
 /// is corruption and we fail closed rather than regenerate (which would orphan every
 /// existing audit entry).
 pub(super) fn load_or_create_audit_key(
@@ -70,6 +70,19 @@ fn load_audit_key(
         .with_conn(|c| {
             // Before the agent-secret migration, only the legacy tables can hold data.
             let schema_version = read_schema_version(c)?;
+            // Replacement fences outlive the logins they protect. A new audit
+            // key would no longer recognize the saved token fingerprints.
+            if schema_version >= REPLACEMENT_SCHEMA_VERSION
+                && c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM replacement_ledger) \
+                     OR EXISTS(SELECT 1 FROM replacement_sign_in_fence) \
+                     OR EXISTS(SELECT 1 FROM replacement_token_fence)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Ok(true);
+            }
             let flow_non_empty = schema_version >= FLOW_SECRET_SCHEMA_VERSION
                 && c.query_row("SELECT EXISTS(SELECT 1 FROM secret_flow_grants)", [], |r| {
                     r.get::<_, bool>(0)
@@ -80,6 +93,10 @@ fn load_audit_key(
                 })?;
             let outage_non_empty = schema_version >= REPEATED_AUTH_EVENTS_SCHEMA_VERSION
                 && c.query_row("SELECT EXISTS(SELECT 1 FROM refresh_outages)", [], |r| {
+                    r.get::<_, bool>(0)
+                })?;
+            let restore_non_empty = schema_version >= RESTORE_RECEIPTS_SCHEMA_VERSION
+                && c.query_row("SELECT EXISTS(SELECT 1 FROM restore_receipts)", [], |r| {
                     r.get::<_, bool>(0)
                 })?;
             let query = if schema_version >= AGENT_SECRET_SCHEMA_VERSION {
@@ -93,8 +110,13 @@ fn load_audit_key(
             } else {
                 "SELECT EXISTS(SELECT 1 FROM credentials) OR EXISTS(SELECT 1 FROM audit_log)"
             };
-            c.query_row(query, [], |r| r.get::<_, i64>(0))
-                .map(|v| v != 0 || flow_non_empty || module_non_empty || outage_non_empty)
+            c.query_row(query, [], |r| r.get::<_, i64>(0)).map(|v| {
+                v != 0
+                    || flow_non_empty
+                    || module_non_empty
+                    || outage_non_empty
+                    || restore_non_empty
+            })
         })
         .map_err(StoreOpError::from)?;
     if non_empty {
@@ -147,13 +169,21 @@ fn read_existing_audit_key(conn: &rusqlite::Connection) -> Result<Vec<u8>, Store
     })
 }
 
+/// Open the existing audit-key row without provisioning it or reading the chain.
+pub(super) fn open_existing_audit_key_read_only(
+    conn: &rusqlite::Connection,
+    key: &MasterKey,
+) -> Result<Zeroizing<[u8; 32]>, StoreOpError> {
+    open_audit_key(key, &read_existing_audit_key(conn)?)
+}
+
 impl EncryptedStore {
     /// Authenticate the existing audit-key row without provisioning it or reading the chain.
     pub(crate) fn authenticate_audit_key_read_only(
         conn: &rusqlite::Connection,
         key: &MasterKey,
     ) -> Result<(), StoreOpError> {
-        open_audit_key(key, &read_existing_audit_key(conn)?).map(drop)
+        open_existing_audit_key_read_only(conn, key).map(drop)
     }
 }
 
@@ -804,7 +834,7 @@ pub(super) fn row_to_audit(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEnt
     })
 }
 
-fn verify_audit_cursor(
+pub(super) fn verify_audit_cursor(
     conn: &rusqlite::Connection,
     audit_key: &[u8; 32],
 ) -> rusqlite::Result<Option<i64>> {
@@ -1116,12 +1146,24 @@ impl EncryptedStore {
         signed_payload: &[u8],
         actor: &str,
     ) -> Result<AuditEntry, StoreOpError> {
+        self.append_operator_signature_audit(credential_id, identity, signed_payload, actor, None)
+    }
+
+    pub(crate) fn append_operator_signature_audit(
+        &self,
+        credential_id: &str,
+        identity: (u64, &str),
+        signed_payload: &[u8],
+        actor: &str,
+        confirmed: Option<&crate::account_approval::AccountApprovalPlan>,
+    ) -> Result<AuditEntry, StoreOpError> {
         self.append_key_use_audit(
             AuditOp::Sign,
             credential_id,
             identity,
             &payload_hash(signed_payload),
             actor,
+            confirmed,
         )
     }
 
@@ -1142,6 +1184,7 @@ impl EncryptedStore {
             identity,
             &audit::payload_fingerprint(&self.audit_key, sealed_plaintext),
             actor,
+            None,
         )
     }
 
@@ -1152,6 +1195,7 @@ impl EncryptedStore {
         identity: (u64, &str),
         payload_hash: &[u8; 32],
         actor: &str,
+        confirmed: Option<&crate::account_approval::AccountApprovalPlan>,
     ) -> Result<AuditEntry, StoreOpError> {
         let audit_key = self.audit_key.clone();
         self.fenced_write(|tx| {
@@ -1162,6 +1206,20 @@ impl EncryptedStore {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
+            if let Some(plan) = confirmed {
+                // The prepared signer must hold the key that was confirmed, and that
+                // key must still be stored when we record the signature.
+                if current
+                    .as_ref()
+                    .map(|(version, incarnation)| (*version as u64, incarnation.as_str()))
+                    != Some(identity)
+                {
+                    return Ok(Err(StoreOpError::ApprovalStale));
+                }
+                if let Err(error) = plan.check(credential_id, identity, payload_hash) {
+                    return Ok(Err(error));
+                }
+            }
             match current {
                 Some((version, incarnation)) if incarnation == identity.1 => {
                     if version != identity.0 as i64 {
@@ -1259,6 +1317,49 @@ mod verification_tests {
             EncryptedStore::open(sqlite, MasterKey::from_bytes(bytes)).unwrap(),
             key,
         )
+    }
+
+    #[test]
+    fn replacement_history_alone_prevents_audit_key_regeneration() {
+        for (index, insert) in [
+            "INSERT INTO replacement_ledger VALUES ('0123456789abcdef0123456789abcdef', 1, 'kept', 'kept')",
+            "INSERT INTO replacement_sign_in_fence VALUES ('login')",
+            // Simulate damage that left a fingerprint without its parent row.
+            "INSERT INTO replacement_token_fence VALUES ('login', zeroblob(32))",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let root = TestTempDir::new(format!("replacement-audit-{index}"));
+            let path = root.join("store.db");
+            let (store, key) = vault(&path);
+            // Use a separate fixture connection, never the vault's writer.
+            let damage = Connection::open(&path).unwrap();
+            damage.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM vault_secrets; DELETE FROM audit_log;").unwrap();
+            assert_eq!(damage.execute(insert, []).unwrap(), 1);
+            assert!(matches!(
+                load_or_create_audit_key(&store.store, &key),
+                Err(StoreOpError::CorruptVault(_))
+            ), "{insert}");
+            assert_eq!(damage.query_row("SELECT count(*) FROM vault_secrets", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_replacement_table_is_not_an_empty_vault() {
+        let root = TestTempDir::new("replacement-audit-missing-table");
+        let path = root.join("store.db");
+        let (store, key) = vault(&path);
+        let damage = Connection::open(&path).unwrap();
+        damage.execute_batch("DELETE FROM vault_secrets; DELETE FROM audit_log; DROP TABLE replacement_token_fence;").unwrap();
+        assert!(load_or_create_audit_key(&store.store, &key).is_err());
+        assert_eq!(
+            damage
+                .query_row("SELECT count(*) FROM vault_secrets", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

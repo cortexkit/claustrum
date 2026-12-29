@@ -14,6 +14,91 @@ const FP: &str = "11111111111111111111111111111111";
 const MEMBER: &str = "fed-computer:22222222222222222222222222222222";
 const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
+#[test]
+fn phone_shown_revoke_keeps_candidate_when_removed_from_account_but_plain_revoke_still_works() {
+    use crate::{
+        fleet_record_guard::record_shown,
+        test_support::{fleet_records, secret_page},
+    };
+    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const MACHINE: &str = "22222222222222222222222222222222";
+    const TARGET: &str = "33333333333333333333333333333333";
+    let (_root, store, _sender) = setup("phone-revoke-removed");
+    secret_page::switched(&store, FLEET, true);
+    let input =
+        |id| secret_page::agent_grant_input(id, TARGET, "sample", &scope(), "agent_a", true, None);
+    let checked =
+        secret_page::keep_inert_copy(&store, FLEET, input("00000000000000000000000000000001"), 10);
+    let (key, bytes) = fleet_records::device_grant(
+        input("00000000000000000000000000000002"),
+        FLEET,
+        10,
+        11,
+        &approval_signer(),
+    );
+    record_shown(&store, Some(MACHINE), &bytes, 20).unwrap();
+    let request = ShownRevokeRequest {
+        grant_id: key.id,
+        computer: format!("fed-computer:{TARGET}"),
+        record_digest: key.digest,
+    };
+    let old = store
+        .shown_revoke_group(&request, Some(MACHINE), 1000)
+        .unwrap()
+        .unwrap();
+    store.with_fleet_record_transaction(|tx| tx.test_execute(
+        "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.computer_removed_from_account', 'true', 0)", [],
+    )).unwrap();
+    assert!(store
+        .shown_revoke_group(&request, Some(MACHINE), 1000)
+        .unwrap()
+        .is_none());
+    let pairing = ApproverPairing {
+        id: "pair-A".into(),
+        approval_key_fingerprint: None,
+        phone_proof: PhoneProof::Unreported,
+    };
+    assert_eq!(
+        store.secret_approver_operation_with_shown_revoke(
+            ApproverDevice {
+                class: ApproverClass::Phone,
+                fingerprint: FP
+            },
+            Some(&pairing),
+            1000,
+            &PhoneOperation::ShownRevoke(request.clone()),
+            Some(MACHINE),
+            &ShownRevokeEvidence::NotFound,
+            || true,
+            || 1000,
+        ),
+        Ok(json!({"outcome":"not_found"}))
+    );
+    assert_eq!(
+        run(
+            &store,
+            Some("pair-A"),
+            &PhoneOperation::Revoke {
+                grant_id: checked.id
+            }
+        ),
+        Ok(json!({"outcome":"revoked"}))
+    );
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "DELETE FROM settings WHERE name='fleet.computer_removed_from_account'",
+                [],
+            )
+        })
+        .unwrap();
+    let after = store
+        .shown_revoke_group(&request, Some(MACHINE), 1000)
+        .unwrap()
+        .unwrap();
+    assert!(after.same_candidates(&old));
+}
+
 fn approval_signer() -> p256::ecdsa::SigningKey {
     p256::ecdsa::SigningKey::from_bytes((&[7u8; 32]).into()).unwrap()
 }

@@ -1,12 +1,20 @@
 # Changelog
 
-## 0.27.1 (not published yet)
+## 0.28.0 (not published yet)
+
+- `ClaustrumCredentialResolver::new` and `with_live_consumer_identity` warn at
+  compile time when the `consumer` feature is on. Modules should use `with_consumer`:
+  the old connection fails vault calls with Settings protection on. The old calls
+  remain available for programs outside CortexKit modules, which lack a module connection.
+
+## 0.27.1
 
 - The first call after a restart of the vault no longer fails on a `with_consumer`
   resolver. The restart ends the route, and the client noticed it only at the next call.
-  `module_secret_*`, `seal`, `sign` and the other calls that are never repeated returned
-  "credential SDK connection failed" once. They now open a new route first. Nothing
-  is sent twice: the ended route is noticed before the request leaves.
+  Every call that the client doesn't repeat by itself returned "credential SDK connection
+  failed" once: the scoped reads (`get_scoped`, `list_scoped`, `status_scoped`),
+  `module_secret_*`, `seal` and policy tokens. They now open a new route first. Nothing is
+  sent twice: the ended route is noticed before the request leaves.
 
 ## 0.27.0
 

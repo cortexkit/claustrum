@@ -534,6 +534,100 @@ struct ApprovalReply {
     refusal: Option<&'static str>,
 }
 
+const ACCOUNT_SIGN_KEY: &str = "signing:ck-account-machine:1";
+
+fn account_approval_vault() -> Vault {
+    let vault = Vault::new();
+    checked(
+        vault
+            .command(&[
+                "mint-signing-key",
+                "--id",
+                ACCOUNT_SIGN_KEY,
+                "--operator-sign",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../credentials-core/tests/fixtures/account-approval-v1/transcripts.json"
+    ))
+    .unwrap();
+    std::fs::write(
+        vault.0.join("approval.bin"),
+        fixture["approvals"][0]["transcript"].as_str().unwrap(),
+    )
+    .unwrap();
+    vault
+}
+
+#[test]
+fn account_approval_cli_prints_preview_and_existing_refusals_only_to_stderr() {
+    let vault = account_approval_vault();
+    let before = vault.store().audit_tip().unwrap();
+    for (refusal, exit, text) in [
+        (
+            "approval_declined/permanent",
+            7,
+            "refused: approval_declined",
+        ),
+        (
+            "approval_unavailable/transient: reason=no_presence",
+            8,
+            "refused: approval_unavailable (no_presence)",
+        ),
+        ("approval_stale/transient", 8, "refused: approval_stale"),
+    ] {
+        let route = Route::start_with(
+            &vault,
+            Some(ApprovalReply {
+                preview: Ok(true),
+                refusal: Some(refusal),
+            }),
+        );
+        let output = vault
+            .command(&[
+                "sign",
+                "--id",
+                ACCOUNT_SIGN_KEY,
+                "--payload-file",
+                "approval.bin",
+            ])
+            .arg("--subc")
+            .arg(&route.connection)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(exit));
+        assert!(output.stdout.is_empty());
+        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+        let mut lines = stderr.lines();
+        assert_eq!(lines.next(), Some("waiting for you to verify it's you: Let the new device with the code 0902-8992-6003 into your CortexKit account?"));
+        assert_eq!(lines.next(), Some(text));
+        drop(route);
+        assert_eq!(vault.store().audit_tip().unwrap(), before);
+    }
+}
+
+#[test]
+fn account_approval_cli_refuses_offline_signing_with_exit_nine() {
+    let vault = account_approval_vault();
+    let before = vault.store().audit_tip().unwrap();
+    let output = vault
+        .command(&[
+            "sign",
+            "--id",
+            ACCOUNT_SIGN_KEY,
+            "--payload-file",
+            "approval.bin",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(9));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"refused: approval_requires_vault: this change gives something new access and needs you to verify it's you; start the vault module and run the command again\n");
+    assert_eq!(vault.store().audit_tip().unwrap(), before);
+}
+
 /// A loopback route holds the writer lease and applies incoming stores with the
 /// real core applier, recording only the media-use choice supplied on the wire.
 struct Route {
@@ -673,6 +767,15 @@ fn route_reply(
                     if let AdminOpBody::StoreWithCategories { record, .. } = body.as_ref() {
                         assert!(record.payload.expose().is_empty());
                     }
+                    if let AdminOpBody::OperatorSign { .. } = body.as_ref() {
+                        let summary = body
+                            .account_approval_summary()
+                            .expect("approved text has an advisory question");
+                        return (
+                            FrameType::Response,
+                            json!({"result":{"confirm":true,"summary":summary}}),
+                        );
+                    }
                     let preview = match body.as_ref() {
                         AdminOpBody::StoreWithCategories { .. } => {
                             approval.map_or(Ok(false), |approval| approval.preview)
@@ -702,6 +805,12 @@ fn route_reply(
                     if let Some(message) = approval.and_then(|approval| approval.refusal) {
                         return (FrameType::Error, json!({"message":message}));
                     }
+                }
+                AdminOpBody::OperatorSign { .. } => {
+                    let message = approval
+                        .and_then(|approval| approval.refusal)
+                        .expect("test provides a signing refusal");
+                    return (FrameType::Error, json!({"message":message}));
                 }
                 AdminOpBody::Status { .. } | AdminOpBody::SetProviders { .. } => {}
                 AdminOpBody::SecretSwitchDryRun(_) => {

@@ -1,7 +1,7 @@
 """Every package and test target runs in exactly one job of each platform.
 
-GitHub spreads the tests over several jobs, and nothing in a green run shows a test that no
-job ran. These tests compare the jobs in the workflows with `cargo metadata`.
+GitHub spreads the tests over several jobs or steps, and nothing in a green run shows a test
+that no job ran. These tests compare the workflows with `cargo metadata`.
 """
 import copy
 import importlib.util
@@ -96,17 +96,62 @@ def package(name, *targets, dependencies=()):
             'targets': [{'kind': [kind], 'name': target, 'test': True} for kind, target in targets]}
 
 
+def disabled_test_programs(text, packages):
+    # Some guides come from other projects. Only check binaries declared in our Cargo metadata.
+    disabled = {target['name'] for package in packages for target in package['targets']
+                if target['kind'] == ['bin'] and not target['test']}
+    for line in text.replace('\\\n', ' ').splitlines():
+        if re.search(r'\bcargo\s+test\b', line):
+            for name in re.findall(r'''--bin(?:=|\s+)["']?([\w-]+)''', line):
+                if name in disabled:
+                    yield name
+
+
 class TestParts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.packages = parts.workspace()
 
+    def test_sample_guides_do_not_send_readers_to_programs_without_tests(self):
+        # Commands aimed at ck-auth or ck-claustrum can pass without running a single test.
+        # The tests that generate the samples belong to their libraries instead.
+        guides = sorted((ROOT / 'crates/credentials-module/tests/fixtures').rglob('README.md'))
+        self.assertTrue(guides)
+        errors = [f'{guide.relative_to(ROOT)}: {name}' for guide in guides
+                  for name in disabled_test_programs(guide.read_text(encoding='utf-8'), self.packages)]
+        self.assertFalse(errors, '\n'.join(errors))
+
+    def test_detects_a_disabled_target_in_a_continued_command(self):
+        example = package('sample', ('bin', 'launcher'), ('bin', 'producer'))
+        example['targets'][0]['test'] = False
+        text = ('cargo build --bin launcher\n'
+                'EMIT=1 cargo test -p sample \\\n  --bin launcher record_cases\n'
+                'cargo test --bin=producer --bin=launcher --bin elsewhere\n'
+                'cargo test --bin "launcher"\n')
+        self.assertEqual(list(disabled_test_programs(text, [example])), ['launcher'] * 3)
+
     def test_every_target_runs_in_exactly_one_job_of_each_platform(self):
         jobs = {**platforms(CI, 'test'), **platforms(RELEASE, 'assets')}
-        self.assertEqual(set(jobs), {'ubuntu', 'windows', 'macos', 'linux-arm64', 'windows-arm64'})
+        intel = job(RELEASE, 'intel_proof')
+        jobs['darwin-x64'] = [part for step in intel['steps']
+                              for part in re.findall(r'python3 scripts/test-parts\.py run (\S+)', step.get('run', ''))]
+        self.assertEqual(jobs['darwin-x64'], jobs['macos'])
+        self.assertEqual(set(jobs), {'ubuntu', 'windows', 'macos', 'linux-arm64', 'windows-arm64', 'darwin-x64'})
         for platform, chosen in jobs.items():
             with self.subTest(platform=platform, parts=chosen):
                 self.assertEqual(problems(chosen, self.packages), [])
+
+    def test_intel_job_runs_the_required_ignored_real_daemon_tests(self):
+        steps = job(RELEASE, 'intel_proof')['steps']
+        e2e, = [step for step in steps if '--test real_daemon_e2e' in step.get('run', '')]
+        self.assertIn('-- --ignored --test-threads=1', e2e['run'])
+        self.assertEqual(e2e['env']['CRED_REQUIRE_DAEMON'], '1')
+        self.assertNotIn('if', e2e)
+        self.assertNotIn('continue-on-error', e2e)
+        checkout, = [step for step in steps if step.get('with', {}).get('repository') == 'cortexkit/subconscious']
+        self.assertEqual(checkout['with']['path'], 'subconscious')
+        self.assertEqual(checkout['with']['persist-credentials'], 'false')
+        self.assertLess(steps.index(checkout), steps.index(e2e))
 
     def test_new_packages_and_test_files_are_never_left_out(self):
         new_file = {'kind': ['test'], 'name': 'a_new_test_file', 'test': True}

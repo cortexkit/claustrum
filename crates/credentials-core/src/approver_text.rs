@@ -668,14 +668,14 @@ fn duration_words(duration: &str) -> Read<&'static str> {
         "once" => " once",
         "hour" => " for an hour",
         "session" => " for a day",
-        "permanent" => " until you remove it",
+        "permanent" => " until you revoke it",
         _ => return Err(Unreadable),
     })
 }
 
 fn until(known: &Known<'_>, expires_at_ms: Option<i64>) -> Read<String> {
     let Some(at) = expires_at_ms else {
-        return Ok(" until you remove it".into());
+        return Ok(" until you revoke it".into());
     };
     let at = (known.local_time)(at).ok_or(Unreadable)?;
     Ok(format!(" until {}", at.format("%-d %b %Y, %H:%M")))
@@ -1740,7 +1740,7 @@ fn access_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<St
         )));
         parts.push(name(&grant.selector));
     }
-    parts.push(words(" until you remove it"));
+    parts.push(words(" until you revoke it"));
     if let Some(member) = &read.computer {
         parts.extend(place(known, member));
     }

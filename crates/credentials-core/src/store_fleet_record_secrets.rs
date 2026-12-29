@@ -213,7 +213,7 @@ pub(in crate::store) fn permission_mode_is_fleet(conn: &Connection) -> rusqlite:
     )
 }
 
-fn decode_destination(
+pub(in crate::store) fn decode_destination(
     row: &rusqlite::Row<'_>,
     column: usize,
 ) -> rusqlite::Result<SecretDestination> {
@@ -310,6 +310,29 @@ impl FleetRecordTransaction<'_, '_> {
     /// [`EncryptedStore::takes_port_rules`] in this transaction.
     pub(crate) fn takes_port_rules(&self) -> rusqlite::Result<bool> {
         self.store.takes_port_rules(self.tx)
+    }
+
+    /// An hour chosen on a Fonso's approval card has a strict start if the card reserved its
+    /// id under `grant.hour`. After cleanup, the kept preparation still points to a card but
+    /// cannot distinguish an hour timed at the press from an older, pre-timed option. Treat
+    /// either as strict so cleanup cannot make a press-timed hour serve before it starts.
+    pub(super) fn has_strict_secret_grant_start(&self, key: &RecordKey) -> rusqlite::Result<bool> {
+        if !secret_permission_schema_present(self.tx)? {
+            return Ok(false);
+        }
+        Ok(self
+            .tx
+            .query_row(
+                "SELECT c.request_id IS NULL OR COALESCE(
+                      json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id') = p.record_id, 0)
+                 FROM secret_prepared_records p LEFT JOIN secret_agent_cards c USING (request_id)
+                 WHERE p.record_id = ?1 AND p.record_digest = ?2 AND p.request_id IS NOT NULL
+                   AND p.generation IS NOT NULL AND p.flow_install_id IS NULL",
+                params![key.id, key.digest],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// The preparation behind a delivered record, which must match it byte for byte. A
@@ -914,6 +937,7 @@ impl FleetRecordTransaction<'_, '_> {
         key: &RecordKey,
         hash: &str,
     ) -> rusqlite::Result<()> {
+        self.void_pinned_card_answer(key, Some(hash))?;
         self.tx.execute(
             "UPDATE secret_prepared_records SET active = 0
              WHERE record_id = ?1 AND record_digest = ?2 AND active = 1 AND flow_install_id IS NULL

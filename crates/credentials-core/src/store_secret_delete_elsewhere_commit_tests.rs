@@ -147,10 +147,8 @@ impl Step2Route {
                     now,
                     &op,
                     FleetPageInputs {
-                        machine: None,
-                        reports: None,
-                        relayed_ends: None,
                         paired: paired_roster,
+                        ..FleetPageInputs::default()
                     },
                     move || admitted,
                     move || now,

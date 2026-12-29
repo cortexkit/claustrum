@@ -4,12 +4,13 @@ name: Release
 # artifacts, people install and test those, and the tag then publishes the same bytes. A
 # second build would give everyone files that nobody has tried.
 #
-# THE ASSETS ARE BUILT ON THE PLATFORM THEY RUN ON. That is not a
+# Linux assets build on the architecture they run on. That is not a
 # convenience: this workspace links `ring`, whose x86-64 routines are hand-written
 # perlasm, and a cross-build from a darwin laptop failed at link with every one of those
 # symbols undefined (bn_mul_mont_nohw, bn_gather5, gcm_init_avx) after the C half had
-# already compiled cleanly through a zig shim. Linux still builds on the target
-# architecture; Zig sets the glibc baseline, not the architecture.
+# already compiled cleanly through a zig shim. Zig sets the glibc baseline, not the
+# architecture. Both macOS packages build on Apple Silicon; the Intel package is
+# then verified and tested on an Intel Mac.
 #
 # For a CREDENTIAL VAULT specifically that also removes the whole "it built on the
 # maintainer's laptop" class from the artifact anyone installs.
@@ -178,13 +179,14 @@ jobs:
           fi
 
       # Verify assets for the same platforms the matrix builds in either mode.
-      # The Mac program is built and started on macOS 15, the oldest supported version.
+      # Both Mac packages must start natively on macOS 15, the oldest supported version.
       - name: Define release platforms
         id: platforms
         run: |
           matrix=$(jq -c . <<'JSON'
           {"include":[
             {"platform":"darwin-arm64","runner":"macos-15","notices_target":"aarch64-apple-darwin"},
+            {"platform":"darwin-x64","runner":"macos-15","notices_target":"x86_64-apple-darwin","rust_target":"x86_64-apple-darwin"},
             {"platform":"linux-x64","runner":"ubuntu-latest","notices_target":"x86_64-unknown-linux-gnu.2.28","notices_linker":"zig","rust_target":"x86_64-unknown-linux-gnu",
              "zig_sha256":"02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
              "zigbuild_sha256":"c636e4f72b6f40a40ddf0414c8c6056f78b87eea3be0edf01f08d65fa028a373"},
@@ -253,7 +255,7 @@ jobs:
       # strictly worse than the release it superseded, which at least matched its tag.
       #
       # Refuse in `prepare`, before any draft exists.
-      # Resolving the version once here also gives the release text and all five
+      # Resolving the version once here also gives the release text and all six
       # asset builds the same version.
       - name: Resolve the crate version
         id: version
@@ -420,7 +422,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.rehearsal_matrix) }}
     env:
-      LINUX_RUST_TARGET: ${{ matrix.rust_target }}
+      RUST_TARGET: ${{ matrix.rust_target }}
       RELEASE_DIR: ${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}
     steps:
       - name: Checkout claustrum
@@ -452,6 +454,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.1${{ matrix.arm64_host && format('-{0}', matrix.arm64_host) || '' }}
+
+      - name: Install the Intel macOS Rust target
+        if: matrix.platform == 'darwin-x64'
+        run: rustup target add x86_64-apple-darwin
 
       # Windows on Arm can run x64 tools under emulation. Refuse an emulated compiler.
       - name: Verify the native ARM64 compiler
@@ -587,8 +593,8 @@ jobs:
           CARGO_ZIGBUILD_SHA256: ${{ matrix.zigbuild_sha256 }}
         run: |
           cd "$RUNNER_TEMP"
-          zig="zig-${LINUX_RUST_TARGET%%-*}-linux-$ZIG_VERSION"
-          zigbuild="cargo-zigbuild-$LINUX_RUST_TARGET"
+          zig="zig-${RUST_TARGET%%-*}-linux-$ZIG_VERSION"
+          zigbuild="cargo-zigbuild-$RUST_TARGET"
           curl --fail --silent --show-error --location --retry 3 -o "$zig.tar.xz" \
             "https://ziglang.org/download/$ZIG_VERSION/$zig.tar.xz"
           curl --fail --silent --show-error --location --retry 3 -o "$zigbuild.tar.xz" \
@@ -622,10 +628,10 @@ jobs:
         env:
           CK_BUILD_REV: ${{ steps.rev.outputs.sha }}
         run: |
+          set -euo pipefail
           mkdir -p target
-          # Every platform builds on its own kind of runner, so the target is the host.
           host=$(rustc -vV | sed -n 's/^host: //p')
-          python3 scripts/release-paths.py config "$host" > target/release-paths.toml
+          python3 scripts/release-paths.py config "${RUST_TARGET:-$host}" > target/release-paths.toml
           # aws-lc removes its folder from its C code itself, except on Windows. A leading
           # slash would be rewritten as a path by Git Bash.
           case "$host" in
@@ -633,12 +639,19 @@ jobs:
             # Arm builds C code with both clang-cl and clang. They share only this spelling.
             aarch64-pc-windows-msvc) export CFLAGS="-Xclang -fmacro-prefix-map=$CARGO_HOME=" ;;
           esac
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            # aws-lc's C code would otherwise use the runner's newer glibc headers.
-            cargo zigbuild --config target/release-paths.toml --locked --release --target "$LINUX_RUST_TARGET.2.28" --bin ck-claustrum --bin ck-auth
-          else
-            cargo build --config target/release-paths.toml --locked --release --bin ck-claustrum --bin ck-auth
-          fi
+          build=(build --config target/release-paths.toml --locked --release)
+          case "$RUNNER_OS" in
+            Linux)
+              # aws-lc's C code would otherwise use the runner's newer glibc headers.
+              build[0]=zigbuild
+              build+=(--target "$RUST_TARGET.2.28")
+              ;;
+            macOS)
+              export MACOSX_DEPLOYMENT_TARGET=15.0
+              if [[ -n "$RUST_TARGET" ]]; then build+=(--target "$RUST_TARGET"); fi
+              ;;
+          esac
+          cargo "${build[@]}" --bin ck-claustrum --bin ck-auth
 
       - name: Check that no build folder is in the programs
         if: matrix.platform
@@ -650,6 +663,12 @@ jobs:
       - name: Check Linux glibc requirements
         if: matrix.platform && runner.os == 'Linux'
         run: python3 scripts/check-release-glibc.py "$RELEASE_DIR/ck-claustrum" "$RELEASE_DIR/ck-auth"
+
+      - name: Check both macOS release binaries before signing
+        if: runner.os == 'macOS'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: bash scripts/check-release-macos.sh "$PLATFORM" "$RELEASE_DIR/ck-claustrum" "$RELEASE_DIR/ck-auth"
 
       # The release keychain exists only for this macOS job. Missing credentials are
       # fatal; there is no ad hoc fallback.
@@ -731,7 +750,7 @@ jobs:
       - name: Make the macOS app of the vault
         id: app
         if: runner.os == 'macOS'
-        uses: cortexkit/commons/.github/actions/macos-module-app@43dd56f680310f2eef22b11b272d2497ef17caf0
+        uses: cortexkit/commons/.github/actions/macos-module-app@7496e7d39c2d47b0b9532eefeb94333fb994ec15
         with:
           module-id: claustrum
           program: ${{ env.RELEASE_DIR }}/ck-claustrum
@@ -743,7 +762,7 @@ jobs:
 
       - name: Check the macOS app in its finished ZIP
         if: runner.os == 'macOS'
-        uses: cortexkit/commons/.github/actions/macos-module-app@43dd56f680310f2eef22b11b272d2497ef17caf0
+        uses: cortexkit/commons/.github/actions/macos-module-app@7496e7d39c2d47b0b9532eefeb94333fb994ec15
         with:
           mode: check
           module-id: claustrum
@@ -862,95 +881,15 @@ jobs:
       # alpha pair, where CK_BUILD_REV was absent and both binaries could not name their
       # own revision.
       #
-      # Every runner builds for itself, so every platform can run the packaged binaries
-      # and verify their build identity before upload.
+      # The Intel Mac starts the same uploaded packages instead of using Rosetta here.
       - name: Verify packaged versions and revisions
-        if: matrix.platform
+        if: matrix.platform && matrix.platform != 'darwin-x64'
         shell: bash
         env:
           BUILT_REV: ${{ steps.rev.outputs.sha }}
           CRATE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          # Same detection shape as packaging: the archiver, not the platform, is the fact.
-          source scripts/lib/ckdev-binary.sh
-          extract() {
-            if command -v unzip >/dev/null 2>&1; then
-              unzip -qo "$1"
-            elif command -v 7z >/dev/null 2>&1; then
-              7z x -y -bso0 -bsp0 "$1" >/dev/null
-            elif command -v powershell >/dev/null 2>&1; then
-              powershell -NoProfile -NonInteractive -Command \
-                "Expand-Archive -Path '$1' -DestinationPath . -Force"
-            else
-              echo "REFUSING: no extractor on this runner (tried unzip, 7z, powershell)" >&2
-              exit 1
-            fi
-          }
-          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
-          # Bash 3.2 can report success on a nounset abort; require explicit completion.
-          finished=0
-          t=$(mktemp -d)
-          cleanup() {
-            status=$?
-            if [ "$status" -eq 0 ] && [ "${finished:-0}" -ne 1 ]; then
-              echo "release.yml: exited before successful completion" >&2
-              status=1
-            fi
-            rm -rf "$t"
-            exit "$status"
-          }
-          trap cleanup EXIT
-          cp dist/*.zip "$t/"
-          (cd "$t" && for z in *.zip; do extract "$z"; done)
-          # Read the committed bytes, without any checkout line-ending conversion.
-          git cat-file blob "$BUILT_REV:causes-claustrum.json" > "$t/expected-causes.json"
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            if ! command -v dumpbin.exe >/dev/null; then
-              vswhere='/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe'
-              tool=$("$vswhere" -latest -products '*' -find 'VC\Tools\MSVC\*\bin\Host*\*\dumpbin.exe' | tr -d '\r' | sort -r | sed -n '1p')
-              test -n "$tool"
-              export PATH="$(dirname "$(cygpath -u "$tool")"):$PATH"
-            fi
-            python3 scripts/check_windows_imports.py "$t"/*.exe
-          fi
-          for b in ck-claustrum ck-auth; do
-            packaged="$t/$b$ext"
-            app="$t/Credential Vault.app/Contents/MacOS/$b"
-            if [[ "$RUNNER_OS-$b" == macOS-ck-claustrum ]]; then packaged="$app"; fi
-            smoke_binary="$(ckdev_binary "$packaged" "$t")"
-            # macOS ends a copy whose signature names an app that isn't around it. The
-            # app's own check has already started the program as it was signed.
-            if [[ "$packaged" == "$app" ]]; then codesign --force --sign - "$smoke_binary"; fi
-            v=$("$smoke_binary" --version)
-            echo "$b -> $v"
-            case "$v" in
-              *"unknown"*) echo "REFUSING: $b cannot name its own revision"; exit 1 ;;
-            esac
-            if [[ "$v" != "$b $CRATE_VERSION "* ]]; then
-              echo "REFUSING: $b does not report crate version $CRATE_VERSION"
-              exit 1
-            fi
-            # Compare against the revision resolved from the CHECKOUT, not against the
-            # same expression that produced the stamp. Checking a value against its own
-            # source is self-consistent by construction: the v0.1.0 run passed this leg
-            # while shipping a stamp that named the wrong commit, because both sides read
-            # `github.sha`. A verification that cannot disagree with what it verifies is
-            # not a verification.
-            case "$v" in
-              *"${BUILT_REV:0:7}"*) ;;
-              *) echo "REFUSING: $b reports a revision that is not the checked-out source"
-                 echo "  reported: $v"
-                 echo "  built at: $BUILT_REV"
-                 exit 1 ;;
-            esac
-            if ! "$smoke_binary" --causes > "$t/reported-causes.json" ||
-               ! cmp -s "$t/expected-causes.json" "$t/reported-causes.json"; then
-              echo "REFUSING: $b --causes does not emit the committed causes-claustrum.json bytes" >&2
-              exit 1
-            fi
-          done
-          finished=1
+          PLATFORM: ${{ matrix.platform }}
+        run: bash scripts/verify-packaged-programs.sh dist
 
       - name: Upload rehearsal archives
         if: inputs.rehearse && matrix.platform
@@ -960,6 +899,106 @@ jobs:
           path: dist/
           if-no-files-found: error
           overwrite: true
+
+  intel_proof:
+    if: inputs.rehearse
+    # scripts/tested-run.py requires this job by name when selecting a rehearsal.
+    name: Verify Intel macOS packages and tests
+    needs: [prepare, assets]
+    runs-on: macos-15-intel
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    defaults:
+      run:
+        working-directory: claustrum
+    steps:
+      - name: Checkout the tested commit
+        uses: actions/checkout@v5
+        with:
+          path: claustrum
+          ref: ${{ needs.prepare.outputs.checked_sha }}
+          persist-credentials: false
+
+      - name: Download the finished Intel packages
+        uses: actions/download-artifact@v4
+        with:
+          name: rehearsal-darwin-x64
+          path: claustrum/dist
+
+      - name: Verify the Intel runner
+        run: |
+          sysctl -n hw.machine
+          if [[ "$RUNNER_ARCH" != X64 || "$(sysctl -n hw.machine)" != x86_64 || "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 ]]; then
+            echo 'REFUSING: Intel proof must run on an Intel Mac.' >&2
+            exit 1
+          fi
+
+      - name: Check the downloaded Intel ZIPs and checksums
+        env:
+          PLATFORM: darwin-x64
+        run: |
+          python3 scripts/tested-run.py check-platform dist
+          unzip -p dist/ck-auth-darwin-x64.zip THIRD-PARTY-NOTICES.md > "$RUNNER_TEMP/intel-notices.md"
+          test -s "$RUNNER_TEMP/intel-notices.md"
+
+      - name: Check the downloaded Intel app signature and notarization
+        uses: cortexkit/commons/.github/actions/macos-module-app@7496e7d39c2d47b0b9532eefeb94333fb994ec15
+        with:
+          mode: check
+          module-id: claustrum
+          archive: claustrum/dist/ck-claustrum-darwin-x64.zip
+          version: ${{ needs.prepare.outputs.version }}
+          notices: ${{ runner.temp }}/intel-notices.md
+          team-id: 5R5846NBPW
+
+      - name: Check the downloaded Intel command signature and notarization
+        run: bash scripts/macos-sign-notarize.sh --verify-only dist/ck-auth-darwin-x64.zip ck-auth
+
+      - name: Start both packaged programs natively
+        env:
+          BUILT_REV: ${{ needs.prepare.outputs.checked_sha }}
+          CRATE_VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM: darwin-x64
+        run: |
+          home=$(mktemp -d "$RUNNER_TEMP/intel-smoke.XXXXXX")
+          HOME="$home" bash scripts/verify-packaged-programs.sh dist
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1-x86_64-apple-darwin
+
+      - name: Verify the native Intel compiler and select OpenSSL
+        run: |
+          rust_info=$(rustc -vV)
+          printf '%s\n' "$rust_info"
+          grep -Fx 'host: x86_64-apple-darwin' <<< "$rust_info"
+          openssl_bin="$(brew --prefix openssl@3)/bin"
+          "$openssl_bin/openssl" version
+          printf '%s\n' "$openssl_bin" >> "$GITHUB_PATH"
+
+      - name: Test libraries outside the vault module
+        timeout-minutes: 30
+        run: exec bash scripts/ci-test-step.sh 30 python3 scripts/test-parts.py run rest
+
+      - name: Test the vault module and CLI
+        timeout-minutes: 45
+        run: exec bash scripts/ci-test-step.sh 45 python3 scripts/test-parts.py run module
+
+      - name: Checkout subconscious for the real-daemon tests
+        uses: actions/checkout@v5
+        with:
+          repository: cortexkit/subconscious
+          path: subconscious
+          persist-credentials: false
+
+      # The test setup builds and starts ck-subc; a missing daemon must not skip the tests.
+      - name: Test with a real supervised daemon
+        timeout-minutes: 25
+        env:
+          CRED_REQUIRE_DAEMON: '1'
+        run: exec bash scripts/ci-test-step.sh 25 cargo test --locked --workspace --features credentials-core/test-support --test real_daemon_e2e -- --ignored --test-threads=1
 
   module_page:
     if: inputs.rehearse
@@ -1054,7 +1093,7 @@ jobs:
   verify:
     if: >-
       ${{ !cancelled() && needs.prepare.result == 'success' &&
-      ((inputs.rehearse && needs.assets.result == 'success' && needs.module_page.result == 'success') ||
+      ((inputs.rehearse && needs.assets.result == 'success' && needs.module_page.result == 'success' && needs.intel_proof.result == 'success') ||
       (!inputs.rehearse && needs.tested_packages.result == 'success')) }}
     permissions:
       # This job only reads. GitHub requires write access to view draft releases,
@@ -1063,7 +1102,7 @@ jobs:
       # A trial downloads the artifacts of the tested run.
       actions: read
     name: Verify all uploaded assets
-    needs: [prepare, assets, module_page, tested_packages]
+    needs: [prepare, assets, intel_proof, module_page, tested_packages]
     runs-on: ubuntu-latest
     env:
       ASSET_DIR: verified-assets

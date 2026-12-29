@@ -2,7 +2,9 @@
 //! its settlement through the local answer paths, and Approvals' recorded fleet statement
 //! samples replayed byte for byte.
 
-use super::{prepare, sql_i64, ssh_destination, CardSubject, FleetRecordTransaction};
+use super::{
+    prepare, sql_i64, ssh_destination, CardSubject, FleetCardMode, FleetRecordTransaction,
+};
 use crate::agent_secret::{
     self, ApprovalEnvelope, ApprovalItem, AskingScope, LocalUse, SecretSender, SecretSshSign,
     SecretUse, SshUserauth, UseTarget,
@@ -21,6 +23,16 @@ use serde_json::{json, Value};
 
 #[path = "store_fleet_agent_card_held_tests.rs"]
 mod held_card_tests;
+#[path = "store_fleet_agent_hour_answer_only_tests.rs"]
+mod hour_answer_only_tests;
+#[path = "store_fleet_agent_hour_creation_tests.rs"]
+mod hour_creation_tests;
+#[path = "store_fleet_agent_hour_identity_tests.rs"]
+mod hour_identity_tests;
+#[path = "store_fleet_agent_hour_sending_tests.rs"]
+mod hour_sending_tests;
+#[path = "store_fleet_agent_hour_settlement_tests.rs"]
+mod hour_settlement_tests;
 #[path = "store_fleet_agent_card_sign_in_tests.rs"]
 mod sign_in_card_tests;
 
@@ -954,6 +966,7 @@ fn fleet_card_preparation_refuses_an_agentless_call_without_writing() {
                     fingerprint: statement["key"]["fingerprint"].as_str().unwrap(),
                 },
                 NOW,
+                FleetCardMode::Old,
             )
         })
         .unwrap();
@@ -1281,6 +1294,162 @@ fn use_sudo_as(store: &EncryptedStore, call: &SecretUse) -> Option<Value> {
         crate::store::FleetAgentUse::ApprovalRequired { .. } => None,
         crate::store::FleetAgentUse::ForwardedMode => panic!("the vault is in fleet mode"),
     }
+}
+
+fn sudo_start_call(id: &str) -> SecretUse {
+    let mut call = sudo_call();
+    let UseTarget::LocalProgram(local) = call.target else {
+        unreachable!()
+    };
+    call.target = UseTarget::LocalProgram(
+        local
+            .with_sudo_start_id(agent_secret::SudoStartId::parse(id).unwrap())
+            .unwrap(),
+    );
+    call
+}
+
+fn sudo_start_fleet_use(
+    store: &EncryptedStore,
+    call: &SecretUse,
+    now: i64,
+) -> Result<Value, agent_secret::SecretUseRefusal> {
+    let scope = asking();
+    let stamp = crate::fleet_record_guard::VerifiedAgentStamp::Head {
+        scope: &scope,
+        agent_id: Some("agent-A"),
+    };
+    match store.fleet_agent_use_for_card(SUDO_MACHINE, stamp, &scope, call, || now)? {
+        crate::store::FleetAgentUse::Released(outcome) => Ok(outcome.reply),
+        crate::store::FleetAgentUse::ApprovalRequired { card, .. } => {
+            Ok(crate::store::OpenCard::approval_required(card.as_ref()))
+        }
+        crate::store::FleetAgentUse::ForwardedMode => panic!("the vault is in fleet mode"),
+    }
+}
+
+#[test]
+fn sudo_start_fleet_keeps_unused_and_reverse_order_approvals_separate_after_restart() {
+    let (root, store) = setup("sudo-start-fleet", SUDO_MACHINE);
+    seed_sudo(&store);
+    let first = sudo_start_call("11111111111111111111111111111111");
+    let second = sudo_start_call("22222222222222222222222222222222");
+    let third = sudo_start_call("33333333333333333333333333333333");
+    let legacy = sudo_call();
+    let request = |store: &EncryptedStore, call| sudo_start_fleet_use(store, call, NOW).unwrap();
+    let approve = |reply: &Value, card_id, desktop_claim| {
+        let id = reply["request_id"].as_str().unwrap();
+        let filing = file_with_approvals(&store, id, card_id);
+        let bytes = decoded(&filing["secret_use"]["items"][0]["statement_b64url"]);
+        let statement: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(statement.get("start_id").is_none());
+        assert!(statement["target"].get("start_id").is_none());
+        assert_eq!(filing["dedup_key"], id);
+        if desktop_claim {
+            store
+                .set_secret_desktop_confirm_audited(
+                    true,
+                    AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
+                )
+                .unwrap();
+            let fingerprint = SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap();
+            let claim = envelope(id, &bytes, "once", fingerprint);
+            let DesktopApprovalCheck::Confirm(plan) = store
+                .check_desktop_approval(DesktopApprovalOp::Secret, claim, None, NOW)
+                .unwrap()
+            else {
+                panic!("the trusted Desktop can claim a sudo card");
+            };
+            assert_eq!(
+                store.commit_desktop_approval(plan, || NOW).unwrap()["results"][0]["outcome"],
+                "granted"
+            );
+        }
+        let answer = envelope(id, &bytes, "once", &approver_fingerprint());
+        feed_and_settle(&store, SUDO_MACHINE, allow_record(card_id, &answer));
+    };
+
+    let a = request(&store, &first);
+    assert_eq!(request(&store, &first), a);
+    let b = request(&store, &second);
+    assert_ne!(a["request_id"], b["request_id"]);
+    approve(&b, "card-b", false);
+    approve(&a, "card-a", true);
+    let c = request(&store, &third);
+    let unbound = request(&store, &legacy);
+    for pending in [&c, &unbound] {
+        assert_eq!(pending["status"], "approval_required");
+    }
+    assert_ne!(c["request_id"], unbound["request_id"]);
+    approve(&unbound, "card-unbound", false);
+    assert_eq!(request(&store, &third), c);
+    assert_eq!(once_grants(&store), 3);
+
+    drop(store);
+    let store = crate::store::taxonomy_tests::reopen(&root, 71);
+    assert_eq!(request(&store, &third), c);
+    assert_eq!(request(&store, &first)["status"], "released");
+    let repeats = std::thread::scope(|s| {
+        let a = s.spawn(|| request(&store, &first));
+        let b = s.spawn(|| request(&store, &first));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    assert_eq!(repeats[0], repeats[1]);
+    assert_eq!(repeats[0]["status"], "approval_required");
+    assert_ne!(repeats[0]["request_id"], a["request_id"]);
+    assert_eq!(request(&store, &second)["status"], "released");
+    assert_eq!(request(&store, &legacy)["status"], "released");
+    assert_eq!(request(&store, &third), c);
+}
+
+#[test]
+fn sudo_start_fleet_counts_open_starts_and_keeps_decline_withdrawal_and_expiry() {
+    let (_root, store) = setup("sudo-start-fleet-lifecycle", SUDO_MACHINE);
+    seed_sudo(&store);
+    let quota = agent_secret::MAX_SECRET_PENDING_PER_SCOPE;
+    let calls: Vec<_> = (0..=quota)
+        .map(|id| sudo_start_call(&format!("{id:032x}")))
+        .collect();
+    let ask = |i: usize, now| sudo_start_fleet_use(&store, &calls[i], now);
+    let pending: Vec<_> = (0..quota).map(|i| ask(i, NOW).unwrap()).collect();
+    let first = &pending[0];
+    let second = &pending[1];
+    assert_ne!(first["request_id"], second["request_id"]);
+    assert_eq!(ask(0, NOW).unwrap(), *first);
+    assert_eq!(
+        ask(quota, NOW),
+        Err(agent_secret::SecretError::PendingLimit.into())
+    );
+
+    file_with_approvals(
+        &store,
+        first["request_id"].as_str().unwrap(),
+        "declined-sudo",
+    );
+    file_with_approvals(
+        &store,
+        second["request_id"].as_str().unwrap(),
+        "withdrawn-sudo",
+    );
+    feed(
+        &store,
+        json!({"state":"answered","kind":"secret_use","elicitation_id":"declined-sudo","answered_choice_id":"decline"}),
+    );
+    feed(
+        &store,
+        json!({"state":"withdrawn","kind":"secret_use","elicitation_id":"withdrawn-sudo"}),
+    );
+    assert_eq!(ask(0, NOW), Err(agent_secret::SecretUseRefusal::declined()));
+    assert_eq!(ask(1, NOW), Err(agent_secret::SecretUseRefusal::declined()));
+    assert_eq!(ask(2, NOW).unwrap(), pending[2]);
+
+    let expiry = pending[2]["expires_at_ms"].as_i64().unwrap();
+    assert_eq!(ask(2, expiry - 1).unwrap(), pending[2]);
+    assert_ne!(
+        ask(2, expiry).unwrap()["request_id"],
+        pending[2]["request_id"]
+    );
+    assert_eq!(open_cards(&store), 1);
 }
 
 /// The incarnation of the secret `key` that Approvals' agent-secret samples name.

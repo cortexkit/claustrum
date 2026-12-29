@@ -80,6 +80,14 @@ informational time, the signed `issued_at_ms`, or another pair's primary time.
 
 ## Fleet verification, acceptance, and cleanup
 
+Schema step 102 adds `fleet_pending_shown_revokes` as a display-only projection. A shown
+grant press writes it, the fleet-scope removal intent, and the audit entry in one
+transaction. The projection keeps display fields and exact record identities, not
+the secret or the signed container. It confers no permission and does not complete
+the signing intent. An exact target confirmation leaves only a marker until the
+checked revoke is held locally. Restore the whole pre-migration store snapshot when
+rolling back to the 0.8.2 vault (schema 97); it cannot open an upgraded store.
+
 `core/fleet_record_guard.rs::FleetRecordGuard::{deliver,recheck}` run the same
 `delivery::settle_held` under `with_keys`; `with_fleet_record_transaction_at`
 samples the supplied clock **inside** the fenced write. The daemon supplies

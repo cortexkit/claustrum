@@ -33,8 +33,9 @@ use credentials_core::admin_approval::{ApprovalContext, ApprovalGuard};
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN, VAULT_ID_LEN};
 #[cfg(test)]
 use credentials_core::admin_ops::ADMIN_OP_SCHEMA_V1;
-use credentials_core::admin_ops::{AdminOpBody, SecretHomeTarget};
+use credentials_core::admin_ops::{AdminOpBody, SecretHomeTarget, SecretRevokeGrantRequest};
 use credentials_core::admin_widening::{WideningClass, WideningEffects, WideningPlan};
+use credentials_core::agent_secret::SecretError;
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::engine::RefreshEngine;
 use credentials_core::federation::{
@@ -46,14 +47,15 @@ use credentials_core::secret::Secret;
 use credentials_core::settings::TerminalWidening;
 use credentials_core::store::{
     flow_entries::FlowPinCarryPlan, parse_declared_grants, DeclaredGrantSet, EncryptedStore,
-    IncarnationFence, SettingsRefSet, StoreOpError,
+    IncarnationFence, SettingsRefSet, ShownRevokeRequest, StoreOpError,
 };
 use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
 
-use crate::desktop_confirm::{confirm_admin, AdminConfirmRefusal};
+use crate::desktop_confirm::{confirm_account_approval, confirm_admin, AdminConfirmRefusal};
 use crate::federation::login_move::LoginMoveStop;
 use crate::operator_admission::{OperatorBind, RouteEpochMap};
+use crate::read_surface::confirmed_account_token::Pending;
 
 #[path = "login_move_admin.rs"]
 pub(crate) mod login_move;
@@ -117,6 +119,7 @@ pub enum AdminApplyError {
         version: u32,
         supported: &'static str,
     },
+    ShownRevokeUnavailable,
     Store(StoreOpError),
 }
 
@@ -128,6 +131,7 @@ impl std::fmt::Debug for AdminApplyError {
                 .field("version", version)
                 .field("supported", supported)
                 .finish(),
+            Self::ShownRevokeUnavailable => f.write_str("ShownRevokeUnavailable"),
             Self::Store(_) => f.write_str("Store(..)"),
         }
     }
@@ -205,6 +209,9 @@ impl AdminDispatch {
             Self::LoginMove(Err(refusal)) => login_move::admin_refusal(refusal),
             Self::Local(Ok(result)) => AdminOutcome::Ok(result),
             Self::Local(Err(AdminApplyError::Store(error))) => store_err(error),
+            Self::Local(Err(AdminApplyError::ShownRevokeUnavailable)) => {
+                refused("callosum_unavailable", "transient", None)
+            }
             Self::Local(Err(AdminApplyError::UnsupportedSchemaVersion { version, supported })) => {
                 AdminOutcome::Refused(format!(
                     "unsupported admin op schema version/variant pairing {version} ({supported})"
@@ -288,6 +295,27 @@ pub(crate) enum AdminAdmission<'a> {
     Phone(PhoneApproval<'a>),
 }
 
+enum ShownRevokeRoute<'a> {
+    Direct { channel: u16, epoch: u32 },
+    Desktop(&'a OperatorBind, &'a RouteEpochMap),
+}
+
+impl ShownRevokeRoute<'_> {
+    fn while_live<T>(&self, admin: &AdminSurface, start: impl FnOnce() -> T) -> Option<T> {
+        match *self {
+            Self::Direct { channel, epoch } => admin.while_direct(channel, epoch, start),
+            Self::Desktop(bind, epochs) => bind.while_live(epochs, start),
+        }
+    }
+
+    fn closed(&self) -> AdminDispatch {
+        match self {
+            Self::Direct { .. } => AdminDispatch::Daemon(approval_unavailable("route_closed")),
+            Self::Desktop(..) => AdminDispatch::BindChanged,
+        }
+    }
+}
+
 /// What the `manage.*` layer authorized before handing a paired device's change over: the
 /// route that must still be live, the widening effects it lets through (those its one
 /// confirmation covered, or those of a label from a phone, which needs none), and the row
@@ -351,6 +379,7 @@ pub(crate) struct DirectApproval {
     epoch: u32,
     effects: WideningEffects,
     flow_pins: Option<FlowPinCarryPlan>,
+    account_approval: Option<credentials_core::admin_ops::AccountApprovalPlan>,
 }
 
 fn live_declarations(binds: &HashMap<u16, BindState>) -> Vec<DeclaredGrantSet> {
@@ -470,6 +499,9 @@ pub struct AdminSurface {
     fleet_machine: Option<String>,
     /// The other computers' latest grant-state reports for the Secrets page's copies.
     grant_states: Arc<crate::federation::secret_grant_states::GrantStateCache>,
+    #[cfg(test)]
+    grant_state_test_asker:
+        OnceLock<Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>>,
 }
 
 /// The actor recorded in the audit trail for a route-driven admin write.
@@ -715,13 +747,22 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
     ) -> crate::secret_phone::PhoneAnswer {
+        use crate::secret_phone::{PageRead, REVOKE_OP};
+        let read = if method == REVOKE_OP && params.get("shown").is_some() {
+            Some(PageRead::ShownRevoke {
+                machine: self.fleet_machine.as_deref(),
+                asker: self.grant_state_asker(),
+            })
+        } else {
+            self.secret_page_read(method)
+        };
         crate::secret_phone::serve_approver_with_page(
             Arc::clone(self.engine.store()),
             self.home.outbound(),
             phone,
             method,
             params,
-            self.secret_page_read(method),
+            read,
         )
         .await
     }
@@ -756,30 +797,36 @@ impl AdminSurface {
     /// What a fleet-mode `secret.list` needs besides the store: this computer's machine
     /// id and the other computers' grant-state reports, refreshed first where stale.
     pub(crate) async fn secret_page(&self) -> crate::secret_phone::SecretPage {
-        let (reports, paired, relayed_ends) = self
-            .grant_states
+        self.grant_states
             .refresh(
                 Arc::clone(self.engine.store()),
                 self.grant_state_asker(),
                 Arc::new(crate::secret_phone::approval_clock()),
+                self.fleet_machine.clone(),
             )
-            .await;
-        crate::secret_phone::SecretPage {
-            machine: self.fleet_machine.clone(),
-            reports,
-            paired,
-            relayed_ends,
-        }
+            .await
     }
 
     fn grant_state_asker(
         &self,
     ) -> Option<Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>> {
+        #[cfg(test)]
+        if let Some(asker) = self.grant_state_test_asker.get() {
+            return Some(Arc::clone(asker));
+        }
         self.home.outbound().map(|client| {
             Arc::new(crate::federation::secret_grant_states::OutboundAsker(
                 client.clone(),
             )) as Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_grant_state_test_asker(
+        &self,
+        asker: Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>,
+    ) {
+        assert!(self.grant_state_test_asker.set(asker).is_ok());
     }
 
     /// The grant-state reports this surface keeps. Tests and recorded samples seed it.
@@ -813,6 +860,8 @@ impl AdminSurface {
             sync_outgoing: Arc::default(),
             fleet_machine: None,
             grant_states: Arc::default(),
+            #[cfg(test)]
+            grant_state_test_asker: OnceLock::new(),
             engine,
             mac_key,
             vault_id,
@@ -1405,14 +1454,21 @@ impl AdminSurface {
         op_body: &[u8],
         tag_hex: &str,
     ) -> AdminOutcome {
-        self.execute_as_with_recovery(channel, epoch, principal, op_body, tag_hex, |_| async {
-            approval_unavailable("unsupported_platform")
-        })
+        self.execute_as_with_recovery(
+            channel,
+            epoch,
+            principal,
+            op_body,
+            tag_hex,
+            None,
+            |_| async { approval_unavailable("unsupported_platform") },
+        )
         .await
     }
 
     /// Only the daemon supplies the shared recovery handlers. The callback receives
     /// a typed op after Direct admission, MAC verification and schema validation.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn execute_as_with_recovery<F: Future<Output = AdminOutcome>>(
         &self,
         channel: u16,
@@ -1420,6 +1476,7 @@ impl AdminSurface {
         principal: Option<&Principal>,
         op_body: &[u8],
         tag_hex: &str,
+        pending_confirmation: Option<Pending>,
         recover: impl FnOnce(RecoveryAdminOp) -> F,
     ) -> AdminOutcome {
         // Gate 1 uses the principal captured when the request was accepted.
@@ -1490,7 +1547,7 @@ impl AdminSurface {
                         if reply["mode"] == "fleet" && page.machine.is_none() {
                             return Err(credentials_core::agent_secret::SecretError::StoreError);
                         }
-                        Ok(reply)
+                        Ok(crate::secret_phone::limit_shown_grants(reply))
                     })
                 }) else {
                     return approval_unavailable("route_closed");
@@ -1573,6 +1630,9 @@ impl AdminSurface {
             let store = Arc::clone(self.engine.store());
             let binds = Arc::clone(&self.binds);
             return match tokio::task::spawn_blocking(move || {
+                if matches!(body, AdminOpBody::OperatorSign { .. }) {
+                    return body.account_approval_summary();
+                }
                 // Material is intentionally blank in a preview. Only the authenticated
                 // commit validates it, before any request for confirmation.
                 let pins = advisory_flow_pins(&store, &body).ok().flatten();
@@ -1606,7 +1666,10 @@ impl AdminSurface {
         }
         let (op, approval) = match self.take_github_app_approval(&op, channel, epoch) {
             Some(approval) => (op, approval),
-            None => match self.prepare_admin(op, channel, epoch).await {
+            None => match self
+                .prepare_admin_with_cancel(op, channel, epoch, pending_confirmation)
+                .await
+            {
                 Ok(value) => value,
                 Err(failure) => return preparation_refusal(failure, typed_not_found),
             },
@@ -1657,6 +1720,17 @@ impl AdminSurface {
         channel: u16,
         epoch: u32,
     ) -> Result<(AdminOpBody, DirectApproval), AdminPreparationFailure> {
+        self.prepare_admin_with_cancel(op, channel, epoch, None)
+            .await
+    }
+
+    async fn prepare_admin_with_cancel(
+        &self,
+        op: AdminOpBody,
+        channel: u16,
+        epoch: u32,
+        pending_confirmation: Option<Pending>,
+    ) -> Result<(AdminOpBody, DirectApproval), AdminPreparationFailure> {
         let (op, question) = self
             .prepare_login_move(op)
             .await
@@ -1669,6 +1743,7 @@ impl AdminSurface {
         let binds = Arc::clone(&self.binds);
         let plan = tokio::task::spawn_blocking(move || {
             op.validate_before_approval()?;
+            let account_approval = op.plan_account_approval(&store)?;
             if let AdminOpBody::SetThisComputerOnly {
                 credential_id,
                 incarnation,
@@ -1733,10 +1808,10 @@ impl AdminSurface {
                     store.check_credential_sync_change(credential_id, items.as_deref())?;
                 }
             }
-            Ok::<_, StoreOpError>((op, plan, pins))
+            Ok::<_, StoreOpError>((op, plan, pins, account_approval))
         })
         .await;
-        let (op, plan, mut flow_pins) = match plan {
+        let (op, plan, mut flow_pins, account_approval) = match plan {
             Ok(Ok(value)) => value,
             Ok(Err(error)) => return Err(AdminPreparationFailure::Store(error)),
             Err(_) => {
@@ -1756,7 +1831,29 @@ impl AdminSurface {
             .and_then(|plan| plan.summary.clone())
             .map(|summary| question.unwrap_or(summary))
             .or_else(|| flow_pins.as_ref().map(FlowPinCarryPlan::summary));
-        if let Some(summary) = summary {
+        if let Some(plan) = &account_approval {
+            if self.while_direct(channel, epoch, || ()).is_none() {
+                return Err(AdminPreparationFailure::Confirmation(
+                    AdminConfirmRefusal::Unavailable("route_closed".into()),
+                ));
+            }
+            let ask = confirm_account_approval(
+                self.desktop_confirmation(),
+                plan.summary(),
+                channel,
+                epoch,
+            );
+            let answer = if let Some(mut pending) = pending_confirmation {
+                tokio::select! {
+                    biased;
+                    () = pending.cancelled() => Err(AdminConfirmRefusal::Unavailable("caller_cancelled".into())),
+                    answer = ask => answer,
+                }
+            } else {
+                ask.await
+            };
+            answer.map_err(AdminPreparationFailure::Confirmation)?;
+        } else if let Some(summary) = summary {
             let request = OperatorConfirmRequest::new(summary, channel, epoch);
             match confirm_admin(self.desktop_confirmation(), request).await {
                 Ok(()) => {
@@ -1777,6 +1874,7 @@ impl AdminSurface {
                 epoch,
                 effects,
                 flow_pins,
+                account_approval,
             },
         ))
     }
@@ -1815,6 +1913,29 @@ impl AdminSurface {
         // this build does not understand must never reach an outbound call.
         if let Err(error) = validate_op(&op) {
             return AdminDispatch::Local(Err(error));
+        }
+        if let AdminOpBody::SecretRevokeGrant {
+            request: SecretRevokeGrantRequest::Shown { shown },
+            ..
+        } = op
+        {
+            let route = match admission {
+                AdminAdmission::Direct(approval) => ShownRevokeRoute::Direct {
+                    channel: approval.channel,
+                    epoch: approval.epoch,
+                },
+                AdminAdmission::Exempt(Some((bind, epochs))) => {
+                    ShownRevokeRoute::Desktop(bind, epochs)
+                }
+                _ => {
+                    return AdminDispatch::Daemon(refused(
+                        "operator_op_not_allowed",
+                        "permanent",
+                        None,
+                    ))
+                }
+            };
+            return self.dispatch_shown_revoke(shown, actor, route).await;
         }
         if op.saves_port_or_address() {
             crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
@@ -1868,6 +1989,7 @@ impl AdminSurface {
                         epoch,
                         effects,
                         flow_pins,
+                        ..
                     } = approval;
                     let Some(worker) = self.while_direct(channel, epoch, || {
                         tokio::task::spawn_blocking(move || {
@@ -2009,7 +2131,11 @@ impl AdminSurface {
         let actor = actor.to_owned();
         let spawn = move |effects: Option<WideningEffects>,
                           flow_pins: Option<FlowPinCarryPlan>,
-                          incarnation: Option<String>| {
+                          incarnation: Option<String>,
+                          terminal: bool,
+                          account_approval: Option<
+            credentials_core::admin_ops::AccountApprovalPlan,
+        >| {
             tokio::task::spawn_blocking(move || {
                 // The worker owns the admission guard: a dropped reply cannot unlock
                 // the credential before this mutation commits.
@@ -2023,7 +2149,22 @@ impl AdminSurface {
                     _ => None,
                 };
                 let mut result = with_approval(&binds, effects.as_ref(), |context| {
-                    if let Some(incarnation) = incarnation.as_deref() {
+                    if let Some(plan) = account_approval {
+                        credentials_core::admin_ops::apply_with_confirmed_account_approval(
+                            &store, op, actor, context, plan,
+                        )
+                        .map_err(AdminApplyError::Store)
+                    } else if terminal {
+                        credentials_core::admin_ops::apply_terminal(
+                            &store,
+                            op,
+                            actor,
+                            context,
+                            flow_pins.as_ref(),
+                            machine.as_deref(),
+                        )
+                        .map_err(AdminApplyError::Store)
+                    } else if let Some(incarnation) = incarnation.as_deref() {
                         credentials_core::admin_ops::apply_fenced(
                             &store,
                             op,
@@ -2079,19 +2220,21 @@ impl AdminSurface {
         };
         let worker = match admission {
             AdminAdmission::Exempt(Some((bind, epochs))) => {
-                match bind.while_live(epochs, || spawn(None, None, None)) {
+                match bind.while_live(epochs, || spawn(None, None, None, false, None)) {
                     Some(worker) => worker,
                     None => return AdminDispatch::BindChanged,
                 }
             }
-            AdminAdmission::Exempt(None) => spawn(None, None, None),
+            AdminAdmission::Exempt(None) => spawn(None, None, None, false, None),
             AdminAdmission::OperatorConfirmed(
                 DirectApproval {
                     effects, flow_pins, ..
                 },
                 bind,
                 epochs,
-            ) => match bind.while_live(epochs, || spawn(Some(effects), flow_pins, None)) {
+            ) => match bind.while_live(epochs, || {
+                spawn(Some(effects), flow_pins, None, false, None)
+            }) {
                 Some(worker) => worker,
                 None => return AdminDispatch::BindChanged,
             },
@@ -2104,7 +2247,7 @@ impl AdminSurface {
             }) => {
                 // A rebound phone route gets no write and no reply.
                 let live = crate::operator_admission::while_live(epochs, channel, epoch, || {
-                    spawn(Some(effects), None, incarnation)
+                    spawn(Some(effects), None, incarnation, false, None)
                 });
                 match live {
                     Some(worker) => worker,
@@ -2116,10 +2259,11 @@ impl AdminSurface {
                 epoch,
                 effects,
                 flow_pins,
+                account_approval,
             }) => {
-                let Some(worker) =
-                    self.while_direct(channel, epoch, || spawn(Some(effects), flow_pins, None))
-                else {
+                let Some(worker) = self.while_direct(channel, epoch, || {
+                    spawn(Some(effects), flow_pins, None, true, account_approval)
+                }) else {
                     return AdminDispatch::Daemon(approval_unavailable("route_closed"));
                 };
                 worker
@@ -2158,6 +2302,72 @@ impl AdminSurface {
                 tracing::warn!(target: "ck_claustrum::admin_surface", "declared grants could not be read completely");
             }
         }
+        AdminDispatch::Local(result)
+    }
+
+    async fn dispatch_shown_revoke(
+        &self,
+        shown: ShownRevokeRequest,
+        actor: &str,
+        route: ShownRevokeRoute<'_>,
+    ) -> AdminDispatch {
+        if route.while_live(self, || ()).is_none() {
+            return route.closed();
+        }
+        if !shown.is_valid() {
+            return AdminDispatch::Local(Err(AdminApplyError::Store(StoreOpError::Encode(
+                "invalid_params: invalid shown grant reference".into(),
+            ))));
+        }
+        // The submitted reference is the operator's choice from the list, not proof
+        // that the list is still current. Only evidence from this request can be used.
+        let store = Arc::clone(self.engine.store());
+        let machine = self.fleet_machine.clone();
+        let clock = crate::secret_phone::approval_clock();
+        let asker = self.grant_state_asker();
+        let evidence = crate::federation::shown_revoke::collect(
+            Arc::clone(&store),
+            &shown,
+            machine.as_deref(),
+            clock(),
+            asker.as_deref(),
+        )
+        .await;
+        let actor = actor.to_owned();
+        let terminal = matches!(route, ShownRevokeRoute::Direct { .. });
+        let Some(worker) = route.while_live(self, || {
+            tokio::task::spawn_blocking(move || {
+                if terminal {
+                    store.secret_terminal_revoke_shown(
+                        &shown,
+                        machine.as_deref(),
+                        &evidence,
+                        &actor,
+                        clock,
+                    )
+                } else {
+                    store.secret_operator_revoke_shown(
+                        &shown,
+                        machine.as_deref(),
+                        &evidence,
+                        &actor,
+                        clock,
+                    )
+                }
+            })
+        }) else {
+            return route.closed();
+        };
+        let result = match worker.await {
+            Ok(Ok(Ok(reply))) => Ok(reply),
+            Ok(Ok(Err(SecretError::PairingUnavailable))) => {
+                Err(AdminApplyError::ShownRevokeUnavailable)
+            }
+            Ok(Err(error)) => Err(AdminApplyError::Store(error)),
+            _ => Err(AdminApplyError::Store(StoreOpError::Store(
+                "secret grant revoke failed".into(),
+            ))),
+        };
         AdminDispatch::Local(result)
     }
 }
@@ -2760,6 +2970,7 @@ pub(crate) fn store_err(e: StoreOpError) -> AdminOutcome {
                 | StoreOpError::SyncUpdateNeeded
                 | StoreOpError::SyncConflictUnresolved { .. }
                 | StoreOpError::CredentialIdIsRemote(_)
+                | StoreOpError::ReplacementLoginBlocked(_)
         ) {
             outcome.with_detail(&e.to_string())
         } else {
@@ -2964,6 +3175,10 @@ mod tests {
         let AdminOutcome::Challenge { nonce_hex, .. } = rig.admin.challenge(channel) else {
             panic!("challenge refused");
         };
+        sign_challenge(rig, nonce_hex, op_body)
+    }
+
+    fn sign_challenge(rig: &Rig, nonce_hex: String, op_body: &str) -> (String, String) {
         let nonce_vec = decode_hex(&nonce_hex).expect("nonce hex");
         let nonce: [u8; ADMIN_NONCE_LEN] = nonce_vec.as_slice().try_into().expect("nonce len");
         let parts = TranscriptParts {
@@ -3009,6 +3224,411 @@ mod tests {
         let body = op.to_bytes().unwrap();
         let (tag, _) = challenge_and_sign(rig, 5, std::str::from_utf8(&body).unwrap());
         rig.admin.execute(5, &body, &tag).await
+    }
+
+    const ACCOUNT_SIGNING_ID: &str = "signing:ck-account-machine:1";
+    const ACCOUNT_APPROVAL_QUESTION: &str =
+        "Let the new device with the code 0902-8992-6003 into your CortexKit account?";
+
+    fn account_approval_op() -> AdminOpBody {
+        use base64::Engine as _;
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-core/tests/fixtures/account-approval-v1/transcripts.json"
+        ))
+        .unwrap();
+        AdminOpBody::OperatorSign {
+            v: 1,
+            id: ACCOUNT_SIGNING_ID.into(),
+            payload_b64: base64::engine::general_purpose::STANDARD
+                .encode(vectors["approvals"][0]["transcript"].as_str().unwrap()),
+        }
+    }
+
+    fn account_signing_record() -> VaultRecord {
+        use base64::Engine as _;
+        let der = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+            .unwrap();
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+        );
+        let mut record = VaultRecord::new_static(
+            CredentialKind::SigningKey,
+            "operator",
+            pem.into_bytes(),
+            None,
+        );
+        record.operator_sign = true;
+        record
+    }
+
+    fn account_confirm_control(
+        r: &Rig,
+        capable: bool,
+    ) -> (
+        crate::federation::outbound::RegistrationClaims,
+        tokio::sync::mpsc::Receiver<subc_protocol::Frame>,
+    ) {
+        let (writer, frames) = tokio::sync::mpsc::channel(8);
+        let control = crate::federation::outbound::RegistrationClaims::new(writer);
+        if capable {
+            control.note_capabilities(&["operator-confirm-answer-at/v1".into()]);
+        }
+        r.admin
+            .attach_desktop_confirmation(Arc::new(control.clone()));
+        (control, frames)
+    }
+
+    fn account_answer(
+        prompt: &subc_protocol::Frame,
+        ty: subc_protocol::FrameType,
+        body: serde_json::Value,
+    ) -> subc_protocol::Frame {
+        subc_protocol::Frame::build(
+            ty,
+            crate::control_flags(),
+            0,
+            0,
+            prompt.header.corr,
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn yes_here() -> serde_json::Value {
+        serde_json::json!({"op":"operator.confirm", "outcome":"confirmed", "answered_at":"this_computer", "interactive":true})
+    }
+
+    #[tokio::test]
+    async fn account_approval_previews_and_requires_a_declared_local_question_at_every_safety_level(
+    ) {
+        use serde_json::json;
+        use subc_protocol::FrameType;
+        // The vault stores two terminal policies; the service distinguishes all four levels.
+        for (level, raises) in [
+            ("Open", false),
+            ("Balanced", false),
+            ("Careful", true),
+            ("Locked", true),
+        ] {
+            let r = rig(0x71);
+            r.admin.record_bind(5, Principal::Direct);
+            r.store
+                .create(ACCOUNT_SIGNING_ID, &account_signing_record())
+                .unwrap();
+            if raises {
+                raise_terminal_approval(&r.store);
+            }
+            let (control, mut frames) = account_confirm_control(&r, true);
+            let op = account_approval_op();
+            let before = r.store.audit_tip().unwrap();
+            assert!(
+                matches!(execute_direct(&r, &op.approval_preview().unwrap()).await,
+                AdminOutcome::Ok(value) if value == json!({"confirm":true, "summary":ACCOUNT_APPROVAL_QUESTION})),
+                "{level}"
+            );
+            assert!(frames.try_recv().is_err());
+
+            let mut request = Box::pin(execute_direct(&r, &op));
+            let prompt = tokio::select! {
+                prompt = frames.recv() => prompt.unwrap(),
+                _ = &mut request => panic!("{level}: finished without asking"),
+            };
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&prompt.body).unwrap(),
+                json!({
+                    "op":"operator.confirm", "kind":"operation", "operation":"admin.op",
+                    "route_channel":5, "route_epoch":0, "answer_at":"this_computer",
+                    "summary":ACCOUNT_APPROVAL_QUESTION,
+                }),
+                "{level}"
+            );
+            assert_eq!(r.store.audit_tip().unwrap(), before);
+            assert!(control.dispatch(&account_answer(&prompt, FrameType::Response, yes_here())));
+            let AdminOutcome::Ok(result) = request.await else {
+                panic!("{level}: a local yes must sign")
+            };
+            let rows = r.store.read_audit(None).unwrap();
+            let row = rows.last().unwrap();
+            assert_eq!(row.op, "sign");
+            assert_eq!(result["audit_seq"].as_i64(), Some(row.seq));
+            assert_eq!(result["signature_hex"].as_str().unwrap().len(), 128);
+        }
+    }
+
+    #[tokio::test]
+    async fn account_approval_uses_the_service_expiry_not_the_vault_clock() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use ring::signature::{UnparsedPublicKey, ED25519};
+        use serde_json::json;
+        use subc_protocol::FrameType;
+
+        let r = rig(0x75);
+        r.admin.record_bind(5, Principal::Direct);
+        r.store
+            .create(ACCOUNT_SIGNING_ID, &account_signing_record())
+            .unwrap();
+        let (control, mut frames) = account_confirm_control(&r, true);
+        let mut op = account_approval_op();
+        let AdminOpBody::OperatorSign { payload_b64, .. } = &mut op else {
+            unreachable!()
+        };
+        let recorded = String::from_utf8(STANDARD.decode(payload_b64.as_bytes()).unwrap()).unwrap();
+        let (prefix, _) = recorded.rsplit_once('|').unwrap();
+        // A canonical epoch-zero expiry is in the past on the vault's clock.
+        let transcript = format!("{prefix}|0");
+        *payload_b64 = STANDARD.encode(&transcript);
+
+        let before = r.store.read_audit(None).unwrap().len();
+        let preview = op
+            .approval_preview()
+            .expect("the vault's clock must not suppress the approval preview");
+        assert!(matches!(execute_direct(&r, &preview).await,
+            AdminOutcome::Ok(value) if value == json!({"confirm":true, "summary":ACCOUNT_APPROVAL_QUESTION})));
+        assert!(frames.try_recv().is_err());
+
+        let mut request = Box::pin(execute_direct(&r, &op));
+        let prompt = tokio::select! {
+            prompt = frames.recv() => prompt.unwrap(),
+            _ = &mut request => panic!("the vault's clock must not suppress the approval question"),
+        };
+        let body: serde_json::Value = serde_json::from_slice(&prompt.body).unwrap();
+        assert_eq!(body["summary"], ACCOUNT_APPROVAL_QUESTION);
+        assert_eq!(r.store.read_audit(None).unwrap().len(), before);
+        assert!(control.dispatch(&account_answer(&prompt, FrameType::Response, yes_here())));
+        let AdminOutcome::Ok(result) = request.await else {
+            panic!("the vault must sign after a local yes regardless of its clock")
+        };
+        let public = decode_hex(result["public_key_hex"].as_str().unwrap()).unwrap();
+        let signature = decode_hex(result["signature_hex"].as_str().unwrap()).unwrap();
+        UnparsedPublicKey::new(&ED25519, public)
+            .verify(transcript.as_bytes(), &signature)
+            .unwrap();
+        let rows = r.store.read_audit(None).unwrap();
+        assert_eq!(rows.len(), before + 1);
+        assert_eq!(rows[before].op, "sign");
+        assert_eq!(result["audit_seq"].as_i64(), Some(rows[before].seq));
+        assert!(frames.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn account_approval_refusals_and_replaced_key_write_no_signature() {
+        use serde_json::json;
+        use subc_protocol::{error_codes, FrameType};
+        let r = rig(0x72);
+        r.admin.record_bind(5, Principal::Direct);
+        r.store
+            .create(ACCOUNT_SIGNING_ID, &account_signing_record())
+            .unwrap();
+        let (control, mut frames) = account_confirm_control(&r, false);
+        let op = account_approval_op();
+        let before = r.store.audit_tip().unwrap();
+        assert_eq!(
+            approval_refusal(execute_direct(&r, &op).await),
+            "approval_unavailable/transient: reason=unsupported_service"
+        );
+        assert!(frames.try_recv().is_err());
+        control.note_capabilities(&["operator-confirm-answer-at/v1".into()]);
+        let error =
+            |code, reason| json!({"code":code,"message":"test refusal","detail":{"reason":reason}});
+        for (ty, answer, expected) in [
+            (
+                FrameType::Error,
+                error(error_codes::OPERATOR_DECLINED, "person"),
+                "approval_declined/permanent",
+            ),
+            (
+                FrameType::Error,
+                error(error_codes::OPERATOR_PRESENCE_UNAVAILABLE, "app_only"),
+                "approval_unavailable/transient: reason=app_only",
+            ),
+            (
+                FrameType::Error,
+                error(error_codes::OPERATOR_PRESENCE_UNAVAILABLE, "no_presence"),
+                "approval_unavailable/transient: reason=no_presence",
+            ),
+            (
+                FrameType::Response,
+                json!({"op":"operator.confirm", "outcome":"confirmed", "answered_at":"paired_device", "interactive":true}),
+                "approval_unavailable/transient: reason=provider_error",
+            ),
+            (
+                FrameType::Response,
+                json!({"op":"operator.confirm", "outcome":"confirmed", "answered_at":"this_computer", "interactive":false}),
+                "approval_unavailable/transient: reason=provider_error",
+            ),
+            (
+                FrameType::Response,
+                json!({"op":"operator.confirm", "outcome":"confirmed"}),
+                "approval_unavailable/transient: reason=provider_error",
+            ),
+        ] {
+            let mut request = Box::pin(execute_direct(&r, &op));
+            let prompt = tokio::select! {
+                prompt = frames.recv() => prompt.unwrap(),
+                _ = &mut request => panic!("finished without asking"),
+            };
+            assert!(control.dispatch(&account_answer(&prompt, ty, answer)));
+            assert_eq!(approval_refusal(request.await), expected);
+            assert_eq!(r.store.audit_tip().unwrap(), before);
+        }
+
+        let mut request = Box::pin(execute_direct(&r, &op));
+        let prompt = tokio::select! {
+            prompt = frames.recv() => prompt.unwrap(),
+            _ = &mut request => panic!("finished without asking"),
+        };
+        r.store
+            .overwrite_unconditional_audited(
+                ACCOUNT_SIGNING_ID,
+                &account_signing_record(),
+                AuditCtx::admin(AuditOp::Overwrite),
+            )
+            .unwrap();
+        let replaced = r.store.audit_tip().unwrap();
+        assert!(control.dispatch(&account_answer(&prompt, FrameType::Response, yes_here())));
+        assert_eq!(approval_refusal(request.await), "approval_stale/transient");
+        assert_eq!(r.store.audit_tip().unwrap(), replaced);
+    }
+
+    #[tokio::test]
+    async fn concurrent_account_approvals_need_separate_answers_and_cancel_withdraws_only_one() {
+        use crate::read_surface::confirmed_account_token::Requests;
+        use subc_protocol::{Frame, FrameType};
+        let r = rig(0x73);
+        r.admin.record_bind_at(5, 1, Principal::Direct, "ck-auth");
+        r.store
+            .create(ACCOUNT_SIGNING_ID, &account_signing_record())
+            .unwrap();
+        let (control, mut frames) = account_confirm_control(&r, true);
+        let op = account_approval_op().to_bytes().unwrap();
+        let challenge = || {
+            let AdminOutcome::Challenge { nonce_hex, .. } =
+                r.admin.challenge_as(5, 1, Some(&Principal::Direct))
+            else {
+                panic!("challenge refused")
+            };
+            sign_challenge(&r, nonce_hex, std::str::from_utf8(&op).unwrap()).0
+        };
+        let requests = Requests::default();
+        let headers = [10, 11].map(|corr| {
+            Frame::build(
+                FrameType::Request,
+                crate::control_flags(),
+                5,
+                1,
+                corr,
+                Vec::new(),
+            )
+            .unwrap()
+            .header
+        });
+        let send = async |tag: String, header| {
+            r.admin
+                .execute_as_with_recovery(
+                    5,
+                    1,
+                    Some(&Principal::Direct),
+                    &op,
+                    &tag,
+                    requests.register(header),
+                    |_| async { panic!("unexpected recovery") },
+                )
+                .await
+        };
+        let before = r.store.audit_tip().unwrap();
+        let mut first = Box::pin(send(challenge(), headers[0]));
+        let first_prompt = tokio::select! {
+            prompt = frames.recv() => prompt.unwrap(),
+            _ = &mut first => panic!("first request finished without a question"),
+        };
+        let mut second = Box::pin(send(challenge(), headers[1]));
+        let second_prompt = tokio::select! {
+            prompt = frames.recv() => prompt.unwrap(),
+            _ = &mut second => panic!("second request finished without a question"),
+        };
+        assert_ne!(first_prompt.header.corr, second_prompt.header.corr);
+        assert_eq!(r.store.audit_tip().unwrap(), before);
+        requests.cancel(headers[1]);
+        assert_eq!(
+            approval_refusal(second.await),
+            "approval_unavailable/transient: reason=caller_cancelled"
+        );
+        let cancel = frames
+            .try_recv()
+            .expect("cancellation withdraws the prompt");
+        assert_eq!(
+            (cancel.header.ty, cancel.header.corr),
+            (FrameType::Cancel, second_prompt.header.corr)
+        );
+        assert!(!control.dispatch(&account_answer(
+            &second_prompt,
+            FrameType::Response,
+            yes_here()
+        )));
+        assert_eq!(r.store.audit_tip().unwrap(), before);
+        assert!(control.dispatch(&account_answer(
+            &first_prompt,
+            FrameType::Response,
+            yes_here()
+        )));
+        assert!(matches!(first.await, AdminOutcome::Ok(_)));
+
+        let before = r.store.audit_tip().unwrap();
+        let mut closing = Box::pin(send(challenge(), headers[0]));
+        let prompt = tokio::select! {
+            prompt = frames.recv() => prompt.unwrap(),
+            _ = &mut closing => panic!("request finished without a question"),
+        };
+        requests.close(5, 1);
+        r.admin.drop_bind_at(5, 1);
+        assert_eq!(
+            approval_refusal(closing.await),
+            "approval_unavailable/transient: reason=caller_cancelled"
+        );
+        let cancel = frames.try_recv().expect("route close withdraws the prompt");
+        assert_eq!(
+            (cancel.header.ty, cancel.header.corr),
+            (FrameType::Cancel, prompt.header.corr)
+        );
+        assert!(!control.dispatch(&account_answer(&prompt, FrameType::Response, yes_here())));
+        assert_eq!(r.store.audit_tip().unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn malformed_account_approval_texts_never_ask_or_sign() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let r = rig(0x74);
+        r.admin.record_bind(5, Principal::Direct);
+        r.store
+            .create(ACCOUNT_SIGNING_ID, &account_signing_record())
+            .unwrap();
+        let (_, mut frames) = account_confirm_control(&r, true);
+        let AdminOpBody::OperatorSign { payload_b64, .. } = account_approval_op() else {
+            unreachable!()
+        };
+        let transcript = String::from_utf8(STANDARD.decode(payload_b64).unwrap()).unwrap();
+        let (prefix, _) = transcript.rsplit_once('|').unwrap();
+        let before = r.store.audit_tip().unwrap();
+        for text in [
+            format!(" \r\n{transcript}"),
+            transcript.replacen("|v1|", "|v2|", 1),
+            format!("{prefix}|00"),
+        ] {
+            let op = AdminOpBody::OperatorSign {
+                v: 1,
+                id: ACCOUNT_SIGNING_ID.into(),
+                payload_b64: STANDARD.encode(text),
+            };
+            assert!(op.approval_preview().is_none());
+            let mut request = Box::pin(execute_direct(&r, &op));
+            let result = tokio::select! {
+                result = &mut request => result,
+                _ = frames.recv() => panic!("invalid approval must not ask"),
+            };
+            assert!(approval_refusal(result).starts_with("invalid_params/permanent:"));
+            assert_eq!(r.store.audit_tip().unwrap(), before);
+        }
     }
 
     #[tokio::test]
@@ -3210,9 +3830,7 @@ mod tests {
             let r = rig(205);
             r.admin.record_bind(5, Principal::Direct);
             raise_terminal_approval(&r.store);
-            if let Some(reply) = reply {
-                StandIn::attach(&r.admin, reply, None);
-            }
+            let confirmation = reply.map(|reply| StandIn::attach(&r.admin, reply, None));
             let body =
                 json!({"op":"admin.secret_desktop_confirm_set","v":2,"enabled":true}).to_string();
             let (tag, _) = challenge_and_sign(&r, 5, &body);
@@ -3225,6 +3843,17 @@ mod tests {
                 ),
                 expected
             );
+            if let Some(confirmation) = confirmation {
+                let requests = confirmation.requests.lock().unwrap();
+                assert_eq!(requests.len(), 1);
+                let request = json!(requests[0]);
+                for field in ["kind", "operation", "answer_at"] {
+                    assert!(
+                        request.get(field).is_none(),
+                        "ordinary admin question declared {field}"
+                    );
+                }
+            }
             assert_eq!(r.store.audit_tip().unwrap(), before);
         }
     }
@@ -3763,6 +4392,7 @@ mod tests {
                 "agent_id": "agent_example_a",
                 "subject_label": "demo in example-org/demo",
                 "scope": "fleet-grant",
+                "service": "github",
                 "scope_label": "Read an Actions job log",
                 "granted_at_ms": 20,
                 "fleet": {"grant_id": grant_id, "record_digest": digest, "row_key": row_key, "computers": [machine_id]},
@@ -4833,7 +5463,11 @@ mod tests {
         ];
         let tip = r.store.audit_tip().unwrap();
         for op in ops {
-            let mut body = base.clone();
+            let mut body = if op == "secret_revoke_grant" {
+                json!({"v": 3, "grant_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"})
+            } else {
+                base.clone()
+            };
             body["op"] = json!(format!("admin.{op}"));
             if op == "set_charge_basis" {
                 body["v"] = json!(4);

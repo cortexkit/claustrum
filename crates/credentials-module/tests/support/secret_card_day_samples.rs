@@ -1,5 +1,5 @@
 //! Cards for a saved secret that wait for a day: the vault's own card with a late answer,
-//! recorded for the apps, and the request whose card Code Tools files itself.
+//! recorded for the apps, and the request whose card Agent Foundational Toolkit files itself.
 
 use super::*;
 
@@ -172,9 +172,9 @@ async fn forwarded_vault() -> Fixture {
     fixture
 }
 
-/// A `secret.use` of Code Tools from conversation `scope`, on the vault's real route. Returns
+/// A `secret.use` of Agent Foundational Toolkit from conversation `scope`, on the vault's real route. Returns
 /// the reply and how often the supervisor was asked for its modules meanwhile.
-async fn code_tools_use(fixture: &Fixture, scope: &str) -> (Value, usize) {
+async fn aft_use(fixture: &Fixture, scope: &str) -> (Value, usize) {
     let aft = Principal::Reserved {
         module_id: "aft".into(),
     };
@@ -229,7 +229,7 @@ async fn a_request_whose_card_the_module_files_waits_a_day_only_if_the_module_de
         ("H5", vec![], TEN_MINUTES_MS),
     ] {
         fixture.stand.set_catalog_modules(catalog);
-        let (reply, reads) = code_tools_use(&fixture, scope).await;
+        let (reply, reads) = aft_use(&fixture, scope).await;
         assert_eq!(waits_ms(&reply), wait, "{scope}");
         assert_eq!(reads, 1, "{scope}");
     }
@@ -266,16 +266,16 @@ async fn a_repeat_and_a_permitted_use_ask_nobody_about_the_modules_card() {
     fixture
         .stand
         .set_catalog_modules(vec![provides("aft", &[DAY_CARD])]);
-    let (asked, reads) = code_tools_use(&fixture, "H").await;
+    let (asked, reads) = aft_use(&fixture, "H").await;
     assert_eq!((waits_ms(&asked), reads), (DAY_MS, 1));
     fixture.stand.set_catalog_modules(vec![]);
     for _ in 0..2 {
-        assert_eq!(code_tools_use(&fixture, "H").await, (asked.clone(), 0));
+        assert_eq!(aft_use(&fixture, "H").await, (asked.clone(), 0));
     }
     permit(&fixture);
     // The first use of a permission is written down, and the later ones only read.
     for _ in 0..2 {
-        let (reply, reads) = code_tools_use(&fixture, "H").await;
+        let (reply, reads) = aft_use(&fixture, "H").await;
         assert_eq!((&reply["status"], reads), (&json!("released"), 0));
     }
 }
@@ -294,10 +294,10 @@ async fn a_new_card_while_removals_are_pending_waits_a_day_too() {
     barrier.arm();
     assert!(barrier.is_closed());
     let over = Deadline::from_arrival().no_later_than(Instant::now());
-    let (asked, reads) = over.scope(code_tools_use(&fixture, "H")).await;
+    let (asked, reads) = over.scope(aft_use(&fixture, "H")).await;
     assert_eq!((waits_ms(&asked), reads), (DAY_MS, 1));
     assert_eq!(
-        over.scope(code_tools_use(&fixture, "H")).await,
+        over.scope(aft_use(&fixture, "H")).await,
         (asked, 0),
         "a repeat finds that request"
     );

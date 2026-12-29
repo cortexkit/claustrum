@@ -27,10 +27,15 @@ pub(crate) struct AppliedFlowRow {
 /// Whether an accepted grant can still serve. Every accepted secret grant lists exactly the
 /// computer it was accepted on, so a caller without this computer's box id passes `None` and
 /// counts every grant that is otherwise in force.
-fn in_force(grant: &AcceptedGrant, machine: Option<&str>, now: u64) -> bool {
+fn in_force(
+    tx: &FleetRecordTransaction<'_, '_>,
+    grant: &AcceptedGrant,
+    machine: Option<&str>,
+    now: u64,
+) -> rusqlite::Result<bool> {
     match machine {
-        Some(machine) => serves_on(grant, machine, now),
-        None => !grant.display_mismatch && grant.expires_at_ms.is_none_or(|end| now < end),
+        Some(machine) => serves_on(tx, grant, machine, now),
+        None => Ok(!grant.display_mismatch && grant.expires_at_ms.is_none_or(|end| now < end)),
     }
 }
 
@@ -54,7 +59,7 @@ pub(crate) fn applied_flow_rows(
     effect::subtract_local_removals(tx, &fleet, &mut actions)?;
     let mut applied = Vec::new();
     for grant in &grants {
-        if !in_force(grant, machine, now) || replacements.contains_key(grant.key.id.as_str()) {
+        if !in_force(tx, grant, machine, now)? || replacements.contains_key(grant.key.id.as_str()) {
             continue;
         }
         for row in &grant.rows {

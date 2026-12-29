@@ -17,5 +17,6 @@
   "module": "claustrum",
   "scope": "fleet-grant",
   "scope_label": "Read, Change, Send",
+  "service": "github",
   "subject_label": "demo in example-org/demo"
 }

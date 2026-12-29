@@ -5,39 +5,6 @@
 # credentials and never falls back to an ad hoc signature.
 set -euo pipefail
 
-source_dir="${1:?usage: $0 <source-dir> <asset-dir> <darwin-target> <notices-file> <program>...}"
-asset_dir="${2:?asset directory is required}"
-target="${3:?darwin target is required}"
-notices_source="${4:?third-party notices file is required}"
-shift 4
-[[ $# -gt 0 ]] || { echo "REFUSING: name at least one program" >&2; exit 1; }
-[[ "$target" == darwin-arm64 ]] || { echo "REFUSING: not a macOS release target: $target" >&2; exit 1; }
-
-: "${APP_STORE_CONNECT_API_KEY_PATH:?missing App Store Connect API key file}"
-: "${APP_STORE_CONNECT_API_KEY_ID:?missing App Store Connect API key ID}"
-: "${APP_STORE_CONNECT_API_ISSUER_ID:?missing App Store Connect API issuer ID}"
-: "${RUNNER_TEMP:?missing runner temporary directory}"
-[[ -r "$APP_STORE_CONNECT_API_KEY_PATH" ]] || {
-  echo "REFUSING: App Store Connect API key file is not readable" >&2
-  exit 1
-}
-[[ -f "$notices_source" ]] || {
-  echo "REFUSING: third-party notices file is missing: $notices_source" >&2
-  exit 1
-}
-
-# An Apple Development identity can sign but cannot be notarized. Require one
-# unambiguous Developer ID Application identity before changing either program.
-identity_listing=$(security find-identity -v -p codesigning) || {
-  echo "REFUSING: could not inspect the release signing keychain" >&2
-  exit 1
-}
-identity=$(awk -F'"' '$2 ~ /^Developer ID Application:/ { print $2 }' <<< "$identity_listing")
-if [[ -z "$identity" || "$identity" == *$'\n'* ]]; then
-  echo "REFUSING: release requires exactly one valid Developer ID Application signing identity" >&2
-  exit 1
-fi
-
 verify_signature() {
   local program="$1" binary="$2" signature entitlements team_id
   codesign --verify --strict "$program"
@@ -120,7 +87,7 @@ verify_notarized_archive() {
   verify_signature "$program" "$binary"
 
   # A fresh, never-executed copy receives the same quarantine attribute a browser
-  # download would carry. makes codesign ask Apple's online service.
+  # download would carry. This makes codesign ask Apple's online service.
   # Without it, the `notarized` requirement fails for a notarized bare program too,
   # because this computer has no ticket for it yet.
   xattr -w com.apple.quarantine '0081;00000000;Safari;' "$program"
@@ -130,6 +97,51 @@ verify_notarized_archive() {
   }
   rm -rf "$check_dir"
 }
+
+if [[ "${1:-}" == --verify-only ]]; then
+  [[ $# -eq 3 ]] || { echo "usage: $0 --verify-only <archive> <program>" >&2; exit 1; }
+  : "${RUNNER_TEMP:?missing runner temporary directory}"
+  verify_notarized_archive "$2" "$3"
+  exit 0
+fi
+
+source_dir="${1:?usage: $0 <source-dir> <asset-dir> <darwin-target> <notices-file> <program>...}"
+asset_dir="${2:?asset directory is required}"
+target="${3:?darwin target is required}"
+notices_source="${4:?third-party notices file is required}"
+shift 4
+[[ $# -gt 0 ]] || { echo "REFUSING: name at least one program" >&2; exit 1; }
+case "$target" in
+  darwin-arm64|darwin-x64) ;;
+  *) echo "REFUSING: not a macOS release target: $target" >&2; exit 1 ;;
+esac
+
+: "${APP_STORE_CONNECT_API_KEY_PATH:?missing App Store Connect API key file}"
+: "${APP_STORE_CONNECT_API_KEY_ID:?missing App Store Connect API key ID}"
+: "${APP_STORE_CONNECT_API_ISSUER_ID:?missing App Store Connect API issuer ID}"
+: "${RUNNER_TEMP:?missing runner temporary directory}"
+[[ -r "$APP_STORE_CONNECT_API_KEY_PATH" ]] || {
+  echo "REFUSING: App Store Connect API key file is not readable" >&2
+  exit 1
+}
+[[ -f "$notices_source" ]] || {
+  echo "REFUSING: third-party notices file is missing: $notices_source" >&2
+  exit 1
+}
+
+bash "$(dirname "$0")/check-release-macos.sh" "$target" "${@/#/$source_dir/}"
+
+# An Apple Development identity can sign but cannot be notarized. Require one
+# unambiguous Developer ID Application identity before changing either program.
+identity_listing=$(security find-identity -v -p codesigning) || {
+  echo "REFUSING: could not inspect the release signing keychain" >&2
+  exit 1
+}
+identity=$(awk -F'"' '$2 ~ /^Developer ID Application:/ { print $2 }' <<< "$identity_listing")
+if [[ -z "$identity" || "$identity" == *$'\n'* ]]; then
+  echo "REFUSING: release requires exactly one valid Developer ID Application signing identity" >&2
+  exit 1
+fi
 
 # Pin the identifiers because macOS privacy grants are bound to them. The hardened
 # runtime prevents a same-user debugger from reading vault secrets from process memory.

@@ -16,8 +16,8 @@ use claustrum_daemon::test_access::federation::ingress::{OP_REMOTE_TOKEN, OP_TRA
 use claustrum_daemon::test_access::federation::{HomeAnswer, RemoteReader};
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts};
 use credentials_core::admin_ops::{
-    AdminAuditOp, AdminOpBody, SecretHomeTarget, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
-    FEDERATION_REQUIRES_DAEMON,
+    AdminAuditOp, AdminOpBody, SecretHomeTarget, SecretRevokeGrantRequest, StoreMode,
+    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, FEDERATION_REQUIRES_DAEMON,
 };
 use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut, SecretScope};
 use credentials_core::audit::{AuditCtx, AuditOp};
@@ -958,7 +958,9 @@ async fn a_remote_role_vault_refuses_puts_and_deposits_but_allows_cleanup() {
     let revoked = ok(a
         .run(&AdminOpBody::SecretRevokeGrant {
             v: ADMIN_OP_SCHEMA_V2,
-            grant_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+            request: SecretRevokeGrantRequest::Plain {
+                grant_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+            },
         })
         .await);
     assert!(revoked.get("outcome").is_some(), "{revoked}");
@@ -1792,6 +1794,16 @@ async fn offline_runs_of_the_outbound_admin_ops_answer_federation_requires_daemo
             operation: MemberGrantOperation::TransferDeliver,
             selector: MemberGrantSelector::None,
         },
+        AdminOpBody::SecretRevokeGrant {
+            v,
+            request: SecretRevokeGrantRequest::Shown {
+                shown: credentials_core::store::ShownRevokeRequest {
+                    grant_id: "abcdef0123456789abcdef0123456789".into(),
+                    computer: member.clone(),
+                    record_digest: "ab".repeat(32),
+                },
+            },
+        },
         AdminOpBody::SecretHomeSet {
             v,
             home: SecretHomeTarget::Member(member),
@@ -1860,6 +1872,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "callosum_fleet.rs",
         "callosum_fleet/keybook.rs",
         "callosum_fleet/lifecycle.rs",
+        "callosum_fleet/shown.rs",
+        "callosum_fleet/shown_tests.rs",
         "callosum_fleet/tests.rs",
         "module_secret.rs",
         "module_secret_tests.rs",
@@ -1877,6 +1891,30 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "manage_phone.rs",
         "manage_phone_tests.rs",
         "manage_desktop_tests.rs",
+        "managed_restore/answer.rs",
+        "managed_restore/answer_tests.rs",
+        "managed_restore/call.rs",
+        "managed_restore/check.rs",
+        "managed_restore/check_tests.rs",
+        "managed_restore/destination.rs",
+        "managed_restore/failure_tests.rs",
+        "managed_restore/handoff.rs",
+        "managed_restore/handoff_tests.rs",
+        "managed_restore/mod.rs",
+        "managed_restore/place.rs",
+        "managed_restore/place_tests.rs",
+        "managed_restore/plan.rs",
+        "managed_restore/plan_tests.rs",
+        "managed_restore/refusal.rs",
+        "managed_restore/refusal_tests.rs",
+        "managed_restore/scratch.rs",
+        "managed_restore/scratch_tests.rs",
+        "managed_restore/step.rs",
+        "managed_restore/step_tests.rs",
+        "managed_restore/success_tests.rs",
+        "managed_restore/test_support.rs",
+        "managed_restore/working_source.rs",
+        "managed_restore/working_source_tests.rs",
         "access_request.rs",
         "access_switches.rs",
         "access_switches_tests.rs",
@@ -1884,6 +1922,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "access_cingulate_agent_cards.rs",
         "access_cingulate_card_check.rs",
         "access_cingulate_join.rs",
+        "terminal_history.rs",
+        "terminal_history_tests.rs",
         "access_approval_samples_tests.rs",
         "login_daemon.rs",
         "config_gate.rs",
@@ -1906,6 +1946,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "token_key_create.rs",
         "token_key_read_tests.rs",
         "consumer_conditions.rs",
+        "launch_args.rs",
         "limiter.rs",
         "manifest.rs",
         "manifest_identity.rs",
@@ -2017,7 +2058,13 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/remote_read.rs",
         "federation/secret_grant_states.rs",
         "federation/secret_grant_states_tests.rs",
+        "federation/shown_grant_states.rs",
+        "federation/shown_grant_states_tests.rs",
+        "federation/shown_revoke.rs",
+        "federation/shown_revoke_tests.rs",
         "federation/sharing.rs",
+        "federation/replacement_watch.rs",
+        "federation/replacement_watch_tests.rs",
         "federation/sync_handover.rs",
         "federation/sync_mesh_tests.rs",
         "federation/sync_reader.rs",
@@ -2037,7 +2084,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/long_lived_remote_tests.rs",
     ];
     let mut on_disk = Vec::new();
-    for dir in ["", "callosum_fleet", "federation"] {
+    for dir in ["", "callosum_fleet", "federation", "managed_restore"] {
         for entry in std::fs::read_dir(src.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "rs") {

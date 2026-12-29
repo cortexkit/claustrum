@@ -1,6 +1,6 @@
 [package]
 name = "credentials-module"
-version = "0.8.2"
+version = "0.9.0"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -80,7 +80,7 @@ subc-protocol = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
-cortexkit-causes = "=0.1.1"
+cortexkit-causes = "=0.1.3"
 # The integration tests link both libraries without cfg(test), so their test seams come
 # from the feature. Dev-dependency features never reach a release build.
 claustrum-daemon = { path = "../claustrum-daemon", features = ["test-support"] }
@@ -110,9 +110,9 @@ async-trait = { workspace = true }
 tracing = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 chrono = { workspace = true }
-cortexkit-doctor = "=0.7.6"
+cortexkit-doctor = "=0.7.8"
 cortexkit-test-support = { workspace = true }
-cortexkit-doctor-conformance = "=0.7.6"
+cortexkit-doctor-conformance = "=0.7.8"
 # Regenerates `doctor-manifest.json` from the daemon's log call sites, so a test can
 # refuse a committed manifest that no longer matches the source. Keep this pin equal
 # to the generator version named in that test's regenerate command.

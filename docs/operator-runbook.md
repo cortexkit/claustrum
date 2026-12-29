@@ -199,7 +199,7 @@ supervisor core first by construction. The binaries live in
 **Claustrum releases require subc-core (the supervisor core), version 0.25.48 or newer.**
 Before installing v0.7.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
 If you undo the update at the standard safety level, core 0.25.48 through 0.25.50 starts the rollback without asking.
-It can restore permissions you removed on this computer since the update. A removal shared
+It can restore permissions you revoked on this computer since the update. A revocation shared
 across computers can still apply. Check Permissions afterwards.
 
 The supervisor runs the daemon from its `subc.jsonc`, with the vault module marked
@@ -220,13 +220,14 @@ For manual downloads, choose the suffix matching your system:
 | System | Asset suffix |
 | --- | --- |
 | macOS on Apple Silicon | `darwin-arm64` |
+| macOS on Intel | `darwin-x64` |
 | Linux on x64 | `linux-x64` |
 | Linux on ARM64 | `linux-arm64` |
 | Windows on x64 | `windows-x64` |
 | Windows on ARM64 | `windows-arm64` |
 
 Each target has `ck-claustrum-<suffix>.zip` and `ck-auth-<suffix>.zip` archives, each with
-a matching `.zip.sha256` sidecar. `ck setup` does not support Intel Macs.
+a matching `.zip.sha256` sidecar. The macOS packages require macOS 15 or later.
 On macOS, the vault's ZIP holds an app, `Credential Vault.app`, so that macOS shows that
 name in its permission windows. The program is inside, at `Contents/MacOS/ck-claustrum`.
 Copy or move the whole app: macOS ends a copy of the program that lacks the rest of it.
@@ -234,8 +235,9 @@ Copy or move the whole app: macOS ends a copy of the program that lacks the rest
 checksums and upload. The app carries Apple's notarization ticket. A plain program can't,
 so Gatekeeper may ask Apple the first time `ck-auth` starts.
 Each release also attaches the vault's documentation as `module-claustrum.md` with a
-matching `module-claustrum.md.sha256` sidecar. Assets are built on the platform they
-run on, and each `.zip.sha256` holds the SHA-256 digest of the zip bytes. Downloading
+matching `module-claustrum.md.sha256` sidecar. The Intel macOS assets are cross-compiled
+on Apple Silicon; the other assets build on their target architecture. Each `.zip.sha256`
+holds the SHA-256 digest of the zip bytes. Downloading
 with `curl` does not apply macOS's quarantine attribute. A manual install does not
 self-initialize: run `ck auth bootstrap` before enabling the module, or the daemon
 exits with `no master key has been provisioned` (see
@@ -248,11 +250,14 @@ itself when the push changes `Cargo.lock`, a `Cargo.toml` or `ci.yml`, and once 
 A rehearsal and a release both ask for a run in which every job succeeded, and refuse
 without one. `python3 scripts/green-run.py require <commit>` answers the same question; it
 needs `GITHUB_REPOSITORY=cortexkit/claustrum`.
-A release rehearsal runs the native suites for Linux ARM64 and Windows ARM64.
+A release rehearsal runs the native suites for Intel macOS, Linux ARM64, and Windows ARM64.
+The Intel proof downloads both finished Intel ZIPs, verifies their checksums, signatures,
+and notarization, starts the two programs, and runs the native Rust suites, including the
+real-daemon tests. Publishing requires this job to succeed in the selected rehearsal.
 
 A release publishes the packages of a rehearsal byte for byte and builds nothing itself:
 
-1. Rehearse the commit on master. This builds the packages for all five platforms and
+1. Rehearse the commit on master. This builds the packages for all six platforms and
    touches no GitHub release:
 
    ```sh
@@ -971,7 +976,7 @@ Bot permissions come only from approved cards. An older vault that still has
 signed bot permissions does not use them: approve a card for every bot and
 repository that should keep access. If an App was saved by hand and has no
 recorded Fonso, create an App for the Fonso with `ck auth github-app create`.
-Remove a bot’s permission on the Permissions page.
+Revoke a bot’s permission on the Permissions page.
 
 ### Create a GitHub App for a Fonso
 
@@ -983,8 +988,10 @@ created. The vault remembers a yes for this Fonso for up to an hour, in memory o
 uses it once. After a longer pause or a restart of the vault it asks again when the App
 is saved. Approve the creation in a browser on that computer. Add `--org <login>` to
 create the App in an organization. The default name uses the Fonso's display
-name with `-alfonso` appended (for example, `striatum-alfonso`); `--name <name>`
-overrides it. If GitHub says a name is taken, edit it on GitHub's page.
+name with `-alfonso` appended (for example, `striatum-alfonso`). If the display
+name has no ASCII letters or digits, the default is `alfonso-bot-` followed by
+four random lowercase hex digits. In the terminal, `--name <name>` overrides
+the default. You can also edit the suggested name on GitHub's page.
 
 The vault keeps the App key. Creation also gives Service Connections an exact
 `policy_token` grant on the new `github_app:<slug>` credential, so it can mint
@@ -1150,9 +1157,8 @@ tells the sending module where to put the key (`authorization_bearer`, `header:<
 hours, and "once" then ends 10 minutes after the yes. A Fonso's own question, which also offers
 to allow the secret for longer, stays open for 10 minutes: the hour of its choice "For an hour"
 begins with the card. Questions for SSH, `sudo` and the deletion of a secret end after 10 minutes
-too. A vault that [hasn't moved to fleet permissions](#switching-secret-permissions) lets Code
-Tools show the card. Its questions stay open for a day only with a Code Tools that declares
-`secret-card-day/v1`.
+too. Before [the move to fleet permissions](#switching-secret-permissions), Agent Foundational Toolkit
+shows the card. Its questions stay open for a day only if it declares `secret-card-day/v1`.
 
 One conversation can have 8 open questions, and the vault 256. After the move the vault takes
 back the oldest one that no program has asked for during 30 seconds when a new one comes. Before
@@ -1164,19 +1170,37 @@ active or `corrupt`, because silently replacing a record a Fonso already holds a
 is not a repair. Delete first, which is a separate audited act that also removes the
 record's grants and its pending approval requests.
 
-`put`, `delete` and `revoke` are ordinary operator writes: through the master-key admin MAC
+`put`, `delete` and a plain-ID `revoke` are ordinary operator writes: through the master-key admin MAC
 when the daemon is running (`admin.secret_put`, `admin.secret_delete`,
 `admin.secret_revoke_grant`) and under the single-writer lease when it is stopped.
 
 `list` shows permissions under each saved key. `grants` shows one row per permission,
 including automations and SSH signing. Both ask the running vault for the same permissions
-as Alfonso's Secrets page. The first field of a `grants` row is the id for `revoke`.
-On a shared list, `live` means access works, `held` means it is paused, `removed` means it
+as the Secrets page in the Alfonso app. The first field of an ordinary `grants` row is the id
+for `revoke`.
+On a checked shared row, `live` means access works, `held` means it is paused, `removed` means it
 has ended and `unconfirmed` means the other computer hasn't given a recent answer.
 `computer=` marks another computer's permission, not access to a local key of the same
-name. `removing=true` means removal is on its way and access may still work there.
+name. `removing=true` means the permission is being revoked and access may still work there.
 
-Neither command takes the writer lease. Before the switch to shared permissions, both can
+Both `ck auth secret list` and `ck auth secret grants` can show separate remote reports with
+a computer, a holder and an unknown signer. For these reports, `live` means the target reports
+the grant as applied; this vault has not verified it's serving now. That is still true while
+removal is in progress. A row can disappear even while the target is offline and still has the
+grant. Disappearance does not prove that the target stopped serving. An empty set of remote
+reports does not mean no other computer has access.
+
+Check the computer, name, holder and allowed actions. To revoke the permission, run
+`ck auth secret revoke --grant-id <reference>` with the entire
+`shown:<fingerprint>:<grant-id>:<digest>` reference from the row.
+Submitting that exact reference is your choice; there is no extra confirmation prompt. This form
+needs the running vault, and there is no plain-ID or offline fallback. A row whose removal has started
+does not show a reference. A successful command means that removal has started (or was already
+in progress), not that the other computer stopped serving. If the vault replies that the report
+was not found or couldn't be checked, this attempt started nothing. If the reply is lost after
+the write is handed off, removal may have started; check the list or audit before retrying.
+
+`list` and `grants` do not take the writer lease. Before the switch to shared permissions, both can
 read local grants with the vault stopped. If shared permissions are unavailable, `grants`
 reports that and exits unsuccessfully. `list` warns and shows the saved items without
 permissions. On a store that predates saved keys for Fonsos, both print `no Fonso secret tables yet`
@@ -1290,7 +1314,7 @@ card. It waits until:
   delivered the group's records to this vault once. A single computer has such a group
   too, once CortexKit setup has made it the first computer;
 - Approvals can show the new cards;
-- Code Tools, and Browser and Computer Use if it is installed, can wait for a card that
+- Agent Foundational Toolkit, and Browser and Computer Use if it is installed, can wait for a card that
   the vault files itself. An older one can't, and then every first use of a saved key
   would fail. Update CortexKit; the vault finds the update by itself;
 - at least one app answers your cards, and every app that did so in the last 30 days can
@@ -1306,8 +1330,10 @@ request still has to end, one when it moves, and an audit row `secret_permission
 `secret-permissions|automatic|<run id>`. A switch by command writes
 `secret-permissions|operator|<run id>`.
 
-`ck auth status` and `ck auth secret switch status` say in one sentence why a vault has
-not moved and what to run.
+`ck auth status` and `ck auth secret switch status` explain why a vault has not moved.
+If the live check finds no blockers, they say it checks again automatically every five
+minutes, without asking you to run a command. If the check cannot complete, they say
+readiness could not be checked and give the reason. A known blocker is still named.
 
 **A vault with old permissions does not move by itself**, because they would stop until
 you approve them again. Decide when that suits you, then switch each such computer with
@@ -1685,6 +1711,15 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 | `media_keys_for_new_keys` | `"automatic"`: keep the provider's default groups. | `"ask"`: a new key joins the default `media-provider` group only with an explicit Yes. |
 | `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs you to verify it's you. |
 
+Explicit grants and revokes from `ck auth` also appear in Approvals history when
+Approvals supports the reports. This includes grants added by approving a plugin,
+grants removed by revoking it, and secret grant revokes. A remote permission's
+history line records that you asked here to remove it; it does not mean the other
+computer has received the removal. Deleting a saved key, changing GitHub settings,
+and answering an Approvals card do not add a separate permission-history line.
+If the vault or Approvals is offline, the audit log still records the command; up to
+200 recent commands wait to be reported for up to 30 days.
+
 On the phone, a key's plan, "paid by a plan" and a monthly allowance never ask for that check, at any level. In the terminal and the desktop app of this computer the last two ask at `"approve"`. From the desktop app on another computer every change to this vault's sign-ins, keys and secrets asks, at any level, and the question appears on that other computer.
 
 The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced, to "Access changes from ck auth wait until you verify it's you" at Careful, and to "Access changes from ck auth are refused; only the Alfonso app can make them" at Locked. The vault records the same value, `"approve"`, for Careful and Locked. At Locked the service answers the vault's question with `app_only`, and `ck auth` exits 8 with that reason and says what to do.
@@ -1750,12 +1785,21 @@ an SSH key only.
 
 | When an admin operation widens | Operations |
 |---|---|
-| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, resuming/receiving a transfer, preparing a GitHub App manifest, asking ahead for a new App, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing except account-device approval, setting the federation self id, resuming/receiving a transfer, preparing a GitHub App manifest, asking ahead for a new App, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| At every safety level | Letting a new device into your CortexKit account with `ck account devices approve`. |
 | Always | Creating a grant, approving or reissuing enrollment, minting a handle, creating a GitHub App (asked before GitHub opens), sending a key to another computer (`ck auth transfer send`), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
 | When a switch changes | Turning on multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with a saved key, also one that is switched off or damaged | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
 | When new reach is added | Storing or replacing a credential (including explicit category, media choice and identity-policy variants), creating a gateway, setting categories or provider ids, and reclassifying. A replacement that revives a retired or corrupt record also widens, even without a grant. |
+
+Account-device approval is separate from vault access changes. Compare the
+twelve digits in the question with the code on the new device; decline if they
+do not match. This works at Locked without changing the safety level, and on a
+headless Linux computer it uses the terminal where you ran the command. The vault
+must be running, and the local CortexKit service must support this check. The
+account service, not this computer's clock, decides whether the challenge has
+expired. If the account service says the challenge expired, run the command again.
 
 Reach means a principal gains a permitted operation on an active or needs-reauth
 credential. This includes access from stored grants, from modules connected now
@@ -2028,12 +2072,12 @@ the updated label. Phone and desktop apps receive it as `holder.label` on
 `permissions.list` grant rows for that enrolled consumer.
 
 `revoke` stops the token from resolving immediately; a revoked enrollment answers like an
-unknown token. In the same transaction it removes every grant on `enrolled:<name>` and
-appends one `grant_revoke` audit row per removed grant, preserving the history without
-letting a later consumer inherit the reach. The CLI prints each removed grant.
+unknown token. In the same transaction it revokes every grant on `enrolled:<name>` and
+appends one `grant_revoke` audit row per revoked grant, preserving the history without
+letting a later consumer inherit the reach. The CLI prints each revoked grant.
 
 An unused name may still have grants from an older revocation or from preprovisioning.
-`enroll approve` lists those grants and refuses unless you either remove them with
+`enroll approve` lists those grants and refuses unless you either revoke them with
 `ck auth revoke-grant` or pass `--keep-grants` to explicitly give them to the new consumer:
 
 ```sh
@@ -2177,7 +2221,7 @@ empty durable is not evidence that these prerequisites are met.
   safety from the old store's acknowledgements. A box account match does not
   prove intact broker storage. An older snapshot, lost retention, reset cursor,
   or loss of the one-store continuity makes a drain untrustworthy. Reissue the
-  affected removals through Approvals; do not copy suppression state between
+  affected revocations through Approvals; do not copy suppression state between
   independent stores. Ordinary supported vault recovery keeps committed
   confirmations and suppression in that store; it is not permission to restore
   a snapshot from before an acknowledged revoke.
@@ -2193,7 +2237,7 @@ empty durable is not evidence that these prerequisites are met.
 - **Unattended readers.** Verify that Automations and other unattended consumers
   handle the transient reply defined in the [wire contract](wire-contract-v1.md#durable-grant-revocation-grant-revokev1).
   The vault does not retry the caller's operation for it.
-- **Removals on all computers.** A build that also advertises
+- **Revocations on all computers.** A build that also advertises
   `grant-revoke-fleet/v1` needs an Approvals and apps that handle the terminal
   fleet errors, including `recovery_reset`.
 
@@ -2231,7 +2275,7 @@ installed.
 
 The vault keeps checking in the background. If Message Bus is later installed,
 the vault starts its reader without closing the gate for the first box account.
-A removal already pending when someone uninstalls Message Bus stays visible as
+A revocation already pending when someone uninstalls Message Bus stays visible as
 pending in Approvals and does not hold a barrier opened under this rule.
 
 Gated grants are lasting saved allows from a person's card, including timed
@@ -2254,7 +2298,7 @@ the [structurally excluded grants](grant-revoke-inventory.md) (including exact
 `signing:`/`kem:` and `module-runtime` grants) do not wait. Recorded operator and
 built-in/default grants and stored `once` grants also do not wait: as an accepted
 residual, a listed grant in one of these categories can serve before a delayed
-removal requested through Approvals while the vault was down takes effect.
+revocation requested through Approvals while the vault was down takes effect.
 
 #### Invalid deliveries and confirmation lifetime
 
@@ -2271,7 +2315,7 @@ close a barrier that previously opened on this account, but restarting in this
 state stops gated access again until remediation and drain.
 
 A publish receipt confirms one specific publication, not that any other
-computer removed a grant. The vault waits for it before acknowledging, even for
+computer revoked a grant. The vault waits for it before acknowledging, even for
 terminal fleet errors. It keeps application bindings and committed confirmation
 bytes for the store's lifetime, and can republish the same confirmation on
 redelivery on the original box account. Broker duplicate detection is not a
@@ -2482,8 +2526,9 @@ in the lists, because other programs know only the id.
 A saved key switched off with `logout` stays off on this computer when another of your
 computers changes it, even to a new value.
 
-A retired credential does not degrade health. `login --replace` or `reactivate` brings it
-back; consumers need freshly minted handles because `logout` revoked theirs.
+A retired credential does not degrade health. `login --replace` or `reactivate` normally
+brings it back; consumers need freshly minted handles because `logout` revoked theirs.
+For a sign-in blocked by computer replacement, follow the steps below instead.
 
 At a terminal, `ck auth logout` without flags offers a searchable picker of active and
 `needs_reauth` credentials, then asks for confirmation (default No). The picker leaves out
@@ -2491,6 +2536,53 @@ retired or corrupt records and vault-held signing and key encapsulation mechanis
 keys; use `--id` to log out a key deliberately. `--id <id>` or `--provider <name>` logs out
 without prompting, including at a terminal. Without a terminal, one of those flags is
 required.
+
+### This computer was replaced
+
+When Connected Devices reports that this computer was replaced, the vault stops serving
+and renewing its local provider sign-ins, even ones that cannot renew. It also refuses new
+provider sign-ins, imports, pastes and reactivation while the hold lasts. Saved static keys,
+account-machine keys and GitHub App mints keep working. Ordinary removal from an account
+is not replacement. Restarting, signing back into the account or changing accounts does not
+clear a hold the vault has saved.
+
+If the vault says “This computer was replaced. Keep it as a new computer before signing in
+again.”, open Connected Devices on **this computer**. If it offers to keep this computer
+as a new one, choose that option and complete the identity check. That allows new sign-ins
+here; it does not re-enable the old ones. For a blocked old sign-in the vault then says
+“Sign in again on this computer.” Do not use `ck auth reactivate` to try to bring back the
+old token.
+
+If that option is unavailable, the alternative is to restore portable contents through
+the supported restore flow on a fresh computer **once that separate feature ships**. Do not
+reuse the held store. The portable flow will not bring over the old vault database, the
+hold ledger, permissions or identities. A database copied by hand still belongs to the
+original vault; wherever it opens, its hold and old-sign-in fence still apply.
+
+**Limits to know:**
+
+- An offline computer, or one that has not learned that it was replaced, has no protection
+  against that replacement. This includes the time before first contact while Connected
+  Devices is temporarily unavailable. The vault learns from the running Connected Devices
+  module when it advertises `replacement/v1`, even with login sharing off.
+- A pending hold is lost if the vault process ends before its write succeeds. Only committed
+  holds survive a restart; the vault needs the next snapshot to learn the unsaved state again.
+- If the first notice already says the computer was kept, the vault still parks the sign-ins
+  it finds, including valid ones made since the replacement. Sign in again to get a new
+  token. If the provider returns the identical old token, the vault refuses it until the
+  provider issues a different one.
+- The account service guarantees strictly increasing replacement times (`at_ms`) per
+  account and computer key, not across accounts or after a service rollback.
+- If you import or paste a token the provider issued later to another computer, the vault
+  cannot recognize it as belonging to the old sign-in without its old identity. Nor can
+  it recognize the token of a sign-in that was never readable before its row was removed.
+- If the vault cannot read the hold ledger at startup, a sign-in whose renewal was
+  interrupted answers `needs_reauth` until a later start can read the ledger. If newly
+  renewed tokens cannot be saved within the vault's retry window (up to 10 seconds), they
+  are lost; sign in again to get new tokens once the hold permits it.
+
+See also [whole-store restore](#verify-the-restored-vault) and
+[what happens to an open move](#move-a-sign-in-to-another-computer).
 
 ### A consumer report put a credential in `needs_reauth`: try `reactivate` first
 
@@ -2680,6 +2772,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | --- | --- |
 | `put` | Create a new credential without replacing an existing row. With `--category`, the same write also appends a `set_category` row. |
 | `import` | Import a credential from an external source format. |
+| `restore_item` | Create a portable item from another vault's backup. The actor identifies the source vault's key id. |
 | `login` | Sign in to a provider, including remote MCP with `--provider mcp --resource <server-url>`, and with `--replace --scope <scope>` to add permissions. |
 | `overwrite` | Replace a credential under an unconditional or compare-and-set write path. |
 | `sync_resolve` | Keep a live candidate with `ck auth sync resolve` or the desktop app. The target is the selector and the actor includes the kept item id, never its value. |
@@ -2759,6 +2852,8 @@ remain visible in history and can still be verified; no new rows use this value.
 | `fleet_desktop_key_remove` | The trusted local desktop removes its held fleet key; no target, payload hash is the removed public key's SHA-256 fingerprint. |
 | `fleet_computer_removed` | Connected Devices said that this computer was removed from the person's CortexKit account, so permissions given for all their computers stop counting here until it returns, and so do those for one use or a day that were given here for a secret; no target or payload. |
 | `fleet_computer_returned` | Connected Devices no longer says that this computer was removed, so those permissions count again; no target or payload. |
+| `computer_replaced` | Connected Devices reported that another computer took this computer's place. The vault stops using its provider sign-ins. No credential id; the keyed payload hash covers the replacement id followed by `replaced`. |
+| `computer_kept` | The person kept this computer as a new one. New sign-ins are allowed, but previous sign-ins stay blocked. No credential id; the keyed payload hash covers the replacement id followed by `kept`. |
 | `approver_key_create` | The trusted local desktop had the vault make this computer's approval key; no target, payload hash is the public key's SHA-256 fingerprint. |
 | `approver_key_sign` | The vault signed one approval text after the person answered "Verify it's you" at this computer; no target, payload hash is the SHA-256 of the signed bytes. |
 | `approver_key_delete` | The trusted local desktop had the vault destroy its approval key; no target, payload hash is the public key's SHA-256 fingerprint. |
@@ -2777,7 +2872,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `secret_store` | Phone or operator stores a secret; target `secret\|<name>`, payload fields: kind, incarnation, sealed scope fields, and the deposit id for a phone deposit. The operator's `ck auth secret put` payload omits the deposit id, because there is none. |
 | `secret_grant_create` | Phone approves a grant; target `secret\|<name>`, payload hash is the SHA-256 of the exact accepted envelope bytes. |
 | `secret_delete` | Phone or operator deletes a secret; target `secret\|<name>`, payload hash is the phone envelope SHA-256, or framed incarnation and request id for the operator. For another computer's saved password, the target is `secret\|<name>@<machine id>`. The app deletion records the checked actor and the SHA-256 of the accepted envelope; the terminal deletion's payload fields are kind, machine id and request id. |
-| `secret_grant_revoke` | Phone, Cingulate or operator removes a grant; target `secret\|<name>`, payload fields: grant id, incarnation. |
+| `secret_grant_revoke` | Phone, Cingulate or operator revokes a grant; target `secret\|<name>`, payload fields: grant id, incarnation. |
 | `secret_grant_expire` | Vault sweeps an expired Fonso grant on an admitted Fonso use or a phone list, not on a flow release. Expired grants are never usable. Target `secret\|<name>`, payload fields: grant id, incarnation, expiry as u64 LE. |
 | `secret_first_release` | Sender module first exercises a grant; target `secret\|<name>`, payload fields: grant id, incarnation. The grant's `first_released` marker, not prunable diagnostics, deduplicates this transition. |
 | `secret_local_release` | Release a sudo password; target `secret\|<name>`, payload fields: grant id, incarnation, canonical JSON object containing `program`, `use` and `target`, and the asking member id when forwarded. |
@@ -2794,7 +2889,7 @@ Secret grants are also visible through the `permissions/v1` provider. Cingulate 
 `permissions.list` and `permissions.revoke`; the local operator uses those operation
 names inside the existing MAC-authenticated `admin.op` body with `v: 1`. A plain Direct
 permissions call is refused. Listing returns live grant metadata only, never usernames
-or material. Revocation removes access without a phone signature and records the
+or material. Revoking access needs no phone signature and records the
 calling actor (`fed-phone:<fingerprint>`, `reserved:cingulate`, or `route-admin`).
 
 The `set_category`, `set_providers`, `deposit_cookie_create` and `deposit_cookie_replace` ops
@@ -3386,16 +3481,19 @@ ck auth usable             # stranded: 0
 
 A whole-store restore brings back the snapshot's state wholesale: every capability handle
 that was live then (including ones revoked since, because revocation lives in the same
-table), its open refresh intents, and older key versions. Revoke the handles that should stay
+table), its open refresh intents, older key versions, and the replacement hold ledger and
+old-sign-in fence as they were then. An older copy from before a hold has no hold on the same
+computer until the Connected Devices watch answers. This is not the portable recovery flow
+for a [replaced computer](#this-computer-was-replaced). Revoke the handles that should stay
 dead rather than deleting rows, and re-check keys other machines remember
 ([section 11](#keys-other-machines-see-rotate-with---replace)).
 
 After `ck auth recover`, the permissions of your Fonsos, bots and automations come back by
-themselves. They stay on hold until Connected Devices has delivered them and every removal
+themselves. They stay on hold until Connected Devices has delivered them and every revocation
 again, usually within a few minutes of both programs running. Until then, a program that
-needs one is told to try again shortly. A bot permission you removed on this computer
-shortly before the backup can come back if its removal had not been sent yet, so check the
-list and remove it again if you see it. Permissions that had ended stay ended.
+needs one is told to try again shortly. A bot permission you revoked on this computer
+shortly before the backup can come back if its revocation had not been sent yet, so check the
+list and revoke it again if you see it. Permissions that had ended stay ended.
 
 If the backup was made while a Fonso with a GitHub App was moving to or from this computer, the
 restored vault has that move open again. At its start it asks Agents and Projects where the
@@ -3810,8 +3908,10 @@ one is off. The end date goes along, and the other computer warns before it. A s
 has ended needs a new sign-in before it can move.
 
 If the other computer doesn't answer in the middle, the vault keeps trying, also after a
-restart. `ck auth status` names the sign-in and says why it waits (`moving` with `--json`).
-Until it has arrived, this computer serves the access it still has, then `credential_moving`.
+restart, unless the [replacement hold or fence](#this-computer-was-replaced) blocks the
+sign-in. `ck auth status` names the sign-in and says why it waits (`moving` with `--json`).
+Without a replacement block, this computer serves the access it still has until it expires,
+then answers `credential_moving` until the move is settled.
 Wait for the move to finish or cancel it before editing the plan or clearing a sign-in problem.
 
 ```sh
@@ -3819,9 +3919,11 @@ ck auth move --cancel --id <id>
 ```
 
 stops a move that hasn't arrived. Once something was sent, only the other computer knows
-whether it has the sign-in, so the command needs its answer. If that computer never comes
-back, sign in again here with `ck auth login --provider <provider> --id <id> --replace`. That
-is a new sign-in, which the other computer can't disturb.
+whether it has the sign-in, so the command needs its answer. A delivered move can't be
+recalled. A replaced vault does not send the sign-in again; cancel or the answer to an
+earlier delivery ends the move. If the other computer never comes back and you can sign in
+here, run `ck auth login --provider <provider> --id <id> --replace`. That is a new sign-in,
+which the other computer can't disturb.
 
 **A backup from before a move** still has the old sign-in. As soon as the restored vault
 reads the other computer's list, it turns that sign-in into a copy. If it renews first, the
@@ -3889,8 +3991,10 @@ sharing status` prints the path and local file's resolved value without a daemon
 vault key, not the gate's approved value. Use `ck auth status` for the recorded
 [vault safety settings](#vault-safety-settings).
 
-Off removes all `sharing_switch` member grants and `home_watch` automatic copies in
-one audited transaction with the applied setting. The home publishes an authenticated
+Turning sharing off revokes the permissions that sharing gave other computers
+(`sharing_switch`) and removes the login copies this computer received automatically
+(`home_watch`). The vault records both changes and the setting in one audited transaction.
+The home publishes an authenticated
 `ended` value to the hub for affected members, which then remove only automatic copies
 of that home's logins. A member that cannot reach the hub keeps its copies until it
 receives `ended` or learns of an unpair or re-pair from Callosum. A vault does not apply
@@ -3946,8 +4050,8 @@ with the older binary, losing subsequent writes.
 On A, B's Callosum vault-sharing switch turns on when the two computers pair. The switch
 means **B may use A's vault**, not the reverse. A's daemon creates four pairing-bound grants for
 `fed-computer:<B>`: `remote_read` on the categories `llm-provider` and `connector`, and
-selector-free `secret_use` and `transfer_deliver`. Turning the switch off removes those grants; disappearance, re-pairing
-or changing to a non-computer class removes obsolete switch grants too. A live switch
+selector-free `secret_use` and `transfer_deliver`. Turning the switch off revokes those grants; disappearance, re-pairing
+or changing to a non-computer class revokes obsolete switch grants too. A live switch
 can change when the vault's declared operations change; the daemon follows either
 direction without requiring another operator action. A failed discovery or malformed
 snapshot changes nothing. The watch reopens with a full read after a connection loss.

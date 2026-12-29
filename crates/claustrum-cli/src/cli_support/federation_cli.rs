@@ -17,6 +17,7 @@ use credentials_core::federation::{
 };
 use serde_json::Value;
 
+use super::report::reportln;
 use crate::{commit_admin, has_flag, optional, store_path, CliError, GlobalArgs};
 
 /// `ck auth transfer init|send|receive|accept|reject`.
@@ -313,10 +314,10 @@ pub fn cmd_remote(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         AdminOpBody::RemoteList { .. } => {
             let records = list(&reply, "remote_records");
             if records.is_empty() {
-                println!("no remote records");
+                reportln!("no remote records")?;
             }
             for row in records {
-                println!("{}", remote_record_line(row));
+                reportln!("{}", remote_record_line(row))?;
             }
         }
         _ => {}
@@ -386,11 +387,11 @@ pub fn cmd_member(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         AdminOpBody::MemberList { .. } => {
             let grants = list(&reply, "member_grants");
             if grants.is_empty() {
-                println!("no member grants");
+                reportln!("no member grants")?;
             }
             for row in grants {
                 let selector = row.get("selector");
-                println!(
+                reportln!(
                     "{}  {}  {} {}  pairing {}  source {}",
                     text(row, "member_id"),
                     text(row, "operation"),
@@ -398,7 +399,7 @@ pub fn cmd_member(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
                     selector.map_or("", |s| text(s, "selector")),
                     text(row, "pairing_id"),
                     text(row, "source")
-                );
+                )?;
             }
         }
         _ => {}
@@ -495,10 +496,10 @@ pub fn cmd_federation(global: &GlobalArgs, args: &[String]) -> Result<(), CliErr
             Resolution::File(enabled) => (if enabled { "on" } else { "off" }, "file".to_owned()),
             Resolution::Invalid(reason) => ("invalid", reason),
         };
-        println!(
+        reportln!(
             "path: {}\nlogin sharing: {state}\nsource: {source}",
             path.display()
-        );
+        )?;
         return Ok(());
     }
     let op = federation_op(args)?;

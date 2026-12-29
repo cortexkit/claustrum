@@ -108,6 +108,7 @@ fn is_flow_addressed(params: &Value) -> bool {
 /// Declared by a vault where the coverage `agent_and_workers` only ever adds a choice to the
 /// card. An older one could offer nothing but a lasting yes for it.
 pub(crate) const WORKERS_CHOICE_CAPABILITY: &str = "secret-workers-choice/v1";
+pub(crate) const SUDO_START_CAPABILITY: &str = "sudo-start/v1";
 
 /// The closed `secret.use` key set. There is deliberately no caller-supplied agent name:
 /// a sender has no trusted human name for an agent, and the approval statement is
@@ -193,6 +194,15 @@ struct LocalTarget {
     purpose: String,
     expects: String,
     undoable: String,
+    // The request-only ID is parsed separately and never serialized as reviewed members.
+    #[serde(rename = "start_id", skip_serializing)]
+    _start_id: Option<String>,
+}
+
+impl LocalTarget {
+    fn reviewed(&self) -> Result<LocalUse, SecretError> {
+        LocalUse::from_value(&serde_json::to_value(self).expect("local target serializes"))
+    }
 }
 
 #[derive(Deserialize)]
@@ -223,6 +233,44 @@ pub(crate) fn is_local_use(params: &Value) -> bool {
                     .iter()
                     .any(|key| t.contains_key(*key)))
         })
+}
+
+fn sudo_start_id(params: &Value) -> Result<Option<SudoStartId>, UseAnswer> {
+    let target = &params["target"];
+    let Some(id) = target.get("start_id") else {
+        return Ok(None);
+    };
+    if target["program"] != "sudo" || target["use"] != "sudo_password" {
+        return Err(UseAnswer::InvalidParams);
+    }
+    let id = id.as_str().ok_or(UseAnswer::InvalidParams)?;
+    SudoStartId::parse(id)
+        .map(Some)
+        .map_err(|_| UseAnswer::InvalidParams)
+}
+
+/// A home with a closed pre-start-ID parser rejects even a well-formed bound
+/// call. Do not treat other recognizable grammar errors as an upgrade problem.
+pub(crate) fn well_formed_sudo_start(params: &Value) -> bool {
+    if !matches!(sudo_start_id(params), Ok(Some(_))) {
+        return false;
+    }
+    let Ok(Params {
+        name: Some(name),
+        coverage,
+        stamp,
+        target: Target::Local(target),
+    }) = serde_json::from_value(params.clone())
+    else {
+        return false;
+    };
+    coverage == "scope"
+        && validate_name(&name).is_ok()
+        && target.reviewed().is_ok()
+        && decode_stamp(stamp)
+            .ok()
+            .and_then(|stamp| asking(&stamp))
+            .is_some()
 }
 
 fn aft(principal: Option<&Principal>) -> bool {
@@ -299,6 +347,7 @@ fn parse_local_use(
     if sender != SecretSender::Aft {
         return Err(UseAnswer::Reply(SecretError::NotFound.body()).into());
     }
+    let start_id = sudo_start_id(params)?;
     let params: Params =
         serde_json::from_value(params.clone()).map_err(|_| UseAnswer::InvalidParams)?;
     let name = params.name.ok_or(UseAnswer::InvalidParams)?;
@@ -309,12 +358,18 @@ fn parse_local_use(
     local_enabled(store)?;
     let (scope, worker_parent, agent_id) =
         local_scope(store, &name, params.stamp, &params.coverage)?;
-    let local =
-        LocalUse::from_value(&serde_json::to_value(target).expect("local target serializes"))
-            .map_err(|e| local_error(store, &name, e))?;
+    let local = target
+        .reviewed()
+        .map_err(|e| local_error(store, &name, e))?;
     if local.is_ssh() {
         return Err(local_error(store, &name, SecretError::InvalidParams).into());
     }
+    let local = match start_id {
+        Some(id) => local
+            .with_sudo_start_id(id)
+            .map_err(|_| UseAnswer::InvalidParams)?,
+        None => local,
+    };
     Ok(SecretUse {
         name,
         sender,
@@ -496,7 +551,7 @@ pub(crate) fn well_formed_targets(params: &Value) -> bool {
     TargetsParams::parse(params).is_some()
 }
 
-/// `secret.targets` from Code Tools on this computer. It admits the caller and the stamp
+/// `secret.targets` from Agent Foundational Toolkit on this computer. It admits the caller and the stamp
 /// as `secret.use` does, but records nothing: it releases nothing and files no card.
 pub fn serve_targets(
     store: &EncryptedStore,
@@ -509,7 +564,7 @@ pub fn serve_targets(
     answer_targets(store, params).unwrap_or_else(Refused::explained)
 }
 
-/// [`serve_targets`] for a paired computer that forwarded its Code Tools' call. The caller
+/// [`serve_targets`] for a paired computer that forwarded a call from Agent Foundational Toolkit. The caller
 /// has already authenticated that computer and checked its `secret_use` member grant.
 pub fn serve_targets_forwarded(store: &EncryptedStore, params: &Value) -> UseAnswer {
     answer_targets(store, params).unwrap_or_else(|refused| refused.answer)
@@ -541,6 +596,9 @@ pub(crate) fn preflight_forward(
     params: &Value,
     ssh: bool,
 ) -> Result<(), UseAnswer> {
+    if !ssh {
+        sudo_start_id(params)?;
+    }
     if ssh {
         let p: SshParams =
             serde_json::from_value(params.clone()).map_err(|_| UseAnswer::InvalidParams)?;
@@ -749,7 +807,7 @@ pub(crate) fn serve_agent_use_attempt(
         .unwrap_or_else(|NeedsCardLifetime| UseAnswer::Reply(SecretError::StoreError.body()))
 }
 
-/// Caller admission precedes parsing and diagnostics. Only Code Tools and Browser and
+/// Caller admission precedes parsing and diagnostics. Only Agent Foundational Toolkit and Browser and
 /// Computer Use learn why a use was refused. With [`OwnCardLifetime::Unknown`], a call
 /// that needs a new card first asks the caller to look up its lifetime.
 pub(crate) fn serve_agent_use(
@@ -767,15 +825,19 @@ pub(crate) fn serve_agent_use(
         return Ok(UseAnswer::Reply(SecretError::NotFound.body()));
     }
     let sender = match principal {
-        Some(Principal::Reserved { module_id }) if module_id == "basal" => {
-            return Ok(flow::serve_use(store, machine, params, clock));
-        }
+        Some(Principal::Reserved { module_id }) if module_id == "basal" => SecretSender::Basal,
         Some(Principal::Reserved { module_id }) if module_id == "aft" => SecretSender::Aft,
         Some(Principal::Reserved { module_id }) if module_id == "cerebellum" => {
             SecretSender::Cerebellum
         }
         _ => return Ok(UseAnswer::Reply(SecretError::NotFound.body())),
     };
+    if let Err(answer) = sudo_start_id(params) {
+        return Ok(answer);
+    }
+    if sender == SecretSender::Basal {
+        return Ok(flow::serve_use(store, machine, params, clock));
+    }
     let stamp = match admit_agent_stamp(store, params) {
         Ok(stamp) => stamp,
         Err(refused) => return Ok(refused.explained()),
@@ -1057,6 +1119,9 @@ pub(crate) fn serve_forwarded_attempt<E>(
         && !(sender == SecretSender::Basal && is_flow_addressed(call))
     {
         return ForwardedUseAnswer::Reply(SecretError::NotFound.body());
+    }
+    if let Err(answer) = sudo_start_id(call) {
+        return answer.into();
     }
     if is_local_use(call) {
         let call = match parse_local_use(store, sender, call) {

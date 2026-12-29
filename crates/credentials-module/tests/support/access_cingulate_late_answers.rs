@@ -6,6 +6,11 @@ use super::super::{
     subject_names::FixedClock,
 };
 use super::*;
+use credentials_core::{
+    agent_secret::{AskingScope, SecretSender, SecretUse, UseTarget},
+    fleet_record_guard::VerifiedAgentStamp,
+    store::{FleetAgentUse, FleetAgentUseAttempt, FleetCardMode, OpenCard},
+};
 use subc_protocol::{
     scope::{ParentState, ScopeAttributes, ScopeKind, ScopeParent, ScopeStamp},
     Principal,
@@ -113,6 +118,147 @@ async fn a_card_counts_as_waited_for_until_30_seconds_after_its_last_call() {
     assert_eq!(detach_calls(&t.f), std::slice::from_ref(&card));
     assert_eq!(t.filings(), 1);
     assert!(t.card_active(&card));
+}
+
+fn enable_hour_cards(t: &Answers, detach: bool) {
+    let mut capabilities = FLEET_AGENT_CARD_CAPABILITIES.to_vec();
+    capabilities.extend(detach.then_some(DETACH_CAPABILITY));
+    capabilities.push("grant-hour/v1");
+    let mut modules = fleet_agent_catalog(&capabilities);
+    modules[0]["state"] = json!("running");
+    t.f.stand.set_catalog_modules(modules);
+    t.f.answer(APP_FEATURES, apps(&[("desktop", &[])]));
+}
+
+fn prepare_hour_card(t: &Answers, agent: &str, now: i64) -> OpenCard {
+    let scope = AskingScope {
+        owner: "prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: agent.into(),
+        epoch: 1,
+    };
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &scope,
+        agent_id: Some(agent),
+    };
+    let call = SecretUse {
+        name: "review-key".into(),
+        sender: SecretSender::Aft,
+        scope: scope.clone(),
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: Some(agent.into()),
+        target: UseTarget::ApiKey {
+            scheme: "https".into(),
+            host: "x.test".into(),
+            port: 443,
+            path: "/repos/a".into(),
+            query: None,
+        },
+    };
+    let FleetAgentUseAttempt::Done(FleetAgentUse::ApprovalRequired {
+        card: Some(card), ..
+    }) =
+        t.f.rig
+            .store
+            .fleet_agent_use_with_card_mode(
+                t.machine,
+                stamp,
+                &scope,
+                &call,
+                false,
+                FleetCardMode::GrantHour,
+                || now,
+            )
+            .unwrap()
+    else {
+        panic!("expected a new-format head card");
+    };
+    card
+}
+
+async fn detach_while_a_previous_detach_is_in_flight(mark_answer_only: bool) {
+    let mut t = Answers::with_detach().await;
+    enable_hour_cards(&t, true);
+    let first = prepare_hour_card(&t, "first-agent", t.now);
+    let second = prepare_hour_card(&t, "second-agent", t.now + 1);
+    assert!(first.request_id < second.request_id);
+    let _before_deadline = FixedClock::at(first.expires_at_ms - 1);
+    t.pass().await;
+    let filed = |card: &OpenCard| -> String {
+        t.f.rig
+            .db()
+            .query_row(
+                "SELECT card_id FROM secret_agent_cards WHERE request_id=?1",
+                [&card.request_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let (first_id, second_id) = (filed(&first), filed(&second));
+    assert_eq!(t.filings(), 2);
+    assert!(t
+        .f
+        .requests(FILINGS)
+        .iter()
+        .all(|body| body["grant"]["hour"].is_object()));
+    assert!(detach_calls(&t.f).is_empty());
+
+    let (entered, first_in_flight) = tokio::sync::oneshot::channel();
+    let (release, finish_detach) = tokio::sync::oneshot::channel();
+    let gate = Mutex::new(Some((entered, finish_detach)));
+    t.f.answer(
+        DETACH,
+        Reply::Handler(Responder(Arc::new(move |params| {
+            let id = params["elicitation_id"].as_str().unwrap().to_owned();
+            let gate = gate.lock().unwrap().take();
+            Box::pin(async move {
+                if let Some((entered, finish)) = gate {
+                    entered.send(id.clone()).unwrap();
+                    finish.await.unwrap();
+                }
+                detached(&id)
+            })
+        }))),
+    );
+
+    tokio::time::advance(30 * SECOND).await;
+    let mut ack = t.ack;
+    let transition =
+        async {
+            assert_eq!(wait_for_signal(first_in_flight).await.unwrap(), first_id);
+            if mark_answer_only {
+                // Both cards were selected before the first detach. Prepare an unrelated card
+                // at the second card's deadline, then restore the earlier clock before replying.
+                let _at_deadline = FixedClock::at(second.expires_at_ms);
+                prepare_hour_card(&t, "unrelated-agent", second.expires_at_ms);
+                let answer_only: bool = t.f.rig.db().query_row(
+                "SELECT active=1 AND settled_card_id IS NULL AND answer_until_ms IS NOT NULL
+                   FROM secret_agent_cards WHERE request_id=?1",
+                [&second.request_id], |r| r.get(0),
+            ).unwrap();
+                assert!(answer_only);
+            }
+            assert!(t.f.rig.store.agent_card_is_unasked(&second.request_id));
+            release.send(()).unwrap();
+        };
+    tokio::join!(fleet_agent_card_pass(&t.f, &mut ack), transition);
+    let expected = if mark_answer_only {
+        vec![first_id]
+    } else {
+        vec![first_id, second_id]
+    };
+    assert_eq!(detach_calls(&t.f), expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_detach_pass_skips_a_selected_card_that_became_answer_only() {
+    detach_while_a_previous_detach_is_in_flight(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_detach_pass_sends_both_selected_cards_when_both_stay_open() {
+    detach_while_a_previous_detach_is_in_flight(false).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -308,6 +454,176 @@ async fn an_answer_returned_by_detach_counts_once_beside_the_feed() {
         t.feed(vec![answer.clone()]).await;
     }
     assert_eq!(detach_calls(&t.f), [card_id(&body)]);
+}
+
+async fn file_hour_card(t: &mut Answers, agent: &str) -> (OpenCard, Value) {
+    let card = prepare_hour_card(t, agent, t.now);
+    t.pass().await;
+    let body = t.f.requests(FILINGS).last().cloned().unwrap();
+    assert!(body["grant"]["hour"].is_object());
+    assert!(t.card_active(&card_id(&body)));
+    (card, body)
+}
+
+fn hour_card_permanent_answer(t: &Answers, body: &Value) -> (Value, Vec<u8>) {
+    let (choice, _, _) = alternative(body, 0);
+    let signed = container(body, 0, &t.device);
+    let mut record = grant_answer(&card_id(body), &choice, &signed);
+    record["grant"] = body["grant"].clone();
+    (record, signed)
+}
+
+#[tokio::test(start_paused = true)]
+async fn recorded_press_times_reach_the_agent_card_feed_path() {
+    let choices: Value = serde_json::from_str(include_str!(
+        "../fixtures/cingulate/grant-hour-v1/key-card-other-choices.json"
+    ))
+    .unwrap();
+    let login: Value = serde_json::from_str(include_str!(
+        "../fixtures/cingulate/grant-hour-v1/login-card-in-its-last-hour.json"
+    ))
+    .unwrap();
+    for (sample, press) in [
+        (
+            &choices["local-desktop"]["until-you-revoke-it"],
+            1_700_000_300_000_i64,
+        ),
+        (&login["local-desktop"], 1_700_084_600_000_i64),
+    ] {
+        let mut t = Answers::new().await;
+        enable_hour_cards(&t, false);
+        t.now = 1_700_000_000_000;
+        let _at_filing = FixedClock::at(t.now);
+        let (card, body) = file_hour_card(&mut t, "recorded-press").await;
+        assert_eq!(card.expires_at_ms, 1_700_086_400_000);
+        let mut record = sample["requester_get"]["reply"]["result"].clone();
+        assert_eq!(record["state"], "answered");
+        assert_eq!(record["answered_at_ms"], press);
+        // Fit the recorded answer to this vault's synthetic card and signer without changing
+        // when Approvals said it was answered.
+        let (local, signed) = hour_card_permanent_answer(&t, &body);
+        for field in [
+            "elicitation_id",
+            "answered_choice_id",
+            "grant_container_b64url",
+            "grant",
+        ] {
+            record[field] = local[field].clone();
+        }
+        let late = card.expires_at_ms + 1;
+        let _after_deadline = FixedClock::at(late);
+        t.feed(vec![record]).await;
+        assert_eq!(
+            t.f.rig.store.fleet_card_answer_containers(late).unwrap(),
+            [signed]
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_press_times_void_only_their_own_answers_and_do_not_break_the_page() {
+    let mut t = Answers::new().await;
+    enable_hour_cards(&t, false);
+    let _clock = FixedClock::at(t.now);
+    let mut records = Vec::new();
+    let mut voided = Vec::new();
+    let deadline = t.now + 86_400_000;
+    let invalid = [
+        None,
+        Some(json!({"bad":true})),
+        Some(json!(-1)),
+        Some(json!(deadline)),
+        Some(json!(deadline + 1)),
+    ];
+    for (i, time) in invalid.into_iter().enumerate() {
+        let (card, body) = file_hour_card(&mut t, &format!("invalid-time-{i}")).await;
+        assert_eq!(card.expires_at_ms, deadline);
+        let (mut answer, _) = hour_card_permanent_answer(&t, &body);
+        if let Some(time) = time {
+            answer["answered_at_ms"] = time;
+        }
+        records.push(answer);
+        voided.push(card);
+    }
+    let (pending_card, pending_body) = file_hour_card(&mut t, "pending-winner").await;
+    let (mut pending, _) = hour_card_permanent_answer(&t, &pending_body);
+    pending["state"] = json!("pending");
+    pending["answered_at_ms"] = json!(t.now);
+    records.push(pending);
+
+    let (expired_card, expired_body) = file_hour_card(&mut t, "expired-winner").await;
+    records.push(
+        json!({"elicitation_id":card_id(&expired_body), "state":"expired", "settled_at":t.now}),
+    );
+
+    let old = t
+        .file(fleet_agent_card_head("old-control", 1), "scope", t.now)
+        .await;
+    let (old_choice, _, _) = alternative(&old, 1);
+    let signed = container(&old, 1, &t.device);
+    records.push(grant_answer(&card_id(&old), &old_choice, &signed));
+    t.feed(records).await;
+
+    let db = t.f.rig.db();
+    for card in voided {
+        let (active, preparations): (bool, i64) = db
+            .query_row(
+                "SELECT c.active, (SELECT count(*) FROM secret_prepared_records p
+                    WHERE p.request_id=c.request_id AND p.active=1)
+               FROM secret_agent_cards c WHERE c.request_id=?1",
+                [&card.request_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((active, preparations), (false, 0));
+    }
+    let pending: (bool, Option<String>) = db
+        .query_row(
+            "SELECT active, settled_card_id FROM secret_agent_cards WHERE request_id=?1",
+            [&pending_card.request_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(pending, (true, None));
+    let expired: (bool, Option<String>) = db
+        .query_row(
+            "SELECT active, settled_card_id FROM secret_agent_cards WHERE request_id=?1",
+            [&expired_card.request_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(expired, (false, None));
+    assert_eq!(t.count("SELECT count(*) FROM secret_pending_answers"), 1);
+    assert_eq!(
+        t.f.rig.store.fleet_card_answer_containers(t.now).unwrap(),
+        [signed]
+    );
+    assert_eq!(t.count("SELECT count(*) FROM fleet_secret_grant_use"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_detach_permanent_answer_without_a_valid_press_time_waits_for_the_feed() {
+    // A clock set back before 1970 reads zero. Even then the press is valid.
+    for (time, valid) in [(Some(0), true), (None, false), (Some(-1), false)] {
+        let mut t = Answers::with_detach().await;
+        enable_hour_cards(&t, true);
+        let _clock = FixedClock::at(t.now);
+        let (_, body) = file_hour_card(&mut t, "detach-press").await;
+        let (mut record, signed) = hour_card_permanent_answer(&t, &body);
+        if let Some(time) = time {
+            record["answered_at_ms"] = json!(time);
+        }
+        t.f.answer(DETACH, Reply::Ok(record.clone()));
+        t.pass_after(30 * SECOND).await;
+        assert_eq!(detach_calls(&t.f), [card_id(&body)]);
+        assert!(t.card_active(&card_id(&body)));
+        let expected = if valid { vec![signed.clone()] } else { vec![] };
+        let store = Arc::clone(&t.f.rig.store);
+        assert_eq!(store.fleet_card_answer_containers(t.now).unwrap(), expected);
+        record["answered_at_ms"] = json!(t.now);
+        t.feed(vec![record]).await;
+        assert_eq!(store.fleet_card_answer_containers(t.now).unwrap(), [signed]);
+    }
 }
 
 /// The vault tells Approvals once for each card that no program waits for its answer. When

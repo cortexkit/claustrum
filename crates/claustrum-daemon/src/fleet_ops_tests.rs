@@ -11,6 +11,7 @@ async fn fleet_guard_routes_admit_only_callosum_and_require_closed_params() {
     let before = store.audit_tip().unwrap();
     for (op, params) in [
         (callosum_fleet::DELIVER, json!({"container_b64url":"!", "extra":true})),
+        (callosum_fleet::SHOWN, json!({"container_b64url":"!", "extra":true})),
         (callosum_fleet::HELD, json!({"extra":true})),
         (callosum_fleet::CAUGHT_UP, json!({"through":0, "extra":true})),
     ] {
@@ -31,6 +32,9 @@ async fn fleet_guard_routes_admit_only_callosum_and_require_closed_params() {
     for invalid in [json!({"cursor": null}), json!({"cursor": 1}), json!({"cursor":"bad"})] {
         assert_invalid_fleet_params(&surface, &admin, 120, callosum_fleet::HELD, invalid).await;
     }
+    for invalid in [json!(null), json!([]), json!({}), json!({"container_b64url":null}), json!({"container_b64url":1})] {
+        assert_invalid_fleet_params(&surface, &admin, 120, callosum_fleet::SHOWN, invalid).await;
+    }
     assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::CAUGHT_UP, json!({"through":u64::MAX})).await, wrap_result(json!({})));
     assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::DELIVER, json!({"container_b64url":"!"})).await, wrap_result(json!({})));
     assert_eq!(routed_json(&surface, &admin, 120, callosum_fleet::HELD, json!({})).await, wrap_result(json!({"containers_b64url":[]})));
@@ -41,6 +45,32 @@ async fn fleet_guard_routes_admit_only_callosum_and_require_closed_params() {
 fn fleet_guard_manifest_declares_grant_and_revoke() {
     let manifest = serde_json::to_value(manifest("claustrum", None)).unwrap();
     assert_eq!(manifest["role_declarations"]["fleet-guard/v1"], json!({"kinds":["fleet-revoke/v1", "fleet-grant/v1"]}));
+}
+
+#[test]
+fn fleet_guard_manifest_declares_shown_operation_and_advertises_the_capability() {
+    let m = manifest("claustrum", None);
+    let operations: Vec<_> = m
+        .provides
+        .iter()
+        .filter_map(|role| match role {
+            ProviderRole::ManagementSurface { operations, .. } => Some(operations),
+            _ => None,
+        })
+        .flatten()
+        .filter(|op| op.name == "fleet.record_shown")
+        .collect();
+    assert_eq!(operations.len(), 1);
+    assert_eq!(operations[0].kind, ManagementOperationKind::Mutate);
+    assert_eq!(
+        m.capabilities
+            .unwrap()
+            .provides
+            .iter()
+            .filter(|name| *name == "fleet-guard-shown/v1")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

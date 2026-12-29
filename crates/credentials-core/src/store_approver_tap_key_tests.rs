@@ -438,7 +438,16 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
         ]]
     );
     // Later migrations add these empty tables.
-    for table in ["fleet_record_arrivals", "login_moves"] {
+    for table in [
+        "fleet_pending_shown_revokes",
+        "fleet_record_arrivals",
+        "login_moves",
+        "replacement_ledger",
+        "replacement_sign_in_fence",
+        "replacement_token_fence",
+        "restore_receipts",
+        "terminal_history_outbox",
+    ] {
         assert_eq!(after.remove(table), Some(vec![]));
     }
     assert_eq!(after, before);
@@ -647,7 +656,7 @@ fn approver_tap_sentence_always_ends_the_question_whole() {
     assert_eq!(
         ask(texts::permission(fp, secret)),
         "Allow Cedar (agent …4444) to use the secret hetzner for api.hetzner.cloud until you \
-         remove it. From then on, everyday permissions need only a press."
+         revoke it. From then on, everyday permissions need only a press."
     );
     let bot = ask(texts::permission(fp, texts::one_bot()));
     assert!(bot.contains(" Allowed: Change, Read"), "{bot}");
@@ -680,7 +689,7 @@ fn approver_tap_sentence_always_ends_the_question_whole() {
         "{question}"
     );
     assert!(
-        question.ends_with(&format!(" until you remove it, and 31 more.{SENTENCE}")),
+        question.ends_with(&format!(" until you revoke it, and 31 more.{SENTENCE}")),
         "{question}"
     );
 

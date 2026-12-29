@@ -45,6 +45,8 @@ mod local_revokes;
 pub(super) use local_revokes::{more_grants, Intent};
 #[path = "store_fleet_off_target.rs"]
 mod off_target;
+#[path = "store_fleet_pending_shown.rs"]
+pub(super) mod pending_shown;
 #[path = "store_fleet_recovered_grants.rs"]
 mod recovered_grants;
 #[path = "store_secret_catch_up.rs"]
@@ -57,6 +59,8 @@ mod secret_head_stamps;
 pub(crate) mod secret_switch;
 #[path = "store_fleet_record_secrets.rs"]
 pub(crate) mod secrets;
+#[path = "store_fleet_shown.rs"]
+pub(super) mod shown;
 #[path = "store_fleet_record_suppression.rs"]
 mod suppression;
 pub(crate) use grants::TIMED_START_GRACE_MS;
@@ -73,6 +77,7 @@ pub use keys::{
 pub use left_out::LeftOut;
 pub use local_revokes::{LocalRevokeSubmission, PendingLocalRevoke};
 pub use off_target::InertSecretListing;
+pub use pending_shown::ShownRevokeProbe;
 pub use secret_catch_up::SecretCatchUpStatus;
 pub use secret_grant_states::{
     CopyKey, GrantStateReport, GrantStateReports, ReportedGrantState, GRANT_STATE_FRESH_MS,
@@ -84,6 +89,9 @@ pub use secret_switch::{
     commit::SecretSwitchDataStep,
     LegacyTable, SecretSwitchRefusal, SecretSwitchRetireSet, SwitchInventoryEntry, SwitchOutcome,
     SwitchRole, VerifiedHead,
+};
+pub use shown::{
+    ShownGrant, ShownGroup, ShownHolder, ShownMember, ShownStatus, MAX_SHOWN_STATUS_RECORDS,
 };
 
 #[cfg(test)]
@@ -666,7 +674,11 @@ impl FleetRecordTransaction<'_, '_> {
         hash: &str,
         answer: &RecordAnswer,
     ) -> rusqlite::Result<bool> {
-        self.settle(key, hash, "final", answer)
+        let changed = self.settle(key, hash, "final", answer)?;
+        if changed {
+            self.void_pinned_card_answer(key, None)?;
+        }
+        Ok(changed)
     }
 
     fn settle(

@@ -2,6 +2,10 @@
 
 //! Claustrum credential consumer for subc-supervised modules.
 //!
+//! With Settings protection, use `ClaustrumCredentialResolver::with_consumer`
+//! and the module's registered SDK consumer. `new` requires a launch nonce,
+//! which the service does not issue to a module registered through its channel.
+//!
 //! Disable default features to reuse the decoders and watch tracker
 //! without the socket transport or SDK dependency.
 //!
@@ -1033,9 +1037,18 @@ impl std::fmt::Debug for ClaustrumCredentialResolver {
 
 #[cfg(feature = "transport")]
 impl ClaustrumCredentialResolver {
-    /// Creates a lazy resolver for a supervised consumer. Bind identity carries
-    /// harness/session labels only; a route's project comes from its session scope.
-    /// Claim-bound modules must use `with_consumer` instead (feature `consumer`).
+    /// Only for a process that receives a launch nonce. Opens its own connection lazily.
+    ///
+    /// **With Settings protection, use `with_consumer` instead** (default feature
+    /// `consumer`). Construction succeeds without a nonce, but the first vault call
+    /// fails with `AuthRequired` before the credential request is sent. The connection
+    /// file and module ID do not prove that the service registered the module.
+    #[cfg_attr(
+        feature = "consumer",
+        deprecated(
+            note = "Use with_consumer for CortexKit modules: vault calls fail when Settings protection is on. This constructor remains available for programs outside CortexKit modules, which have no module connection."
+        )
+    )]
     pub fn new(connection_file_path: PathBuf, consumer_module_id: impl Into<String>) -> Self {
         let target = Arc::new(LiveCredentialGetTarget::new(
             Arc::new(LiveCredentialConnector {
@@ -1052,17 +1065,26 @@ impl ClaustrumCredentialResolver {
         }
     }
 
-    /// Creates a resolver with an explicit supervised consumer module ID.
-    /// Claim-bound modules must use `with_consumer` instead (feature `consumer`).
+    /// Like `new`, requires a launch nonce. With Settings protection use `with_consumer`.
     #[doc(hidden)]
+    #[cfg_attr(
+        feature = "consumer",
+        deprecated(
+            note = "Use with_consumer for CortexKit modules: vault calls fail when Settings protection is on. This constructor remains available for programs outside CortexKit modules, which have no module connection."
+        )
+    )]
     pub fn with_live_consumer_identity(
         connection_file_path: PathBuf,
         consumer_module_id: String,
     ) -> Self {
+        // This compatibility constructor deliberately delegates to the legacy path.
+        #[allow(deprecated)]
         Self::new(connection_file_path, consumer_module_id)
     }
 
     /// Uses the caller's SDK connection, including its module claim binding.
+    /// Use this constructor for modules registered through the service's
+    /// registration channel, including when Settings protection is on.
     /// Legacy module-ID/launch-nonce identity overrides would conflict with a
     /// claim-bound connection, so this resolver leaves identity binding to the SDK.
     /// The consumer is shared because `SubcConsumer` is not `Clone`; dropping

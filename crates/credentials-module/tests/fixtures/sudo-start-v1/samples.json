@@ -1,0 +1,310 @@
+{
+  "capabilities": [
+    "sudo-start/v1"
+  ],
+  "cases": [
+    {
+      "caller": "reserved:aft",
+      "case": "first_start_pending",
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "name": "sudo",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A"
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "command": "apt upgrade",
+            "expects": "password prompt",
+            "program": "sudo",
+            "purpose": "update packages",
+            "start_id": "11111111111111111111111111111111",
+            "target": {
+              "user": "root"
+            },
+            "undoable": "no",
+            "use": "sudo_password",
+            "workdir": "/home/alice"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "expires_at_ms": 1760000600000,
+          "request_id": "01K742SG000000000000000001",
+          "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMjIzMzQ0NTU2Njc3ODg5OTAwMTEyMjMzNDQ1NTY2IiwiY29tbWFuZCI6ImFwdCB1cGdyYWRlIiwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIl0sImV4cGVjdHMiOiJwYXNzd29yZCBwcm9tcHQiLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6YWExMWJiMjJjYzMzZGQ0NGVlNTVmZjY2MDAxMTIyMzMiLCJwcm9ncmFtIjoic3VkbyIsInB1cnBvc2UiOiJ1cGRhdGUgcGFja2FnZXMiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUs3NDJTRzAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImtpbmQiOiJsb2NhbF9wcm9ncmFtIiwibmFtZSI6InN1ZG8ifSwidGFyZ2V0Ijp7InVzZXIiOiJyb290In0sInVuZG9hYmxlIjoibm8iLCJ1c2UiOiJzdWRvX3Bhc3N3b3JkIiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YxIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0",
+          "status": "approval_required"
+        }
+      }
+    },
+    {
+      "caller": "reserved:aft",
+      "case": "approved_start_used",
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "name": "sudo",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A"
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "command": "apt upgrade",
+            "expects": "password prompt",
+            "program": "sudo",
+            "purpose": "update packages",
+            "start_id": "11111111111111111111111111111111",
+            "target": {
+              "user": "root"
+            },
+            "undoable": "no",
+            "use": "sudo_password",
+            "workdir": "/home/alice"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "kind": "local_program",
+          "status": "released",
+          "use": "sudo_password",
+          "value": "fixture password"
+        }
+      }
+    },
+    {
+      "caller": "reserved:aft",
+      "case": "same_start_after_use",
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "name": "sudo",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A"
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "command": "apt upgrade",
+            "expects": "password prompt",
+            "program": "sudo",
+            "purpose": "update packages",
+            "start_id": "11111111111111111111111111111111",
+            "target": {
+              "user": "root"
+            },
+            "undoable": "no",
+            "use": "sudo_password",
+            "workdir": "/home/alice"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "expires_at_ms": 1760000600000,
+          "request_id": "01K742SG000000000000000004",
+          "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMjIzMzQ0NTU2Njc3ODg5OTAwMTEyMjMzNDQ1NTY2IiwiY29tbWFuZCI6ImFwdCB1cGdyYWRlIiwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIl0sImV4cGVjdHMiOiJwYXNzd29yZCBwcm9tcHQiLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6YWExMWJiMjJjYzMzZGQ0NGVlNTVmZjY2MDAxMTIyMzMiLCJwcm9ncmFtIjoic3VkbyIsInB1cnBvc2UiOiJ1cGRhdGUgcGFja2FnZXMiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUs3NDJTRzAwMDAwMDAwMDAwMDAwMDAwNCIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImtpbmQiOiJsb2NhbF9wcm9ncmFtIiwibmFtZSI6InN1ZG8ifSwidGFyZ2V0Ijp7InVzZXIiOiJyb290In0sInVuZG9hYmxlIjoibm8iLCJ1c2UiOiJzdWRvX3Bhc3N3b3JkIiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YxIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0",
+          "status": "approval_required"
+        }
+      }
+    },
+    {
+      "caller": "reserved:aft",
+      "case": "second_start_while_first_grant_unused",
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "name": "sudo",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A"
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "command": "apt upgrade",
+            "expects": "password prompt",
+            "program": "sudo",
+            "purpose": "update packages",
+            "start_id": "22222222222222222222222222222222",
+            "target": {
+              "user": "root"
+            },
+            "undoable": "no",
+            "use": "sudo_password",
+            "workdir": "/home/alice"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "expires_at_ms": 1760000600000,
+          "request_id": "01K742SG000000000000000002",
+          "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMjIzMzQ0NTU2Njc3ODg5OTAwMTEyMjMzNDQ1NTY2IiwiY29tbWFuZCI6ImFwdCB1cGdyYWRlIiwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIl0sImV4cGVjdHMiOiJwYXNzd29yZCBwcm9tcHQiLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6YWExMWJiMjJjYzMzZGQ0NGVlNTVmZjY2MDAxMTIyMzMiLCJwcm9ncmFtIjoic3VkbyIsInB1cnBvc2UiOiJ1cGRhdGUgcGFja2FnZXMiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUs3NDJTRzAwMDAwMDAwMDAwMDAwMDAwMiIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImtpbmQiOiJsb2NhbF9wcm9ncmFtIiwibmFtZSI6InN1ZG8ifSwidGFyZ2V0Ijp7InVzZXIiOiJyb290In0sInVuZG9hYmxlIjoibm8iLCJ1c2UiOiJzdWRvX3Bhc3N3b3JkIiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YxIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0",
+          "status": "approval_required"
+        }
+      }
+    },
+    {
+      "caller": "reserved:aft",
+      "case": "unbound_with_capability",
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "name": "sudo",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A"
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "command": "apt upgrade",
+            "expects": "password prompt",
+            "program": "sudo",
+            "purpose": "update packages",
+            "target": {
+              "user": "root"
+            },
+            "undoable": "no",
+            "use": "sudo_password",
+            "workdir": "/home/alice"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "expires_at_ms": 1760000600000,
+          "request_id": "01K742SG000000000000000003",
+          "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJhc2tpbmdfbWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMjIzMzQ0NTU2Njc3ODg5OTAwMTEyMjMzNDQ1NTY2IiwiY29tbWFuZCI6ImFwdCB1cGdyYWRlIiwiY292ZXJhZ2UiOiJzY29wZSIsImR1cmF0aW9ucyI6WyJvbmNlIl0sImV4cGVjdHMiOiJwYXNzd29yZCBwcm9tcHQiLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6YWExMWJiMjJjYzMzZGQ0NGVlNTVmZjY2MDAxMTIyMzMiLCJwcm9ncmFtIjoic3VkbyIsInB1cnBvc2UiOiJ1cGRhdGUgcGFja2FnZXMiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3NjAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUs3NDJTRzAwMDAwMDAwMDAwMDAwMDAwMyIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImtpbmQiOiJsb2NhbF9wcm9ncmFtIiwibmFtZSI6InN1ZG8ifSwidGFyZ2V0Ijp7InVzZXIiOiJyb290In0sInVuZG9hYmxlIjoibm8iLCJ1c2UiOiJzdWRvX3Bhc3N3b3JkIiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YxIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0",
+          "status": "approval_required"
+        }
+      }
+    },
+    {
+      "caller": "reserved:aft",
+      "case": "invalid_start_id",
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "name": "sudo",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A"
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "command": "apt upgrade",
+            "expects": "password prompt",
+            "program": "sudo",
+            "purpose": "update packages",
+            "start_id": "ABC",
+            "target": {
+              "user": "root"
+            },
+            "undoable": "no",
+            "use": "sudo_password",
+            "workdir": "/home/alice"
+          }
+        }
+      },
+      "response": {
+        "code": "invalid_params"
+      }
+    },
+    {
+      "caller": "reserved:aft",
+      "case": "older_home",
+      "request": {
+        "method": "secret.use",
+        "params": {
+          "name": "sudo",
+          "stamp": {
+            "attributes": {
+              "agent_id": "agent-A"
+            },
+            "kind": "head",
+            "owner": {
+              "kind": "reserved",
+              "module_id": "prefrontal-core"
+            },
+            "owner_authorized": true,
+            "ref": "H",
+            "scope_epoch": 7
+          },
+          "target": {
+            "command": "apt upgrade",
+            "expects": "password prompt",
+            "program": "sudo",
+            "purpose": "update packages",
+            "start_id": "11111111111111111111111111111111",
+            "target": {
+              "user": "root"
+            },
+            "undoable": "no",
+            "use": "sudo_password",
+            "workdir": "/home/alice"
+          }
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "vault_update_needed",
+            "remedy_member": "fed-computer:aa11bb22cc33dd44ee55ff6600112233"
+          }
+        }
+      }
+    }
+  ]
+}

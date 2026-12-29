@@ -211,6 +211,7 @@ pub enum PhoneOperation {
     Revoke {
         grant_id: String,
     },
+    ShownRevoke(ShownRevokeRequest),
     /// `secret.home`: where this account's agent secrets live. It needs a current
     /// pairing, like `secret.list`, but no registered phone keys, because a phone asks it
     /// before it knows which vault to register with.
@@ -454,17 +455,25 @@ impl EncryptedStore {
         page: FleetPageInputs<'_>,
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
-        self.fenced_write(|tx| {
-            if let Some(refusal) =
-                super::operator::serving_home_role_conn(tx).phone_deposit_refusal()
-            {
-                return Ok(refusal);
-            }
-            let mut reply = self.secret_list_tx(tx, clock(), page)?;
-            self.attach_secret_sync(tx, page, &mut reply)?;
-            Ok(Ok(reply))
-        })
-        .map_err(|_| SecretError::StoreError)?
+        let mut retirement = None;
+        let answer = self
+            .fenced_write(|tx| {
+                if let Some(refusal) =
+                    super::operator::serving_home_role_conn(tx).phone_deposit_refusal()
+                {
+                    return Ok(refusal);
+                }
+                let now = clock();
+                let mut reply = self.secret_list_tx(tx, now, page)?;
+                self.attach_secret_sync(tx, page, &mut reply)?;
+                retirement = self.attach_shown_grants(tx, page, now, &mut reply);
+                Ok(Ok(reply))
+            })
+            .map_err(|_| SecretError::StoreError)?;
+        if let (Ok(_), Some(retirement)) = (&answer, retirement) {
+            retirement.commit();
+        }
+        answer
     }
 
     pub fn secret_desktop_delete_request(
@@ -651,6 +660,55 @@ impl EncryptedStore {
         before_deadline: impl FnOnce() -> bool,
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
+        self.secret_approver_operation_with_inputs(
+            device,
+            pairing,
+            observed_at_ms,
+            op,
+            page,
+            None,
+            before_deadline,
+            clock,
+        )
+    }
+
+    /// Apply a shown revoke only with the daemon's request-scoped evidence.
+    #[allow(clippy::too_many_arguments)]
+    pub fn secret_approver_operation_with_shown_revoke(
+        &self,
+        device: ApproverDevice<'_>,
+        pairing: Option<&ApproverPairing>,
+        observed_at_ms: i64,
+        op: &PhoneOperation,
+        machine: Option<&str>,
+        evidence: &ShownRevokeEvidence,
+        before_deadline: impl FnOnce() -> bool,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
+        self.secret_approver_operation_with_inputs(
+            device,
+            pairing,
+            observed_at_ms,
+            op,
+            FleetPageInputs::default(),
+            Some((machine, evidence)),
+            before_deadline,
+            clock,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn secret_approver_operation_with_inputs(
+        &self,
+        device: ApproverDevice<'_>,
+        pairing: Option<&ApproverPairing>,
+        observed_at_ms: i64,
+        op: &PhoneOperation,
+        page: FleetPageInputs<'_>,
+        shown_revoke: Option<(Option<&str>, &ShownRevokeEvidence)>,
+        before_deadline: impl FnOnce() -> bool,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
         let fingerprint = device.fingerprint;
         if device.class == ApproverClass::App
             && matches!(
@@ -671,6 +729,7 @@ impl EncryptedStore {
                     | PhoneOperation::DeleteRequest { .. }
                     | PhoneOperation::DeleteElsewhereRequest { .. }
             );
+        let mut retirement = None;
         let answer = self.fenced_write_or_rollback(|tx| {
             let apply = || -> rusqlite::Result<Result<Value, SecretError>> {
             let admitted = before_deadline();
@@ -789,6 +848,7 @@ impl EncryptedStore {
                 PhoneOperation::List => {
                     let mut reply = self.secret_list_tx(tx, op_now, page)?;
                     self.attach_secret_sync(tx, page, &mut reply)?;
+                    retirement = self.attach_shown_grants(tx, page, op_now, &mut reply);
                     Ok(Ok(reply))
                 }
                 // A list names its signer by the key's own fingerprint. Before the switch to fleet
@@ -809,7 +869,11 @@ impl EncryptedStore {
                         op_now,
                     )
                 }
-                PhoneOperation::Revoke { grant_id } => self.revoke_grant_tx(tx, grant_id, &device.route_id(), op_now, None),
+                PhoneOperation::Revoke { grant_id } => self.revoke_grant_tx(tx, grant_id, &device.route_id(), op_now, None, None),
+                PhoneOperation::ShownRevoke(request) => {
+                    let (machine, evidence) = shown_revoke.unzip();
+                    self.revoke_shown_grant_tx(tx, request, machine.flatten(), evidence, &device.route_id(), op_now, false)
+                }
                 PhoneOperation::Register { .. } | PhoneOperation::DepositKeys | PhoneOperation::Home => unreachable!(),
             }
             };
@@ -822,6 +886,9 @@ impl EncryptedStore {
                 result => Ok(result),
             })
         }).map_err(|_| SecretError::StoreError)?.unwrap_or_else(Err);
+        if let (Ok(_), Some(retirement)) = (&answer, retirement) {
+            retirement.commit();
+        }
         if answer == Err(SecretError::PhoneKeyConflict) {
             // Diagnostics cannot turn the stable conflict reply into a storage error.
             let actor = device.route_id();

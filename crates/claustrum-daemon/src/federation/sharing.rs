@@ -300,7 +300,7 @@ async fn apply(
 const MAX_SHARING_RETRY_SECONDS: u64 = 60;
 
 /// Delay after consecutive failed attempts: 1, 2, 4, 8, 16, 32, then at most 60 seconds.
-fn retry_delay(failures: u32) -> Duration {
+pub(super) fn retry_delay(failures: u32) -> Duration {
     Duration::from_secs(
         1u64.checked_shl(failures.saturating_sub(1))
             .unwrap_or(u64::MAX)
@@ -630,7 +630,7 @@ pub(super) async fn next_notice(
     feed: &str,
 ) -> Result<Option<Value>, String> {
     let event = if first {
-        tokio::time::timeout(ADMIN_OP_BUDGET, subscription.next_event())
+        bounded_first_notice(subscription)
             .await
             .map_err(|_| format!("no first {feed} notice within the setup budget"))?
     } else {
@@ -644,6 +644,12 @@ pub(super) async fn next_notice(
             Err(format!("{feed} watch answered instead of streaming"))
         }
     }
+}
+
+pub(super) async fn bounded_first_notice(
+    subscription: &mut Subscription,
+) -> Result<Result<SubscriptionEvent, OutboundError>, tokio::time::error::Elapsed> {
+    tokio::time::timeout(ADMIN_OP_BUDGET, subscription.next_event()).await
 }
 
 #[cfg(test)]

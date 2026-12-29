@@ -26,6 +26,7 @@ CAUSES = 'causes-claustrum.json'
 CAUSES_BYTES = '{"sample":"café"}\n'.encode()
 RELEASE_RUNNERS = {
     'darwin-arm64': 'macos-15',
+    'darwin-x64': 'macos-15',
     'linux-x64': 'ubuntu-latest',
     'linux-arm64': 'ubuntu-24.04-arm',
     'windows-x64': 'windows-latest',
@@ -858,8 +859,9 @@ run_check probe echo CK_GATE_UNCHECKED'''
         workflow = text('.github/workflows/release.yml')
         self.assertNotIn('cargo update', workflow)
         build = self.release_step('Build release binaries')['run']
-        for command in ('build', 'zigbuild'):
-            self.assertIn(f'cargo {command} --config target/release-paths.toml --locked', build)
+        self.assertIn('build=(build --config target/release-paths.toml --locked --release)', build)
+        self.assertIn('build[0]=zigbuild', build)
+        self.assertIn('cargo "${build[@]}" --bin ck-claustrum --bin ck-auth', build)
 
     def test_release_assets_use_only_the_ancestry_checked_commit(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
@@ -942,10 +944,16 @@ run_check probe echo CK_GATE_UNCHECKED'''
         verify = self.release_step('Verify uploaded asset names and checksums')
         self.assertEqual(verify['env']['ASSET_MATRIX'], '${{ needs.prepare.outputs.asset_matrix }}')
 
+    def test_release_build_matrix_has_all_six_platforms(self):
+        entries = json.loads(self.release_matrix())['include']
+        self.assertEqual(len(entries), 6)
+        self.assertIn('darwin-x64', {entry['platform'] for entry in entries})
+
     def test_release_archives_carry_third_party_notices_for_their_own_target(self):
         entries = json.loads(self.release_matrix())['include']
         self.assertEqual({entry['platform']: entry['notices_target'] for entry in entries}, {
             'darwin-arm64': 'aarch64-apple-darwin',
+            'darwin-x64': 'x86_64-apple-darwin',
             'linux-x64': 'x86_64-unknown-linux-gnu.2.28',
             'linux-arm64': 'aarch64-unknown-linux-gnu.2.28',
             'windows-x64': 'x86_64-pc-windows-msvc',
@@ -1026,6 +1034,7 @@ run_check probe echo CK_GATE_UNCHECKED'''
             'linux-arm64': ('aarch64-unknown-linux-gnu',
                             '958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f',
                             '5917d5416884cba0f23c2653016f7f2df2ec04e74eb6b259598fecc066f8c429'),
+             'darwin-x64': ('x86_64-apple-darwin', None, None),
         })
         install = self.release_step('Install Zig and cargo-zigbuild')
         self.assertEqual(install['if'], "matrix.platform && runner.os == 'Linux'")
@@ -1042,10 +1051,10 @@ run_check probe echo CK_GATE_UNCHECKED'''
         self.assertIn('https://ziglang.org/download/$ZIG_VERSION/$zig.tar.xz', run)
         self.assertIn('https://github.com/rust-cross/cargo-zigbuild/releases/download/v$CARGO_ZIGBUILD_VERSION/$zigbuild.tar.xz', run)
 
-    def test_release_build_selects_linux_glibc_target(self):
+    def test_release_build_selects_linux_glibc_and_intel_macos_targets(self):
         build = self.release_step('Build release binaries')
         entries = json.loads(self.release_matrix())['include']
-        self.executable('cargo', 'printf "%s\\n" "$@" "CFLAGS=$CFLAGS"')
+        self.executable('cargo', 'printf "%s\\n" "$@" "CFLAGS=$CFLAGS" "MIN=${MACOSX_DEPLOYMENT_TARGET:-}"')
         # aws-lc doesn't remove its folder from its C code itself on Windows.
         c_flags = {'windows-x64': '-d1trimfile:/cargo-home',
                    'windows-arm64': '-Xclang -fmacro-prefix-map=/cargo-home='}
@@ -1055,22 +1064,31 @@ run_check probe echo CK_GATE_UNCHECKED'''
             os_name = {'linux': 'Linux', 'darwin': 'macOS', 'windows': 'Windows'}[platform.split('-')[0]]
             target = entry.get('rust_target', '')
             with self.subTest(platform=platform):
-                result = self.run_shell(build['run'], dict(self.env, RUNNER_OS=os_name, LINUX_RUST_TARGET=target,
-                                                               CARGO_HOME='/cargo-home', CFLAGS='', TEST_HOST=entry['notices_target'].removesuffix('.2.28')))
+                host = 'aarch64-apple-darwin' if os_name == 'macOS' else entry['notices_target'].removesuffix('.2.28')
+                result = self.run_shell(build['run'], dict(self.env, RUNNER_OS=os_name, RUST_TARGET=target,
+                                                               CARGO_HOME='/cargo-home', CFLAGS='', TEST_HOST=host))
                 self.assertEqual(result.returncode, 0, result.stdout)
                 config = ['--config', 'target/release-paths.toml']
                 # Without the static runtime the Windows programs need Microsoft's installed.
                 written = (ROOT / config[1]).read_text()
                 self.assertEqual('+crt-static' in written, os_name == 'Windows')
                 self.assertIn('--remap-path-prefix=/toolchain=/rust', written)
+                self.assertIn(f'[target.{target or host}]', written)
                 expected = ['zigbuild', *config, '--locked', '--release', '--target', f'{target}.2.28'] if os_name == 'Linux' else ['build', *config, '--locked', '--release']
+                if platform == 'darwin-x64':
+                    expected += ['--target', 'x86_64-apple-darwin']
                 self.assertEqual(result.stdout.splitlines(), expected + [
-                    '--bin', 'ck-claustrum', '--bin', 'ck-auth', 'CFLAGS=' + c_flags.get(platform, '')])
+                    '--bin', 'ck-claustrum', '--bin', 'ck-auth', 'CFLAGS=' + c_flags.get(platform, ''),
+                    'MIN=' + ('15.0' if os_name == 'macOS' else '')])
+
+        install = self.release_step('Install the Intel macOS Rust target')
+        self.assertEqual(install['if'], "matrix.platform == 'darwin-x64'")
+        self.assertEqual(install['run'].strip(), 'rustup target add x86_64-apple-darwin')
 
     def test_release_checks_both_linux_binaries_before_any_asset_upload(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
         assets = workflow['jobs']['assets']
-        self.assertEqual(assets['env']['LINUX_RUST_TARGET'], '${{ matrix.rust_target }}')
+        self.assertEqual(assets['env']['RUST_TARGET'], '${{ matrix.rust_target }}')
         self.assertEqual(assets['env']['RELEASE_DIR'],
                          "${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}")
         steps = {step.get('name'): step for step in assets['steps']}
@@ -1108,6 +1126,23 @@ run_check probe echo CK_GATE_UNCHECKED'''
                    APP_STORE_CONNECT_API_ISSUER_ID='test-issuer-id',
                    TRACE=os.fspath(self.root / 'trace'))
 
+        self.executable('lipo', '''
+[[ "$1" == -archs && -f "$2" ]] || exit 99
+case "$2" in
+  */ck-claustrum) echo "${STUB_DAEMON_ARCH:-${STUB_ARCH:-arm64}}" ;;
+  */ck-auth) echo "${STUB_CLI_ARCH:-${STUB_ARCH:-arm64}}" ;;
+  *) exit 99 ;;
+esac
+''')
+        self.executable('otool', '''
+echo "$2:"
+printf '\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n'
+printf '\t%s (compatibility version 1.0.0, current version 1.0.0)\n' "${STUB_LIBRARY:-/System/Library/Frameworks/Security.framework/Versions/A/Security}"
+''')
+        self.executable('vtool', '''
+[[ "$1" == -show-build && -f "$2" ]] || exit 99
+printf 'Load command 9\n      cmd LC_BUILD_VERSION\n platform %s\n    minos %s\n' "${STUB_PLATFORM:-MACOS}" "${STUB_MINIMUM:-15.0}"
+''')
         self.executable('security', '''
 record() { printf '%s' "$1" >> "$TRACE"; shift; printf ' <%s>' "$@" >> "$TRACE"; echo >> "$TRACE"; }
 record security "$@"
@@ -1198,15 +1233,22 @@ fi
 
     def test_macos_release_signs_notarizes_and_checksums_the_same_zip_bytes(self):
         env = self.prepare_macos_release()
-        result = self.run_macos_release(env)
+        for platform, arch in (('darwin-arm64', 'arm64'), ('darwin-x64', 'x86_64')):
+            with self.subTest(platform=platform):
+                self.assert_macos_signing_for_platform(dict(env, STUB_ARCH=arch), platform)
+                shutil.rmtree(self.root / 'dist')
+                (self.root / 'trace').unlink()
+
+    def assert_macos_signing_for_platform(self, env, platform):
+        result = self.run_macos_release(env, platform)
         self.assertEqual(result.returncode, 0, result.stdout)
         dist = self.root / 'dist'
-        expected = [f'{binary}-darwin-arm64.zip{suffix}'
+        expected = [f'{binary}-{platform}.zip{suffix}'
                     for binary in ('ck-auth', 'ck-claustrum') for suffix in ('', '.sha256')]
         self.assertEqual(sorted(path.name for path in dist.iterdir()), sorted(expected))
         submitted = dict(line.split(' ', 1) for line in (self.root / 'submitted-digests').read_text().splitlines())
         for binary in ('ck-claustrum', 'ck-auth'):
-            archive = dist / f'{binary}-darwin-arm64.zip'
+            archive = dist / f'{binary}-{platform}.zip'
             payload = archive.read_bytes()
             digest = hashlib.sha256(payload).hexdigest()
             self.assertEqual(submitted[archive.name], digest)
@@ -1229,6 +1271,57 @@ fi
             self.assertLess(trace.index(quarantine), trace.index(check))
         self.assertNotIn('test-private-key', result.stdout)
         self.assertNotIn('test-private-key', trace)
+
+    def test_macos_release_refuses_either_wrong_processor_before_signing(self):
+        env = self.prepare_macos_release()
+        for platform, wanted, other in (('darwin-arm64', 'arm64', 'x86_64'), ('darwin-x64', 'x86_64', 'arm64')):
+            for variable, program in (('STUB_DAEMON_ARCH', 'ck-claustrum'), ('STUB_CLI_ARCH', 'ck-auth')):
+                for arch in (other, 'arm64 x86_64'):
+                    with self.subTest(platform=platform, program=program, arch=arch):
+                        result = self.run_macos_release(dict(env, STUB_ARCH=wanted, **{variable: arch}), platform)
+                        self.assertEqual(result.returncode, 1, result.stdout)
+                        self.assertIn(f"{program} has architecture '{arch}'; {platform} requires exactly '{wanted}'", result.stdout)
+        self.assertFalse((self.root / 'trace').exists(), 'no release signing or notarization may start')
+        self.assertFalse((self.root / 'dist').exists())
+        result = self.run_macos_release(env, 'linux-x64')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('not a macOS release target: linux-x64', result.stdout)
+
+    def test_macos_release_checks_the_deployment_floor_for_both_processors(self):
+        env = self.prepare_macos_release()
+        for platform, arch in (('darwin-arm64', 'arm64'), ('darwin-x64', 'x86_64')):
+            for overrides in ({'STUB_MINIMUM': '15.1'}, {'STUB_PLATFORM': 'IOS'}, {'STUB_MINIMUM': 'unknown'}):
+                with self.subTest(platform=platform, overrides=overrides):
+                    result = self.run_macos_release(dict(env, STUB_ARCH=arch, **overrides), platform)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn('must target macOS 15.0', result.stdout)
+        self.assertFalse((self.root / 'trace').exists())
+
+    def test_macos_release_refuses_a_library_from_outside_macos(self):
+        env = self.prepare_macos_release()
+        for library in ('/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib', '/usr/local/lib/libz.dylib', '@rpath/libx.dylib'):
+            with self.subTest(library=library):
+                result = self.run_macos_release(dict(env, STUB_LIBRARY=library))
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(library, result.stdout)
+        self.assertFalse((self.root / 'trace').exists(), 'no release signing or notarization may start')
+
+    def test_downloaded_macos_command_is_verified_without_signing_credentials(self):
+        env = self.prepare_macos_release()
+        archive = self.root / 'downloaded.zip'
+        with zipfile.ZipFile(archive, 'w') as package:
+            package.write(self.root / 'source/ck-auth', 'ck-auth')
+        command = f'bash "{ROOT / "scripts/macos-sign-notarize.sh"}" --verify-only "{archive}" ck-auth'
+        env = {key: value for key, value in env.items() if not key.startswith('APP_STORE_CONNECT_')}
+        self.assertEqual(self.run_shell(command, env).returncode, 0)
+        result = self.run_shell(command, dict(env, STUB_NOTARIZED_CHECK='fail'))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('Apple did not confirm notarization', result.stdout)
+        trace = (self.root / 'trace').read_text()
+        self.assertIn('codesign <--verify> <--strict> <--check-notarization>', trace)
+        self.assertNotIn('security', trace)
+        self.assertNotIn('xcrun', trace)
+        self.assertNotIn('codesign <--force>', trace)
 
     def test_macos_release_requires_secrets_and_exactly_one_developer_identity(self):
         env = self.prepare_macos_release()
@@ -1311,6 +1404,7 @@ fi
         signed = steps['Sign, package, notarize and verify the macOS command']
         app = steps['Make the macOS app of the vault']
         checked = steps['Check the macOS app in its finished ZIP']
+        arch_check = steps['Check both macOS release binaries before signing']
         placed = steps['Put the macOS app beside the other assets']
         cleanup = steps['Remove signing credentials']
 
@@ -1330,6 +1424,10 @@ fi
         for step in mac_lane:
             self.assertEqual(step['if'], "runner.os == 'macOS'")
             self.assertNotIn('continue-on-error', step)
+        self.assertEqual(arch_check['if'], "runner.os == 'macOS'")
+        self.assertEqual(arch_check['env'], {'PLATFORM': '${{ matrix.platform }}'})
+        self.assertEqual(arch_check['run'], 'bash scripts/check-release-macos.sh "$PLATFORM" '
+                                           '"$RELEASE_DIR/ck-claustrum" "$RELEASE_DIR/ck-auth"')
         self.assertEqual(key['env'], {'APP_STORE_CONNECT_API_KEY': '${{ secrets.APP_STORE_CONNECT_API_KEY }}'})
         self.assertEqual(signed['env'], {
             'APP_STORE_CONNECT_API_KEY_PATH': '${{ runner.temp }}/notary-key.p8',
@@ -1342,7 +1440,9 @@ fi
                                         'target/notices/THIRD-PARTY-NOTICES.md ck-auth')
         # The app is signed with the certificate, notarized, and checked as a finished ZIP.
         self.assertRegex(app['uses'], r'^cortexkit/commons/\.github/actions/macos-module-app@[0-9a-f]{40}$')
-        self.assertEqual(checked['uses'], app['uses'])
+        app_uses = [step['uses'] for job in workflow['jobs'].values() for step in job['steps']
+                    if step.get('uses', '').startswith('cortexkit/commons/.github/actions/macos-module-app@')]
+        self.assertEqual(app_uses, [app['uses']] * 3)
         self.assertEqual(app['with'], {
             'module-id': 'claustrum',
             'program': '${{ env.RELEASE_DIR }}/ck-claustrum',
@@ -1365,7 +1465,8 @@ fi
         # An ad hoc package cannot bypass the signing lane through the old
         # cross-platform packing step.
         self.assertNotIn('--sign -', signed['run'])
-        self.assertLess(names.index('Build release binaries'), names.index(imported['name']))
+        self.assertLess(names.index('Build release binaries'), names.index(arch_check['name']))
+        self.assertLess(names.index(arch_check['name']), names.index(imported['name']))
         self.assertLess(names.index(imported['name']), names.index('Generate third-party notices'))
         self.assertLess(names.index('Generate third-party notices'), names.index(key['name']))
         lane = [names.index(step['name']) for step in mac_lane]
@@ -1387,6 +1488,33 @@ fi
         self.assertIn('codesign --verify --strict --check-notarization --test-requirement="=notarized" "$program"', source)
         self.assertIn("xattr -w com.apple.quarantine", source)
         self.assertNotIn('stapler staple', source)
+
+    def test_intel_proof_checks_downloaded_signed_programs_on_the_native_runner(self):
+        jobs = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))['jobs']
+        proof = jobs['intel_proof']
+        self.assertEqual(proof['name'], 'Verify Intel macOS packages and tests')
+        self.assertEqual(proof['runs-on'], 'macos-15-intel')
+        self.assertEqual(proof['needs'], ['prepare', 'assets'])
+        self.assertEqual(proof['if'], 'inputs.rehearse')
+        self.assertNotIn('secrets.', json.dumps(proof))
+        steps = {step.get('name'): step for step in proof['steps']}
+        download = steps['Download the finished Intel packages']
+        self.assertTrue(download['uses'].startswith('actions/download-artifact@'))
+        self.assertEqual(download['with'], {'name': 'rehearsal-darwin-x64', 'path': 'claustrum/dist'})
+        lane = ('Download the finished Intel packages', 'Verify the Intel runner',
+                'Check the downloaded Intel ZIPs and checksums',
+                'Check the downloaded Intel app signature and notarization',
+                'Check the downloaded Intel command signature and notarization',
+                'Start both packaged programs natively')
+        self.assertEqual(sorted(lane, key=list(steps).index), list(lane))
+        for name in lane:
+            self.assertNotIn('if', steps[name])
+            self.assertNotIn('continue-on-error', steps[name])
+        self.assertEqual(steps[lane[3]]['with']['mode'], 'check')
+        self.assertEqual(steps[lane[3]]['with']['archive'], 'claustrum/dist/ck-claustrum-darwin-x64.zip')
+        self.assertEqual(steps[lane[4]]['run'],
+                         'bash scripts/macos-sign-notarize.sh --verify-only dist/ck-auth-darwin-x64.zip ck-auth')
+        self.assertIn('scripts/verify-packaged-programs.sh dist', steps[lane[5]]['run'])
 
     def test_release_secret_expansions_refuse_before_touching_apple_tools(self):
         imported = self.release_step('Import Developer ID certificate')
@@ -1433,7 +1561,7 @@ fi
                 reads_only = step['name'] == 'Refuse to replace a published release'
                 self.assertEqual(step['if'], not_rehearsal if reads_only else real_only)
         self.assertEqual(jobs['publish']['needs'], 'verify')
-        self.assertEqual(jobs['verify']['needs'], ['prepare', 'assets', 'module_page', 'tested_packages'])
+        self.assertEqual(jobs['verify']['needs'], ['prepare', 'assets', 'intel_proof', 'module_page', 'tested_packages'])
         self.assertEqual(set(jobs), {*jobs['verify']['needs'], 'verify', 'publish'})
 
         steps = {step.get('name'): step for job in jobs.values() for step in job['steps']}
@@ -1443,10 +1571,10 @@ fi
                      'Verify uploaded asset names and checksums',
                      "Write the release's title and text"):
             self.assertNotIn('if', steps[name], name)
-        # These two run on every platform's own leg; the test legs beside them build nothing.
-        for name in ('Build release binaries', 'Verify the platform package inventory',
-                     'Verify packaged versions and revisions'):
+        for name in ('Build release binaries', 'Verify the platform package inventory'):
             self.assertEqual(steps[name]['if'], 'matrix.platform', name)
+        self.assertEqual(steps['Verify packaged versions and revisions']['if'],
+                         "matrix.platform && matrix.platform != 'darwin-x64'")
         # The shared packager still runs in every non-macOS rehearsal. macOS uses
         # its signing, notarization and packaging lane.
         self.assertEqual(steps['Package assets']['if'], "matrix.platform && runner.os != 'macOS'")
@@ -1482,6 +1610,8 @@ fi
             f'rehearsal-{platform}' for platform in RELEASE_RUNNERS]
         for artifact_name in expected_downloads:
             self.assertTrue(artifact_pattern_matches(pattern, artifact_name), artifact_name)
+            trial = steps['Download the tested packages in place of a draft']['with']['pattern']
+            self.assertTrue(artifact_pattern_matches(trial, artifact_name), artifact_name)
 
     def test_every_leg_of_a_rehearsal_only_builds_a_package_or_only_tests(self):
         assets = module('lib/workflow-gates').parse_workflow(
@@ -1506,8 +1636,9 @@ fi
                         self.assertFalse([key for key in step.get('with', {}) if 'cache' in key])
                         self.assertNotRegex(step.get('run', ''), r'cargo test|test-parts|sccache|CARGO_PROFILE')
                     self.assertLessEqual({'Build release binaries', 'Check that no build folder is in the programs',
-                                          'Generate third-party notices', 'Verify packaged versions and revisions',
+                                          'Generate third-party notices',
                                           'Upload rehearsal archives'}, names)
+                    self.assertEqual('Verify packaged versions and revisions' in names, leg['platform'] != 'darwin-x64')
                 else:
                     # A test leg must never store something under a package's name, and none
                     # of its steps sees a secret.
@@ -1783,6 +1914,7 @@ fi
         library = self.root / 'scripts/lib'
         library.mkdir(parents=True)
         shutil.copyfile(ROOT / 'scripts/lib/ckdev-binary.sh', library / 'ckdev-binary.sh')
+        shutil.copyfile(ROOT / 'scripts/verify-packaged-programs.sh', library.parent / 'verify-packaged-programs.sh')
         dist = self.root / 'dist'
         dist.mkdir()
         (dist / 'artifact.zip').touch()
@@ -2189,7 +2321,8 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         # Facts that used to live only in the release page's hand-written footer now
         # have one home in the operator runbook's manual-install section.
         runbook = ' '.join(text('docs/operator-runbook.md').split())
-        for phrase in ('built on the platform they run on', '.zip.sha256',
+        for phrase in ('Intel macOS assets are cross-compiled on Apple Silicon',
+                       'other assets build on their target architecture', '.zip.sha256',
                        'Developer ID signed', 'Gatekeeper', 'quarantine attribute',
                        'ck auth bootstrap', 'no master key has been provisioned',
                        'Keychain', 'Credential Manager', 'Secret Service',
@@ -2344,7 +2477,7 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         self.assertEqual(workflow['permissions'], {'contents': 'read'})
         ci = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))
         self.assertEqual(ci['permissions'], {'contents': 'read'})
-        steps = [step for job in workflow['jobs'].values() for step in job['steps']]
+        steps = [step for name, job in workflow['jobs'].items() if name != 'intel_proof' for step in job['steps']]
         repositories = [step.get('with', {}).get('repository') for step in steps]
         self.assertNotIn('cortexkit/subconscious', repositories)
         self.assertNotIn('cortexkit/commons', repositories)

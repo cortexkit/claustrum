@@ -562,6 +562,7 @@ pub fn refusal_class(code: &str) -> &'static str {
 struct StandInState {
     cancelled_watches: usize,
     catalog_modules: Vec<Value>,
+    catalog_complete: Option<bool>,
     catalog_reads: usize,
     held_opens: HashMap<String, Held>,
     gated_opens: HashMap<String, Held>,
@@ -622,6 +623,14 @@ const COMMAND_HANG_GUARD: Duration = Duration::from_secs(10);
 impl SharedCallosumStandIn {
     pub fn set_catalog_modules(&self, modules: Vec<Value>) {
         self.state.lock().unwrap().catalog_modules = modules;
+    }
+
+    #[allow(
+        dead_code,
+        reason = "only some test binaries simulate service restarts"
+    )]
+    pub fn set_catalog_complete(&self, complete: Option<bool>) {
+        self.state.lock().unwrap().catalog_complete = complete;
     }
 
     /// How often `catalog.list` was asked for.
@@ -1213,23 +1222,22 @@ async fn serve_one(
         if frame.header.channel == 0 {
             match body.get("op").and_then(Value::as_str) {
                 Some("catalog.list") => {
-                    let modules = {
+                    let (modules, complete) = {
                         let mut state = state.lock().unwrap();
                         state.catalog_reads += 1;
-                        state.catalog_modules.clone()
+                        (state.catalog_modules.clone(), state.catalog_complete)
                     };
+                    let mut catalog = json!({"generation": 1, "modules": modules, "subc_ops": []});
+                    if let Some(complete) = complete {
+                        catalog["catalog_complete"] = json!(complete);
+                    }
                     let reply = Frame::build(
                         FrameType::Response,
                         Flags::new(false, Priority::Interactive, false),
                         0,
                         0,
                         frame.header.corr,
-                        serde_json::to_vec(&json!({
-                            "generation": 1,
-                            "modules": modules,
-                            "subc_ops": [],
-                        }))
-                        .unwrap(),
+                        serde_json::to_vec(&catalog).unwrap(),
                     )
                     .unwrap();
                     let _ = write_frame(&mut *writer.lock().await, &reply).await;

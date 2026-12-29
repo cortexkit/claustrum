@@ -10,7 +10,7 @@ use credentials_core::refresh_adapters::mcp;
 
 use super::{
     commit_login_admin, has_flag, login_id_is_valid, login_shared, optional, preflight_login,
-    CliError, GlobalArgs,
+    CliError, GlobalArgs, LoginMethod,
 };
 
 /// Whether a provider flag belongs to one of the Google-family login flows.
@@ -119,6 +119,7 @@ pub fn cmd_login(
     let replace = has_flag(args, "--replace") || replace_override;
     let preflighted_key = preflight_login(
         global,
+        LoginMethod::ProviderSignIn,
         &id,
         replace,
         already_exists_message(wire.default_id(), &id),
@@ -235,44 +236,12 @@ pub(super) fn cmd_own_client(
     provider: OwnClientProvider,
 ) -> Result<(), CliError> {
     let json = has_flag(args, "--json");
-    let result = own_client_login(global, args, &id, provider, json);
+    let result = match own_client_login(global, args, &id, provider, json) {
+        Ok(Some(reply)) => return super::report::requiredln!("{reply}"),
+        result => result.map(|_| ()),
+    };
     if let (true, Err(error)) = (json, &result) {
-        let (code, class) = match error {
-            CliError::OwnClient(error) => (
-                error.code(),
-                if matches!(error, OwnClientError::Provider) {
-                    "transient"
-                } else {
-                    "permanent"
-                },
-            ),
-            CliError::Store(error) => (
-                error.wire_code().unwrap_or("store_error"),
-                error.wire_class().unwrap_or("transient"),
-            ),
-            CliError::RouteRefused(reason) => reason
-                .split_once('/')
-                .and_then(|(code, rest)| {
-                    let class = rest.split(':').next()?;
-                    (matches!(class, "permanent" | "transient")
-                        && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
-                    .then_some((code, class))
-                })
-                .unwrap_or(("store_error", "transient")),
-            CliError::Usage(_) => ("invalid_params", "permanent"),
-            _ => ("login_failed", "transient"),
-        };
-        let mut reply = serde_json::json!({"error": {"code": code, "class": class}});
-        match error {
-            CliError::OwnClient(OwnClientError::ScopeNotGranted(missing))
-            | CliError::Store(credentials_core::store::StoreOpError::OwnClientScopeNotGranted(
-                missing,
-            )) => {
-                reply["error"]["missing_scopes"] = serde_json::json!(missing);
-            }
-            _ => {}
-        }
-        println!("{reply}");
+        super::report::requiredln!("{}", own_client_error_reply(error))?;
     }
     // Another sign-in saved the same id while this one waited for the browser. The JSON reply
     // above keeps the code of the refusal; the sentence is for the person.
@@ -285,13 +254,52 @@ pub(super) fn cmd_own_client(
     })
 }
 
+pub(super) fn own_client_error_reply(error: &CliError) -> serde_json::Value {
+    let (code, class) = match error {
+        CliError::OwnClient(error) => (
+            error.code(),
+            if matches!(error, OwnClientError::Provider) {
+                "transient"
+            } else {
+                "permanent"
+            },
+        ),
+        CliError::Store(error) => (
+            error.wire_code().unwrap_or("store_error"),
+            error.wire_class().unwrap_or("transient"),
+        ),
+        CliError::RouteRefused(reason) => reason
+            .split_once('/')
+            .and_then(|(code, rest)| {
+                let class = rest.split(':').next()?;
+                (matches!(class, "permanent" | "transient" | "auth_required")
+                    && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+                .then_some((code, class))
+            })
+            .unwrap_or(("store_error", "transient")),
+        CliError::Usage(_) => ("invalid_params", "permanent"),
+        _ => ("login_failed", "transient"),
+    };
+    let mut reply = serde_json::json!({"error": {"code": code, "class": class}});
+    match error {
+        CliError::OwnClient(OwnClientError::ScopeNotGranted(missing))
+        | CliError::Store(credentials_core::store::StoreOpError::OwnClientScopeNotGranted(
+            missing,
+        )) => {
+            reply["error"]["missing_scopes"] = serde_json::json!(missing);
+        }
+        _ => {}
+    }
+    reply
+}
+
 fn own_client_login(
     global: &GlobalArgs,
     args: &[String],
     id: &str,
     provider: OwnClientProvider,
     json: bool,
-) -> Result<(), CliError> {
+) -> Result<Option<serde_json::Value>, CliError> {
     use super::{browser_login, login_listener, login_shared};
     use credentials_core::admin_ops::{AdminAuditOp, StoreMode};
     use credentials_core::store::{list_meta_read_only, StoreOpError};
@@ -352,6 +360,7 @@ fn own_client_login(
     let replace = previous.is_some() || has_flag(args, "--replace");
     let key = preflight_login(
         global,
+        LoginMethod::ProviderSignIn,
         id,
         replace,
         own_client_id_taken(global, args, id, provider),
@@ -492,7 +501,7 @@ fn own_client_login(
         if let Some(org_name) = identity.org_name {
             reply["org_name"] = serde_json::json!(org_name);
         }
-        println!("{reply}");
+        return Ok(Some(reply));
     } else {
         if let Some(email) = identity.email {
             println!("account: {email}");
@@ -503,5 +512,5 @@ fn own_client_login(
         let action = if replace { "replaced" } else { "stored" };
         println!("logged in and {action} {id}");
     }
-    Ok(())
+    Ok(None)
 }

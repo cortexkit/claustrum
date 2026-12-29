@@ -61,6 +61,112 @@ fn revoke_grant_accepts_a_local_ulid_or_a_fleet_record_id_and_nothing_else() {
     }
 }
 
+#[tokio::test]
+async fn phone_shown_revoke_grammar_rejects_malformed_and_duplicate_fields_before_pairing() {
+    let (_root, store) = rig("shown-revoke-grammar");
+    let id = "0123456789abcdef0123456789abcdef";
+    let digest = "ab".repeat(32);
+    let computer = format!("fed-computer:{FP}");
+    let shown = json!({"grant_id":id,"record_digest":digest,"computer":computer});
+    let params = json!({"shown":shown});
+    let Ok(PhoneOperation::ShownRevoke(valid)) = parse(REVOKE_OP, &params) else {
+        panic!("expected shown request")
+    };
+    assert_eq!(
+        (
+            valid.grant_id.as_str(),
+            valid.record_digest.as_str(),
+            valid.computer.as_str()
+        ),
+        (id, digest.as_str(), computer.as_str())
+    );
+    let mut invalid = vec![
+        json!({}),
+        json!({"shown":null}),
+        json!({"shown":[]}),
+        // A struct decoder can also accept all its fields in a positional array.
+        json!({"shown":[id,computer,digest]}),
+        json!({"grant_id":id,"shown":shown}),
+        json!({"extra":true,"shown":shown}),
+    ];
+    for (field, value) in [
+        ("grant_id", json!("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+        ("grant_id", json!(id.to_ascii_uppercase())),
+        ("grant_id", json!(&id[..31])),
+        ("grant_id", json!(null)),
+        ("record_digest", json!(digest.to_ascii_uppercase())),
+        ("record_digest", json!(&digest[..63])),
+        ("record_digest", json!(3)),
+        ("computer", json!(FP)),
+        ("computer", json!("fed-computer:AA".to_owned() + &FP[2..])),
+        ("computer", json!(&computer[..computer.len() - 1])),
+        ("extra", json!(1)),
+    ] {
+        let mut bad = params.clone();
+        bad["shown"][field] = value;
+        invalid.push(bad);
+    }
+    for field in ["grant_id", "record_digest", "computer"] {
+        let mut bad = params.clone();
+        bad["shown"].as_object_mut().unwrap().remove(field);
+        invalid.push(bad);
+    }
+    let raw = |params: &str| format!(r#"{{"method":"{REVOKE_OP}","params":{params}}}"#);
+    let decode = |raw: String| {
+        let frame = crate::Frame::build_with_version(
+            crate::PROTOCOL_VERSION,
+            crate::FrameType::Request,
+            crate::Flags::new(false, crate::Priority::Interactive, false),
+            5,
+            1,
+            1,
+            raw.into_bytes(),
+        )
+        .unwrap();
+        crate::RouteRequest::decode(frame)
+            .body
+            .map(|request| request.params)
+    };
+    assert_eq!(decode(raw(&params.to_string())).unwrap(), params);
+    // The last value would pass a JSON Value decoder.
+    for raw in [
+        raw(&format!(r#"{{"shown":null,"shown":{shown}}}"#)),
+        raw(&format!(
+            r#"{{"shown":{{"grant_id":"wrong","grant_id":"{id}","record_digest":"{digest}","computer":"{computer}"}}}}"#
+        )),
+        raw(&format!(
+            r#"{{"shown":{{"grant_id":"{id}","record_digest":"wrong","record_digest":"{digest}","computer":"{computer}"}}}}"#
+        )),
+        raw(&format!(
+            r#"{{"shown":{{"grant_id":"{id}","record_digest":"{digest}","computer":null,"computer":"{computer}"}}}}"#
+        )),
+    ] {
+        invalid.push(decode(raw).unwrap());
+    }
+    // A later params object must not hide a shown form and turn it into an ID-only revoke.
+    assert!(decode(format!(
+        r#"{{"method":"{REVOKE_OP}","params":{params},"params":{{"grant_id":"{id}"}}}}"#
+    ))
+    .is_err());
+    assert_eq!(
+        decode(raw(&format!(r#"{{"grant_id":"wrong","grant_id":"{id}"}}"#))).unwrap(),
+        json!({"grant_id":id})
+    );
+    for params in invalid {
+        let reply = serve_with_lookup(
+            Arc::clone(&store),
+            FP,
+            Some("production"),
+            REVOKE_OP,
+            &params,
+            tokio::time::Instant::now() + PHONE_OP_DEADLINE,
+            async { panic!("malformed shown input must not look up pairing") },
+        )
+        .await;
+        assert_eq!(code(reply), "invalid_params", "{params}");
+    }
+}
+
 fn rig(tag: &str) -> (TestTempDir, Arc<EncryptedStore>) {
     let root = TestTempDir::new(format!("secret-phone-{tag}-{}", std::process::id()));
     let descriptor = cortexkit_store::StorageDescriptor {
@@ -883,4 +989,240 @@ async fn an_unregistered_phone_registers_lists_and_deposits_on_a_remote_vault_af
     );
     let listed = phone_reply(&store, "secret.list", &json!({})).await;
     assert_eq!(listed["secrets"][0]["name"], "token", "{listed}");
+}
+
+#[tokio::test]
+async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admission() {
+    use credentials_core::{
+        agent_secret::SecretScope,
+        store::fleet_records::ShownStatus,
+        test_support::{fleet_records, secret_page},
+    };
+
+    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const MACHINE: &str = "22222222222222222222222222222222";
+    const TARGET: &str = "44444444444444444444444444444444";
+    let (root, store) = rig("shown-list-admission");
+    secret_page::switched(&store, FLEET, true);
+    store
+        .set_federation_self_member_audited(
+            &format!("fed-computer:{MACHINE}"),
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
+    let scope = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: None,
+        location: "authorization_bearer".into(),
+    };
+    let signer = SigningKey::from_bytes((&[35; 32]).into()).unwrap();
+    let input = secret_page::agent_grant_input(
+        "000000000000000000000000000000cc",
+        TARGET,
+        "token",
+        &scope,
+        "agent_a",
+        false,
+        None,
+    );
+    let (key, bytes) = fleet_records::device_grant(input, FLEET, 10, 1000, &signer);
+    credentials_core::fleet_record_guard::record_shown(&store, Some(MACHINE), &bytes, 20).unwrap();
+
+    // The test route checks pairing before invoking the same page source as the daemon.
+    let read = std::sync::atomic::AtomicUsize::new(0);
+    let list = |found: bool, close_role: bool, status: ShownStatus| {
+        let store = Arc::clone(&store);
+        let db_path = root.join("store.db");
+        let read = &read;
+        let key = key.clone();
+        async move {
+            let source_store = Arc::clone(&store);
+            serve_with_lookup_and_page(
+                store,
+                FP,
+                Some("production"),
+                LIST_OP,
+                &json!({}),
+                tokio::time::Instant::now() + PHONE_OP_DEADLINE,
+                async {
+                    Some(if found {
+                        paired()
+                    } else {
+                        json!({"devices": []})
+                    })
+                },
+                Some(Box::new(move || {
+                    Box::pin(async move {
+                        read.fetch_add(1, Ordering::SeqCst);
+                        let shown_groups =
+                            source_store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
+                        assert_eq!(shown_groups.len(), 1);
+                        if close_role {
+                            let conn = rusqlite::Connection::open(db_path).unwrap();
+                            conn.execute("UPDATE secret_permission_state SET mode='forwarded'", [])
+                                .unwrap();
+                        }
+                        SecretPage {
+                            machine: Some(MACHINE.into()),
+                            shown_groups,
+                            shown_statuses: BTreeMap::from([(key, status)]),
+                            ..SecretPage::default()
+                        }
+                    })
+                })),
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        code(list(false, false, ShownStatus::Ended).await),
+        "phone_not_registered"
+    );
+    assert_eq!(read.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        code(list(true, false, ShownStatus::Ended).await),
+        "phone_not_registered"
+    );
+    assert_eq!(read.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store.fleet_shown_groups(Some(MACHINE), 20).unwrap().len(),
+        1
+    );
+
+    let conn = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    let home = format!("fed-computer:{TARGET}");
+    conn.execute(
+        "INSERT INTO settings(name,value,updated_at_ms) VALUES('secrets.home_member',?1,0)",
+        [&home],
+    )
+    .unwrap();
+    let PhoneAnswer::Reply(refusal) = list(true, true, ShownStatus::Ended).await else {
+        panic!("expected home refusal");
+    };
+    assert_eq!(
+        refusal,
+        json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":home}})
+    );
+    conn.execute("UPDATE secret_permission_state SET mode='fleet'", [])
+        .unwrap();
+    assert_eq!(
+        store.fleet_shown_groups(Some(MACHINE), 20).unwrap().len(),
+        1
+    );
+
+    let sender = credentials_core::kem::generate_key().unwrap();
+    let (deposit, _) = credentials_core::kem::public_half(&sender).unwrap();
+    let register = json!({"deposit_pub": hex_bytes(&deposit),
+        "approval_pub": hex_bytes(signer.verifying_key().to_encoded_point(false).as_bytes())});
+    assert_eq!(
+        phone_reply(&store, "secret.phone_keys_register", &register).await,
+        json!({"status":"stored"})
+    );
+    let paired_fingerprint = "55555555555555555555555555555555";
+    let PhoneAnswer::Reply(applied) =
+        list(true, false, ShownStatus::Applied(paired_fingerprint.into())).await
+    else {
+        panic!("expected a list reply");
+    };
+    assert_eq!(
+        applied["shown_grants"][0],
+        json!({
+            "computer":format!("fed-computer:{paired_fingerprint}"), "name":"token", "can_revoke":true,
+            "grant":{"grant_id":key.id, "record_digest":key.digest, "state":"live",
+                     "duration":"permanent", "holder":{"kind":"agent", "agent_id":"agent_a", "workers":false}}
+        })
+    );
+    // Fail at commit, after the list has selected the ended candidate for retirement.
+    // Neither the updated phone observation nor the in-memory removal may survive.
+    let before = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        conn.execute("UPDATE secret_phone_observations SET observed_at_ms=0", [])
+            .unwrap(),
+        1
+    );
+    conn.execute_batch(
+        "CREATE TABLE parent (id INTEGER PRIMARY KEY);
+         CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_list_commit AFTER UPDATE ON secret_phone_observations
+         BEGIN INSERT INTO child VALUES (1); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        code(list(true, false, ShownStatus::Ended).await),
+        "store_error"
+    );
+    let after = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
+    assert_eq!(after.len(), 1, "a failed list must not retire a candidate");
+    assert!(after[0].same_candidates(&before[0]));
+    let observed = || {
+        let query = "SELECT observed_at_ms FROM secret_phone_observations";
+        conn.query_row(query, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(observed(), 0);
+    conn.execute_batch("DROP TRIGGER fail_list_commit").unwrap();
+    let PhoneAnswer::Reply(page) = list(true, false, ShownStatus::Ended).await else {
+        panic!("expected list reply");
+    };
+    assert_eq!(page["mode"], "fleet");
+    assert!(observed() > 0);
+    assert!(page.get("shown_grants").is_none());
+    assert!(store
+        .fleet_shown_groups(Some(MACHINE), 20)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn trimming_keeps_a_waiting_revocation_before_an_earlier_unpressed_row() {
+    let rows = json!([
+        {"computer":"one", "name":"a", "grant":{"state":"live"}, "can_revoke":true},
+        {"computer":"two", "name":"b", "grant":{"state":"live","removing":true,
+          "removing_since_ms":20}, "can_revoke":false},
+    ]);
+    let full = json!({"mode":"fleet", "secrets":[{"name":"checked"}], "shown_grants": rows});
+    let mut fitted = full.clone();
+    fit_shown_grants(&mut fitted, wrapped_page_len(&full), wrapped_page_len);
+    assert_eq!(fitted, full);
+    let mut preferred = full.clone();
+    preferred["shown_grants"] = json!([rows[1]]);
+    fit_shown_grants(&mut fitted, wrapped_page_len(&preferred), wrapped_page_len);
+    assert_eq!(fitted, preferred);
+    assert!(fitted.get("shown_grants_incomplete").is_none());
+}
+
+#[test]
+fn shown_reply_fits_exactly_at_the_frame_body_limit_but_not_one_byte_over() {
+    let rows = json!([
+        {"computer":"fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name":"café\\first\"",
+         "grant":{"state":"live"}, "can_revoke":true},
+        {"computer":"fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name":"茶\\last\"",
+         "grant":{"state":"live"}, "can_revoke":false},
+    ]);
+    let wire_len = |page: &Value| serde_json::to_vec(&crate::wrap_result(page)).unwrap().len();
+    let mut reply = json!({"mode":"fleet", "secrets":[{"name":"résumé\\\"", "checked":""}],
+                          "shown_grants": rows});
+    assert_eq!(SECRET_LIST_BODY_LIMIT, 4_194_283);
+    let checked = "x".repeat(4_194_283 - wire_len(&reply));
+    reply["secrets"][0]["checked"] = json!(checked);
+    assert_eq!(wire_len(&reply), 4_194_283);
+    assert_eq!(limit_shown_grants(reply.clone()), reply);
+
+    reply["secrets"][0]["checked"] = json!(checked + "x");
+    assert_eq!(wire_len(&reply), 4_194_284);
+    let checked_secrets = reply["secrets"].clone();
+    let fitted = limit_shown_grants(reply);
+    assert_eq!(fitted["shown_grants"], json!([rows[0]]));
+    assert_eq!(fitted["secrets"], checked_secrets);
+
+    let base = json!({"mode":"fleet", "secrets":[{"name":"checked"}]});
+    let mut small = base.clone();
+    small["shown_grants"] = rows;
+    fit_shown_grants(&mut small, wire_len(&base), wrapped_page_len);
+    assert_eq!(small, base);
+    let mut no_eligible = base.clone();
+    fit_shown_grants(&mut no_eligible, 0, |_| {
+        panic!("the checked page must not be sized")
+    });
+    assert_eq!(no_eligible, base);
 }

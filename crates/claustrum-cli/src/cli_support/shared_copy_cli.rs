@@ -7,6 +7,7 @@ use credentials_core::shared_copy::SharedCopy;
 use credentials_core::store::{shared_copies_read_only, shared_copy_read_only, StoreOpError};
 
 use super::{store_path, CliError, GlobalArgs};
+use crate::cli_support::report::reportln;
 
 fn open(global: &GlobalArgs) -> Result<Option<rusqlite::Connection>, CliError> {
     let path = store_path(global);
@@ -52,17 +53,18 @@ pub(super) fn is_refusal(error: &CliError) -> bool {
 }
 
 /// Print one line for each login that ended on the computer it lives on.
-pub(super) fn print_ended(global: &GlobalArgs) {
+pub(super) fn print_ended(global: &GlobalArgs) -> Result<(), CliError> {
     let lines: Vec<_> = listed(global)
         .iter()
         .filter_map(SharedCopy::status_line)
         .collect();
     if !lines.is_empty() {
-        println!();
+        reportln!()?;
     }
     for line in lines {
-        println!("{line}");
+        reportln!("{line}")?;
     }
+    Ok(())
 }
 
 #[cfg(test)]

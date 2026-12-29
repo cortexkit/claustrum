@@ -1,5 +1,7 @@
 //! Vault bootstrap, signing, key minting, rotation, and approval commands.
 
+use crate::cli_support::report::{reportln, requiredln};
+
 use super::{
     cli_support::make_room::EmptyVault, commit_admin, descriptor_for, has_flag, key_cli,
     non_empty_env, open_admin_store, open_sqlite, parse_credential_id, recovery_cli, required,
@@ -55,8 +57,7 @@ pub(super) fn cmd_bootstrap(
     let choice =
         resolver::choose_key_source(&place, key_path.as_deref()).map_err(CliError::MasterKey)?;
     if options.has_flag("--check") {
-        key_cli::print_choice(&choice, options.has_flag("--json"));
-        return Ok(());
+        return key_cli::print_choice(&choice, options.has_flag("--json"));
     }
     let source = choice.source.ok_or(CliError::PasswordNeeded)?;
     if let Some(empty) = empty {
@@ -191,8 +192,11 @@ pub(super) fn cmd_public_key(global: &GlobalArgs, args: &[String]) -> Result<(),
     if !is_hex(&public.public_key_hex, 64) || !is_hex(&public.key_id, 16) {
         return Err(invalid());
     }
-    print_signing_public_key(&public);
-    Ok(())
+    requiredln!(
+        "public_key_hex {}\nkey_id {}",
+        public.public_key_hex,
+        public.key_id
+    )
 }
 
 pub(super) fn read_signing_public_key_offline(
@@ -232,8 +236,7 @@ pub(super) fn cmd_policy_root(global: &GlobalArgs, _: &[String]) -> Result<(), C
     else {
         return Err(CliError::Io("invalid policy-root reply".into()));
     };
-    println!("credential_id {credential_id}\nkey_id {key_id}\npublic_key_hex {public_key_hex}\nfingerprint {fingerprint}");
-    Ok(())
+    reportln!("credential_id {credential_id}\nkey_id {key_id}\npublic_key_hex {public_key_hex}\nfingerprint {fingerprint}")
 }
 
 pub(super) fn policy_root_help(verb: &str) -> &'static str {
@@ -285,8 +288,7 @@ pub(super) fn cmd_sign(
             "signature_hex": result["signature_hex"],
         })
     };
-    println!("{}", serde_json::to_string(&result).expect("JSON result"));
-    Ok(())
+    requiredln!("{}", serde_json::to_string(&result).expect("JSON result"))
 }
 
 /// Generate a KEM key and publish its public half for enrollment.

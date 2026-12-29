@@ -108,7 +108,7 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     EncryptedStore::migrate(&db).unwrap();
     let mut expected = before;
     let unproved = Value::Text("legacy_unproved".into());
-    let [_, flow_grants, entry_grants, _, _, intents, _] = expected.as_mut_slice() else {
+    let [_, flow_grants, entry_grants, pending, _, intents, _] = expected.as_mut_slice() else {
         panic!("expected one snapshot per legacy table");
     };
     for row in flow_grants.iter_mut().chain(entry_grants.iter_mut()) {
@@ -117,6 +117,9 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     for row in entry_grants {
         // `bound_at_request`: nothing in an old row says that it was.
         row.push(Value::Integer(0));
+    }
+    for row in pending {
+        row.push(Value::Null);
     }
     intents[0].extend([
         Value::Text("local".into()),
@@ -137,6 +140,10 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
         assert_eq!(
             rows(conn, "SELECT sign_in FROM secret_grants")?,
             [vec![Value::Integer(0)]]
+        );
+        assert_eq!(
+            rows(conn, "SELECT sudo_start_id FROM secret_grants")?,
+            [vec![Value::Null]]
         );
         Ok(())
     })
@@ -177,6 +184,50 @@ pub(super) fn initial_rows(table: &str) -> Vec<Vec<Value>> {
 }
 
 #[test]
+fn release_0_8_2_can_read_the_snapshot_not_the_upgraded_store() {
+    let (dir, db) = super::taxonomy_tests::sqlite("pending-revoke-rollback", 78);
+    let release_schema = 97;
+    migrate_through_for_test(&db, release_schema).unwrap();
+    let backup = dir.join("before-pending-revokes.db");
+    db.with_conn_mut(|conn| {
+        conn.execute("INSERT INTO settings (name, value, updated_at_ms) VALUES ('rollback_fixture', 'synthetic', 1)", [])?;
+        conn.execute("VACUUM INTO ?1", [backup.to_str().unwrap()])?;
+        Ok(())
+    }).unwrap();
+    EncryptedStore::migrate(&db).unwrap();
+    let upgraded = db.with_conn(read_schema_version).unwrap();
+    assert_eq!(upgraded, super::PENDING_SHOWN_REVOKES_SCHEMA_VERSION);
+    assert!(super::refuse_store_ahead_of_binary(upgraded, release_schema).is_err());
+
+    let restore = dir.join("restored.db");
+    std::fs::copy(backup, &restore).unwrap();
+    let restored = rusqlite::Connection::open(restore).unwrap();
+    let recorded = read_schema_version(&restored).unwrap();
+    assert_eq!(recorded, release_schema);
+    super::refuse_store_ahead_of_binary(recorded, release_schema).unwrap();
+    assert_eq!(
+        restored
+            .query_row(
+                "SELECT value FROM settings WHERE name = 'rollback_fixture'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "synthetic"
+    );
+    assert_eq!(
+        restored
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE name = 'fleet_pending_shown_revokes'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
     let (_dir, db) = rig("columns");
     let tables = || {
@@ -209,6 +260,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             }
             if with_provenance && table == "retired_secret_grants" {
                 expected.push("sign_in");
+            }
+            if with_provenance && matches!(table, "secret_agent_cards" | "retired_secret_grants") {
+                expected.push("sudo_start_id");
             }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?
@@ -272,10 +326,16 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "fleet_join_keep",
                 "fleet_record_arrivals",
                 "fleet_local_action_removals",
+                "fleet_pending_shown_revokes",
                 "grant_revoke_applications",
                 "grant_revoke_confirmations",
                 "grant_revoke_narrowed_pairs",
                 "login_moves",
+                "replacement_ledger",
+                "replacement_sign_in_fence",
+                "replacement_token_fence",
+                "restore_receipts",
+                "terminal_history_outbox",
             ]
             .map(str::to_owned),
         )
@@ -283,6 +343,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
     assert_eq!(tables(), expected_current.into_iter().collect::<Vec<_>>());
     db.with_conn(|conn| {
         assert_eq!(read_schema_version(conn)?, newest_migration_version());
+        let names = rows(conn, "SELECT name FROM pragma_table_info('fleet_pending_shown_revokes') ORDER BY cid")?;
+        let expected = "fleet_id grant_id target_computer_id pairing_fingerprint grant_digest display_json expires_at_ms pressed_at_ms revoke_id revoke_digest confirmed_at_ms";
+        assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
         check_shapes(conn, true)
     })
     .unwrap();

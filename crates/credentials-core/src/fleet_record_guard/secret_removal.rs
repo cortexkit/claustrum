@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use super::{
     effect, fixed_ids,
     flow_bindings::applied_flow_rows,
-    list_inert_secret_copies,
+    off_target::list_inert_secret_copies_with_history,
     secret_preparation::{action_survives, is_checked_use},
 };
 use crate::store::fleet_records::{AcceptedGrant, FleetRecordTransaction, SecretCatchUpStatus};
@@ -30,10 +30,9 @@ pub(crate) enum SecretRemoval {
     AlreadyStarted,
 }
 
-/// This computer's accepted secret grants that still allow use, each with the row keys
-/// that still do: not replaced, not expired, not cancelled by a signed revoke and not
-/// narrowed by an earlier local removal. `permissions.list` lists exactly these rows, so a
-/// listed fleet secret row is always one a removal can find.
+/// This computer's accepted secret grants that can still be removed: not replaced, expired,
+/// cancelled by a signed revoke or narrowed by an earlier local removal. Keep grants whose
+/// start is ahead of the clock here so a removal can stop them before they start serving.
 pub(super) fn live_own_grants(
     tx: &FleetRecordTransaction<'_, '_>,
     fleet: &str,
@@ -75,6 +74,7 @@ pub(crate) fn remove_secret_grant(
     id: &str,
     machine: Option<&str>,
     now: u64,
+    history_rows: Option<&mut Vec<serde_json::Value>>,
 ) -> rusqlite::Result<SecretRemoval> {
     let fleet = tx.current_fleet()?;
     if fleet.is_empty() || !tx.permission_mode_is_fleet()? {
@@ -83,13 +83,14 @@ pub(crate) fn remove_secret_grant(
     let own = live_own_grants(tx, &fleet, now)?
         .into_iter()
         .find(|(grant, _)| grant.key.id == id);
-    let (started, open): (Vec<_>, Vec<_>) = list_inert_secret_copies(tx, &fleet)?
-        .into_iter()
-        .filter(|copy| copy.key.id == id)
-        .partition(|copy| copy.removed);
+    let (started, open): (Vec<_>, Vec<_>) =
+        list_inert_secret_copies_with_history(tx, &fleet, history_rows.is_some())?
+            .into_iter()
+            .filter(|copy| copy.key.id == id)
+            .partition(|copy| copy.removed);
     let copy_targets: BTreeSet<String> = open
-        .into_iter()
-        .map(|copy| copy.target_computer_id)
+        .iter()
+        .map(|copy| copy.target_computer_id.clone())
         .collect();
     match (own, copy_targets.len()) {
         // The page lists such a copy until its computer reports it gone, so a second
@@ -104,6 +105,31 @@ pub(crate) fn remove_secret_grant(
         (None, 1) => {
             let target = copy_targets.first().expect("one target");
             tx.queue_off_target_removal(&fleet, target, id, None, &new_id()?, now)?;
+            if let Some(history) = history_rows {
+                let mut seen = BTreeSet::new();
+                let mut open = open;
+                open.sort_by_key(|copy| {
+                    std::cmp::Reverse(
+                        copy.rows
+                            .iter()
+                            .filter_map(|row| {
+                                row.history_row.as_ref()?.get("granted_at_ms")?.as_u64()
+                            })
+                            .max(),
+                    )
+                });
+                for copy in open.into_iter().filter(|copy| {
+                    copy.expires_at_ms
+                        .is_none_or(|end| u64::try_from(end).is_ok_and(|end| now < end))
+                }) {
+                    for row in copy.rows.into_iter().filter(|row| !row.removed) {
+                        if let Some(rendered) = row.history_row.filter(|_| seen.insert(row.row_key))
+                        {
+                            history.push(rendered);
+                        }
+                    }
+                }
+            }
             Ok(SecretRemoval::Removed)
         }
     }
@@ -233,9 +259,18 @@ pub(crate) fn remove_deleted_credential_grants(
 /// Whether the switch to fleet permissions is done and the fleet's records are here.
 pub(super) fn leftovers_can_end(tx: &FleetRecordTransaction<'_, '_>) -> rusqlite::Result<bool> {
     let fleet = tx.current_fleet()?;
+    fleet_secret_records_ready(tx, &fleet)
+}
+
+/// A fleet page's unchecked rows and leftover removals both require completed catch-up
+/// for a named fleet that is not paused.
+pub(crate) fn fleet_secret_records_ready(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+) -> rusqlite::Result<bool> {
     Ok(!fleet.is_empty()
         && tx.secret_catch_up_status()? == SecretCatchUpStatus::Complete
-        && !tx.fleet_is_paused(&fleet)?)
+        && !tx.fleet_is_paused(fleet)?)
 }
 
 /// Remove, in the same way, the grants of secrets that an earlier version of the vault deleted

@@ -1,12 +1,15 @@
 //! Only the running vault knows which shared permissions count on this computer.
 //! Use its Secrets page, not a reconstruction from the signed records on disk.
 
-use crate::{admin_client, GlobalArgs, MasterKey};
+use crate::{admin_client, cli_support::report::reportln, CliError, GlobalArgs, MasterKey};
 use credentials_core::store::OperatorSecretListing;
 use serde::Deserialize;
 use serde_json::Value;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+
+use super::super::shown_grants;
 
 const INCOMPLETE: &str = "Saved-key permissions cannot be shown. Check that the vault is running and up to date, then try again.";
 const CATCHING_UP: &str = "The vault is catching up on shared permissions. Try again in a moment.";
@@ -17,6 +20,8 @@ pub(super) struct Permissions {
     by_name: BTreeMap<String, Vec<Grant>>,
     ssh: Vec<SshKey>,
     elsewhere: Vec<Computer>,
+    shown: Vec<ShownRow>,
+    shown_incomplete: bool,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +31,10 @@ struct Page {
     ssh_keys: Vec<SshKey>,
     #[serde(default)]
     other_computers: Vec<Computer>,
+    #[serde(default)]
+    shown_grants: Vec<ShownRow>,
+    #[serde(default)]
+    shown_grants_incomplete: bool,
 }
 
 #[derive(Deserialize)]
@@ -92,9 +101,9 @@ enum Holder {
     },
 }
 
-impl Grant {
-    fn summary(&self) -> String {
-        let holder = match &self.holder {
+impl Holder {
+    fn label(&self) -> String {
+        match self {
             Holder::Agent { agent_id, workers } => format!(
                 "agent:{} {}",
                 agent_id.as_deref().unwrap_or("unknown"),
@@ -109,11 +118,34 @@ impl Grant {
                 version,
                 install_id,
             } => format!("flow:{flow_id}@{version}/{install_id}"),
-        };
-        let mut line = format!("{holder} {} state={}", self.duration, self.state);
+        }
+    }
+}
+
+impl Grant {
+    fn summary(&self) -> String {
+        let mut line = format!(
+            "{} {} state={}",
+            self.holder.label(),
+            self.duration,
+            self.state
+        );
         if self.removing {
             line.push_str(" removing=true");
         }
+        self.append_scope(&mut line);
+        write!(
+            line,
+            " last_use={}",
+            self.last_use_ms
+                .map_or_else(|| "never".into(), |n| n.to_string())
+        )
+        .unwrap();
+        line
+    }
+
+    // Two grants can name the same computer, key and holder but allow different actions.
+    fn append_scope(&self, line: &mut String) {
         if self.sign_in {
             line.push_str(" sign_in=true");
         }
@@ -126,14 +158,65 @@ impl Grant {
         }
         write!(
             line,
-            " expiry={} last_use={}",
+            " expiry={}",
             self.expires_at_ms
-                .map_or_else(|| "none".into(), |n| n.to_string()),
-            self.last_use_ms
-                .map_or_else(|| "never".into(), |n| n.to_string())
+                .map_or_else(|| "none".into(), |n| n.to_string())
         )
         .unwrap();
+    }
+}
+
+#[derive(Deserialize)]
+struct ShownRow {
+    computer: String,
+    name: String,
+    grant: ShownGrant,
+    can_revoke: bool,
+}
+
+#[derive(Deserialize)]
+struct ShownGrant {
+    record_digest: String,
+    removing_since_ms: Option<i64>,
+    #[serde(flatten)]
+    details: Grant,
+}
+
+impl ShownRow {
+    fn line(&self) -> String {
+        let grant = &self.grant.details;
+        let mut line = format!(
+            "Remote report: secret|{} computer={} holder={} signer=unknown state={} duration={}",
+            self.name,
+            self.computer,
+            grant.holder.label(),
+            grant.state,
+            grant.duration,
+        );
+        grant.append_scope(&mut line);
+        if grant.removing {
+            if let Some(since) = self.grant.removing_since_ms {
+                write!(
+                    line,
+                    "; {}",
+                    shown_grants::waiting_label(&self.computer, since)
+                )
+                .unwrap();
+            } else {
+                line.push_str("; removal has started");
+            }
+        } else if self.can_revoke && grant.state == "live" {
+            if let Some(reference) =
+                shown_grants::reference(&self.computer, &grant.grant_id, &self.grant.record_digest)
+            {
+                write!(line, " {reference}").unwrap();
+            }
+        }
         line
+    }
+
+    fn print(&self) -> Result<(), CliError> {
+        reportln!("{}", self.line().escape_debug())
     }
 }
 
@@ -226,11 +309,15 @@ impl Permissions {
             by_name,
             ssh: page.ssh_keys,
             elsewhere: page.other_computers,
+            shown: page.shown_grants,
+            shown_incomplete: page.shown_grants_incomplete,
         })
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.by_name.values().all(Vec::is_empty)
+        !self.shown_incomplete
+            && self.shown.is_empty()
+            && self.by_name.values().all(Vec::is_empty)
             && self
                 .ssh
                 .iter()
@@ -242,30 +329,31 @@ impl Permissions {
                 .all(|s| s.fleet_grants.is_empty())
     }
 
-    pub(super) fn print_under(&self, name: &str) {
+    pub(super) fn print_under(&self, name: &str) -> Result<(), CliError> {
         for grant in self.by_name.get(name).into_iter().flatten() {
-            println!("  grant {} {}", grant.grant_id, grant.summary());
+            reportln!("  grant {} {}", grant.grant_id, grant.summary())?;
         }
+        Ok(())
     }
 
-    pub(super) fn print(&self, with_inventory: bool) {
+    pub(super) fn print(&self, with_inventory: bool) -> Result<(), CliError> {
         if !with_inventory {
             for (name, grants) in &self.by_name {
                 for grant in grants {
-                    println!("{} secret|{name} {}", grant.grant_id, grant.summary());
+                    reportln!("{} secret|{name} {}", grant.grant_id, grant.summary())?;
                 }
             }
         }
         for key in &self.ssh {
             let subject = format!("{} {}", key.credential_id, key.fingerprint);
             if with_inventory {
-                println!("ssh-key {subject}");
+                reportln!("ssh-key {subject}")?;
             }
             for grant in key.fleet_grants.iter().flatten() {
                 if with_inventory {
-                    println!("  grant {} {}", grant.grant_id, grant.summary());
+                    reportln!("  grant {} {}", grant.grant_id, grant.summary())?;
                 } else {
-                    println!("{} {subject} {}", grant.grant_id, grant.summary());
+                    reportln!("{} {subject} {}", grant.grant_id, grant.summary())?;
                 }
             }
         }
@@ -273,16 +361,31 @@ impl Permissions {
         for peer in &self.elsewhere {
             for secret in &peer.secrets {
                 for grant in &secret.fleet_grants {
-                    println!(
+                    reportln!(
                         "{} secret|{} computer={} {}",
                         grant.grant_id,
                         secret.name,
                         peer.computer,
                         grant.summary()
-                    );
+                    )?;
                 }
             }
         }
+        if !self.shown.is_empty() {
+            for row in &self.shown {
+                row.print()?;
+            }
+            reportln!(
+                "In remote reports, live means the other computer reported applying the permission."
+            )?;
+            reportln!(
+                "This vault cannot confirm whether access still works there, even if the row disappears."
+            )?;
+        }
+        if self.shown_incomplete {
+            reportln!("{}", shown_grants::INCOMPLETE)?;
+        }
+        Ok(())
     }
 }
 

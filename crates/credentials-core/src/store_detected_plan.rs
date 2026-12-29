@@ -52,36 +52,73 @@ impl EncryptedStore {
         &self,
         credential_id: &str,
     ) -> Result<Option<ClaudeProfileProbe>, StoreOpError> {
-        let row: Option<(String, u64, Vec<u8>)> = self.store.with_read(|conn| {
-            conn.query_row(
-                "SELECT incarnation, record_version, envelope FROM credentials \
-                 WHERE credential_id = ?1 AND state = 'active'",
-                [credential_id],
-                |row| Ok((row.get(0)?, get_sql_uint(row, 1)?, row.get(2)?)),
-            )
-            .optional()
-        })?;
-        let Some((incarnation, record_version, blob)) = row else {
+        // Only provider logins are eligible for a Claude profile probe.
+        if self.replacement_pending() {
             return Ok(None);
-        };
-        let binding = RecordBinding {
-            credential_id,
-            record_version,
-        };
-        let plaintext =
-            open_credential_envelope(&self.key, &blob, &binding).map_err(StoreOpError::Decrypt)?;
-        let record = VaultRecord::decode(&plaintext)
-            .map_err(|_| StoreOpError::Corrupt("invalid credential record".into()))?;
-        if record.record_version != record_version {
-            return Err(StoreOpError::Corrupt("credential version mismatch".into()));
         }
-        Ok(
-            (record.is_claude_login() && record.oauth.is_some()).then(|| ClaudeProfileProbe {
+        // Unlike an ordinary credential read, this snapshot admits a provider call.
+        // Order it with notice acceptance, but release the gate before any call.
+        let _order = self.replacement.write_order.lock().unwrap();
+        self.store.with_read(|tx| {
+            let schema = read_schema_version(tx)?;
+            let sign_in = if schema >= LOGIN_MOVES_SCHEMA_VERSION {
+                super::login_moves::SIGN_IN_ID
+            } else {
+                "incarnation"
+            };
+            let row = tx
+                .query_row(
+                    &format!(
+                        "SELECT incarnation, record_version, envelope, {sign_in} FROM credentials \
+                         WHERE credential_id = ?1 AND state = 'active'"
+                    ),
+                    [credential_id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            get_sql_uint(row, 1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((incarnation, record_version, blob, sign_in_id)) = row else {
+                return Ok(Ok(None));
+            };
+            let binding = RecordBinding {
+                credential_id,
+                record_version,
+            };
+            let plaintext = match open_credential_envelope(&self.key, &blob, &binding) {
+                Ok(plaintext) => plaintext,
+                Err(error) => return Ok(Err(StoreOpError::Decrypt(error))),
+            };
+            let Ok(record) = VaultRecord::decode(&plaintext) else {
+                return Ok(Err(StoreOpError::Corrupt(
+                    "invalid credential record".into(),
+                )));
+            };
+            if record.record_version != record_version {
+                return Ok(Err(StoreOpError::Corrupt(
+                    "credential version mismatch".into(),
+                )));
+            }
+            if !record.is_claude_login() || record.oauth.is_none() {
+                return Ok(Ok(None));
+            }
+            let fingerprint = super::replacement::login_fingerprint(&self.audit_key, &record);
+            if schema >= REPLACEMENT_SCHEMA_VERSION
+                && self.replacement_blocks_tx(tx, Some(&sign_in_id), fingerprint.as_ref())?
+            {
+                return Ok(Ok(None));
+            }
+            Ok(Ok(Some(ClaudeProfileProbe {
                 credential_id: credential_id.into(),
                 incarnation,
                 record,
-            }),
-        )
+            })))
+        })?
     }
 
     pub fn commit_long_lived_plan(
@@ -126,10 +163,25 @@ impl EncryptedStore {
         retain_detected_plan(&mut updated, Some(&record));
         updated.record_version = record.record_version.saturating_add(1);
         let blob = self.seal_record(&credential_id, &updated)?;
-        let changed = self.fenced_write(|tx| {
+        let changed = self.fenced_write_or_refuse(|tx| {
             // The version that leaves is fixed when a login starts its way.
             if super::login_moves::check_not_leaving(tx, &credential_id)?.is_err() {
-                return Ok(false);
+                return Ok(Ok(false));
+            }
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 \
+                 AND record_version = ?2 AND incarnation = ?3)",
+                rusqlite::params![credential_id, sql_i64(record.record_version)?, incarnation],
+                |row| row.get(0),
+            )?;
+            if !current {
+                return Ok(Ok(false));
+            }
+            let sign_in_id = self.replacement_sign_in_id(tx, &credential_id)?;
+            if let Err(error) =
+                self.check_replacement_login_write_tx(tx, &updated, sign_in_id.as_deref())?
+            {
+                return Ok(Err(error));
             }
             // Report and lifecycle writes need not bump the version. Require active
             // explicitly, and leave stale_pending for the next credential read.
@@ -149,7 +201,7 @@ impl EncryptedStore {
                 ],
             )?;
             if changed == 0 {
-                return Ok(false);
+                return Ok(Ok(false));
             }
             write_token_end_tx(tx, &credential_id, &updated)?;
             if identity_changed {
@@ -171,7 +223,7 @@ impl EncryptedStore {
                     },
                 )?;
             }
-            Ok(true)
+            Ok(Ok(true))
         })?;
         changed.then_some(true).ok_or(StoreOpError::CasMismatch)
     }

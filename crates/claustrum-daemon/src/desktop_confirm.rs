@@ -17,7 +17,11 @@ use std::{
     future::Future,
     sync::Arc,
 };
-use subc_protocol::{error_codes, session::OperatorConfirmRequest, EnvelopeHeader, ErrorBody};
+use subc_protocol::{
+    error_codes,
+    session::{OperatorConfirmKind, OperatorConfirmRequest},
+    EnvelopeHeader, ErrorBody,
+};
 
 pub(crate) use claustrum_outbound::desktop_confirm::{ConfirmFailure, OperatorConfirmation};
 
@@ -167,6 +171,33 @@ pub(crate) async fn confirm_here(
         }),
     };
     log_outcome(method, result.is_ok());
+    result
+}
+
+/// A declared operation can ask on this computer even where ordinary terminal questions
+/// are restricted to the app. Keep ordinary admin questions undeclared.
+pub(crate) async fn confirm_account_approval(
+    daemon: Option<&dyn OperatorConfirmation>,
+    summary: &str,
+    channel: u16,
+    epoch: u32,
+) -> Result<(), AdminConfirmRefusal> {
+    let mut request = OperatorConfirmRequest::new(summary, channel, epoch)
+        .with_kind(Some(OperatorConfirmKind::Operation));
+    request.operation = Some(crate::OP_ADMIN_OP.into());
+    let answer = match (daemon, here_request(&request)) {
+        (Some(daemon), Some(request)) => daemon.confirm_here(request).await,
+        _ => Err(ConfirmFailure::Unavailable("unsupported_platform")),
+    };
+    let result = match answer {
+        Ok(reply) if answered_here(&reply) => Ok(()),
+        Err(ConfirmFailure::Refused(error)) => Err(admin_confirmation_refusal(error)),
+        Err(ConfirmFailure::Unavailable(
+            reason @ ("timeout" | "unsupported_platform" | "unsupported_service"),
+        )) => Err(AdminConfirmRefusal::Unavailable(reason.into())),
+        _ => Err(AdminConfirmRefusal::Unavailable("provider_error".into())),
+    };
+    log_outcome("admin.operator_sign", result.is_ok());
     result
 }
 

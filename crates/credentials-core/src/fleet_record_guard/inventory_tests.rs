@@ -232,6 +232,7 @@ fn applied_row(key: &RecordKey, accepted: u64, expiry: Option<u64>) -> Value {
         "subject_label": "demo in example-org/demo",
         "scope_label": "Read an Actions job log",
         "scope": "fleet-grant",
+        "service": "github",
         "granted_at_ms": accepted,
         "fleet": {
             "grant_id": key.id,
@@ -1878,13 +1879,63 @@ async fn permissions_start_row_is_removed_alone_before_and_after_its_signed_remo
     );
 }
 
-/// The main row alone ends starting as well, whether or not the person removed that before.
+#[tokio::test]
+async fn linked_actions_end_once_for_the_selected_repository_only() {
+    let f = Fixture::new();
+    let mut input = grant_input(1);
+    input.rows[0].groups = vec![
+        added_group("github.group.start_runs"),
+        added_group("github.group.test_runs"),
+    ];
+    input.rows[0].actions.clear();
+    sibling_of(&mut input);
+    f.accept(input.clone(), 20).await;
+    input.grant_id = grant_input(2).grant_id;
+    f.accept(input, 21).await;
+    let rows = f.list(Some(AGENT), 22);
+    assert_eq!(rows.len(), 4);
+    for (pair, parent) in rows.as_chunks::<2>().0.iter().zip([ROW_ID, SIBLING_ID]) {
+        assert_eq!(pair[0]["id"], parent);
+        assert!(pair[0].get("ends_with_row").is_none());
+        assert_eq!(pair[1]["ends_with_row"], parent);
+    }
+    assert_eq!(
+        f.revoke_here(ROW_ID, Some(MACHINE), 23),
+        json!({"outcome":"revoked","ended":[START_ID]})
+    );
+    assert_eq!(f.list(Some(AGENT), 24), rows[2..]);
+    assert_eq!(
+        f.revoke_here(ROW_ID, Some(MACHINE), 25),
+        json!({"outcome":"not_found"})
+    );
+}
+
+#[tokio::test]
+async fn an_extra_without_a_main_row_is_standalone_and_revocable() {
+    let f = Fixture::new();
+    let mut input = grant_input(1);
+    input.rows[0].groups = vec![added_group("github.group.start_runs")];
+    input.rows[0].actions.clear();
+    f.accept(input, 20).await;
+    let rows = f.list(Some(AGENT), 21);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], START_ID);
+    assert_eq!(rows[0]["service"], "github");
+    assert!(rows[0].get("ends_with_row").is_none());
+    assert_eq!(
+        f.revoke_here(START_ID, Some(MACHINE), 22),
+        json!({"outcome":"revoked"})
+    );
+    assert!(f.list(None, 23).is_empty());
+}
+
+/// A whole-row removal also reports the separate action it ends.
 #[tokio::test]
 async fn removing_the_permissions_main_row_ends_repeating_and_starting_too() {
     let (f, _, _) = with_two_grants().await;
     assert_eq!(
         f.revoke_here(ROW_ID, None, 32),
-        json!({"outcome":"revoked"})
+        json!({"outcome":"revoked", "ended":[START_ID]})
     );
     assert_eq!(f.list(None, 32), Vec::<Value>::new());
     assert_eq!(

@@ -1,6 +1,6 @@
 //! The isolated paired-device channel: grammar, an uncached pairing lookup, then dispatch.
 use crate::{
-    federation::{self, secret_grant_states, Lookup, OutboundClient},
+    federation::{self, secret_grant_states, shown_revoke, Lookup, OutboundClient},
     push_keys,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -37,6 +37,7 @@ pub(crate) const OP_ACCESS_APPROVE: &str = "access.approve";
 pub(crate) const OP_PASSKEY_SEAL_PHONE: &str = "recovery.passkey_seal_phone";
 pub(crate) const LIST_OP: &str = "secret.list";
 pub(crate) const DELETE_OP: &str = "secret.delete";
+pub(crate) const REVOKE_OP: &str = "secret.revoke_grant";
 pub(crate) const KEY_DEPOSIT_OP: &str = "key.deposit";
 pub(crate) const OP_CONNECT_DESCRIBE: &str = "connect.describe";
 // THRESHOLD: bound the number of provider descriptions resolved by one request.
@@ -56,7 +57,7 @@ pub const PHONE_OPS: [&str; 12] = [
     OP_PASSKEY_SEAL_PHONE,
     LIST_OP,
     DELETE_OP,
-    "secret.revoke_grant",
+    REVOKE_OP,
     push_keys::SECRETS_READ,
 ];
 
@@ -121,6 +122,11 @@ pub struct SecretPage {
     pub reports: GrantStateReports,
     pub paired: BTreeMap<String, String>,
     pub relayed_ends: BTreeSet<CopyKey>,
+    pub shown_groups: Vec<credentials_core::store::fleet_records::ShownGroup>,
+    pub shown_statuses: BTreeMap<
+        credentials_core::store::fleet_records::RecordKey,
+        credentials_core::store::fleet_records::ShownStatus,
+    >,
 }
 
 impl SecretPage {
@@ -130,7 +136,85 @@ impl SecretPage {
             reports: Some(&self.reports),
             paired: Some(&self.paired),
             relayed_ends: Some(&self.relayed_ends),
+            shown_groups: &self.shown_groups,
+            shown_statuses: Some(&self.shown_statuses),
         }
+    }
+}
+
+/// THRESHOLD: the largest serialized response body that fits an ordinary local frame.
+const SECRET_LIST_BODY_LIMIT: usize =
+    subc_protocol::MAX_DELIVERED_FRAME_LEN - subc_protocol::HEADER_LEN;
+
+pub(crate) fn limit_shown_grants(mut page: Value) -> Value {
+    fit_shown_grants(&mut page, SECRET_LIST_BODY_LIMIT, wrapped_page_len);
+    page
+}
+
+// Measure escaping and UTF-8 bytes without cloning the checked page or allocating
+// another frame-sized buffer. The boundary test compares this with the real wrapper.
+fn json_len(value: &impl serde::Serialize) -> usize {
+    struct Size(usize);
+    impl std::io::Write for Size {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Size(0);
+    serde_json::to_writer(&mut size, value).expect("a JSON value serializes");
+    size.0
+}
+
+fn wrapped_page_len(page: &Value) -> usize {
+    #[derive(serde::Serialize)]
+    struct Wrapped<'a> {
+        result: &'a Value,
+    }
+    json_len(&Wrapped { result: page })
+}
+
+fn fit_shown_grants(page: &mut Value, budget: usize, base_len: impl FnOnce(&Value) -> usize) {
+    let Some(fields) = page.as_object_mut() else {
+        return;
+    };
+    let Some(Value::Array(mut rows)) = fields.remove("shown_grants") else {
+        return;
+    };
+    if rows.is_empty() {
+        return;
+    }
+    // Measure the full checked result once. Every added byte is either part of this
+    // member's syntax or one row's compact JSON, including any escaping.
+    let overhead = b",\"shown_grants\":[]".len();
+    let Some(mut space) = budget.checked_sub(base_len(page) + overhead) else {
+        return;
+    };
+    let mut keep = vec![false; rows.len()];
+    let mut any = false;
+    let indices = 0..rows.len();
+    let kept = |&i: &usize| rows[i]["grant"]["removing_since_ms"].is_number();
+    for i in indices
+        .clone()
+        .filter(kept)
+        .chain(indices.filter(|i| !kept(i)))
+    {
+        let bytes = json_len(&rows[i]) + usize::from(any);
+        let Some(left) = space.checked_sub(bytes) else {
+            break;
+        };
+        space = left;
+        keep[i] = true;
+        any = true;
+    }
+    if any {
+        let mut keep = keep.into_iter();
+        rows.retain(|_| keep.next().unwrap_or(false));
+        page["shown_grants"] = Value::Array(rows);
     }
 }
 
@@ -142,6 +226,10 @@ pub type SecretPageSource<'a> =
 pub(crate) enum PageRead<'a> {
     List(SecretPageSource<'a>),
     DeleteRoster(Arc<dyn secret_grant_states::GrantStateAsker>),
+    ShownRevoke {
+        machine: Option<&'a str>,
+        asker: Option<Arc<dyn secret_grant_states::GrantStateAsker>>,
+    },
 }
 
 impl PageRead<'_> {
@@ -167,6 +255,7 @@ impl PageRead<'_> {
                     ..SecretPage::default()
                 })
             }
+            Self::ShownRevoke { .. } => unreachable!("shown revoke loads its own evidence"),
         }
     }
 }
@@ -432,7 +521,9 @@ pub(crate) async fn serve_trusted_desktop_with_page(
     answer(
         tokio::task::spawn_blocking(move || match op {
             PhoneOperation::Home => store.secret_desktop_home_reply(),
-            PhoneOperation::List => store.secret_desktop_list_with(page.inputs(), clock),
+            PhoneOperation::List => store
+                .secret_desktop_list_with(page.inputs(), clock)
+                .map(limit_shown_grants),
             PhoneOperation::DeleteRequest { name } => {
                 store.secret_desktop_delete_request(&name, clock)
             }
@@ -491,6 +582,31 @@ pub(crate) async fn serve_with_lookup_and_page(
     lookup: impl std::future::Future<Output = Option<Value>>,
     page: Option<SecretPageSource<'_>>,
 ) -> PhoneAnswer {
+    serve_with_lookup_and_read(
+        store,
+        fingerprint,
+        peer_build,
+        method,
+        params,
+        deadline,
+        lookup,
+        page.map(PageRead::List),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+pub(crate) async fn serve_with_lookup_and_read(
+    store: Arc<EncryptedStore>,
+    fingerprint: &str,
+    peer_build: Option<&str>,
+    method: &str,
+    params: &Value,
+    deadline: tokio::time::Instant,
+    lookup: impl std::future::Future<Output = Option<Value>>,
+    read: Option<PageRead<'_>>,
+) -> PhoneAnswer {
     let device = ApproverDevice {
         class: ApproverClass::Phone,
         fingerprint,
@@ -511,7 +627,7 @@ pub(crate) async fn serve_with_lookup_and_page(
         Some(Box::new(|_, _, _| {
             Box::pin(async { answer(Err(SecretError::NotFound)) })
         })),
-        page.map(PageRead::List),
+        read,
     )
     .await
 }
@@ -584,7 +700,7 @@ async fn serve_with_pairing(
             | OP_CONNECT_DESCRIBE
             | "secret.approve"
             | "secret.phone_keys_register"
-    );
+    ) || matches!(&op, RoutedOperation::Store(op) if matches!(**op, PhoneOperation::ShownRevoke(_)));
     let clock = move || {
         if fixable_clock {
             shared_clock()
@@ -621,19 +737,35 @@ async fn serve_with_pairing(
             .await;
         }
     };
-    // Both the list refresh and the delete prepare's roster read wait outside the
-    // operation's admission budget. Move the deadline back by the time spent there.
-    let read = page.filter(|read| pairing.is_some() && read.applies_to(&op));
-    let (page, deadline) = match read {
-        Some(read) => {
+    // Fleet evidence waits outside the operation's admission budget. The write still
+    // checks the deadline and admission, even when the shown lookup had no usable reply.
+    let read = page.filter(|_| pairing.is_some());
+    let (page, shown, deadline) = match (read, &op) {
+        (Some(PageRead::ShownRevoke { machine, asker }), PhoneOperation::ShownRevoke(request)) => {
+            let started = tokio::time::Instant::now();
+            let evidence = shown_revoke::collect(
+                Arc::clone(&store),
+                request,
+                machine,
+                clock(),
+                asker.as_deref(),
+            )
+            .await;
+            (
+                SecretPage::default(),
+                Some((machine.map(str::to_owned), evidence)),
+                deadline + started.elapsed(),
+            )
+        }
+        (Some(read), _) if read.applies_to(&op) => {
             let started = tokio::time::Instant::now();
             let page = match read.load(&store).await {
                 Ok(page) => page,
                 Err(error) => return answer(Err(error)),
             };
-            (page, deadline + started.elapsed())
+            (page, None, deadline + started.elapsed())
         }
-        None => (SecretPage::default(), deadline),
+        _ => (SecretPage::default(), None, deadline),
     };
     let now = clock();
     let fingerprint = device.fingerprint.to_owned();
@@ -641,18 +773,37 @@ async fn serve_with_pairing(
     // Do not timeout the blocking job: it checks admission after acquiring SQLite's
     // write transaction, and an admitted transaction must finish even after the budget.
     let Ok((op, result)) = tokio::task::spawn_blocking(move || {
-        let result = store.secret_approver_operation_with_page(
-            ApproverDevice {
-                class,
-                fingerprint: &fingerprint,
-            },
-            pairing.as_ref(),
-            now,
-            &op,
-            page.inputs(),
-            || before_deadline(tokio::time::Instant::now(), deadline),
-            clock,
-        );
+        let device = ApproverDevice {
+            class,
+            fingerprint: &fingerprint,
+        };
+        let admit = || before_deadline(tokio::time::Instant::now(), deadline);
+        let result = match shown {
+            Some((machine, evidence)) => store.secret_approver_operation_with_shown_revoke(
+                device,
+                pairing.as_ref(),
+                now,
+                &op,
+                machine.as_deref(),
+                &evidence,
+                admit,
+                clock,
+            ),
+            None => store.secret_approver_operation_with_page(
+                device,
+                pairing.as_ref(),
+                now,
+                &op,
+                page.inputs(),
+                admit,
+                clock,
+            ),
+        };
+        let result = if matches!(op, PhoneOperation::List) {
+            result.map(limit_shown_grants)
+        } else {
+            result
+        };
         (op, result)
     })
     .await
@@ -1092,7 +1243,15 @@ pub(crate) fn parse(
             })
         }
         DELETE_OP => parse_delete_request(params),
-        "secret.revoke_grant" => {
+        REVOKE_OP if params.get("shown").is_some() => {
+            let params: shown_revoke::ShownParams =
+                serde_json::from_value(params.clone()).map_err(|_| SecretError::InvalidParams)?;
+            if !params.shown.is_valid() {
+                return Err(SecretError::InvalidParams);
+            }
+            Ok(PhoneOperation::ShownRevoke(params.shown))
+        }
+        REVOKE_OP => {
             keys(params, &["grant_id"], &[])?;
             let grant_id = text(params, "grant_id")?;
             // A local grant id is a ULID; a fleet grant id is the record id, 32 lowercase

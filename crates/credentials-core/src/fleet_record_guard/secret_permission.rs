@@ -15,6 +15,8 @@ use crate::agent_secret::{
 
 /// Leave the full install-approval window open, unless the permission expires sooner.
 pub const SECRET_GRANT_DELIVER_WINDOW_MS: i64 = FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS;
+/// THRESHOLD: a permanent choice on a press-timed hour card may be delivered for seven days.
+const HEAD_CARD_PERMANENT_DELIVERY_LIMIT_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
 #[derive(Clone, Copy)]
 pub enum AgentPermissionDuration {
@@ -76,7 +78,41 @@ impl FleetRecordGuard {
         replaces: Vec<String>,
         input: SecretPermissionInput<'_>,
     ) -> Result<BuiltSecretPermission, SecretError> {
-        self.build_permission(Decision::Use, fleet_id, issued_at_ms, None, replaces, input)
+        self.build_permission(
+            Decision::Use,
+            fleet_id,
+            (issued_at_ms, SECRET_GRANT_DELIVER_WINDOW_MS),
+            None,
+            replaces,
+            input,
+        )
+    }
+
+    /// Build a permanent alternative for a head card whose hour starts at the answer.
+    /// Its delivery window is independent of when the question closes.
+    pub(crate) fn build_head_card_permanent_permission(
+        &self,
+        fleet_id: &str,
+        issued_at_ms: i64,
+        input: SecretPermissionInput<'_>,
+    ) -> Result<BuiltSecretPermission, SecretError> {
+        if !matches!(
+            input,
+            SecretPermissionInput::Agent {
+                duration: AgentPermissionDuration::Permanent { .. },
+                ..
+            }
+        ) {
+            return Err(SecretError::InvalidParams);
+        }
+        self.build_permission(
+            Decision::Use,
+            fleet_id,
+            (issued_at_ms, HEAD_CARD_PERMANENT_DELIVERY_LIMIT_MS),
+            None,
+            Vec::new(),
+            input,
+        )
     }
 
     /// The same record for a permission this vault already granted before its secrets switch
@@ -93,7 +129,7 @@ impl FleetRecordGuard {
         self.build_permission(
             Decision::KeepExisting,
             fleet_id,
-            issued_at_ms,
+            (issued_at_ms, SECRET_GRANT_DELIVER_WINDOW_MS),
             ends_at_ms,
             Vec::new(),
             input,
@@ -104,7 +140,7 @@ impl FleetRecordGuard {
         &self,
         decision: Decision,
         fleet_id: &str,
-        issued_at_ms: i64,
+        (issued_at_ms, delivery_window_ms): (i64, i64),
         ends_at_ms: Option<i64>,
         replaces: Vec<String>,
         input: SecretPermissionInput<'_>,
@@ -114,7 +150,7 @@ impl FleetRecordGuard {
         let (row, destination, expires_at_ms) = input.into_row(machine, issued_at_ms)?;
         let expires_at_ms = ends_at_ms.or(expires_at_ms);
         let window_end = issued_at_ms
-            .checked_add(SECRET_GRANT_DELIVER_WINDOW_MS)
+            .checked_add(delivery_window_ms)
             .ok_or(SecretError::InvalidParams)?;
         let deliver_until_ms = expires_at_ms.map_or(window_end, |expires| expires.min(window_end));
         let computers = vec![machine.to_owned()];

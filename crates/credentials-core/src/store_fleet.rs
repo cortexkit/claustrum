@@ -484,9 +484,43 @@ impl EncryptedStore {
             .map_err(|_| FleetError::StoreError)?
     }
 
+    fn fleet_write_current(
+        &self,
+        fleet: &str,
+        change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<bool, FleetError>,
+    ) -> Result<bool, FleetError> {
+        let mut refusal = None;
+        let projection = std::cell::RefCell::new(None);
+        self.fenced_write_after_commit(
+            |tx| {
+                let changed = change(tx).map_err(|error| {
+                    refusal = Some(error);
+                    rusqlite_err("fleet transaction refused")
+                })?;
+                if changed {
+                    tx.execute(
+                        "DELETE FROM fleet_pending_shown_revokes WHERE fleet_id != ?1",
+                        [fleet],
+                    )?;
+                    // Acquire the projection lock while the SQL transaction is open and
+                    // prune only after commit. This keeps another fleet change or ingest
+                    // from passing between commit and pruning.
+                    *projection.borrow_mut() = Some(self.lock_shown());
+                }
+                Ok(changed)
+            },
+            |_| {
+                if let Some(mut locked) = projection.borrow_mut().take() {
+                    locked.retain_fleet(fleet);
+                }
+            },
+        )
+        .map_err(|_| refusal.unwrap_or(FleetError::StoreError))
+    }
+
     pub fn fleet_name_current(&self, fleet: &str) -> Result<FleetNameCurrent, FleetError> {
         check_fleet_id(fleet)?;
-        let named = self.fleet_write(|tx| {
+        let named = self.fleet_write_current(fleet, |tx| {
             let current = current_fleet(tx)?;
             if current == fleet {
                 return Ok(false);
@@ -562,7 +596,7 @@ impl EncryptedStore {
         check_fleet_id(fleet)?;
         let now = u64::try_from(now_ms).map_err(|_| FleetError::StoreError)?;
         let mut kept = fleet_records::JoinCounts::default();
-        let adopted = self.fleet_write(|tx| {
+        let adopted = self.fleet_write_current(fleet, |tx| {
             let current = current_fleet(tx)?;
             if current.is_empty() {
                 return Err(FleetError::Unnamed);

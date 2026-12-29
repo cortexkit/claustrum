@@ -13,10 +13,16 @@ the wire shape and are not requests to replay. The `key.deposit` info bytes and
 associated data (with and without optional fields) have independent hex vectors
 in the `credentials-core` test `key_deposit_info_aad_and_plaintext_match_independent_hex_vectors`.
 
-From the repository root, regenerate the samples and checksums with:
+The v1 `desktop-key.json` stays as recorded at the `token-key-v1` git tag. The
+current desktop producer writes the [v1.1 recording](../token-key-v1.1/README.md).
+
+From the repository root, regenerate the phone and scoped-read samples and
+refresh the checksums with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum desktop_token_key_samples_are_producer_generated_and_pinned
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- phone_key_deposit_samples token_key_serves_verified_jwts token_key_scope_grammar
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib -- \
+  phone_key_deposit_samples_cover_preflight_envelope_fields_and_replay \
+  token_key_serves_verified_jwts_and_audits_each_read_path \
+  token_key_scope_grammar_precedes_admission_and_kind_follows_it
 (cd crates/credentials-module/tests/fixtures/token-key-v1 && LC_ALL=C shasum -a 256 README.md *.json > SHA256SUMS)
 ```

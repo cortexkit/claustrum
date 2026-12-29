@@ -29,8 +29,8 @@ identity members, so its rows are unchanged and are not duplicated here.
 Regenerate and pin the recording with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \
-  --features test-support --bin ck-claustrum chatgpt_person_identity_v1_samples
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon \
+  --features test-support --lib chatgpt_person_identity_v1_samples
 ```
 
 Without the flag, the producer test compares `samples.json`, this README and

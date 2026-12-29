@@ -373,12 +373,12 @@ fi
 #                              staged artifact
 #   1  admin_surface.rs        a desktop-stamped bind for the operator audit test,
 #                              which runs in-process, never against the artifact
-#  17  login_daemon.rs         the vault's login sessions: an injected clock, session
+#  18  login_daemon.rs         the vault's login sessions: an injected clock, session
 #                              id randomness, HTTP replies and listener port; test
 #                              replacements for a provider's API-key check and OAuth
 #                              endpoints; hooks that let a test see when a save waits
 #                              for the credential's lock and when the record is
-#                              written; and the test module. Its tests run
+#                              written; and its two test modules. Its tests run
 #                              in-process, never against the artifact
 #  13  import_picker.rs        scripted prompts and injected commits; release builds
 #                              never compile them, even with import-prompt-seam on
@@ -389,6 +389,9 @@ fi
 #   1  system_credential.rs    another program in place of systemd-creds (Linux only);
 #                              tests/cli_key_way.rs always runs the Cargo-built debug
 #                              CLI, never the staged artifact
+#   1  claustrum-cli/src/lib.rs
+#                              its test module for replacing a login; runs in-process,
+#                              never against the artifact
 #   4  Windows-only seams      store_metadata.rs, test_support.rs, keys_cli.rs and
 #                              claustrum-cli/src/lib.rs; never compiled into this macOS build
 #
@@ -407,7 +410,7 @@ fi
 # green, so the count is pinned. Raising it means deciding what the matching test arm
 # does under an override -- skip with a printed reason, or be rewritten not to need the
 # seam -- rather than discovering the narrowing at some later deploy.
-KNOWN_DEBUG_SEAMS=55
+KNOWN_DEBUG_SEAMS=57
 seams="$(grep -rcE 'cfg\(.*debug_assertions' crates/*/src --include='*.rs' 2>/dev/null \
   | awk -F: '{n += $2} END {print n + 0}')"
 if [ "$seams" -ne "$KNOWN_DEBUG_SEAMS" ]; then

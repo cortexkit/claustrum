@@ -2306,6 +2306,19 @@ impl RemoteReader {
         };
         let (mut answer, code) = match outcome {
             Ok((reply, code)) => (SecretForwardAnswer::Reply(reply), code),
+            Err(SecretFault::InvalidParams)
+                if matches!(
+                    &call, SecretCall::Use { sender: SecretSender::Aft, call }
+                        if crate::secret_use::well_formed_sudo_start(call)
+                ) =>
+            {
+                let refusal = RemoteRefusal::new("vault_update_needed", "permanent")
+                    .remedy(Some(home.to_owned()));
+                (
+                    SecretForwardAnswer::Reply(json!({ "error": refusal.body() })),
+                    refusal.code,
+                )
+            }
             Err(SecretFault::Refused(refusal)) => (
                 SecretForwardAnswer::Reply(json!({ "error": refusal.body() })),
                 refusal.code,
@@ -2349,6 +2362,8 @@ impl RemoteReader {
     ) -> Result<(Value, &'static str), SecretFault> {
         // Bind the exact params even when the home must select the secret. Only
         // target-only AFT calls omit the name; SSH always names an enrolled key.
+        // A sudo start ID stays in the call. A home that predates it rejects the
+        // unknown target member; never retry the command without its binding.
         let secret_name = match call.get(if ssh { "key" } else { "name" }) {
             Some(Value::String(name)) if !name.is_empty() => Some(name.as_str()),
             None if !ssh && sender == SecretSender::Aft && call.get("target").is_some() => None,

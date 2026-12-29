@@ -710,6 +710,135 @@ fn open(code: &str) -> LoginMoveProgress {
     LoginMoveProgress::Open { code: code.into() }
 }
 
+pub(crate) fn hold_vault(net: &Net, name: char) {
+    // The store tests exercise the transition; routing only needs its committed hold.
+    net.sql(
+        name,
+        "INSERT INTO replacement_ledger (id, at_ms, original_state, state) \
+         VALUES ('dddddddddddddddddddddddddddddddd', 10, 'replaced', 'replaced');",
+    );
+}
+
+#[tokio::test]
+async fn replacement_ready_and_take_refusals_keep_the_auth_required_class_and_open_code() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    hold_vault(&net, 'b');
+
+    assert!(matches!(
+        a.moves.prepare(ID, &b.member, budget()).await,
+        Err(LoginMoveStop::Refused { code, class: "auth_required", .. }) if code == "needs_reauth"
+    ));
+    let copy = b.store().remote_record(ID).unwrap();
+    a.begin(&plan).await;
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        open("needs_reauth")
+    );
+    let last = a.store().login_move_out(&plan.move_id).unwrap().unwrap();
+    assert_eq!(last.last_code.as_deref(), Some("needs_reauth"));
+    assert!(last.last_attempt_at_ms.is_some());
+    assert_eq!(b.store().remote_record(ID).unwrap(), copy);
+    assert_eq!(
+        serve(
+            &b,
+            &a.member,
+            OP_LOGIN_MOVE_TAKE,
+            &net.last_params(OP_LOGIN_MOVE_TAKE)
+        )
+        .await,
+        json!({"error": {"code": "needs_reauth", "class": "auth_required"}})
+    );
+    assert_eq!(
+        a.moves.cancel(ID, "operator", budget()).await.unwrap().1,
+        LoginMoveProgress::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn replacement_send_refusal_leaves_an_unsent_move_open_with_needs_reauth() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    let unsent = a.begin(&plan).await;
+    net.sql(
+        'a',
+        "ALTER TABLE replacement_ledger RENAME TO inaccessible_ledger;",
+    );
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        open("store_error")
+    );
+    assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 0);
+    assert_eq!(
+        a.store().login_move_out(&plan.move_id).unwrap(),
+        Some(unsent)
+    );
+    net.sql(
+        'a',
+        "ALTER TABLE inaccessible_ledger RENAME TO replacement_ledger;",
+    );
+    hold_vault(&net, 'a');
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        open("needs_reauth")
+    );
+    assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 0);
+    let last = a.store().login_move_out(&plan.move_id).unwrap().unwrap();
+    assert_eq!(last.last_code.as_deref(), Some("needs_reauth"));
+    assert_eq!(last.last_attempt_at_ms, None);
+    assert_eq!(last.state, LoginMoveState::Leaving);
+    assert_eq!(
+        a.moves.cancel(ID, "operator", budget()).await.unwrap().1,
+        LoginMoveProgress::Cancelled
+    );
+    assert_eq!(net.count(OP_LOGIN_MOVE_CANCEL), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replacement_prevents_retry_of_lost_replies_but_cancel_and_the_peer_list_settle_moves() {
+    for (fault, settle_by_list, expected) in [
+        (Fault::LoseCall, false, LoginMoveState::Cancelled),
+        (Fault::LoseAnswer, false, LoginMoveState::Moved),
+        (Fault::LoseAnswer, true, LoginMoveState::Moved),
+    ] {
+        let net = Net::with_login(&['a', 'b']);
+        let (a, b) = (net.vault('a'), net.vault('b'));
+        let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+        a.begin(&plan).await;
+        net.fail_next(OP_LOGIN_MOVE_TAKE, [fault]);
+        assert_eq!(
+            a.moves.attempt(&plan.move_id, budget()).await,
+            open("home_unreachable")
+        );
+        let sent = a.store().login_move_out(&plan.move_id).unwrap().unwrap();
+        assert!(sent.last_attempt_at_ms.is_some());
+        hold_vault(&net, 'a');
+        assert_eq!(
+            a.moves.attempt(&plan.move_id, budget()).await,
+            open("needs_reauth")
+        );
+        assert_eq!(
+            a.store()
+                .login_move_out(&plan.move_id)
+                .unwrap()
+                .unwrap()
+                .last_attempt_at_ms,
+            sent.last_attempt_at_ms
+        );
+
+        if settle_by_list {
+            let _hub = net.connect_hub();
+            net.all_follow(&b.member).await;
+        } else {
+            a.moves.cancel(ID, "operator", budget()).await.unwrap();
+        }
+        assert_eq!(a.state(&plan.move_id), expected);
+        assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 1);
+    }
+}
+
 #[tokio::test]
 async fn a_login_goes_there_and_back_and_programs_on_both_sides_get_tokens_all_the_time() {
     let net = Net::with_login(&['a', 'b']);

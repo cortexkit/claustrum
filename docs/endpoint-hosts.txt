@@ -1447,6 +1447,7 @@ crates/credentials-core/src/fleet_record_guard/join_keep_tests.rs INLINE_001 x.t
 crates/credentials-core/src/fleet_record_guard/off_target_tests.rs INLINE_001 x.test
 crates/credentials-core/src/fleet_record_guard/permission_row_tests.rs INLINE_001 a.example
 crates/credentials-core/src/fleet_record_guard/permission_row_tests.rs INLINE_002 b.example
+crates/credentials-core/src/fleet_record_guard/shown_tests.rs INLINE_001 login.test
 crates/credentials-core/src/settings.rs INLINE_001 json-schema.org
 crates/credentials-core/src/store_approver_key_tests.rs INLINE_001 example.com
 crates/credentials-core/src/store_approver_key_tests.rs INLINE_002 a.example.com
@@ -1475,6 +1476,7 @@ crates/credentials-core/src/store_login_moves_tests.rs INLINE_001 t.test
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_001 a.test\
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_002 b.test\
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_003 x.test
+crates/credentials-core/src/store_restore_sign_ins_tests.rs INLINE_001 api.openai.com
 crates/credentials-core/src/store_secret_basic_auth_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_conformance_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_conformance_tests.rs INLINE_002 y.test
@@ -1528,6 +1530,7 @@ crates/credentials-core/src/store_secret_phone_tests.rs INLINE_003 a.test
 crates/credentials-core/src/store_secret_phone_tests.rs INLINE_004 a.test
 crates/credentials-core/src/store_secret_phone_tests.rs INLINE_005 z.test
 crates/credentials-core/src/store_secret_ports_tests.rs INLINE_001 x.test
+crates/credentials-core/src/store_secret_shown_listing_tests.rs INLINE_001 login.test
 crates/credentials-core/src/store_secret_use_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_use_tests.rs INLINE_002 x.test
 crates/credentials-core/src/store_secret_use_tests.rs INLINE_003 x.test:443

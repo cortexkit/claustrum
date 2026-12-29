@@ -1,0 +1,358 @@
+[
+  {
+    "case": "before-main",
+    "reply": {
+      "result": {
+        "grants": [
+          {
+            "agent_id": "agent_example_one",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "c0000000000000000000000000000001",
+              "record_digest": "c000000000000000000000000000000000000000000000000000000000000002",
+              "row_key": "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha"
+            },
+            "granted_at_ms": 1794358900123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Read, Change, Send, Cancel and repeat test runs",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          },
+          {
+            "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "granted_at_ms": 1794362500123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.delete_comments",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Delete harmful comments from strangers",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          },
+          {
+            "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "granted_at_ms": 1794362500123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.label_issues",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Set labels on other people's issues",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          },
+          {
+            "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "granted_at_ms": 1794358900123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.start_runs",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Start test runs and releases",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "permissions.list",
+      "params": {}
+    }
+  },
+  {
+    "case": "revoke-main",
+    "reply": {
+      "result": {
+        "ended": [
+          "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.start_runs",
+          "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.delete_comments",
+          "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.label_issues"
+        ],
+        "outcome": "revoked"
+      }
+    },
+    "request": {
+      "method": "permissions.revoke",
+      "params": {
+        "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha"
+      }
+    },
+    "signed_removals": [
+      {
+        "cancels": [
+          {
+            "grant_id": "c0000000000000000000000000000003",
+            "row_key": "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha"
+          }
+        ],
+        "computers": [
+          "0000000000000000000000000000000a"
+        ],
+        "fleet_id": "0000000000000000000000000000000f",
+        "id": "c0000000000000000000000000000004",
+        "issued_at_ms": 1794362501123,
+        "issuer": "claustrum",
+        "kind": "fleet-revoke/v1"
+      },
+      {
+        "cancels": [
+          {
+            "grant_id": "c0000000000000000000000000000001",
+            "row_key": "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha"
+          }
+        ],
+        "computers": [
+          "0000000000000000000000000000000a"
+        ],
+        "fleet_id": "0000000000000000000000000000000f",
+        "id": "c0000000000000000000000000000005",
+        "issued_at_ms": 1794362501123,
+        "issuer": "claustrum",
+        "kind": "fleet-revoke/v1"
+      },
+      {
+        "cancels": [
+          {
+            "grant_id": "c0000000000000000000000000000006",
+            "row_key": "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha"
+          }
+        ],
+        "computers": [
+          "0000000000000000000000000000000a"
+        ],
+        "fleet_id": "0000000000000000000000000000000f",
+        "id": "c0000000000000000000000000000007",
+        "issued_at_ms": 1794362501123,
+        "issuer": "claustrum",
+        "kind": "fleet-revoke/v1"
+      }
+    ]
+  },
+  {
+    "case": "after-main",
+    "reply": {
+      "result": {
+        "grants": []
+      }
+    },
+    "request": {
+      "method": "permissions.list",
+      "params": {}
+    }
+  },
+  {
+    "case": "before-extra",
+    "reply": {
+      "result": {
+        "grants": [
+          {
+            "agent_id": "agent_example_one",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "c0000000000000000000000000000008",
+              "record_digest": "c000000000000000000000000000000000000000000000000000000000000009",
+              "row_key": "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha"
+            },
+            "granted_at_ms": 1794358900123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Read, Change, Send, Cancel and repeat test runs",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          },
+          {
+            "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "granted_at_ms": 1794362500123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.delete_comments",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Delete harmful comments from strangers",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          },
+          {
+            "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "granted_at_ms": 1794362500123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.label_issues",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Set labels on other people's issues",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          },
+          {
+            "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "granted_at_ms": 1794358900123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.start_runs",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Start test runs and releases",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "permissions.list",
+      "params": {}
+    }
+  },
+  {
+    "case": "revoke-extra",
+    "reply": {
+      "result": {
+        "outcome": "revoked"
+      }
+    },
+    "request": {
+      "method": "permissions.revoke",
+      "params": {
+        "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.delete_comments"
+      }
+    },
+    "signed_removals": [
+      {
+        "cancels": [
+          {
+            "action_id": "comment_delete",
+            "grant_id": "c000000000000000000000000000000a",
+            "row_key": "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha"
+          }
+        ],
+        "computers": [
+          "0000000000000000000000000000000a"
+        ],
+        "fleet_id": "0000000000000000000000000000000f",
+        "id": "c000000000000000000000000000000b",
+        "issued_at_ms": 1794362501123,
+        "issuer": "claustrum",
+        "kind": "fleet-revoke/v1"
+      },
+      {
+        "cancels": [
+          {
+            "action_id": "review_comment_delete",
+            "grant_id": "c000000000000000000000000000000a",
+            "row_key": "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha"
+          }
+        ],
+        "computers": [
+          "0000000000000000000000000000000a"
+        ],
+        "fleet_id": "0000000000000000000000000000000f",
+        "id": "c000000000000000000000000000000c",
+        "issued_at_ms": 1794362501123,
+        "issuer": "claustrum",
+        "kind": "fleet-revoke/v1"
+      }
+    ]
+  },
+  {
+    "case": "after-extra",
+    "reply": {
+      "result": {
+        "grants": [
+          {
+            "agent_id": "agent_example_one",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "c0000000000000000000000000000008",
+              "record_digest": "c000000000000000000000000000000000000000000000000000000000000009",
+              "row_key": "agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha"
+            },
+            "granted_at_ms": 1794358900123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Read, Change, Send, Cancel and repeat test runs",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          },
+          {
+            "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "granted_at_ms": 1794362500123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.label_issues",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Set labels on other people's issues",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          },
+          {
+            "agent_id": "agent_example_one",
+            "ends_with_row": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha",
+            "granted_at_ms": 1794358900123,
+            "holder": {
+              "agent_id": "agent_example_one",
+              "kind": "agent"
+            },
+            "id": "fleet:agent:agent_example_one|bot:github_app:20418|repository:github:example-org/alpha#github.group.start_runs",
+            "module": "claustrum",
+            "scope": "fleet-grant",
+            "scope_label": "Start test runs and releases",
+            "service": "github",
+            "subject_label": "example-one-alfonso in example-org/alpha"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "permissions.list",
+      "params": {}
+    }
+  }
+]

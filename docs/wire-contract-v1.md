@@ -61,7 +61,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `seal_rate_limited` | transient | this connection has reached the scoped refusal threshold `credential.open` and `credential.seal` share |
 | `corrupt` | permanent | the record failed to decrypt or parse and has been quarantined |
 | `refresh_unsupported` | permanent | an operation that requires a refresh cannot run for this record |
-| `needs_reauth` | auth_required | the provider refused the stored login for good (for example `invalid_grant`, or a GitHub App that is no longer installed) and it stays refused until a new login, the credential was deliberately retired, it has an unresolved refresh intent, or it can't be renewed and its known end has passed by the clock of the vault's computer (nothing is stored then, so a corrected clock ends the refusal) |
+| `needs_reauth` | auth_required | the provider refused the stored login for good (for example `invalid_grant`, or a GitHub App that is no longer installed) and it stays refused until a new login, the credential was deliberately retired, it has an unresolved refresh intent, it can't be renewed and its known end has passed by the clock of the vault's computer (nothing is stored then, so a corrected clock ends the refusal), or the [computer replacement hold or fence](#computer-replacement-hold) blocks a provider sign-in |
 | `refresh_failed` | transient | the provider refused or the exchange failed |
 | `credential_moving` | transient | the sign-in is on its way to another of the person's computers and its access token has ended, or is shorter than asked for; try again shortly |
 | `vault_locked` | transient | the master key could not be resolved, or the vault is closed and waits for its password or its key (§ 6) |
@@ -2162,11 +2162,41 @@ with only `key_id`, `public_key_hex`, and `signature_hex`, in that order. This i
 the machine-readable interface for operator-terminal account authentication.
 Pass `--audit-seq` to include `audit_seq` as the first field so a script can
 identify the row in `ck auth audit` and compare its payload hash. The audit row
-is written either way. Refusal exits 1 with a diagnostic on stderr and no
-signature on stdout. Don't enable `operator_sign` on a key whose signatures
+is written either way. Except for the account-device approval refusals below,
+signing refusals exit 1 with a diagnostic on stderr and no signature on stdout.
+Don't enable `operator_sign` on a key whose signatures
 require a separate approval, such as the root keys `signing:cortexkit-root:1` and
-`signing:gh-manifest-root:1`, because this path would sign without that approval.
+`signing:gh-manifest-root:1`, because this path does not ask for those keys.
 Bus `credential.sign` authorization and unflagged key behavior are unchanged.
+
+**Letting a new device into a CortexKit account.** The vault advertises
+`account-approve-check/v1`. For `signing:ck-account-machine:<n>`, an enrollment
+approval transcript starting `cortexkit-machine-approve|v1|` requires a person's
+confirmation on this computer at every safety level, regardless of
+`terminal_widening`. An unsupported version, malformed transcript, or lookalike
+approval prefix is refused without a question. The exact transcript is the
+account service's 20 pipe-delimited UTF-8 fields with no line ending. The vault
+requires a `machine` approver and uses only the target fingerprint in that
+transcript to display the code. Its first eight bytes, interpreted as a
+big-endian integer modulo 10¹², are printed as twelve digits grouped `dddd-dddd-dddd`.
+Exchange, collect, refresh, withdraw, cancel and removal transcripts are not
+approval transcripts. Other keys keep their existing behavior.
+
+`admin.approval_preview` returns the question for a well-formed transcript;
+`ck auth` shows it on stderr. On commit the vault asks the service with
+`kind:"operation"`, `operation:"admin.op"`, `answer_at:"this_computer"` and the
+actual caller route. The management operation is declared in `confirm_operations`,
+not `routine_operations`; ordinary admin questions do not name it and keep their
+existing safety rules. The service must advertise `operator-confirm-answer-at/v1`.
+Only `outcome:"confirmed"`, `answered_at:"this_computer"`, `interactive:true`
+allows one signature. The vault waits up to the existing 290-second confirmation
+timeout. A closed route or cancelled call withdraws a pending question.
+The audit transaction checks the exact payload hash and the key's version and
+incarnation before the vault signs. The hash includes the canonical expiry field;
+only the account service decides whether the challenge has expired. The vault
+does not compare that field with its local clock. A vault refusal returns no
+signature and writes no signature audit row. The existing approval exits apply:
+declined 7, unavailable or stale 8, and offline `approval_requires_vault` 9.
 
 ### `admin.signing_public_key` and `ck auth public-key`
 
@@ -3696,6 +3726,58 @@ retain the applied value. The vault declares `config.review` and opts into
 `config.gate` when offered; consumer wire operations and replies are unchanged.
 The separate `secrets_sync` setting does not affect login sharing.
 
+### Computer replacement hold
+
+Connected Devices is the only authority for replacement. Before each subscription attempt,
+the vault checks `capabilities.provides` for `replacement/v1` on the local `callosum`
+module in the `catalog.list` control reply. When advertised, the vault subscribes to
+`callosum.replacement_watch` with params `{}`, even with login sharing off. Startup and reads
+do not wait for it. There is no public vault operation to set or clear the hold.
+
+The first snapshot and every subsequent `StreamData` notice have one of these bodies:
+
+```json
+{"replacement": null}
+```
+
+```json
+{"replacement": {"id": "0123456789abcdef0123456789abcdef", "by": "Studio", "at_ms": 1798286400000, "state": "replaced"}}
+```
+
+A notice is malformed if `replacement` is missing, or if a non-null `replacement` lacks a
+valid `id` (32 lowercase hex digits), `state` (`replaced` or `kept`), or `at_ms` (a positive
+JSON integer that fits in a signed 64-bit integer). Unknown members are ignored. The sole
+reserved top-level name is `result`: the outbound client unwraps it before decoding the
+notice. Any value of `by`, including null, or its absence is accepted; the vault neither
+compares, stores nor logs it.
+
+The vault orders notices only by Connected Devices' `at_ms`, not by its own clock or `by`.
+It ignores an older notice, a different id at the effective `at_ms`, or a known id with a
+changed `at_ms`. For the same id and time, only `replaced` to `kept` changes state. A new id
+with a strictly later time (or the first observed id) takes effect even if first seen as
+`kept`. The effective state `replaced` holds the vault; `kept` ends the hold but does not
+lift the fence. A null or malformed notice, an unavailable watch, a restart, or a new account
+or computer identity does not clear a committed hold. If there is no persisted hold and no
+valid notice has arrived, behavior is unchanged.
+
+A transition parks local provider sign-ins, including ones that cannot renew. The vault
+keeps a fence on the old sign-ins by identity or matching token even after keep. While
+held or while a transition is pending, the vault also refuses new provider sign-ins. Static
+entries, account-machine keys and GitHub App mints are unaffected.
+
+After normal admission, reads, renewals, provider sign-ins, imports, pastes, reactivation
+and [moves](#moving-a-login-to-another-computer-federationlogin_move_) blocked by the hold or
+fence use the existing `needs_reauth` / `auth_required` refusal, not a locked-vault or
+invalid-body error. Where the reply supports a message for this vault's refusal:
+
+| Condition | Message |
+|---|---|
+| Held or pending | This computer was replaced. Keep it as a new computer before signing in again. |
+| Old sign-in blocked after keep | Sign in again on this computer. |
+
+Do not retry automatically while held. No reply member is added. Only Connected Devices
+notifies the person that the computer was replaced.
+
 ### Channel identity and harness mapping
 
 The canonical member id is `fed-computer:<fp>`, where `<fp>` is 32 lowercase hex characters
@@ -4190,8 +4272,10 @@ record digest, no pair repeated and no other member. Anything else answers
 `invalid_params`. Reply `{states: [{grant_id, record_digest, state, sync?, local?}]}`, one
 entry per requested record in request order. `state` is `live` when the answering vault
 has an accepted grant with exactly that id and digest that lists only its own computer
-and serves, `held` when it holds such a grant without serving it (the secret changed
-incarnation or destination, or a removal started there), and `absent` otherwise. A
+and serves, `held` when it holds such a grant without serving it, and `absent` otherwise.
+For example, the vault holds a grant if a different secret now has the same name
+(its `incarnation` differs), the destination changed, a removal started there, or
+the clock went back before the start of an hour signed at approval. A
 `live` or `held` entry also carries the answering vault's `sync` member for the grant's
 secret name (the `secret.list` shape) when the name is synced there, or `local: true`
 when it is that vault's own unsynced secret. Nothing is written.
@@ -4309,7 +4393,8 @@ rest of this section, "may renew" says nothing about such a login.
 | 5 | In one transaction, replaces its login by a copy whose home is the new one. | Publishes its new [login list](#hub-login-lists). |
 
 Without an answer the old home asks again, after pauses that grow from 1 to 60 seconds,
-also after a restart. It never decides alone that a delivery didn't arrive. Of the
+also after a restart, unless the [replacement hold or fence](#computer-replacement-hold)
+blocks the sign-in. It never decides alone that a delivery didn't arrive. Of the
 refusals of Connected Devices, only `fed_busy`, `fed_not_exposed`, `fed_not_ready`,
 `fed_unknown_module` and `fed_target_unavailable` prove that a call didn't run. After any
 other one it may have run.
@@ -4352,8 +4437,16 @@ may replace its key meanwhile.
 home answers `taken`, or records the id as cancelled and refuses a later `take` of it with
 `login_move_cancelled`. Without an answer the move stays open.
 
-**While a login is on its way** the old home serves the access token it has until that ends,
-to its own programs and to other computers. Then it answers `credential_moving/transient`.
+**Replacement.** The old home refuses to start or send a blocked move with
+`needs_reauth` / `auth_required`. An already open move stays open without sending again.
+It can be cancelled or settled by the answer to an earlier delivery, but a delivered move
+cannot be recalled. The new home refuses a new `login_move_ready` or `login_move_take`
+while held or pending, and after keep refuses a new take of a fenced sign-in. These refusals
+write nothing. The original answer for a known move id comes before the hold check.
+
+**While a login is on its way**, unless replacement blocks it, the old home serves its access
+token to its own programs and to other computers until the token ends. Then it answers
+`credential_moving/transient`.
 A token that can't be renewed is served as at home, also for a forced read or a
 `min_ttl_ms` that it can't fulfil, until it is over.
 Replacing, removing, logging out, reactivating and relabelling the login, and minting a
@@ -4382,6 +4475,7 @@ move that starts during such a renewal waits for its end.
 | `remote_seal_invalid` | permanent | The delivery doesn't open, or names other vaults or another key. The old home seals anew for the next attempt. |
 | `login_move_body_invalid` | permanent | The opened login can't be used. |
 | `login_move_cancelled` | permanent | This move was cancelled earlier. |
+| `needs_reauth` | auth_required | A replacement hold or fence blocks the new move. |
 | `callosum_unavailable`, `store_error` | transient | A lookup or the store failed. |
 
 A vault from before these methods never sees them: Connected Devices answers
@@ -5408,6 +5502,32 @@ The `scope` is the stored operation: `read`, `list`, `sign`, `open`, `seal`,
 `deposit`, `account_token`, `policy_token`, `installation_token`, or `account_identity`. The timestamp is
 the grant's creation time.
 
+#### Terminal permission history
+
+After a committed terminal `admin.op`, the vault reports explicit grants and revokes
+on its own Approvals route (`cingulate`). It uses `permissions.report_given` with
+`history-given/v1` and `permissions.report_removed` with `history-removals/v1`.
+It sends `pressed: "command_line"` and `by: {"place":"this_computer"}`. It adds
+`verified: true` only when the vault confirmed the person for that command.
+
+One command reports up to 64 rows of each kind with a `more` count for omissions.
+The whole call is limited to 1,310,720 bytes.
+Local given rows come from `permissions.list` after the change, removed rows from
+before it. Narrowing or ending one record behind a permission that remains listed
+does not report that permission as removed. For a terminal revoke of a remote
+secret grant not listed here, the vault uses the grant id and its known permission
+wording, without naming the other computer. A report with `scope: "all_computers"`
+records the scope of the removal, not its delivery to another computer.
+
+The audit transaction keeps the report until the daemon can send it, also for offline
+commands. The daemon retries unacknowledged reports with the same id, keeps at most
+200 presses for 30 days, and drops a kind for lack of capability only when a complete
+catalog proves that Approvals doesn't advertise it. No report is sent for an unchanged grant,
+a card answer, another operator surface, or an incidental removal from deleting
+a key or changing GitHub settings. The generic `permissions.revoke` adapter is
+not a `ck auth` revoke, even when called through the authenticated admin wrapper.
+Recordings are in `crates/credentials-module/tests/fixtures/terminal-history-v1/`.
+
 A module's row has the member `removal_note` when the module's last presented
 [declared grants](#22-declared-grants-for-first-party-modules) hold the same selector and
 operation: `"removal_note":"Nothing stops working: the same permission is built in."`. An app
@@ -5505,6 +5625,8 @@ changing the row `id`. The fields are:
 | `holder`, `agent_id` | `{kind: "agent", agent_id}` and the same top-level `agent_id`, decoded from the primary's stored holder; the optional filter matches this id |
 | `subject_label` | `<bot name> in <owner>/<repository>`, for example `example-one-alfonso in example-org/demo`. The bot name is the slug of the one active GitHub App with the row's app id. The repository comes from the stored resource key. If there is no valid name (see [Display names on grant cards](#display-names-on-grant-cards)), the label is only the repository |
 | `scope_label` | Group and remaining action labels as described below, joined with `, ` |
+| `service` | `github` on the bot's main row and on each separate action row. A display hint, not an authorization check. |
+| `ends_with_row` | On a separate action row only, the main row's `id` for that same Fonso, bot and repository, if present in this reply. Absent when the action stands alone. |
 | `granted_at_ms`, `expires_at_ms` | The primary's stored acceptance time and expiry in Unix milliseconds; `expires_at_ms` is absent if there is no expiry |
 | `fleet` | `{grant_id, record_digest, row_key, computers}` from the primary; `computers` is a sorted array of machine-id strings |
 
@@ -5521,6 +5643,11 @@ effect either, so its label is missing, too.
 If no contributing row names a group, only action labels appear, even if they
 cover a whole group. If no pair survives, the row is absent. Neither grouping
 nor the choice of labels changes the row id or the primary grant.
+
+Treat row IDs as opaque. An app can group the separate actions under their main
+row when Approvals advertises `permissions-linked-rows/v1`. Never infer the link
+from a matching title, approval time or card. A link applies to this computer's
+list; it says nothing about a grant made later or known only on another computer.
 
 ##### The row for starting test runs
 
@@ -5636,6 +5763,17 @@ from the list and the guard's effective set at once; a sibling row of the same
 grant stays in effect if otherwise eligible. `outcome: "revoked"` means the
 local commit succeeded, not that any signature or carrier acknowledgement has
 arrived. Repeating the request while the row is absent returns `not_found`.
+
+When a direct local `permissions.revoke` ends other bot rows as well, its
+`revoked` reply includes `ended`, the IDs of those separate rows, each once.
+The vault reads the surviving actions in the removal transaction. An extra
+already revoked is not counted. The requested ID is not in `ended`. The field
+is absent when no other row ended, on `not_found`, and on the separate event
+path below. Older providers omit it too. Refresh the list rather than inferring
+the outcome from the earlier links.
+
+[Recorded lists and replies](../crates/credentials-module/tests/fixtures/permissions-github-links-v1/)
+show removing all access for one repository and removing only comment deletion.
 
 Each intent fixes a new record id, the target pair, the current fleet id, the
 machine id if known, and `issued_at_ms` at commit. Its `fleet-revoke/v1` record has
@@ -6047,10 +6185,15 @@ they expose connector inventory, not signing authority or approvals.
 4. Run operation checks and mutation in one serializing store write transaction. The
    1,500 ms `PHONE_OP_DEADLINE` applies until transaction admission. At or after the
    deadline, store only the answered observation and answer `pairing_unavailable`.
-   An admitted transaction is never cancelled and returns its commit result.
+   Once admitted, the transaction can finish even if the caller stops waiting.
 
-Storage and audit failures answer `store_error` and roll back mutations. Approve and
-delete step 2 verify the signed canonical envelope and return ordered per-item results.
+Storage and audit failures inside the transaction roll back its changes. But the daemon
+also returns `store_error` if it cannot collect the result of the task that ran the
+transaction. The caller cannot tell these cases apart. After `store_error`, a timeout
+or a lost reply, do not claim that nothing changed. Check the current state before
+offering another write. The `transient` class alone does not mean a retry is safe.
+
+Approve and delete step 2 verify the signed canonical envelope and return ordered per-item results.
 Grant revocation is unsigned, but still requires the phone preflight.
 
 ### Phone changes: `manage.*`
@@ -6224,7 +6367,7 @@ For example:
 | `reactivate` | `Turn on Claude (personal) again on all your computers.` |
 | `clear_condition` | `Clear the problem reported for OpenAI (work) on the computer it was sent to.` |
 | `remove` | `Delete OpenAI (work) on Work MacBook. This can't be undone.` / `Delete OpenAI (work) from all your computers. This can't be undone.` |
-| `revoke_grant` | `Remove a permission on Work MacBook: Claude sign-in for Pi.` / `Remove a permission on Work MacBook: plexus access to OpenAI (work).` |
+| `revoke_grant` | `Revoke a permission on Work MacBook: Claude sign-in for Pi.` / `Revoke a permission on Work MacBook: plexus access to OpenAI (work).` |
 | `sync_resolve` | `Keep the copy of OpenAI (work) saved on Home iMac on 18 Dec 2026 and replace the copy saved on another computer.` / `… and replace 2 other copies.` |
 | `set_this_computer_only`, `secret_set_this_computer_only` with `true` | `Keep OpenAI (work) on Work MacBook only, and delete it from your other computers.` / `Keep OpenAI (work) on Work MacBook only. Your other computers keep their own keys of that name.` / nothing synced yet: `Keep OpenAI (work) on Work MacBook only.` |
 | the same with `false` | `Share OpenAI (work) with all your computers.` |
@@ -6405,6 +6548,15 @@ corrupt included; store encrypted record and tombstone atomically. A
 matching digest/current member/live incarnation answers `already_stored`, otherwise a
 used deposit id gives `deposit_conflict`. A usable deposit with a new id for an existing
 name gives `name_exists`.
+
+For both `secret.deposit` and `key.deposit`, the same vault database remembers a committed
+deposit ID across reconnects and restarts, without a time limit. A repeat must pass the
+current admission checks and use the original request, including the same sealed bytes.
+A matching receipt confirms the earlier save, not that the value is still unchanged.
+If the original item was deleted, the receipt prevents the repeat from recreating it.
+If the first save never committed, or the database was restored from before that save,
+the request can still create an item. A repeat is not a read-only status check.
+
 Invalid plaintext writes no tombstone, so a corrected ciphertext may reuse the id. A
 `member_id` that is not the current one, or associated data that does not open, answers
 `not_found`.
@@ -6678,7 +6830,7 @@ ssh_keys?: [{credential_id, incarnation, fingerprint, grants}], rule_ports?: tru
 `port` stands beside `host` only when the rule names one ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)).
 At the top of the reply, `rule_ports: true` says that this vault would take a `secret.deposit`
 with a port or an IP address right now, by the deposit's own checks: Approvals and
-Code Tools on this computer read such rules, a vault with fleet permissions can sign them in a permission
+Agent Foundational Toolkit on this computer read such rules, a vault with fleet permissions can sign them in a permission
 record, and the vault can take deposits. Otherwise the member is absent,
 never `false`. Every route that serves the list carries it, because a paired phone can't read
 the capabilities of modules.
@@ -6787,7 +6939,9 @@ Readers fail closed on a `mode` other than absent and `"fleet"`.
  secrets: [{...the members above, grants: [], flow_grants: [], fleet_grants: [<grant>]}],
  ssh_keys?: [{credential_id, incarnation, fingerprint, grants: [], fleet_grants: [<grant>]}],
  other_computers?: [{computer: "fed-computer:<32 hex>", secrets: [{name, sync?, local?,
-   fleet_grants: [<grant>]}]}]}
+   fleet_grants: [<grant>]}]}],
+ shown_grants?: [{computer: "fed-computer:<32 lowercase hex>", name, grant: <grant>, can_revoke}],
+ shown_grants_incomplete?: true}
 ```
 
 `grants` and `flow_grants` are always empty: the switch retires the rows they listed.
@@ -6800,7 +6954,7 @@ computer has no secret for; it is omitted when there are none. Until `catch_up.c
 is true, every `fleet_grants` is empty and `ssh_keys` and `other_computers` are absent.
 
 `<grant>` is `{grant_id, holder, duration, expires_at_ms?, record_digest?, methods?,
-local_use?, last_use_ms?, sign_in?, state, removing?}`. `grant_id` is the record id (32 lowercase hex) of a
+local_use?, last_use_ms?, sign_in?, state, removing?, removing_since_ms?}`. `grant_id` is the record id (32 lowercase hex) of a
 record-backed grant, or a local grant's local id. `holder` is `{kind: "agent", agent_id,
 workers}` or `{kind: "flow", flow_id, version, install_id}`; a local grant's `agent_id`
 is `null` when it names no agent, and its `workers` is `false`. `duration` is `once`,
@@ -6813,7 +6967,9 @@ flow-grant methods, `local_use` a local-program grant's `{program, use, target}`
 button](#signing-in-with-a-saved-login); it is absent on every other grant, never `false`.
 
 On this computer's own grants `state` is `live` (it serves), `held` (accepted but
-waiting: the secret changed incarnation or destination, the fleet is
+waiting: the clock went back before the start of an hour signed at approval,
+a different secret now has the same name (its `incarnation` differs),
+the destination changed, the fleet is
 [paused](#pause-after-recovery-and-adoption), or this computer was
 [removed from the account](#a-computer-that-was-removed-from-the-account)) or `removed` (removal started
 here and the signed revoke hasn't come back). A `removed` grant for an earlier secret of the
@@ -6849,6 +7005,43 @@ computer that isn't paired here now is named by its machine id, which matches no
 computer, and isn't asked for states.
 `other_computers` is sorted by `computer`, then `name`, then `grant_id`, then
 `record_digest`; each `fleet_grants` is sorted by `grant_id`, then `record_digest`.
+
+On a paired phone, trusted Desktop or operator list, `shown_grants` separately lists
+grants whose signer is unknown to this vault and whose target reports them as applied.
+`computer` is the currently paired target's fingerprint, never its machine ID. `name`
+is the remote secret's name, not a local secret of the same name. The grant's ID and
+digest identify the record, not its payload or delivery container. The entry carries
+no `sync`, `local`, `local_use` or `last_use_ms`.
+
+Here `state: "live"` means only that the target last reported the grant as applied, not
+that this vault verified it is serving now. After a successful press on this vault,
+the entry stays with `removing: true`, `can_revoke: false`, and `removing_since_ms` (the
+Unix time of the press in milliseconds, present only on a kept shown revocation). Its
+display fields come from the row checked at the press. The same row isn't listed twice.
+It survives a restart, a failed status lookup, and the return of the checked revoke to
+this vault. Without a press, unusable status still leaves the offer out of the list.
+
+A kept row ends on an `applied` report from its target for the exact **revoke** ID and
+record digest, when a fresh roster resolves the target to the fingerprint kept at the
+press. A queue acknowledgment, a report about the grant, an unknown record, or an
+unverifiable answer is not confirmation. The vault durably remembers this confirmation;
+later status loss does not bring the row back. The page checks status and the daemon
+also asks while revocations are waiting, at most one background batch every five
+minutes and once after reconnect. A row also ends if Connected Devices refuses the
+queue entry, the grant expires, the fleet changes, or the kept pairing ends. After a
+refusal a still-reported grant is revocable again. A row's disappearance does not prove
+that the target stopped serving, and no shown rows is not evidence that no other computer
+has access.
+
+Items sort by `computer`, then `name`, `grant_id`, and `record_digest`. When the ordinary
+local response body limit (4,194,283 UTF-8 bytes including the `result` wrapper) requires
+trimming, kept revocations have priority over unpressed rows; remaining items keep their
+usual order. Checked rows are never trimmed to make room. `shown_grants` is omitted when
+empty. Optional `shown_grants_incomplete: true` means some kept rows could not be read,
+not that the list was trimmed. The flag may appear without `shown_grants`; it does not
+affect the checked page or `catch_up`. A client then tells the person that some
+revocations may still be waiting and never infers confirmation from a missing row.
+Older readers can ignore the new members.
 
 `crates/credentials-module/tests/fixtures/secrets-page-fleet-v1/` pins recorded phone
 and trusted Desktop samples of this reply, a `secret.revoke_grant` that removes another
@@ -6889,6 +7082,11 @@ On a paired phone or paired desktop, step 2 is `{envelope_b64url, signature_b64u
 with a `delete` envelope (no `card_ref`).
 It answers the same `{results: […]}` shape as `secret.approve`, where `granted` means the
 deletion committed.
+
+Only step 2 can delete an item. If the result is uncertain, read the list again and
+compare the original incarnation, not just the name. A different item under the same
+name does not prove which operation removed the old one. This also applies when the
+trusted desktop confirms the deletion on the computer instead of signing it.
 
 <a id="deleting-a-secret-ends-its-permissions"></a>**Permissions of a deleted secret.** In
 fleet mode a deletion also ends this computer's fleet permissions for exactly that secret, in the
@@ -7150,8 +7348,33 @@ it. `secret.list` shows that. Repeating the call for such a grant answers `revok
 and queues nothing new. If Connected Devices refuses the queued revoke, the removal ends
 without effect and can be started again.
 
-The trusted desktop uses `admin.secret_revoke_grant` through `operator.op` instead of
-this phone method.
+For a row from `shown_grants`, send the distinct request
+`{shown:{grant_id,computer,record_digest}}`. Do not send an outer `grant_id` or any other
+members. Use the row's exact values: `grant_id` is 32 lowercase hex digits,
+`record_digest` is 64 lowercase hex digits, and `computer` is `fed-computer:` followed by
+32 lowercase hex digits. A local grant ULID is not accepted in this form. Null, missing,
+extra, and duplicate fields are invalid. Never retry a shown request as `{grant_id}`,
+even on a vault that does not understand the shown form.
+
+The vault checks fresh Connected Devices status for all retained versions of the ID,
+then checks the current pairing. Only the matching report of application, with all other
+retained versions ended, can start a removal. The ordinary `{"outcome":"revoked"}` means
+that removal has **started**, or that it was already open. The press keeps the reviewed
+display fields with the removal intent; repeating it doesn't change them or their time.
+The signed revoke covers the
+whole grant ID in the fleet, including later versions; it is not a signature over the
+requested digest. Neither the reply nor a row's disappearance proves that the other
+computer, which may be offline, has stopped serving the grant.
+
+`{"outcome":"not_found"}` and `{"error":{"code":"pairing_unavailable","class":"transient"}}`
+both mean this attempt started no removal. Neither rules out an earlier attempt.
+For example, the row can become ineligible, the target can
+become unpaired, or Connected Devices can fail to return usable evidence. The ordinary
+phone admission rules and their refusals still apply and take precedence.
+With either request form, `store_error` or a lost reply leaves the outcome uncertain.
+
+The trusted desktop uses [`admin.secret_revoke_grant`](#adminsecret_revoke_grant-shown-form)
+through `operator.op` instead of this phone method.
 
 <!-- golden:revoke_grant.request -->
 ```json
@@ -7334,7 +7557,7 @@ program such as `sudo`.
   record of each lasting choice when it files the card, and "For an hour" is one of them. Its
   hour begins at the filing, so an hour later the card would offer a choice that gives nothing.
   "Once" and "For a day" have no prepared record: the device signs their time with the yes. These
-  cards can wait for a day when "For an hour" works in the same way. That isn't built yet.
+  cards can wait for a day when the device signs the hour at approval instead.
 - *`secret-card-day/v1`.* In forwarded mode the calling module files the card. A module declares
   the capability in `capabilities.provides` when that card stays open after the call has ended.
   An older module withdraws its card then. Approvals knows the withdrawn card by the request's
@@ -7353,6 +7576,27 @@ program such as `sudo`.
 
 The [recorded card and its late answers](../crates/credentials-module/tests/fixtures/secret-card-day-v1/README.md)
 are for the apps.
+
+**Filing a card with `grant.hour`.** The vault does not yet create these cards in normal
+use. Before the first send it checks that Approvals provides `grant-hour/v1` as well as
+the usual card capabilities. It also checks that at least one app is active and every
+active app supports the card, including `grant-hour`. Sign-in support is independent.
+The vault checks again after any intervening filing or answer read.
+
+A running Approvals entry that declares the capability counts even on older services.
+Only a complete catalog (`catalog_complete: true`) with a running Approvals entry can
+confirm that the capability is missing. A restart, a missing entry or an unreadable
+reply leaves that check undecided. A negative result from either check ends the unsent
+request without a decline. Otherwise, if a check is undecided or a baseline capability
+is missing, the vault waits and tries again until the deadline.
+
+After the first attempt, retries require support from Approvals but do not ask the apps
+again or change the original choices or deadline. A lost reply does not mean the card
+was lost. If Approvals confirms it lost an open, unanswered card and no longer supports
+the hour, the vault ends the request. A definitive retry failure alone cannot close an
+open card: the vault first reads and acknowledges the entire answer feed for that retry
+and rechecks the attempt and answer in the store. A partial read cannot close the card,
+even if a later read completes.
 
 Repeating a call while its card is open files no second card and names the same
 `request_id`. For an SSH signature or `sudo`, that means the same use: the same program,
@@ -7570,7 +7814,7 @@ and `other_destination` confirms that the name exists as a kind it receives.
 
 ### `secret.targets`
 
-Code Tools decides at the start of a connection whether to look inside, and does so on port
+Agent Foundational Toolkit decides at the start of a connection whether to look inside, and does so on port
 443 alone; databases and mail on other ports pass through untouched. With the key names in
 a command it asks which other targets it should look into.
 
@@ -7581,7 +7825,7 @@ once. A wildcard rule stands as its `*.` host, and IPv6 has no brackets. An IP a
 443 isn't listed.
 
 A name counts exactly when `secret.use` would accept it for AFT and this stamp up to the
-permission check. That includes a key for which the Fonso has no permission yet: Code Tools
+permission check. That includes a key for which the Fonso has no permission yet: Agent Foundational Toolkit
 looks into a connection only if its target is listed, and only the `secret.use` that
 follows files the approval card, so otherwise the first card could never appear. An unknown
 name, a login or local-program secret, a row that can't be read and a key with rules for 443
@@ -8120,6 +8364,7 @@ member maps the home's answer to its consumer as:
 |---|---|---|
 | `approval_required`, `released` (opened) | relayed (§15 shapes) | diagnostics only |
 | §15 refusal code | same code, this vault's own class | outcome only |
+| `invalid_params` for a well-formed `secret.use` with a sudo `start_id` | `vault_update_needed` / permanent, `remedy_member` = the home vault | outcome only |
 | `home_unavailable`, or a code this vault does not know | `home_unavailable` / transient | outcome only |
 | unreachable, deadline, partition, retry-safe or outcome-unknown callosum failure | `home_unreachable` / transient | outcome only |
 | this vault's own self id or transfer key absent | `transfer_key_missing` / permanent, `remedy_member` = this vault when its self id is known | outcome only |
@@ -8318,7 +8563,7 @@ the message is fixed text and never echoes the request.
 | `secret_key_unusable` | `permanent` | result error | a new service key cannot be used; includes `reason` and, for `too_short` only, `min_length` |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
 | `secret_multi_host_disabled` | `permanent` | result error | creating an API key with multiple rules or a wildcard, or a login with multiple origins, while `secret.multi_host` is off or unreadable |
-| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals or Code Tools on this computer doesn't declare `secret-rule-port/v1`, or while this vault uses fleet permissions and can't sign such a rule in a permission record; nothing was stored |
+| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals or Agent Foundational Toolkit on this computer doesn't declare `secret-rule-port/v1`, or while this vault uses fleet permissions and can't sign such a rule in a permission record; nothing was stored |
 | `secret_basic_auth_disabled` | `permanent` | result error | creating a Basic sign-in secret while `secret.basic_auth` is off or unreadable |
 | `secret_local_programs_disabled` | `permanent` | result error or refused `secret.approve` item | creating or depositing a local-program secret, or approving a local-program item, while `secret.local_programs` is off or unreadable |
 | `pairing_unavailable` | `transient` | result error | callosum did not answer the pairing lookup within the 1,500 ms budget |
@@ -8326,7 +8571,7 @@ the message is fixed text and never echoes the request.
 | `already_decided` | `permanent` | result error | `access.approve`: the request was declined or a different envelope already decided it |
 | `pending_limit` | `transient` | result error | too many open approval requests ([8 per mapped scope, 256 in total](#open-request-limits)), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago (then with `reason: "declined"` for AFT and Cerebellum) |
 | `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
-| `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
+| `store_error` | `transient` | result error | store or audit failure, or the daemon could not collect the task result; do not infer rollback from this code |
 | `permissions_operator_required` | none | transport Error | `permissions.list` or `permissions.revoke` from a caller other than `reserved:cingulate` or the MAC-authenticated operator; body per `permissions/v1` |
 
 `secret_error_codes_are_golden_and_match_the_doc_table` pins each code's class and body
@@ -8702,7 +8947,7 @@ prefix can only be that rule's port.
 
 **Capability.** Whoever can show and check such a rule declares `secret-rule-port/v1`; this
 vault does. It saves a new secret whose rule names a port or an IP address, and files a card
-for one, only if Approvals (`cingulate`) and Code Tools (`aft`) on this computer each list the
+for one, only if Approvals (`cingulate`) and Agent Foundational Toolkit (`aft`) on this computer each list the
 capability under `capabilities.provides` in `catalog.list`: the first shows the rule on the
 card, the second gives the key to a command. Without both, or without an answer, the vault
 refuses with `secret_port_unsupported` and stores nothing. The check comes after the
@@ -8829,6 +9074,34 @@ are closed objects; sudo requires a nonempty `purpose`, both `expects` and
 ```json
 {"status":"released","kind":"local_program","use":"sudo_password","value":"example password"}
 ```
+
+#### Binding sudo approval to one start
+
+When the vault lists `sudo-start/v1` in `capabilities.provides` in `catalog.list`,
+Code Tools may put `start_id` beside `program`, `command` and `workdir` in the
+outer sudo `target` object of `secret.use`. It is exactly 32 lowercase hexadecimal
+digits, encoding 16 random bytes. Use the same ID for retries of one sudo start
+and a fresh ID for every new start, even for an identical command. No other
+target accepts this member; a wrong type or form is `invalid_params`.
+
+A pending request and its approval match only that start ID in addition to the
+existing match fields. An omitted ID matches only an omitted ID and otherwise
+keeps the existing behavior. If Touch ID satisfies the first start without a
+password release, a second start cannot use its approval. After release, the
+same start can get a fresh card, but it cannot release again without a fresh
+approval. Decline, expiry, withdrawal and the open-request limits are unchanged.
+
+This applies when the vault files the card and when Code Tools files it. The
+binding survives vault restarts, but the ID is not in the card, signed statement,
+listings, errors or audit details. A paired computer forwards the full target;
+it never strips the ID or retries without it. An older home rejects the unknown
+member. When the request is otherwise well-formed and the home answers
+`invalid_params`, the asking vault returns `vault_update_needed` and names the
+home in `remedy_member`.
+
+Recorded cases are in `crates/credentials-module/tests/fixtures/sudo-start-v1/`.
+
+#### SSH userauth
 
 SSH signs only a strict RFC 4252 publickey userauth packet for an enrolled
 Ed25519 key. The sample packet contains a public-key blob, not private material;
@@ -9359,16 +9632,18 @@ Every `refused` entry has `class: "permanent"`. A refused repository does not af
 others.
 
 For the `pending` repositories the vault keeps at most one open card for each `app_id`. A
-card asks for as many repositories as fit, up to 64 rows and 65,536 bytes of canonical
-grant payload, in the byte order of their lower-case names. A row is never split.
-The others wait for the next card and are `pending` as well; the reply doesn't say
-which ones wait.
+new card takes the longest prefix of the pending list that fits, up to 64 rows and
+65,536 bytes of canonical grant payload. A row is never split.
+The caller's list order sets priority for which eligible repositories are selected, not
+the order of the signed rows. The payload encoder orders the selected rows by row key.
+The others wait for the next card and are `pending` as well; the reply doesn't say which
+ones wait.
 
 - No `pending` repository: the open card is withdrawn.
-- The open card asks for the same repositories as a new one would: that card, and nothing
-  new.
-- The open card is full and all its repositories are still `pending`: that card, also when
-  a new repository comes before them by name.
+- The open card asks for exactly the `pending` repositories: that card, and nothing new.
+- All repositories on the open card are still `pending`, and the card either has 64 rows
+  or would exceed the byte limit with at least one of the waiting rows: that card, even
+  if a shorter waiting row moves ahead in the list and would fit.
 - Otherwise: a new card, and the old card is withdrawn.
 - A card that the person has answered but whose signed record has not arrived is neither
   replaced nor withdrawn. The reply names it, also for an empty list.
@@ -10123,7 +10398,7 @@ order; the first one that fails names the refusal:
 | `home_not_switched` | `home_member` | On a vault that does not hold the secrets, the holder's last verified sync key entry does not state `secrets_mode: "fleet"` (absent, `forwarded`, not exactly one bound stream, or a sync status older than five minutes) |
 | `secrets_sync_disabled` | | The applied `secrets_sync` setting is off |
 | `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1`, `secret-use-statement-fleet/v1` or `consent-app-features/v1` (the first missing one is named) |
-| `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Code Tools), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
+| `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Agent Foundational Toolkit), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
 | `apps_unreadable` | | Approvals did not answer `consent.app_features` (below), or this build cannot read the answer |
 | `apps_not_seen` | | No app that answers this person's cards has looked at them in the last 30 days |
 | `apps_feature_missing` | `kind`, `feature`, `name` (when known) | An app lacks a feature that the vault's new cards need, so Approvals would hide them from it. `kind` is `desktop`, `phone`, `other_computer` or `unknown`; the first app and its first missing feature are named. `name` is the name of the paired device it runs on, 1 to 40 characters |
@@ -11150,7 +11425,7 @@ ones never look the same.
 
 A yes to a saved login that also covers [signing in](#signing-in-with-a-saved-login) names the
 websites first, joined with "and": "Allow Cedar (agent …4444) to sign in to
-https://login.example.com with the secret example-login until you remove it.", or "once" or
+https://login.example.com with the secret example-login until you revoke it.", or "once" or
 "for a day" at the end. After a join it is "Let Cedar (agent …4444) keep signing in to …".
 
 A Fonso is shown by its name and the last four characters of its id, "Cedar
@@ -11248,7 +11523,7 @@ signs a lift.
 Producer samples:
 [`approver-sign-lift-v1`](../crates/credentials-module/tests/fixtures/approver-sign-lift-v1/).
 The SHA-256 of its `SHA256SUMS` is
-`b9fd6707fce6e8baf61eaa4d24002e6a37e11e7fb9b181ab154295de04e2a8cf`.
+`6ff4a0579bcd5a345c756731f0a1550cf555b50d952414960108aefd4d26a043`.
 The folder's README has the command that writes the samples again.
 
 ### The key for everyday permissions
@@ -11354,7 +11629,7 @@ of `input`.
 
 Recorded calls:
 [`approver-tap-key-v1.1`](../crates/credentials-module/tests/fixtures/approver-tap-key-v1.1/).
-The SHA-256 of its `SHA256SUMS` is `453198d43068307fa236c7464af569a59c2b1c2e6e5248286c823fba3fd790d5`.
+The SHA-256 of its `SHA256SUMS` is `6f17040cd2c2582bf43a7f4064c67eb9427f71eedb8357183504919047237f18`.
 
 ### Fleet record guard (`fleet-guard/v1`)
 
@@ -11376,6 +11651,7 @@ fields with the wrong type return `invalid_params`.
 | Method | Parameters | Successful reply |
 |---|---|---|
 | `fleet.record_deliver` | `{container_b64url}` | `{}` after taking in the delivery. The string contains the signed container in unpadded base64url, at most 143,134 characters (107,350 bytes). Delivery is at least once. |
+| `fleet.record_shown` | `{container_b64url}` | `{}` after taking in or discarding a display-only offer. The container has the same encoding and limits as ordinary delivery. |
 | `fleet.records_held` | `{cursor?}` | `{containers_b64url, next_cursor?}`. Up to 64 containers, bounded also by the local route frame's body limit. |
 | `fleet.records_caught_up` | `{through, fleet_id?}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). If present, `fleet_id` must be a string of 32 lowercase hex digits; `null` is invalid. |
 
@@ -11424,6 +11700,39 @@ delivery only and are checked again on redelivery. A display mismatch on a first
 delivery does not hold a record; a display mismatch learned for an already held
 record can change its held answer and be reported. The vault logs rejected
 deliveries without the container.
+
+**Display-only offers (`fleet-guard-shown/v1`).** The vault advertises this capability
+when it supports listing and starting revocation of these offers. Only the local Connected Devices
+route may offer them, with the same admission and ingress order as ordinary delivery.
+Connected Devices offers a grant from its record bucket only for an unknown signer
+and no verified revoke, after checking the canonical record, group and issuer and
+the paired target's signed applied result for the exact id and record digest. These
+offers follow ordinary delivery, independently of `fleet.records_caught_up`, once
+per vault start, after `callosum.fleet_resync`, and again ten minutes after an error.
+There is no end-of-snapshot or eviction notice.
+
+The vault first discards malformed containers and grants it cannot show from the
+signed contents alone. It takes only Claustrum grants for one computer, for one
+supported secret action with a website or API-key destination and a valid holder.
+An ended timed permission is discarded; `deliver_until_ms` doesn't limit display.
+If the contents qualify but this vault has no machine id, it replies with transient
+`machine_id_unavailable`. A store failure, a different fleet, or no current fleet
+gets transient `store_error`. Otherwise a grant for this computer or from a known
+or removed signer is discarded. Discards get `{}`; transient replies have the same
+shape as ordinary delivery. In particular, a foreign issuer gets `{}` even when the
+fleet also differs.
+
+A qualifying offer is kept only in memory. An identical resend does not refresh it.
+Temporary local conditions, including a pending catch-up, do not prevent receipt.
+The offer neither verifies the original signer nor changes any permission. It does
+not write a record, provide first-arrival evidence, enter `fleet.records_held`, advance
+catch-up, or send a result or other call to Connected Devices. Ordinary delivery of
+the matching record drops the offer and evaluates the delivery normally. A restart
+starts with no offers.
+
+See the [synthetic replay examples](../crates/credentials-module/tests/fixtures/shown-grants-v1/README.md).
+Older clients can ignore `shown_grants`. A client that shows these rows must distinguish
+them from permissions it can verify locally.
 
 The vault sends `callosum.fleet_result_report` to Connected Devices locally with
 `{record_id, record_digest, state, reason?, superseded_by?, seq}`. Connected
@@ -12723,7 +13032,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.enroll_deny` | 2 | `request_id` |
 | `admin.enroll_revoke` | 2 | `name` |
 | `admin.secret_put` | 2, 3 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put`; v3 adds `this_computer_only?` |
-| `admin.secret_revoke_grant` | 2 | `grant_id` |
+| `admin.secret_revoke_grant` | 2 | `grant_id` or `shown: {grant_id, computer, record_digest}` (not both) |
 | `admin.set_this_computer_only` | 2 | `credential_id`, `this_computer_only`, `incarnation?`, `items?`; v1 is refused with `operator_op_not_allowed` |
 | `admin.secret_set_this_computer_only` | 1 | `name`, `this_computer_only`, `incarnation?`, `items?` |
 | `admin.login_move` | 2 | `credential_id`, `to` (a member id, or a computer's name), `drop_handles?` |
@@ -12752,8 +13061,45 @@ settings, but before `name_exists`. `operator.op` returns the same
 still returns `invalid_credential_id`. The authenticated `admin.op` carrier keeps
 its `admin_refused` Error frame, with `secret_key_unusable/permanent: reason=<reason>`
 in `message` and a ` min_length=16` suffix only for `too_short`.
-`admin.secret_revoke_grant` uses the same apply as
-`ck auth secret revoke --grant-id <id>` and leaves the secret in place.
+
+<a id="adminsecret_revoke_grant-shown-form"></a>**`admin.secret_revoke_grant`: shown form.**
+
+The plain v2 body `{"op":"admin.secret_revoke_grant","v":2,"grant_id":"…"}` is unchanged.
+It uses the same apply as `ck auth secret revoke --grant-id <id>` and leaves the secret
+in place. For a row from `shown_grants`, send `op` and `v: 2` with just
+`shown: {grant_id, computer, record_digest}` instead. There is no outer `grant_id` in
+this form. `grant_id` is exactly 32 lowercase hex digits (not a ULID), `computer` is
+`fed-computer:` followed by exactly 32 lowercase hex digits, and `record_digest` is
+exactly 64 lowercase hex digits. Use the values from the reviewed row; missing, null,
+extra, or duplicate fields and any other format are invalid. Do not retry as a plain ID
+if the vault does not accept the shown form.
+
+Authenticated `admin.op` and trusted Desktop `operator.op` both keep the plain route's
+admission rules. Submitting the exact reviewed reference is the operator's choice;
+there is no new confirmation prompt. The running vault uses fresh status for the whole
+group of retained versions and then reads the current pairing, as for the phone form.
+It checks that the same route is still live before handing off the write. The writer
+rechecks the candidate and the group before queueing a fleet-wide cancellation of the
+ID, not of just the specified digest. There is no offline apply for this form.
+
+Both carriers wrap `{"outcome":"revoked"}` or `{"outcome":"not_found"}` in `result`.
+`revoked` means removal has started or was already open, not that the target has stopped
+serving. `not_found` means this attempt started nothing. For unavailable evidence or a
+transient conflict, `operator.op` returns
+`{"result":{"error":{"code":"callosum_unavailable","class":"transient","message":"The vault refused the operation."}}}`.
+`admin.op` returns an Error frame with
+`{"code":"admin_refused","message":"callosum_unavailable/transient"}`.
+These explicit refusals also mean this attempt started nothing. A reply lost after hand-off
+is not a refusal: removal may have started. Other route admission and store errors are unchanged.
+
+Both `ck auth secret list` and `ck auth secret grants` print the shown row as a remote
+report, with a `shown:<fingerprint>:<grant-id>:<digest>` reference only when `can_revoke`
+is true. Run `ck auth secret revoke --grant-id <reference>` with the entire reference. The CLI adds
+the `fed-computer:` prefix to the fingerprint and sends the nested v2 form. It reports
+`revoked` as removal started and exits unsuccessfully for `not_found` or a transient
+refusal. It does not go offline, fall back to a plain ID or treat a lost reply as proof
+that nothing started. A row disappearing, even with no other rows shown, does not prove
+that its target stopped serving.
 
 `admin.set_category` changes the groups of a saved key. `mode` is `set`, `add` or `remove`,
 as on `admin.set_providers`, and a synced name needs the same reviewed `items`. At Careful
@@ -12778,6 +13124,10 @@ applied like v2 and only marks a create. Recorded Desktop samples of these
 operations and of the listings' `this_computer_only` member are in
 `crates/credentials-module/tests/fixtures/this-computer-only-desktop-v1/`.
 
+Unlike a phone deposit, `admin.secret_put` has no deposit ID. If `operator.op` returns
+`store_error` or its reply is lost, the save may have committed. Refresh the list instead
+of automatically sending another write. A matching name alone cannot confirm the save.
+
 Offer the move only when the vault that holds the login declares `login-move/v1` in
 `capabilities.provides`. That vault checks the destination before asking the person.
 The capability signals support for moving and cancelling, not permission to move a login.
@@ -12795,7 +13145,7 @@ goes on with the open move. The result is `{move_id, credential_id, to, state, c
 | `state` | Meaning |
 |---|---|
 | `moved` | The other computer holds the login. This is also the answer to a cancel that came too late. |
-| `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself. |
+| `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself, except that a vault that was replaced doesn't send the login again. A cancel, or the answer to an earlier delivery, ends that move. |
 | `cancelled` | It stays here. |
 | `replaced` | A new sign-in took its place meanwhile, which stays here. |
 
@@ -12811,13 +13161,25 @@ send, no answer means `moving` with `code: "home_unreachable"`, not a confirmed 
 | `vault_update_needed` | permanent | The other vault is too old. |
 | `home_unreachable`, `callosum_unavailable` | transient | The other computer, or Connected Devices, didn't answer. |
 | `login_not_movable` | permanent | Not a sign-in that can move: a saved key or a GitHub App. |
-| `needs_reauth` | auth_required | The sign-in is over, or the result of its last renewal is unknown. Sign in again first. |
+| `needs_reauth` | auth_required | The sign-in is over, the result of its last renewal is unknown, or the [replacement hold or fence](#computer-replacement-hold) blocks the move. |
 | `manage_home_elsewhere` | permanent | Another computer holds it already. |
 | `credential_moving` | transient | It is on its way to a different computer. |
 | `login_move_handles_exist` | permanent | Program handles read it. `drop_handles: true` ends them with the move. |
 | `login_move_not_found` | permanent | Nothing to cancel. |
 
 The other refusals of `login_move_ready` are passed on unchanged.
+
+When a `needs_reauth` refusal ends the call, the sender's own ordinary ended login uses
+“Sign in again before you move this sign-in.” Its own hold or fence uses the
+[replacement refusal text](#computer-replacement-hold). A refusal by the other computer uses
+“The other computer can't take this sign-in now.”
+
+An open move with `code: "needs_reauth"` carries no refusal message or origin. The CLI's
+move reply starts with “`<id>`: the move to `<computer>` isn't finished.” and still says
+how to stop it. If the CLI can see a committed hold or fence covering the sign-in on this
+computer, it shows the local refusal text followed by “This computer won't send it again.”
+Otherwise it says “One of the two computers can't move this sign-in now.” It does not say
+“This computer keeps trying.” for this code.
 
 Allowed bodies operate vault-wide as on `admin.op`, without an ownership filter.
 An operation keeps its normal credential-kind checks. `admin.status` returns the full inventory. Success is
@@ -12939,7 +13301,7 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `statement_outdated` | This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again. |
 | `fenced` | Another process took over the vault. |
 | `corrupt` | The vault could not read the credential. |
-| `needs_reauth` | Sign in again to use this credential. |
+| `needs_reauth` | Sign in again to use this credential. For a replacement hold or fence, see the [replacement refusal text](#computer-replacement-hold). |
 | `store_error` | The vault could not complete the operation. |
 | `invalid_plan_tier` | The plan tier is invalid. |
 | `charge_basis_override_not_allowed` | Only saved API keys and gateways can have a charge basis override. |
@@ -13472,6 +13834,12 @@ The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
 result refusal `use_key_create`, whether `replace` is true, false or absent.
 This refusal does not look up the record.
 
+**Computer replacement.** If a [replacement hold](#computer-replacement-hold) is in
+effect or pending, `login.start` refuses browser and device sign-ins before provider
+I/O or opening a local port, but does not block key mode. The final write checks the
+hold and fence again, including for a session that started before the hold. A write
+blocked there ends with `{"event":"failed","reason":"needs_reauth"}`, not `store_error`.
+
 **Another account.** A browser or device sign-in with `replace: true` can end with
 another account than the saved one. The session then ends with
 `{event:"failed",reason:"account_changed",message,detail}` and nothing is saved. `message` is a
@@ -13628,7 +13996,7 @@ they do not store a credential or change the prior one on replacement:
 
 | Reason | Class | Meaning |
 |---|---|---|
-| `refresh_token_missing` | permanent | The first sign-in did not return a refresh token. A re-consent without one keeps the existing refresh token. |
+| `refresh_token_missing` | permanent | The first sign-in did not return a refresh token. A re-consent without one can keep the existing refresh token only if that sign-in is not fenced. If the fence blocks reuse, the write instead fails with `needs_reauth`. |
 | `identity_missing` | permanent | Google's OIDC userinfo did not return a usable `sub`. |
 | `scope_not_granted` | permanent | Google did not grant the full requested set. The event also includes the sorted `missing_scopes` array. For comparison, Google's `userinfo.email` and `userinfo.profile` scope URIs are equivalent to `email` and `profile`, respectively. Listings keep the granted spelling. |
 | `client_mismatch` | permanent | The OAuth client differs from the one already bound to this id. |
@@ -13995,6 +14363,7 @@ that lives on another computer:
 | `exists` | A credential appeared before a create-only deposit. |
 | `kind_mismatch` | A replacement would change the credential kind. |
 | `provider_error` | The provider request, reply or post-token step failed; this includes three consecutive failed device polls. |
+| `needs_reauth` | A [replacement hold or fence](#computer-replacement-hold) refused the deposit. Nothing was saved. |
 | `store_error` | Provider-id resolution or the deposit failed. |
 
 #### Errors
@@ -14009,6 +14378,7 @@ are listed separately in § 20. A refused `login.watch` does not open a stream.
 | `connect_ref_bound` | `permanent` | This connection already has a key. |
 | `exists` | `permanent` | A credential already exists for this id. |
 | `credential_id_is_remote` | `permanent` | Not fixed: it names the computer that holds the login and the way on. `error.detail` names the computer for the app. |
+| `needs_reauth` | `auth_required` | See the [replacement refusal text](#computer-replacement-hold). |
 | `login_provider_unknown` | `permanent` | The login provider is unknown. |
 | `login_provider_unsupported` | `permanent` | The provider does not support desktop login. |
 | `provider_required` | `permanent` | The vault cannot tell which provider signs in to this id; name the provider. |

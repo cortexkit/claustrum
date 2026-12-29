@@ -1,6 +1,6 @@
 //! Read grants, scoped coverage, and credential taxonomy mutations.
 
-use super::*;
+use super::{store_agent_secrets::credential_permissions, *};
 use crate::federation::{is_vault_transfer_id, valid_member_id, SELF_MEMBER_SETTING};
 
 #[cfg(test)]
@@ -832,7 +832,8 @@ impl EncryptedStore {
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<serde_json::Value, StoreOpError> {
         self.fenced_write_approved(approval, |tx| {
-            self.grant_create_v2_tx(
+            let now = grant_install_ms();
+            let result = self.grant_create_v2_tx(
                 tx,
                 ApplyAuthority::AdminMac,
                 principal_kind,
@@ -841,8 +842,24 @@ impl EncryptedStore {
                 selector,
                 operation,
                 actor,
-                grant_install_ms(),
-            )
+                now,
+            )?;
+            if let Some(press) = approval.terminal_history() {
+                if result
+                    .as_ref()
+                    .is_ok_and(|reply| reply["grant_created"] == true)
+                {
+                    let rows = credential_permissions::permission_rows_matching(tx, |grant| {
+                        grant.principal_kind == principal_kind
+                            && grant.principal_id == principal_id
+                            && grant.selector_kind == selector_kind
+                            && grant.selector == selector
+                            && grant.operation == operation
+                    })?;
+                    press.save(tx, terminal_history::Kind::Given, now, rows)?;
+                }
+            }
+            Ok(result)
         })?
     }
 
@@ -928,6 +945,28 @@ impl EncryptedStore {
         operation: GrantOperation,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
+        self.revoke_read_grant_with_history(
+            principal_kind,
+            principal_id,
+            selector_kind,
+            selector,
+            operation,
+            ctx,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn revoke_read_grant_with_history(
+        &self,
+        principal_kind: &str,
+        principal_id: &str,
+        selector_kind: SelectorKind,
+        selector: &str,
+        operation: GrantOperation,
+        ctx: AuditCtx<'_>,
+        history: Option<terminal_history::Press>,
+    ) -> Result<(), StoreOpError> {
         selector_kind
             .validate_selector(selector, operation)
             .map_err(StoreOpError::Store)?;
@@ -957,7 +996,18 @@ impl EncryptedStore {
             return Err(StoreOpError::InvalidCategoryName);
         }
         let changed = self.fenced_write(|tx| {
-            revoke_read_grant_audited_tx(
+            let before = if history.is_some() {
+                credential_permissions::permission_rows_matching(tx, |grant| {
+                    grant.principal_kind == principal_kind
+                        && grant.principal_id == principal_id
+                        && grant.selector_kind == selector_kind
+                        && grant.selector == selector
+                        && grant.operation == operation
+                })?
+            } else {
+                Vec::new()
+            };
+            let changed = revoke_read_grant_audited_tx(
                 tx,
                 &self.audit_key,
                 principal_kind,
@@ -966,7 +1016,11 @@ impl EncryptedStore {
                 selector,
                 operation,
                 ctx,
-            )
+            )?;
+            if let Some(press) = history.filter(|_| changed != 0) {
+                press.save(tx, terminal_history::Kind::Removed, now_ms(), before)?;
+            }
+            Ok(changed)
         })?;
         if changed == 0 {
             return Err(StoreOpError::NotFound);

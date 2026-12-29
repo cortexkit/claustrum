@@ -18,6 +18,7 @@ use crate::{
 
 mod keybook;
 mod lifecycle;
+mod shown;
 #[cfg(test)]
 pub(crate) use lifecycle::Stub;
 pub(crate) use lifecycle::{Callosum, Carrier, Ticket, RETRY_INTERVAL};
@@ -31,6 +32,8 @@ pub(crate) const CAPABILITY: &str = "fleet-record-sign/v1";
 pub(crate) const DENY_CAPABILITY: &str = "fleet-deny-sign/v1";
 pub(crate) const ROLE: &str = "fleet-guard/v1";
 pub(crate) const DELIVER: &str = "fleet.record_deliver";
+pub(crate) const SHOWN: &str = "fleet.record_shown";
+pub(crate) const SHOWN_CAPABILITY: &str = "fleet-guard-shown/v1";
 pub(crate) const HELD: &str = "fleet.records_held";
 pub(crate) const CAUGHT_UP: &str = "fleet.records_caught_up";
 
@@ -129,6 +132,7 @@ pub(crate) enum Admission {
 #[derive(Clone, Copy)]
 pub(crate) enum GuardOp {
     Deliver,
+    Shown,
     Held,
     CaughtUp,
 }
@@ -142,9 +146,10 @@ pub(crate) fn admission(caller: &RouteCaller, method: &str) -> Option<Admission>
     match (method, callosum) {
         (RECORD_SIGN, true) => Some(Admission::Sign),
         (DELIVER, true) => Some(Admission::Guard(GuardOp::Deliver)),
+        (SHOWN, true) => Some(Admission::Guard(GuardOp::Shown)),
         (HELD, true) => Some(Admission::Guard(GuardOp::Held)),
         (CAUGHT_UP, true) => Some(Admission::Guard(GuardOp::CaughtUp)),
-        (RECORD_SIGN | DELIVER | HELD | CAUGHT_UP, false) => Some(Admission::Refuse),
+        (RECORD_SIGN | DELIVER | SHOWN | HELD | CAUGHT_UP, false) => Some(Admission::Refuse),
         ("fleet.list", true) => Some(Admission::List),
         _ => None,
     }
@@ -162,7 +167,7 @@ struct SignParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DeliverParams {
+struct ContainerParams {
     container_b64url: String,
 }
 
@@ -261,7 +266,7 @@ impl Admission {
     }
 }
 
-// The three guard RPCs use the carrier's shapes, not the guard's internal
+// The guard RPCs use the carrier's shapes, not the guard's internal
 // evaluation result. See the fleet-guard/v1 section in docs/wire-contract-v1.md.
 impl GuardOp {
     async fn run(
@@ -272,7 +277,7 @@ impl GuardOp {
     ) -> Result<Option<Value>, ModuleError> {
         let reply = match self {
             Self::Deliver => {
-                let Ok(params) = DeliverParams::deserialize(params) else {
+                let Ok(params) = ContainerParams::deserialize(params) else {
                     return Ok(None);
                 };
                 let bytes = decode_container(&params.container_b64url);
@@ -283,6 +288,7 @@ impl GuardOp {
                     json!({})
                 }
             }
+            Self::Shown => return shown::ingest(surface, params).await,
             Self::Held => {
                 let Ok(params) = HeldParams::deserialize(params) else {
                     return Ok(None);

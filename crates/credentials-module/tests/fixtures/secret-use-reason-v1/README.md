@@ -22,5 +22,5 @@ The names, stamps and destinations are synthetic, and no secret value appears.
 Regenerate on the build server through the real request handler:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum secret_use_reason_samples
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib secret_use_reason_samples_name_each_reason_for_both_agent_senders
 ```

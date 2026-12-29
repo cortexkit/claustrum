@@ -9,7 +9,7 @@ use std::{
 
 use cortexkit_fleet_records::{
     result::{ResultRecord, State},
-    EffectiveSet, KeyBook, MAX_CONTAINER_BYTES,
+    EffectiveSet, KeyBook, Kind, MAX_CONTAINER_BYTES,
 };
 
 use crate::agent_policy::github_vocabulary::{
@@ -26,6 +26,7 @@ mod delivery;
 mod dispatch;
 mod effect;
 mod fixed_ids;
+pub(crate) use fixed_ids::record_id as new_record_id;
 mod flow_bindings;
 mod inventory;
 mod join_keep;
@@ -42,6 +43,7 @@ mod secret_release;
 mod secret_removal;
 mod secret_switch;
 mod secret_switch_automatic;
+mod shown;
 #[cfg(any(test, feature = "test-support"))]
 pub use fixed_ids::with_fixed_ids;
 pub use secret_preparation::{FleetSecretUse, PreparedFlowGrant, SecretPreparation};
@@ -61,6 +63,7 @@ pub(crate) use inventory::{
 pub(crate) use join_keep::note_join;
 pub use keybook::{FleetKeyBook, KeyBookSnapshot};
 pub(crate) use off_target::list_inert_secret_copies;
+pub(crate) use off_target::CheckedShownCancels;
 pub use off_target::{InertSecretCopy, InertSecretCopyRow};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 pub use secret_agent_holder::VerifiedAgentStamp;
@@ -76,14 +79,16 @@ pub use secret_permission::{
 pub(crate) use secret_permission_rows::fleet_secret_permission_rows;
 pub(crate) use secret_release::{flow_matches as fleet_flow_holder_matches, signed_scope};
 pub(crate) use secret_removal::{
-    grants_ended_with_secret, remove_deleted_credential_grants, remove_deleted_secret_grants,
-    remove_flow_install_grants, remove_secret_grant, remove_secret_row, SecretRemoval,
+    fleet_secret_records_ready, grants_ended_with_secret, remove_deleted_credential_grants,
+    remove_deleted_secret_grants, remove_flow_install_grants, remove_secret_grant,
+    remove_secret_row, SecretRemoval,
 };
 pub use secret_switch::{
     SecretSwitchPlan, SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS,
     MAX_SWITCH_CARD_ROWS,
 };
 pub use secret_switch_automatic::AutomaticSwitch;
+pub use shown::{record_shown, RecordShownError};
 
 /// Maximum unpadded base64url size of a container the guard can decode.
 pub const MAX_CONTAINER_B64URL: usize = (MAX_CONTAINER_BYTES * 4).div_ceil(3);
@@ -223,15 +228,23 @@ impl FleetRecordGuard {
         let container_hash = sha256_hex_of_bytes(bytes);
         // A lazy KeyBook read can finish after a timely receipt's deadline.
         let mut received_at = None;
+        let mut dropped_shown = false;
         let mut run = |keys| {
             self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
                 let key = &incoming.header.key;
+                if !dropped_shown {
+                    tx.drop_shown_delivery(&incoming.header.fleet_id, key);
+                    dropped_shown = true;
+                }
                 if let Some(route) = off_target::classify(&incoming, env.machine) {
                     let step = off_target::deliver(tx, env, &incoming, bytes, route, loaded)?;
                     if matches!(step, Step::Done(..)) {
                         tx.forget_unheld_arrival(key, &container_hash)?;
                     }
                     return Ok(step);
+                }
+                if incoming.header.kind == Kind::Grant && incoming.header.fleet_id == env.fleet {
+                    tx.observe_agent_card_delivery(key, env.fleet, env.now)?;
                 }
                 let arrived_at = match received_at {
                     Some(at) => at,
@@ -513,6 +526,7 @@ impl FleetRecordGuard {
                 }
             };
             let mut awaiting_switch = false;
+            let mut held_grants = false;
             for row in tx
                 .held_records()?
                 .into_iter()
@@ -524,8 +538,13 @@ impl FleetRecordGuard {
                 );
                 awaiting_switch |= row.answer.reason.as_deref() == Some("awaiting_switch");
                 if let Some(end) = row.header.deliver_until_ms {
+                    held_grants = true;
                     deadline(end.saturating_add(1));
                 }
+            }
+            // With no held grant, skip the query for hour boundaries in saved approval cards.
+            if held_grants {
+                tx.held_hour_deadlines(now_ms, &mut deadline)?;
             }
             work.retry |= awaiting_switch && catch_up == SecretCatchUpStatus::Complete;
             for grant in tx.accepted_grants(&fleet)? {

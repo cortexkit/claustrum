@@ -112,6 +112,19 @@ impl Rig {
         }
     }
 
+    async fn end_route(&mut self, channel: u16) {
+        let frame = Frame::build(
+            FrameType::Goodbye,
+            Flags::new(false, Priority::Interactive, false),
+            channel,
+            3,
+            0,
+            Vec::new(),
+        )
+        .unwrap();
+        write_frame(&mut self.stream, &frame).await.unwrap();
+    }
+
     async fn reply(&mut self, request: &Frame, ty: FrameType, body: Value) {
         self.reply_with_flags(
             request,
@@ -217,6 +230,58 @@ async fn module_secret_consumer_uses_a_second_route_and_never_replays_busy_opera
     assert_eq!(
         original, rig.route_opens[1],
         "only the bind harness changes"
+    );
+    rig.consumer.close().await;
+}
+
+/// The first call after a restart of the vault is sent once, on a new route. A write proves
+/// the most: it must neither fail for the ended route nor be sent twice.
+#[tokio::test]
+async fn module_secret_first_call_after_a_vault_restart_uses_a_new_route_and_is_sent_once() {
+    let mut rig = Rig::new().await;
+    let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));
+    let written = json!({"result":{"name":"key","version":1,"created":true}});
+    let calls = async {
+        assert!(resolver.get_scoped("barrier").await.is_err());
+        resolver.module_secret_list().await.unwrap();
+        // Its reply follows the notice that ended the other route, so the SDK knows of it.
+        assert!(resolver.get_scoped("barrier").await.is_err());
+        resolver
+            .module_secret_put("key", Secret::new(vec![42]), None, None)
+            .await
+            .unwrap();
+        resolver.module_secret_list().await.unwrap();
+    };
+    let server = async {
+        let mut channels = Vec::new();
+        for method in [
+            "credential.get_scoped",
+            "module_secret.list",
+            "credential.get_scoped",
+            "module_secret.put",
+            "module_secret.list",
+        ] {
+            let (frame, body) = rig.next().await;
+            assert_eq!(body["method"], method);
+            if channels.len() == 2 {
+                rig.end_route(channels[1]).await;
+            }
+            channels.push(frame.header.channel);
+            let reply = match method {
+                "module_secret.put" => written.clone(),
+                "module_secret.list" => json!({"result":{"items":[]}}),
+                _ => json!({"result":{"error":{"code":"not_found","class":"permanent"}}}),
+            };
+            rig.reply(&frame, FrameType::Response, reply).await;
+        }
+        channels
+    };
+    let ((), channels) = tokio::join!(calls, server);
+    assert_eq!(channels, [7, 8, 7, 9, 9]);
+    assert_eq!(rig.route_opens.len(), 3, "exactly one replacement route");
+    assert_eq!(
+        rig.route_opens[2], rig.route_opens[1],
+        "the replacement route has the same identity"
     );
     rig.consumer.close().await;
 }
@@ -848,6 +913,7 @@ async fn consumer_route_credit_timeout_is_transient_without_sending() {
         .unwrap();
     let mut connection = ConsumerConnection {
         consumer: Arc::clone(&rig.consumer),
+        identity: identity(),
         handle,
         subscription: None,
     };

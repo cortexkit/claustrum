@@ -1,6 +1,14 @@
 # Changelog
 
-## 0.27.0 (not published yet)
+## 0.27.1 (not published yet)
+
+- The first call after a restart of the vault no longer fails on a `with_consumer`
+  resolver. The restart ends the route, and the client noticed it only at the next call.
+  `module_secret_*`, `seal`, `sign` and the other calls that are never repeated returned
+  "credential SDK connection failed" once. They now open a new route first. Nothing
+  is sent twice: the ended route is noticed before the request leaves.
+
+## 0.27.0
 
 - **Breaking for struct literals:** `ListedCredential` adds `same_key: Option<String>`.
   Compare two present references to identify the same shared key or sign-in on

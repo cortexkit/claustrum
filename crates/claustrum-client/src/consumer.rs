@@ -24,6 +24,16 @@ impl CredentialConsumerConnector for ModuleSecretConnector {
     }
 }
 
+async fn open_route(
+    consumer: &SubcConsumer,
+    identity: &BindIdentity,
+) -> Result<subc_client_rs::RouteHandle, CredentialResolverError> {
+    consumer
+        .open_route(target(), identity.clone(), options())
+        .await
+        .map_err(decode_open_error)
+}
+
 fn connect(
     consumer: Arc<SubcConsumer>,
     identity: BindIdentity,
@@ -32,12 +42,10 @@ fn connect(
     Result<Box<dyn CredentialConsumerConnection>, CredentialResolverError>,
 > {
     Box::pin(async move {
-        let handle = consumer
-            .open_route(target(), identity, options())
-            .await
-            .map_err(decode_open_error)?;
+        let handle = open_route(&consumer, &identity).await?;
         Ok(Box::new(ConsumerConnection {
             consumer,
+            identity,
             handle,
             subscription: None,
         }) as Box<dyn CredentialConsumerConnection>)
@@ -57,6 +65,7 @@ impl CredentialConsumerConnector for ConsumerConnector {
 
 struct ConsumerConnection {
     consumer: Arc<SubcConsumer>,
+    identity: BindIdentity,
     handle: subc_client_rs::RouteHandle,
     subscription: Option<Subscription>,
 }
@@ -177,6 +186,15 @@ fn decode_subscription_end(end: SubscriptionEnd) -> Result<WatchFrame, Credentia
 }
 
 impl ConsumerConnection {
+    async fn reserve(&self) -> Result<subc_client_rs::RequestReservation, CallError> {
+        self.consumer
+            .reserve(
+                &self.handle,
+                tokio::time::Instant::now() + CREDENTIAL_CALL_DEADLINE,
+            )
+            .await
+    }
+
     async fn release_dead_route(&self, error: &CredentialResolverError) {
         if error.established_route_dead {
             // Dropping this connection wrapper alone leaves the dead handle cached in the SDK.
@@ -194,6 +212,7 @@ impl CredentialConsumerConnection for ConsumerConnection {
     fn share(&self) -> Option<Box<dyn CredentialConsumerConnection>> {
         Some(Box::new(Self {
             consumer: Arc::clone(&self.consumer),
+            identity: self.identity.clone(),
             handle: self.handle,
             subscription: None,
         }))
@@ -230,14 +249,17 @@ impl CredentialTransport for ConsumerConnection {
             // request()/call() can replay route_busy refusals. Reserve/send keeps
             // every unary attempt single-shot, including non-idempotent seals.
             let body = subc_client_rs::RequestBody::new(body).map_err(decode_sdk_error)?;
-            let reservation = self
-                .consumer
-                .reserve(
-                    &self.handle,
-                    tokio::time::Instant::now() + CREDENTIAL_CALL_DEADLINE,
-                )
-                .await
-                .map_err(decode_route_admission_error)?;
+            let reservation = match self.reserve().await {
+                // A restart of the vault ends the route, and only the next reservation
+                // reports it. That happens before anything is queued, so a second
+                // reservation can't send a write or a seal twice.
+                Err(CallError::StaleRouteHandle(_)) => {
+                    self.handle = open_route(&self.consumer, &self.identity).await?;
+                    self.reserve().await
+                }
+                reserved => reserved,
+            }
+            .map_err(decode_route_admission_error)?;
             let (_, reply) = reservation.send(body, options());
             match reply.await {
                 Ok(body) => Ok(body),

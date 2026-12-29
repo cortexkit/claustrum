@@ -905,7 +905,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-claustrum-client"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "base64 0.22.1",
  "ring",

@@ -11045,7 +11045,10 @@ fn secret_shown_grants_help_names_both_lists_and_the_revoke_reference() {
     for (verb, detail) in [
         ("list", "separate remote reports with unknown signers"),
         ("grants", "remote reports with unknown signers"),
-        ("revoke", "success means removal has started"),
+        (
+            "revoke",
+            "revocation has started, not that access has already stopped",
+        ),
     ] {
         let out = cli().args(["help", "secret", verb]).output().unwrap();
         assert!(out.status.success(), "{verb}: {:?}", out.stderr);
@@ -11058,7 +11061,7 @@ fn secret_shown_grants_help_names_both_lists_and_the_revoke_reference() {
         if verb == "revoke" {
             assert!(text.contains("--grant-id <id-or-reference>"), "{text}");
             assert!(
-                text.contains("reference from secret list or secret grants"),
+                text.contains("shown: reference from\nsecret list or secret grants"),
                 "{text}"
             );
         }

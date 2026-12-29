@@ -40,7 +40,7 @@ pub(super) fn revoke(global: &GlobalArgs, shown: ShownRevokeRequest) -> Result<(
     match outcome {
         RouteCommit::Committed(body) => match body["outcome"].as_str() {
             Some("revoked") => {
-                println!("Removal has started for the shown grant.");
+                println!("Revocation has started. Access may still work on the other computer.");
                 Ok(())
             }
             Some("not_found") => Err(CliError::NothingRevoked(
@@ -56,7 +56,9 @@ pub(super) fn revoke(global: &GlobalArgs, shown: ShownRevokeRequest) -> Result<(
             ))
         }
         RouteCommit::Refused(message) => Err(CliError::route_refused(message.escape_debug().to_string())),
-        RouteCommit::Indeterminate(message) => Err(CliError::RouteIndeterminate(message.escape_debug().to_string())),
+        RouteCommit::Indeterminate(_) => Err(CliError::RouteIndeterminate(
+            "The vault did not return a readable reply. Revocation may have started. Check `ck auth secret grants` before retrying.".into(),
+        )),
         RouteCommit::NoLiveModule(_) => Err(needs_vault()),
         RouteCommit::VaultRestarting(message) => Err(CliError::VaultRestarting(message.escape_debug().to_string())),
         RouteCommit::VaultClosed(message) => Err(CliError::VaultClosed(message.escape_debug().to_string())),

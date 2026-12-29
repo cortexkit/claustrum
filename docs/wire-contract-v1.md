@@ -12838,7 +12838,7 @@ is not a refusal: removal may have started. Other route admission and store erro
 
 Both `ck auth secret list` and `ck auth secret grants` print the shown row as a remote
 report, with a `shown:<fingerprint>:<grant-id>:<digest>` reference only when `can_revoke`
-is true. Pass the entire reference to `ck auth secret revoke --grant-id`. The CLI adds
+is true. Run `ck auth secret revoke --grant-id <reference>` with the entire reference. The CLI adds
 the `fed-computer:` prefix to the fingerprint and sends the nested v2 form. It reports
 `revoked` as removal started and exits unsuccessfully for `not_found` or a transient
 refusal. It does not go offline, fall back to a plain ID or treat a lost reply as proof

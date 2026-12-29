@@ -503,11 +503,10 @@ fn both_secret_list_commands_print_remote_reports_and_only_one_revocation_refere
     drop(store);
 
     let expected = format!(
-        "Remote report: secret|build-key computer={LAPTOP} holder=agent:build-agent agent_only signer=unknown state=live; removal has started\n\
-         Remote report: secret|deploy-key computer={STUDIO} holder=flow:deploy@2/studio-install signer=unknown state=live {}\n\
-         For remote reports, live means the target reports the grant as applied,\n\
-         not that this vault verified it is serving now.\n\
-         A row's disappearance does not prove the target stopped serving.\n",
+        "Remote report: secret|build-key computer={LAPTOP} holder=agent:build-agent agent_only signer=unknown state=live duration=always expiry=none; removal has started\n\
+         Remote report: secret|deploy-key computer={STUDIO} holder=flow:deploy@2/studio-install signer=unknown state=live duration=version methods=GET expiry=none {}\n\
+         In remote reports, live means the other computer reported applying the permission.\n\
+         This vault cannot confirm whether access still works there, even if the row disappears.\n",
         shown_reference()
     );
     for verb in ["list", "grants"] {
@@ -517,6 +516,29 @@ fn both_secret_list_commands_print_remote_reports_and_only_one_revocation_refere
         assert_eq!(stdout, expected, "secret {verb}");
         assert!(stderr.is_empty(), "secret {verb}: {stderr}");
     }
+}
+
+#[test]
+fn remote_reports_distinguish_permissions_for_the_same_holder_and_key() {
+    let vault = GrantCliVault::new("shown-same-holder");
+    vault.bootstrap();
+    let mut page = shown_page();
+    let rows = page["result"]["shown_grants"].as_array_mut().unwrap();
+    rows[0]["computer"] = json!(STUDIO);
+    rows[0]["name"] = json!("deploy-key");
+    rows[0]["grant"]["holder"] = rows[1]["grant"]["holder"].clone();
+    rows[0]["grant"]["duration"] = json!("version");
+    rows[0]["grant"]["methods"] = json!(["POST"]);
+    let out = list_online(&vault, "grants", page);
+    let (stdout, stderr) = checked_text(&out);
+    assert!(out.status.success(), "{stderr}");
+    let mut lines = stdout.lines();
+    let removing = lines.next().unwrap();
+    let live = lines.next().unwrap();
+    assert!(removing.contains("methods=POST"));
+    assert!(!removing.contains("shown:") && !removing.contains(REMOVING_ID));
+    assert!(live.contains("methods=GET") && live.ends_with(&shown_reference()));
+    assert!(!stdout.contains("last_use"));
 }
 
 #[test]
@@ -553,12 +575,12 @@ fn shown_revoke_sends_the_exact_nested_v2_request_and_reports_the_outcome() {
     });
     for (reply, code, message) in [
         (Some((FrameType::Response, json!({"result": {"outcome": "revoked"}}))), 0,
-         "Removal has started for the shown grant.\n"),
+         "Revocation has started. Access may still work on the other computer.\n"),
         (Some((FrameType::Response, json!({"result": {"outcome": "not_found"}}))), 6,
          "Removal did not start: the shown grant was not found or is no longer revocable."),
         (Some((FrameType::Error, json!({"code": "admin_refused", "message": "callosum_unavailable/transient"}))), 6,
          "Removal did not start: could not check the shown grant (callosum_unavailable/transient)."),
-        (None, 5, "it may have committed"),
+        (None, 5, "Revocation may have started. Check `ck auth secret grants` before retrying."),
     ] {
         let out = admin_online(&vault, &args, request.clone(), reply);
         let (stdout, stderr) = checked_text(&out);

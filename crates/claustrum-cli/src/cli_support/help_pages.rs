@@ -147,7 +147,7 @@ fn secret_help(path: &str) -> Option<String> {
         ),
         "secret revoke" => (
             " --grant-id <id-or-reference>",
-            "  --grant-id <id-or-reference>  a plain ID or the full shown: reference\n\nRemove one grant without deleting the Fonso secret. Copy the full shown:\nreference from secret list or secret grants to start removing a remote report.\nThat form needs the running vault; success means removal has started.",
+            "  --grant-id <id-or-reference>  a plain ID or the full shown: reference\n\nRevoke a permission without deleting the Fonso secret. For a permission on\nanother computer with an unknown signer, copy the full shown: reference from\nsecret list or secret grants. That form needs the running vault. Success means\nrevocation has started, not that access has already stopped.",
         ),
         "secret home" => (
             " <show|set|unset>",

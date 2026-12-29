@@ -1184,8 +1184,9 @@ removal is in progress. A row can disappear even while the target is offline and
 grant. Disappearance does not prove that the target stopped serving. An empty set of remote
 reports does not mean no other computer has access.
 
-To start removal, review the computer, name and holder, then paste the full
-`shown:<fingerprint>:<grant-id>:<digest>` reference as the value of `secret revoke --grant-id`.
+Check the computer, name, holder and allowed actions. To revoke the permission, run
+`ck auth secret revoke --grant-id <reference>` with the entire
+`shown:<fingerprint>:<grant-id>:<digest>` reference from the row.
 Submitting that exact reference is your choice; there is no extra confirmation prompt. This form
 needs the running vault, and there is no plain-ID or offline fallback. A row whose removal has started
 does not show a reference. A successful command means that removal has started (or was already

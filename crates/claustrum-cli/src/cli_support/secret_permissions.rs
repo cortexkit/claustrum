@@ -129,6 +129,19 @@ impl Grant {
         if self.removing {
             line.push_str(" removing=true");
         }
+        self.append_scope(&mut line);
+        write!(
+            line,
+            " last_use={}",
+            self.last_use_ms
+                .map_or_else(|| "never".into(), |n| n.to_string())
+        )
+        .unwrap();
+        line
+    }
+
+    // Two grants can name the same computer, key and holder but allow different actions.
+    fn append_scope(&self, line: &mut String) {
         if self.sign_in {
             line.push_str(" sign_in=true");
         }
@@ -141,14 +154,11 @@ impl Grant {
         }
         write!(
             line,
-            " expiry={} last_use={}",
+            " expiry={}",
             self.expires_at_ms
-                .map_or_else(|| "none".into(), |n| n.to_string()),
-            self.last_use_ms
-                .map_or_else(|| "never".into(), |n| n.to_string())
+                .map_or_else(|| "none".into(), |n| n.to_string())
         )
         .unwrap();
-        line
     }
 }
 
@@ -162,33 +172,33 @@ struct ShownRow {
 
 #[derive(Deserialize)]
 struct ShownGrant {
-    grant_id: String,
     record_digest: String,
-    holder: Holder,
-    #[serde(default)]
-    removing: bool,
+    #[serde(flatten)]
+    details: Grant,
 }
 
 impl ShownRow {
     fn print(&self) {
+        let grant = &self.grant.details;
         let mut line = format!(
-            "Remote report: secret|{} computer={} holder={} signer=unknown state=live",
-            self.name.escape_debug(),
-            self.computer.escape_debug(),
-            self.grant.holder.label().escape_debug(),
+            "Remote report: secret|{} computer={} holder={} signer=unknown state={} duration={}",
+            self.name,
+            self.computer,
+            grant.holder.label(),
+            grant.state,
+            grant.duration,
         );
-        if self.grant.removing {
+        grant.append_scope(&mut line);
+        if grant.removing {
             line.push_str("; removal has started");
-        } else if self.can_revoke {
-            if let Some(reference) = shown_grants::reference(
-                &self.computer,
-                &self.grant.grant_id,
-                &self.grant.record_digest,
-            ) {
+        } else if self.can_revoke && grant.state == "live" {
+            if let Some(reference) =
+                shown_grants::reference(&self.computer, &grant.grant_id, &self.grant.record_digest)
+            {
                 write!(line, " {reference}").unwrap();
             }
         }
-        println!("{line}");
+        println!("{}", line.escape_debug());
     }
 }
 
@@ -344,9 +354,12 @@ impl Permissions {
             for row in &self.shown {
                 row.print();
             }
-            println!("For remote reports, live means the target reports the grant as applied,");
-            println!("not that this vault verified it is serving now.");
-            println!("A row's disappearance does not prove the target stopped serving.");
+            println!(
+                "In remote reports, live means the other computer reported applying the permission."
+            );
+            println!(
+                "This vault cannot confirm whether access still works there, even if the row disappears."
+            );
         }
     }
 }

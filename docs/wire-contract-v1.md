@@ -6040,10 +6040,15 @@ they expose connector inventory, not signing authority or approvals.
 4. Run operation checks and mutation in one serializing store write transaction. The
    1,500 ms `PHONE_OP_DEADLINE` applies until transaction admission. At or after the
    deadline, store only the answered observation and answer `pairing_unavailable`.
-   An admitted transaction is never cancelled and returns its commit result.
+   Once admitted, the transaction can finish even if the caller stops waiting.
 
-Storage and audit failures answer `store_error` and roll back mutations. Approve and
-delete step 2 verify the signed canonical envelope and return ordered per-item results.
+Storage and audit failures inside the transaction roll back its changes. But the daemon
+also returns `store_error` if it cannot collect the result of the task that ran the
+transaction. The caller cannot tell these cases apart. After `store_error`, a timeout
+or a lost reply, do not claim that nothing changed. Check the current state before
+offering another write. The `transient` class alone does not mean a retry is safe.
+
+Approve and delete step 2 verify the signed canonical envelope and return ordered per-item results.
 Grant revocation is unsigned, but still requires the phone preflight.
 
 ### Phone changes: `manage.*`
@@ -6398,6 +6403,15 @@ corrupt included; store encrypted record and tombstone atomically. A
 matching digest/current member/live incarnation answers `already_stored`, otherwise a
 used deposit id gives `deposit_conflict`. A usable deposit with a new id for an existing
 name gives `name_exists`.
+
+For both `secret.deposit` and `key.deposit`, the same vault database remembers a committed
+deposit ID across reconnects and restarts, without a time limit. A repeat must pass the
+current admission checks and use the original request, including the same sealed bytes.
+A matching receipt confirms the earlier save, not that the value is still unchanged.
+If the original item was deleted, the receipt prevents the repeat from recreating it.
+If the first save never committed, or the database was restored from before that save,
+the request can still create an item. A repeat is not a read-only status check.
+
 Invalid plaintext writes no tombstone, so a corrected ciphertext may reuse the id. A
 `member_id` that is not the current one, or associated data that does not open, answers
 `not_found`.
@@ -6904,6 +6918,11 @@ with a `delete` envelope (no `card_ref`).
 It answers the same `{results: […]}` shape as `secret.approve`, where `granted` means the
 deletion committed.
 
+Only step 2 can delete an item. If the result is uncertain, read the list again and
+compare the original incarnation, not just the name. A different item under the same
+name does not prove which operation removed the old one. This also applies when the
+trusted desktop confirms the deletion on the computer instead of signing it.
+
 <a id="deleting-a-secret-ends-its-permissions"></a>**Permissions of a deleted secret.** In
 fleet mode a deletion also ends this computer's fleet permissions for exactly that secret, in the
 same transaction. Each one stops at once, leaves `permissions.list`, and gets one queued
@@ -7181,9 +7200,11 @@ requested digest. Neither the reply nor a row's disappearance proves that the ot
 computer, which may be offline, has stopped serving the grant.
 
 `{"outcome":"not_found"}` and `{"error":{"code":"pairing_unavailable","class":"transient"}}`
-both mean no removal started. For example, the row can become ineligible, the target can
+both mean this attempt started no removal. Neither rules out an earlier attempt.
+For example, the row can become ineligible, the target can
 become unpaired, or Connected Devices can fail to return usable evidence. The ordinary
 phone admission rules and their refusals still apply and take precedence.
+With either request form, `store_error` or a lost reply leaves the outcome uncertain.
 
 The trusted desktop uses [`admin.secret_revoke_grant`](#adminsecret_revoke_grant-shown-form)
 through `operator.op` instead of this phone method.
@@ -8361,7 +8382,7 @@ the message is fixed text and never echoes the request.
 | `already_decided` | `permanent` | result error | `access.approve`: the request was declined or a different envelope already decided it |
 | `pending_limit` | `transient` | result error | too many open approval requests ([8 per mapped scope, 256 in total](#open-request-limits)), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago (then with `reason: "declined"` for AFT and Cerebellum) |
 | `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
-| `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
+| `store_error` | `transient` | result error | store or audit failure, or the daemon could not collect the task result; do not infer rollback from this code |
 | `permissions_operator_required` | none | transport Error | `permissions.list` or `permissions.revoke` from a caller other than `reserved:cingulate` or the MAC-authenticated operator; body per `permissions/v1` |
 
 `secret_error_codes_are_golden_and_match_the_doc_table` pins each code's class and body
@@ -12871,6 +12892,10 @@ A declined prompt answers `approval_declined/permanent` and an unavailable one
 applied like v2 and only marks a create. Recorded Desktop samples of these
 operations and of the listings' `this_computer_only` member are in
 `crates/credentials-module/tests/fixtures/this-computer-only-desktop-v1/`.
+
+Unlike a phone deposit, `admin.secret_put` has no deposit ID. If `operator.op` returns
+`store_error` or its reply is lost, the save may have committed. Refresh the list instead
+of automatically sending another write. A matching name alone cannot confirm the save.
 
 Offer the move only when the vault that holds the login declares `login-move/v1` in
 `capabilities.provides`. That vault checks the destination before asking the person.

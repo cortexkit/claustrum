@@ -141,6 +141,54 @@ impl SecretPage {
     }
 }
 
+/// THRESHOLD: the largest serialized response body that fits an ordinary local frame.
+const SECRET_LIST_BODY_LIMIT: usize =
+    subc_protocol::MAX_DELIVERED_FRAME_LEN - subc_protocol::HEADER_LEN;
+
+pub(crate) fn limit_shown_grants(mut page: Value) -> Value {
+    fit_shown_grants(&mut page, SECRET_LIST_BODY_LIMIT, wrapped_page_len);
+    page
+}
+
+fn wrapped_page_len(page: &Value) -> usize {
+    serde_json::to_vec(&crate::wrap_result(page))
+        .expect("a JSON value serializes")
+        .len()
+}
+
+fn fit_shown_grants(page: &mut Value, budget: usize, base_len: impl FnOnce(&Value) -> usize) {
+    let Some(fields) = page.as_object_mut() else {
+        return;
+    };
+    let Some(Value::Array(rows)) = fields.remove("shown_grants") else {
+        return;
+    };
+    if rows.is_empty() {
+        return;
+    }
+    // Measure the full checked result once. Every added byte is either part of this
+    // member's syntax or one row's compact JSON, including any escaping.
+    let overhead = b",\"shown_grants\":[]".len();
+    let Some(mut space) = budget.checked_sub(base_len(page) + overhead) else {
+        return;
+    };
+    let mut prefix = Vec::new();
+    for row in rows {
+        let bytes = serde_json::to_vec(&row)
+            .expect("a JSON value serializes")
+            .len()
+            + usize::from(!prefix.is_empty());
+        let Some(left) = space.checked_sub(bytes) else {
+            break;
+        };
+        space = left;
+        prefix.push(row);
+    }
+    if !prefix.is_empty() {
+        page["shown_grants"] = Value::Array(prefix);
+    }
+}
+
 /// Builds the [`SecretPage`] for one `secret.list`, refreshing stale reports first. It runs
 /// only for that op, after the caller is admitted.
 pub type SecretPageSource<'a> =
@@ -439,7 +487,9 @@ pub(crate) async fn serve_trusted_desktop_with_page(
     answer(
         tokio::task::spawn_blocking(move || match op {
             PhoneOperation::Home => store.secret_desktop_home_reply(),
-            PhoneOperation::List => store.secret_desktop_list_with(page.inputs(), clock),
+            PhoneOperation::List => store
+                .secret_desktop_list_with(page.inputs(), clock)
+                .map(limit_shown_grants),
             PhoneOperation::DeleteRequest { name } => {
                 store.secret_desktop_delete_request(&name, clock)
             }
@@ -667,6 +717,7 @@ async fn serve_with_pairing(
         return answer(Err(SecretError::StoreError));
     };
     match (op, result) {
+        (PhoneOperation::List, result) => answer(result.map(limit_shown_grants)),
         // The store returns role refusals unchanged; the daemon projects a
         // successful set of connected ids through the same catalog as the desktop.
         (PhoneOperation::ConnectedProviders(_, providers, resources), Ok(value))

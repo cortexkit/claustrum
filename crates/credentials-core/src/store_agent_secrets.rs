@@ -14,6 +14,8 @@ pub(super) mod fonso_label;
 mod key_deposit;
 #[path = "store_secret_phone.rs"]
 pub(super) mod phone;
+#[path = "store_secret_shown_listing.rs"]
+mod shown_listing;
 pub use key_deposit::{prepare_token_key_fields, KeyDeposit, KeyDepositEnvelope};
 #[path = "store_connect_describe.rs"]
 mod connect_describe;

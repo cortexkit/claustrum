@@ -1484,7 +1484,7 @@ impl AdminSurface {
                         if reply["mode"] == "fleet" && page.machine.is_none() {
                             return Err(credentials_core::agent_secret::SecretError::StoreError);
                         }
-                        Ok(reply)
+                        Ok(crate::secret_phone::limit_shown_grants(reply))
                     })
                 }) else {
                     return approval_unavailable("route_closed");

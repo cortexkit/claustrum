@@ -924,7 +924,7 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
 
     // The test route checks pairing before invoking the same page source as the daemon.
     let read = std::sync::atomic::AtomicUsize::new(0);
-    let list = |found: bool, close_role: bool| {
+    let list = |found: bool, close_role: bool, status: ShownStatus| {
         let store = Arc::clone(&store);
         let db_path = root.join("store.db");
         let read = &read;
@@ -959,7 +959,7 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
                         SecretPage {
                             machine: Some(MACHINE.into()),
                             shown_groups,
-                            shown_statuses: BTreeMap::from([(key, ShownStatus::Ended)]),
+                            shown_statuses: BTreeMap::from([(key, status)]),
                             ..SecretPage::default()
                         }
                     })
@@ -968,9 +968,15 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
             .await
         }
     };
-    assert_eq!(code(list(false, false).await), "phone_not_registered");
+    assert_eq!(
+        code(list(false, false, ShownStatus::Ended).await),
+        "phone_not_registered"
+    );
     assert_eq!(read.load(Ordering::SeqCst), 0);
-    assert_eq!(code(list(true, false).await), "phone_not_registered");
+    assert_eq!(
+        code(list(true, false, ShownStatus::Ended).await),
+        "phone_not_registered"
+    );
     assert_eq!(read.load(Ordering::SeqCst), 1);
     assert_eq!(
         store.fleet_shown_groups(Some(MACHINE), 20).unwrap().len(),
@@ -984,7 +990,7 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
         [&home],
     )
     .unwrap();
-    let PhoneAnswer::Reply(refusal) = list(true, true).await else {
+    let PhoneAnswer::Reply(refusal) = list(true, true, ShownStatus::Ended).await else {
         panic!("expected home refusal");
     };
     assert_eq!(
@@ -1006,6 +1012,20 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
         phone_reply(&store, "secret.phone_keys_register", &register).await,
         json!({"status":"stored"})
     );
+    let paired_fingerprint = "55555555555555555555555555555555";
+    let PhoneAnswer::Reply(applied) =
+        list(true, false, ShownStatus::Applied(paired_fingerprint.into())).await
+    else {
+        panic!("expected a list reply");
+    };
+    assert_eq!(
+        applied["shown_grants"][0],
+        json!({
+            "computer":format!("fed-computer:{paired_fingerprint}"), "name":"token", "can_revoke":true,
+            "grant":{"grant_id":key.id, "record_digest":key.digest, "state":"live",
+                     "duration":"permanent", "holder":{"kind":"agent", "agent_id":"agent_a", "workers":false}}
+        })
+    );
     // Fail at commit, after the list has selected the ended candidate for retirement.
     // Neither the updated phone observation nor the in-memory removal may survive.
     let before = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
@@ -1022,7 +1042,10 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
          BEGIN INSERT INTO child VALUES (1); END;",
     )
     .unwrap();
-    assert_eq!(code(list(true, false).await), "store_error");
+    assert_eq!(
+        code(list(true, false, ShownStatus::Ended).await),
+        "store_error"
+    );
     let after = store.fleet_shown_groups(Some(MACHINE), 20).unwrap();
     assert_eq!(after.len(), 1, "a failed list must not retire a candidate");
     assert!(after[0].same_candidates(&before[0]));
@@ -1032,7 +1055,7 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
     };
     assert_eq!(observed(), 0);
     conn.execute_batch("DROP TRIGGER fail_list_commit").unwrap();
-    let PhoneAnswer::Reply(page) = list(true, false).await else {
+    let PhoneAnswer::Reply(page) = list(true, false, ShownStatus::Ended).await else {
         panic!("expected list reply");
     };
     assert_eq!(page["mode"], "fleet");
@@ -1042,4 +1065,40 @@ async fn phone_shown_list_only_retires_after_pairing_registration_and_role_admis
         .fleet_shown_groups(Some(MACHINE), 20)
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn shown_reply_fits_exactly_at_the_frame_body_limit_but_not_one_byte_over() {
+    let rows = json!([
+        {"computer":"fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name":"café\\first\"",
+         "grant":{"state":"live"}, "can_revoke":true},
+        {"computer":"fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name":"茶\\last\"",
+         "grant":{"state":"live"}, "can_revoke":false},
+    ]);
+    let wire_len = |page: &Value| serde_json::to_vec(&crate::wrap_result(page)).unwrap().len();
+    let mut reply = json!({"mode":"fleet", "secrets":[{"name":"résumé\\\"", "checked":""}],
+                          "shown_grants": rows});
+    assert_eq!(SECRET_LIST_BODY_LIMIT, 4_194_283);
+    let checked = "x".repeat(4_194_283 - wire_len(&reply));
+    reply["secrets"][0]["checked"] = json!(checked);
+    assert_eq!(wire_len(&reply), 4_194_283);
+    assert_eq!(limit_shown_grants(reply.clone()), reply);
+
+    reply["secrets"][0]["checked"] = json!(checked + "x");
+    assert_eq!(wire_len(&reply), 4_194_284);
+    let checked_secrets = reply["secrets"].clone();
+    let fitted = limit_shown_grants(reply);
+    assert_eq!(fitted["shown_grants"], json!([rows[0]]));
+    assert_eq!(fitted["secrets"], checked_secrets);
+
+    let base = json!({"mode":"fleet", "secrets":[{"name":"checked"}]});
+    let mut small = base.clone();
+    small["shown_grants"] = rows;
+    fit_shown_grants(&mut small, wire_len(&base), wrapped_page_len);
+    assert_eq!(small, base);
+    let mut no_eligible = base.clone();
+    fit_shown_grants(&mut no_eligible, 0, |_| {
+        panic!("the checked page must not be sized")
+    });
+    assert_eq!(no_eligible, base);
 }

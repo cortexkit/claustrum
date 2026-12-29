@@ -184,6 +184,7 @@ struct RelayStub {
     direct_waits: bool,
     relay_waits: bool,
     relay_waits_for: Option<String>,
+    shown_roster: BTreeMap<String, String>,
 }
 
 impl RelayStub {
@@ -198,6 +199,7 @@ impl RelayStub {
             direct_waits: false,
             relay_waits: false,
             relay_waits_for: None,
+            shown_roster: BTreeMap::from([(OTHER.to_owned(), fingerprint(OTHER))]),
         }
     }
 
@@ -213,7 +215,8 @@ impl GrantStateAsker for RelayStub {
     }
 
     fn shown_paired(&self, _: Duration) -> ShownRosterReply {
-        Box::pin(async { Some(BTreeMap::from([(OTHER.to_owned(), fingerprint(OTHER))])) })
+        let roster = self.shown_roster.clone();
+        Box::pin(async move { Some(roster) })
     }
 
     fn ask(&self, _: String, _: Value) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
@@ -364,10 +367,22 @@ async fn shown_desktop_list_retires_only_valid_ends_from_a_valid_batch() {
             Some(reply)
         }));
         let cache = Arc::new(GrantStateCache::default());
-        assert_eq!(
-            list_with_relay(&store, &cache, stub.clone()).await,
-            baseline
-        );
+        let mut page = list_with_relay(&store, &cache, stub.clone()).await;
+        let shown = page.as_object_mut().unwrap().remove("shown_grants");
+        if bad_digest {
+            assert!(shown.is_none());
+        } else {
+            assert_eq!(
+                shown.unwrap(),
+                json!([{
+                    "computer":format!("fed-computer:{}", fingerprint(OTHER)),
+                    "name":"sample", "can_revoke":true,
+                    "grant":{"grant_id":g.id, "record_digest":g.digest, "state":"live",
+                               "duration":"permanent", "holder":{"kind":"agent", "agent_id":"agent_a", "workers":false}}
+                }])
+            );
+        }
+        assert_eq!(page, baseline);
         assert_eq!(stub.catalog_reads(), 1);
         assert_eq!(
             stub.asked.lock().unwrap()[0]["params"]["records"]
@@ -443,31 +458,89 @@ async fn shown_status_never_reuses_previous_page_evidence_or_asks_without_candid
     list_with_relay(&store, &cache, stub.clone()).await;
     assert_eq!(stub.catalog_reads(), 0);
     let key = shown_offer(&store, 1, 10);
-    let page = cache
-        .refresh(
-            store.clone(),
-            Some(stub.clone()),
-            fixed_clock(),
-            Some(MACHINE.into()),
-        )
-        .await;
+    let page = list_with_relay(&store, &cache, stub.clone()).await;
     assert_eq!(
-        page.shown_statuses[&key],
-        credentials_core::store::fleet_records::ShownStatus::Applied(fingerprint(OTHER))
+        page["shown_grants"][0]["grant"]["record_digest"],
+        key.digest
     );
     let bad = Arc::new(RelayStub::new(|_| None));
-    let next = cache
-        .refresh(
-            store.clone(),
-            Some(bad.clone()),
-            fixed_clock(),
-            Some(MACHINE.into()),
-        )
-        .await;
+    let next = list_with_relay(&store, &cache, bad.clone()).await;
     assert_eq!(bad.asked.lock().unwrap().len(), 1);
-    assert!(next.shown_statuses.is_empty());
-    list_with_relay(&store, &cache, stub.clone()).await;
+    assert!(next.get("shown_grants").is_none());
+    assert_eq!(list_with_relay(&store, &cache, stub.clone()).await, page);
     assert_eq!(stub.asked.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn shown_desktop_conflicts_require_fresh_valid_ends_and_unique_pairing() {
+    let (_root, store) = store();
+    seed::switched(&store, FLEET, true);
+    let (a, b) = (shown_offer(&store, 1, 10), shown_offer(&store, 1, 11));
+    let cache = Arc::new(GrantStateCache::default());
+    for defect in [
+        "applied",
+        "missing",
+        "unconfirmed",
+        "waiting",
+        "unverifiable",
+        "malformed",
+        "unknown",
+    ] {
+        let sibling = b.digest.clone();
+        let relay = RelayStub::new(move |request| {
+            let mut answer = relay_answer(request, "applied", 1);
+            let rows = answer["records"].as_array_mut().unwrap();
+            let index = rows
+                .iter()
+                .position(|row| row["digest"] == sibling)
+                .unwrap();
+            match defect {
+                "missing" => {
+                    rows.remove(index);
+                }
+                "unknown" => rows[index]["known"] = json!(false),
+                "malformed" => rows[index]["targets"][0]["revision"] = json!(0),
+                state => rows[index]["targets"][0]["state"] = json!(state),
+            }
+            Some(answer)
+        });
+        assert!(
+            list_with_relay(&store, &cache, Arc::new(relay))
+                .await
+                .get("shown_grants")
+                .is_none(),
+            "{defect}"
+        );
+    }
+    let b_digest = b.digest.clone();
+    let applied_and_ended = move |request: &Value| {
+        let mut answer = relay_answer(request, "applied", 1);
+        for row in answer["records"].as_array_mut().unwrap() {
+            if row["digest"] == b_digest {
+                row["targets"][0]["state"] = json!("expired");
+            }
+        }
+        Some(answer)
+    };
+    let mut ambiguous = RelayStub::new(applied_and_ended.clone());
+    let second = "33333333333333333333333333333333";
+    ambiguous.shown_roster =
+        super::super::hub_binding::shown_computers_by_machine(&json!({"peers":[
+            {"machine_id":OTHER, "fingerprint":fingerprint(OTHER), "class":"computer"},
+            {"machine_id":second, "fingerprint":fingerprint(OTHER), "class":"computer"},
+            {"machine_id":second, "fingerprint":fingerprint(second), "class":"computer"}
+        ]}))
+        .unwrap();
+    assert!(ambiguous.shown_roster.is_empty());
+    assert!(list_with_relay(&store, &cache, Arc::new(ambiguous))
+        .await
+        .get("shown_grants")
+        .is_none());
+    // An ended sibling doesn't need a uniquely paired target and has now retired.
+    let relay = Arc::new(RelayStub::new(applied_and_ended));
+    let next = list_with_relay(&store, &cache, relay.clone()).await;
+    assert_eq!(next["shown_grants"][0]["grant"]["record_digest"], a.digest);
+    assert_eq!(list_with_relay(&store, &cache, relay).await, next);
 }
 
 #[tokio::test(start_paused = true)]

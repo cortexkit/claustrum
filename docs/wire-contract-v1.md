@@ -6780,7 +6780,8 @@ Readers fail closed on a `mode` other than absent and `"fleet"`.
  secrets: [{...the members above, grants: [], flow_grants: [], fleet_grants: [<grant>]}],
  ssh_keys?: [{credential_id, incarnation, fingerprint, grants: [], fleet_grants: [<grant>]}],
  other_computers?: [{computer: "fed-computer:<32 hex>", secrets: [{name, sync?, local?,
-   fleet_grants: [<grant>]}]}]}
+   fleet_grants: [<grant>]}]}],
+ shown_grants?: [{computer: "fed-computer:<32 lowercase hex>", name, grant: <grant>, can_revoke}]}
 ```
 
 `grants` and `flow_grants` are always empty: the switch retires the rows they listed.
@@ -6842,6 +6843,26 @@ computer that isn't paired here now is named by its machine id, which matches no
 computer, and isn't asked for states.
 `other_computers` is sorted by `computer`, then `name`, then `grant_id`, then
 `record_digest`; each `fleet_grants` is sorted by `grant_id`, then `record_digest`.
+
+On a paired phone, trusted Desktop or operator list, `shown_grants` separately lists
+grants whose signer is unknown to this vault and whose target reports them as applied.
+`computer` is the currently paired target's fingerprint, never its machine ID. `name`
+is the remote secret's name, not a local secret of the same name. The grant's ID and
+digest identify the record, not its payload or delivery container. The entry carries
+no `sync`, `local`, `local_use` or `last_use_ms`.
+
+Here `state: "live"` means only that the target reports the grant as applied, not that
+this vault verified it is serving now. This is also true with `removing: true`: this vault
+has queued a removal for that grant but the target still reports it as applied.
+`can_revoke` is `false` while `removing: true` is present and `true` otherwise. A checked
+revoke that covers the grant suppresses the entry even while the target is offline and
+the available status still says applied. A row's disappearance does not prove that the
+target stopped serving, and no shown rows is not evidence that no other computer has access.
+
+Items sort by `computer`, then `name`, `grant_id`, and `record_digest`. Only the longest
+prefix that fits the ordinary local response body limit (4,194,283 UTF-8 bytes for the
+entire reply including the `result` wrapper) is included. Checked rows are never trimmed
+to make room. The `shown_grants` member is omitted when empty; older readers can ignore it.
 
 `crates/credentials-module/tests/fixtures/secrets-page-fleet-v1/` pins recorded phone
 and trusted Desktop samples of this reply, a `secret.revoke_grant` that removes another

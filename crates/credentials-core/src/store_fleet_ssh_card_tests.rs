@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 
 #[path = "store_fleet_agent_card_held_tests.rs"]
 mod held_card_tests;
+#[path = "store_fleet_agent_hour_answer_only_tests.rs"]
+mod hour_answer_only_tests;
 #[path = "store_fleet_agent_hour_creation_tests.rs"]
 mod hour_creation_tests;
 #[path = "store_fleet_agent_card_sign_in_tests.rs"]

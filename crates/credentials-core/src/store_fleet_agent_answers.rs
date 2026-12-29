@@ -59,6 +59,7 @@ struct Card {
     filing_destination: Option<String>,
     /// Whether Approvals reported an answer to this card, verified or not.
     settled: bool,
+    answer_only: bool,
 }
 
 impl Card {
@@ -76,7 +77,8 @@ fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
         "SELECT c.request_id, c.active, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
                 c.asking_owner, c.asking_kind, c.asking_ref, c.asking_epoch, c.expires_at_ms,
                 c.local_program, f.statement_bytes, f.statement_sha256, f.filing_destination,
-                c.settled_card_id IS NOT NULL
+                c.settled_card_id IS NOT NULL,
+                c.settled_card_id IS NULL AND c.answer_until_ms IS NOT NULL
            FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
           WHERE c.request_id = ?1",
         [request_id],
@@ -98,6 +100,7 @@ fn load(tx: &Connection, request_id: &str) -> rusqlite::Result<Option<Card>> {
                 statement_sha256: r.get(13)?,
                 filing_destination: r.get(14)?,
                 settled: r.get(15)?,
+                answer_only: r.get(16)?,
             })
         },
     )
@@ -387,7 +390,7 @@ fn local_answer(
     record: &Value,
     now: i64,
 ) -> rusqlite::Result<Option<i64>> {
-    if now >= card.expires_at_ms {
+    if card.answer_only || now >= card.expires_at_ms {
         return Ok(None);
     }
     let (Some(envelope), Some(signature)) = (

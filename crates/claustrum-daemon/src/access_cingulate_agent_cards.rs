@@ -133,8 +133,14 @@ async fn detach_unasked_cards(cingulate: &Cingulate<'_>, store: &Arc<EncryptedSt
         return;
     }
     for card in cards {
-        // A call may have asked again while an earlier card was handled.
-        if !store.agent_card_is_unasked(&card.request_id) {
+        let selected = card.clone();
+        let clock = approval_clock();
+        if !matches!(
+            store_call(store, move |store| store
+                .agent_card_may_detach(&selected, clock()))
+            .await,
+            Ok(true)
+        ) {
             continue;
         }
         let reply = cingulate

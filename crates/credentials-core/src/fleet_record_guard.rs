@@ -9,7 +9,7 @@ use std::{
 
 use cortexkit_fleet_records::{
     result::{ResultRecord, State},
-    EffectiveSet, KeyBook, MAX_CONTAINER_BYTES,
+    EffectiveSet, KeyBook, Kind, MAX_CONTAINER_BYTES,
 };
 
 use crate::agent_policy::github_vocabulary::{
@@ -233,6 +233,9 @@ impl FleetRecordGuard {
                         tx.forget_unheld_arrival(key, &container_hash)?;
                     }
                     return Ok(step);
+                }
+                if incoming.header.kind == Kind::Grant && incoming.header.fleet_id == env.fleet {
+                    tx.observe_agent_card_delivery(key, env.fleet, env.now)?;
                 }
                 let arrived_at = match received_at {
                     Some(at) => at,

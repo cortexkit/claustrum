@@ -1,7 +1,11 @@
 //! Durable filing for fleet agent approval cards. A broker settlement alone grants nothing.
 
 use super::super::{
-    fleet_records::{computer_was_removed, secrets::SecretPin, FleetRecordTransaction},
+    fleet_records::{
+        computer_was_removed,
+        secrets::{secret_permission_schema_present, SecretPin},
+        FleetRecordTransaction, RecordKey,
+    },
     fleet_store::CURRENT_FLEET_SETTING,
     get_sql_uint,
     lost_cards::CardTable,
@@ -33,7 +37,7 @@ pub(in crate::store) use cleanup::NEVER_CLEANED;
 mod hour;
 #[path = "store_fleet_agent_card_sign_in.rs"]
 mod sign_in;
-use hour::{HeadAsks, HourChoice};
+use hour::{has_hour, HeadAsks, HourChoice};
 
 #[cfg(test)]
 #[path = "store_fleet_ssh_card_tests.rs"]
@@ -219,6 +223,7 @@ pub(super) fn prepare(
     let probe = head.is_some() && mode == FleetCardMode::Unknown;
     let machine = guard.machine_id();
     let epoch = sql_i64(asking.epoch)?;
+    hour::observe_deadline(tx, now, None)?;
     let latest: Option<i64> = tx.query_row(
         "SELECT MAX(epoch) FROM (
             SELECT asking_epoch AS epoch FROM secret_agent_cards
@@ -275,23 +280,26 @@ pub(super) fn prepare(
                 }
             }
         }
-        let prior: Option<(OpenCard, bool)> = tx.query_row(
+        let prior: Option<(OpenCard, bool, bool)> = tx.query_row(
             "SELECT request_id, COALESCE(answer_until_ms,expires_at_ms), asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7
-                                AND asking_epoch=?8 AND coverage=?9
+                                AND asking_epoch=?8 AND coverage=?9,
+                    settled_card_id IS NULL AND answer_until_ms IS NOT NULL
                FROM secret_agent_cards WHERE active=1 AND computer_id=?1 AND secret_name=?2
                 AND incarnation=?3 AND head_agent_id IS ?4
                 AND (?4 IS NOT NULL OR (asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND local_program=0))",
             params![machine, call.name, incarnation, head, asking.owner, asking.scope_ref,
                 asking.kind, epoch, call.coverage],
-            |r| Ok((OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? }, r.get(2)?)),
+            |r| Ok((OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? }, r.get(2)?, r.get(3)?)),
         ).optional()?;
         match prior {
-            // Its deadline is over and only its held answer keeps it. Nobody can answer it any
-            // more, so it goes, but not before the new card is certain.
-            Some((held, _)) if held.expires_at_ms <= now => replaced = Some(held.request_id),
-            Some((open, true)) => return Ok(Ok(CardPreparation::Done(Some(open)))),
-            Some((other, false)) if probe => probe_exclusion = Some(other.request_id),
-            Some((other, false)) => close(tx, &other.request_id)?,
+            // A card past its question deadline can still have an answer in transit or waiting
+            // for verification. Replace it only once the new card is certain.
+            Some((late, _, answer_only)) if answer_only || late.expires_at_ms <= now => {
+                replaced = Some(late.request_id);
+            }
+            Some((open, true, _)) => return Ok(Ok(CardPreparation::Done(Some(open)))),
+            Some((other, false, _)) if probe => probe_exclusion = Some(other.request_id),
+            Some((other, false, _)) => close(tx, &other.request_id)?,
             None => {}
         }
     }
@@ -303,6 +311,7 @@ pub(super) fn prepare(
             "SELECT request_id, asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3,
                     settled_card_id IS NOT NULL
                FROM secret_agent_cards WHERE active=1 AND COALESCE(answer_until_ms,expires_at_ms)>?4
+                  AND (settled_card_id IS NOT NULL OR answer_until_ms IS NULL)
                  AND request_id IS NOT ?5
                ORDER BY request_id",
         )?
@@ -481,7 +490,7 @@ pub(in crate::store) const CARDS: CardTable = CardTable {
     request: "request_id",
     card_id: "card_id",
     // The card of a head is over once none of its lasting choices can be signed any more.
-    open: "active=1 AND settled_card_id IS NULL AND expires_at_ms>?1
+    open: "active=1 AND settled_card_id IS NULL AND answer_until_ms IS NULL AND expires_at_ms>?1
             AND (head_agent_id IS NULL OR EXISTS (SELECT 1 FROM secret_prepared_records p
                   WHERE p.request_id=secret_agent_cards.request_id AND p.active=1))",
     records: Some(
@@ -496,6 +505,40 @@ pub(in crate::store) const CARDS: CardTable = CardTable {
 };
 
 impl FleetRecordTransaction<'_, '_> {
+    /// Visit the card this record concerns before the guard holds or evaluates the record.
+    /// The hour's grant ID in the request body can find an outstanding card, but it does not
+    /// prove a grant was prepared.
+    pub(crate) fn observe_agent_card_delivery(
+        &self,
+        key: &RecordKey,
+        fleet: &str,
+        now: u64,
+    ) -> rusqlite::Result<()> {
+        let tx = self.transaction();
+        if !secret_permission_schema_present(tx)? {
+            return Ok(());
+        }
+        let now = sql_i64(now)?;
+        let request: Option<String> = tx.query_row(
+            concat!(
+                "SELECT c.request_id FROM secret_agent_cards c WHERE c.active=1 AND c.attempts>0
+                   AND c.settled_card_id IS NULL AND (c.expires_at_ms<=?4 OR c.answer_until_ms IS NOT NULL)
+                   AND c.fleet_id=?3 AND ",
+                has_hour!("c"),
+                " AND (json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id')=?1
+                        OR EXISTS (SELECT 1 FROM secret_prepared_records p
+                                    WHERE p.request_id=c.request_id AND p.active=1
+                                      AND p.record_id=?1 AND p.record_digest=?2))"
+            ),
+            params![key.id, key.digest, fleet, now],
+            |r| r.get(0),
+        ).optional()?;
+        if let Some(request) = request {
+            hour::observe_deadline(tx, now, Some(&request))?;
+        }
+        Ok(())
+    }
+
     /// Whether the person has answered the head's open card for this secret and the answer
     /// is still on its way.
     pub(crate) fn agent_card_answered(
@@ -546,6 +589,7 @@ impl EncryptedStore {
         let clean = self.closed_card_step_due(now);
         let finished = self
             .fenced_write(|tx| {
+                hour::observe_deadline(tx, now, None)?;
                 tx.execute(
                     concat!(
                         "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND
@@ -575,7 +619,8 @@ impl EncryptedStore {
         self.store.with_conn(|conn| {
             let mut rows = conn.prepare(
                 "SELECT request_id FROM secret_agent_cards WHERE expires_at_ms>?1 AND card_id IS NULL
-                    AND settled_card_id IS NULL AND (active=1 OR (attempts>0 AND recovery_attempted=0))
+                    AND settled_card_id IS NULL AND answer_until_ms IS NULL
+                    AND (active=1 OR (attempts>0 AND recovery_attempted=0))
                  ORDER BY active, request_id",
             )?;
             let ids = rows.query_map([now], |r| r.get(0))?.collect();
@@ -604,6 +649,7 @@ impl EncryptedStore {
                 "UPDATE secret_agent_cards
                     SET attempts=attempts+1, recovery_attempted=(active=0)
                   WHERE request_id=?1 AND expires_at_ms>?2 AND card_id IS NULL AND settled_card_id IS NULL
+                     AND answer_until_ms IS NULL
                     AND (attempts=0 OR ?3) AND ((attempts>0 AND recovery_attempted=0) OR NOT ?5) AND (
                         (active=1 AND fleet_id=(SELECT value FROM settings WHERE name=?4))
                         OR (active=0 AND attempts>0 AND recovery_attempted=0))
@@ -682,8 +728,13 @@ impl EncryptedStore {
 
 pub(in crate::store) fn feed_needed(conn: &Connection, now: i64) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM secret_agent_cards WHERE expires_at_ms>?1
-                        AND (active=1 OR (attempts>0 AND (card_id IS NOT NULL OR recovery_attempted=0))))",
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM secret_agent_cards c WHERE (expires_at_ms>?1
+               AND (active=1 OR (attempts>0 AND (card_id IS NOT NULL OR recovery_attempted=0))))
+               OR (active=1 AND attempts>0 AND settled_card_id IS NULL AND ",
+            has_hour!("c"),
+            "))"
+        ),
         [now],
         |r| r.get(0),
     )
@@ -728,6 +779,7 @@ pub(in crate::store) fn observe_feed_record(
     let Some((id, filed, settled, expiry)) = own else {
         return Ok(());
     };
+    hour::observe_deadline(tx, now, Some(&id))?;
     match record["state"].as_str() {
         Some("answered") => {
             if settled.is_some() {
@@ -735,10 +787,14 @@ pub(in crate::store) fn observe_feed_record(
                 return Ok(());
             }
             let until = answers::commit(tx, &id, card_id, record, now)?.unwrap_or(expiry);
-            tx.execute(
-                "UPDATE secret_agent_cards SET settled_card_id=?2,answer_until_ms=?3 WHERE request_id=?1",
+            let recorded = tx.execute(
+                "UPDATE secret_agent_cards SET settled_card_id=?2,answer_until_ms=?3 WHERE request_id=?1
+                   AND (active=1 OR answer_until_ms IS NULL)",
                 params![id, card_id, until],
             )?;
+            if recorded == 0 {
+                return Ok(());
+            }
             if let Some(other) = filed.filter(|filed| filed != card_id) {
                 tx.execute(
                     "INSERT OR IGNORE INTO secret_agent_card_withdrawals (card_id,request_id) VALUES (?1,?2)",

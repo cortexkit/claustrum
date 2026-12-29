@@ -7,8 +7,9 @@
 //!
 //! The same times decide which open card gives way when there are too many of them.
 
-use super::{observe_feed_record, store_error, EncryptedStore, OpenCard};
+use super::{has_hour, observe_feed_record, store_error, EncryptedStore, OpenCard};
 use crate::agent_secret::{SecretError, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL};
+use rusqlite::params;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -156,6 +157,7 @@ impl CardAsks {
 pub struct UnaskedAgentCard {
     pub request_id: String,
     pub card_id: String,
+    grant_hour: bool,
 }
 
 impl EncryptedStore {
@@ -175,15 +177,18 @@ impl EncryptedStore {
     /// that Approvals has not been told about. Cards that this process has not seen before
     /// start their time now, and cards that are no longer open are forgotten.
     pub fn unasked_agent_cards(&self, now: i64) -> Result<Vec<UnaskedAgentCard>, SecretError> {
-        let open: HashMap<String, Option<String>> = self
+        let open: HashMap<String, (Option<String>, bool)> = self
             .store
             .with_conn(|conn| {
-                let mut rows = conn.prepare(
-                    "SELECT request_id, card_id FROM secret_agent_cards
-                      WHERE active = 1 AND settled_card_id IS NULL AND expires_at_ms > ?1",
-                )?;
+                let mut rows = conn.prepare(concat!(
+                    "SELECT request_id, card_id, ",
+                    has_hour!("c"),
+                    " FROM secret_agent_cards c
+                      WHERE active = 1 AND settled_card_id IS NULL AND answer_until_ms IS NULL
+                        AND expires_at_ms > ?1"
+                ))?;
                 let open = rows
-                    .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .query_map([now], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
                     .collect();
                 open
             })
@@ -193,7 +198,7 @@ impl EncryptedStore {
         asks.cards.retain(|id, _| open.contains_key(id));
         let now = Instant::now();
         let mut unasked = Vec::new();
-        for (request_id, card_id) in open {
+        for (request_id, (card_id, grant_hour)) in open {
             let ask = asks
                 .cards
                 .entry(request_id.clone())
@@ -202,6 +207,7 @@ impl EncryptedStore {
                 unasked.push(UnaskedAgentCard {
                     request_id,
                     card_id,
+                    grant_hour,
                 });
             }
         }
@@ -216,6 +222,29 @@ impl EncryptedStore {
             .cards
             .get(request_id)
             .is_some_and(|ask| ask.unasked(Instant::now()))
+    }
+
+    /// Recheck a card selected for detach after any intervening catalog or filing I/O.
+    pub fn agent_card_may_detach(
+        &self,
+        card: &UnaskedAgentCard,
+        now: i64,
+    ) -> Result<bool, SecretError> {
+        if card.grant_hour {
+            let open: bool = self.store.with_conn(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM secret_agent_cards WHERE request_id=?1 AND card_id=?2
+                       AND active=1 AND settled_card_id IS NULL AND answer_until_ms IS NULL
+                       AND expires_at_ms>?3)",
+                    params![card.request_id, card.card_id, now],
+                    |r| r.get(0),
+                )
+            }).map_err(store_error)?;
+            if !open {
+                return Ok(false);
+            }
+        }
+        Ok(self.agent_card_is_unasked(&card.request_id))
     }
 
     /// Never offer this card for detaching again.

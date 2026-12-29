@@ -293,6 +293,9 @@ pub(super) fn settle_held(
         };
         let is_secret = payload.as_ref().is_some_and(secret_delivery::is_secret);
         if is_secret {
+            if !secret.any && delivered.is_none() && record.header.fleet_id == env.fleet {
+                tx.observe_agent_card_delivery(key, env.fleet, env.now)?;
+            }
             secret.any = true;
         }
         let late = match &record.record {

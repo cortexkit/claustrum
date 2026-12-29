@@ -32,7 +32,7 @@ Separately, when the signer is paired, send the same bytes via ordinary
 `terminal.json` records the same terminal wording pinned by the CLI tests,
 including the two actions for the same key and holder. Both `ck auth secret list`
 and `ck auth secret grants` have one pasteable reference; the removing row has
-none. Only that full reference goes in `ck auth secret revoke --grant-id` for a
+none. Use the full reference in `ck auth secret revoke --grant-id <reference>` for a
 shown permission. There is no last-use claim and no offline fallback.
 
 Replay and verify with:
@@ -40,7 +40,7 @@ Replay and verify with:
 ```sh
 cargo test --locked -p claustrum-daemon --features credentials-core/test-support fleet_guard_shown_full_routes_and_fresh_operator_page
 cargo test --locked -p credentials-module --features test-support --test federation shown_grants
-cargo test --locked -p credentials-module --features test-support --test cli_admin both_secret_list_commands_print_remote_reports_and_only_one_revocation_reference
+cargo test --locked -p credentials-module --features test-support --test cli_admin secret_fleet_listing_cli
 ```
 
 For intentional sample updates, run the daemon test first with

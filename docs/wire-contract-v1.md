@@ -11479,9 +11479,8 @@ the matching record drops the offer and evaluates the delivery normally. A resta
 starts with no offers.
 
 See the [synthetic replay examples](../crates/credentials-module/tests/fixtures/shown-grants-v1/README.md).
-Enabling the capability in this branch does not start rollout. Before rolling it out,
-confirm that the app readers handle these optional rows, and separately complete a joint
-two-computer trial of displaying a report and starting removal without granting local access.
+Older clients can ignore `shown_grants`. A client that shows these rows must distinguish
+them from permissions it can verify locally.
 
 The vault sends `callosum.fleet_result_report` to Connected Devices locally with
 `{record_id, record_digest, state, reason?, superseded_by?, seq}`. Connected

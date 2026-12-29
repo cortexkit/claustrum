@@ -477,6 +477,10 @@ fn shown_reference() -> String {
     format!("shown:{fingerprint}:{SHOWN_ID}:{SHOWN_DIGEST}")
 }
 
+fn terminal_samples() -> Value {
+    serde_json::from_str(include_str!("../fixtures/shown-grants-v1/terminal.json")).unwrap()
+}
+
 fn shown_page() -> Value {
     json!({"result": {
         "mode": "fleet", "catch_up": {"complete": true}, "secrets": [], "ssh_keys": [],
@@ -514,6 +518,7 @@ fn both_secret_list_commands_print_remote_reports_and_only_one_revocation_refere
         let (stdout, stderr) = checked_text(&out);
         assert!(out.status.success(), "secret {verb}: {stderr}");
         assert_eq!(stdout, expected, "secret {verb}");
+        assert_eq!(terminal_samples()[verb]["stdout"], stdout);
         assert!(stderr.is_empty(), "secret {verb}: {stderr}");
     }
 }
@@ -538,6 +543,7 @@ fn remote_reports_distinguish_permissions_for_the_same_holder_and_key() {
     assert!(removing.contains("methods=POST"));
     assert!(!removing.contains("shown:") && !removing.contains(REMOVING_ID));
     assert!(live.contains("methods=GET") && live.ends_with(&shown_reference()));
+    assert_eq!(terminal_samples()["same_key_and_holder"]["stdout"], stdout);
     assert!(!stdout.contains("last_use"));
 }
 
@@ -573,26 +579,38 @@ fn shown_revoke_sends_the_exact_nested_v2_request_and_reports_the_outcome() {
         "op": "admin.secret_revoke_grant", "v": 2,
         "shown": {"grant_id": SHOWN_ID, "computer": STUDIO, "record_digest": SHOWN_DIGEST},
     });
-    for (reply, code, message) in [
-        (Some((FrameType::Response, json!({"result": {"outcome": "revoked"}}))), 0,
+    let samples = terminal_samples();
+    let shown = &samples["shown_revoke"];
+    assert_eq!(
+        shown["args"],
+        json!(["ck", "auth", "secret", "revoke", "--grant-id", reference])
+    );
+    assert_eq!(shown["op_body"], request);
+    for (case, reply, code, message) in [
+        ("revoked", Some((FrameType::Response, json!({"result": {"outcome": "revoked"}}))), 0,
          "Revocation has started. Access may still work on the other computer.\n"),
-        (Some((FrameType::Response, json!({"result": {"outcome": "not_found"}}))), 6,
+        ("not_found", Some((FrameType::Response, json!({"result": {"outcome": "not_found"}}))), 6,
          "Removal did not start: the shown grant was not found or is no longer revocable."),
-        (Some((FrameType::Error, json!({"code": "admin_refused", "message": "callosum_unavailable/transient"}))), 6,
+        ("transient", Some((FrameType::Error, json!({"code": "admin_refused", "message": "callosum_unavailable/transient"}))), 6,
          "Removal did not start: could not check the shown grant (callosum_unavailable/transient)."),
-        (None, 5, "Revocation may have started. Check `ck auth secret grants` before retrying."),
+        ("lost", None, 5, "Revocation may have started. Check `ck auth secret grants` before retrying."),
     ] {
         let out = admin_online(&vault, &args, request.clone(), reply);
         let (stdout, stderr) = checked_text(&out);
         assert_eq!(out.status.code(), Some(code), "{stdout}{stderr}");
         if code == 0 {
             assert_eq!(stdout, message);
+            assert_eq!(shown[case]["exit"], code);
+            assert_eq!(shown[case]["stdout"], stdout);
             assert!(stderr.is_empty(), "{stderr}");
         } else {
             assert!(stdout.is_empty(), "{stdout}");
             assert!(stderr.contains(message), "{stderr}");
             if code == 5 {
                 assert!(!stderr.contains("did not start"), "{stderr}");
+            } else {
+                assert_eq!(shown[case]["exit"], code);
+                assert_eq!(shown[case]["message"], message);
             }
         }
     }

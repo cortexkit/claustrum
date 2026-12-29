@@ -62,6 +62,7 @@ impl ShownJourney {
     async fn new() -> Self {
         let vault = RouteRig::on_machine(MACHINE);
         secret_page::switched(&vault.store, FLEET, true);
+        configure_approval_issuer(&vault, "2222bbbb2222bbbb2222bbbb2222bbbb");
         vault
             .store
             .set_federation_member_mapping_audited(
@@ -228,6 +229,16 @@ impl ShownJourney {
     }
 }
 
+fn configure_approval_issuer(vault: &RouteRig, fingerprint: &str) {
+    vault
+        .store
+        .set_federation_self_member_audited(
+            &format!("fed-computer:{fingerprint}"),
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
+}
+
 fn key_put() -> Value {
     use credentials_core::{
         agent_secret::{deposit_plaintext, SecretMaterial},
@@ -375,17 +386,32 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
     let ordinary = json!({"op":"permissions.list","v":1});
     let permissions = journey.signed_admin(&ordinary).await;
     assert_eq!(permissions.0, FrameType::Response);
+    let mut baseline = authority_counts(&journey.vault.db());
+    assert!(baseline.values().all(|count| *count == 0), "{baseline:?}");
     let use_before = journey.use_local().await;
-    assert!(
-        use_before["result"]["status"] == "approval_required"
-            || use_before["result"].get("error").is_some()
+    assert_eq!(
+        use_before["result"]["status"], "approval_required",
+        "{use_before}"
     );
+    assert!(use_before["result"].get("key_b64url").is_none());
+    // The local request prepares two unsigned choices, an hour and a lasting grant.
+    // Neither choice is an accepted permission and neither comes from a remote offer.
+    let request_id = use_before["result"]["request_id"].as_str().unwrap();
+    let prepared: i64 = journey
+        .vault
+        .db()
+        .query_row(
+            "SELECT count(*) FROM secret_prepared_records WHERE request_id=?1 AND incarnation=?2",
+            [request_id, &incarnation],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(prepared, 2);
+    baseline.insert("secret_prepared_records", prepared);
     let no_offers = journey.phone(LIST, json!({})).await;
     assert!(no_offers["result"].get("shown_grants").is_none());
     assert_eq!(journey.status_reads(), 0);
-    assert!(authority_counts(&journey.vault.db())
-        .values()
-        .all(|count| *count == 0));
+    assert_eq!(authority_counts(&journey.vault.db()), baseline);
 
     let mut samples = BTreeMap::new();
     for (offset, route) in [(0x100, "phone"), (0x110, "desktop")] {
@@ -415,6 +441,8 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
             before_offer
         );
         assert_eq!(journey.signed_admin(&ordinary).await, permissions);
+        // Check before any cancellation can conceal an unintended local grant.
+        assert_eq!(journey.use_local().await, use_before);
         let plain_phone = json!({"grant_id":offers[0].0.id});
         let plain_admin = admin_revoke(plain_phone.clone());
         assert_eq!(journey.phone(REVOKE, plain_phone.clone()).await, absent);
@@ -497,6 +525,7 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
             (FrameType::Response, absent.clone())
         );
 
+        assert_eq!(journey.use_local().await, use_before);
         let mut removes = Vec::new();
         for (key, _) in &offers {
             let request = json!({"shown":shown_ref(key)});
@@ -542,6 +571,7 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
     }
     assert_eq!(journey.use_local().await, use_before);
     let promotion = promotion_after_pairing(&journey).await;
+    assert_eq!(journey.use_local().await, use_before);
     samples.insert("ordinary_delivery", promotion);
     samples.insert("studio_roster", studio_roster());
     secret_page::accept_secret_grant(
@@ -578,6 +608,7 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
 
     let studio = RouteRig::on_machine(PEER);
     secret_page::switched(&studio.store, FLEET, true);
+    configure_approval_issuer(&studio, STUDIO);
     assert!(studio.admin.home().attach_outbound(journey.client.clone()));
     studio.bind_desktop().await;
     bind_reserved_route(
@@ -695,10 +726,8 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
         );
     }
     let denied = use_key().await;
-    assert_ne!(
-        denied["result"]["status"], "released",
-        "recipient must stop serving after receiving the revoke"
-    );
+    assert_eq!(denied["result"]["status"], "approval_required", "{denied}");
+    assert!(denied["result"]["request_id"].is_string());
     assert!(denied["result"].get("key_b64url").is_none());
     let offline_page = journey.phone(LIST, json!({})).await;
     assert_eq!(offline_page["result"]["mode"], "fleet");

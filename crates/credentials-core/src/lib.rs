@@ -15,6 +15,7 @@
 //! in `envelope.rs`, not by a separate fuzz target.
 #![forbid(unsafe_code)]
 
+mod account_approval;
 pub mod admin_auth;
 pub mod admin_ops;
 pub mod catalog_trust;

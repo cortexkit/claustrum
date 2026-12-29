@@ -47,6 +47,24 @@ type CancellationMap = HashMap<RequestKey, watch::Sender<bool>>;
 pub(crate) struct Requests(Arc<Mutex<CancellationMap>>);
 
 impl Requests {
+    /// Track prompt-capable route requests before spawning. A duplicate request cannot
+    /// take over an outstanding prompt's correlation.
+    pub(crate) fn track_route(&self, request: &mut crate::RouteRequest) -> bool {
+        if !request.body.as_ref().is_ok_and(|body| {
+            is_request(&body.method, &body.params)
+                || matches!(
+                    body.method.as_str(),
+                    crate::approver_key::SIGN | crate::OP_ADMIN_OP
+                )
+        }) {
+            return true;
+        }
+        // The admin body stays opaque until authenticated. Only account-device approval
+        // signing uses this cancellation while prompting.
+        request.pending_confirmation = self.register(request.header);
+        request.pending_confirmation.is_some()
+    }
+
     /// Register on ingress before spawning, so a following Cancel or Goodbye can
     /// reach a request that hasn't been polled yet.
     pub(crate) fn register(&self, header: EnvelopeHeader) -> Option<Pending> {
@@ -105,7 +123,7 @@ impl Drop for Pending {
     }
 }
 
-pub(crate) fn is_request(method: &str, params: &Value) -> bool {
+fn is_request(method: &str, params: &Value) -> bool {
     method == OP_ACCOUNT_TOKEN
         && params.get("audience").and_then(Value::as_str) == Some(BACKUP_ENABLE_AUDIENCE)
 }

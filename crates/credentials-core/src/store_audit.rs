@@ -1116,12 +1116,24 @@ impl EncryptedStore {
         signed_payload: &[u8],
         actor: &str,
     ) -> Result<AuditEntry, StoreOpError> {
+        self.append_operator_signature_audit(credential_id, identity, signed_payload, actor, None)
+    }
+
+    pub(crate) fn append_operator_signature_audit(
+        &self,
+        credential_id: &str,
+        identity: (u64, &str),
+        signed_payload: &[u8],
+        actor: &str,
+        confirmed: Option<&crate::account_approval::AccountApprovalPlan>,
+    ) -> Result<AuditEntry, StoreOpError> {
         self.append_key_use_audit(
             AuditOp::Sign,
             credential_id,
             identity,
             &payload_hash(signed_payload),
             actor,
+            confirmed,
         )
     }
 
@@ -1142,6 +1154,7 @@ impl EncryptedStore {
             identity,
             &audit::payload_fingerprint(&self.audit_key, sealed_plaintext),
             actor,
+            None,
         )
     }
 
@@ -1152,6 +1165,7 @@ impl EncryptedStore {
         identity: (u64, &str),
         payload_hash: &[u8; 32],
         actor: &str,
+        confirmed: Option<&crate::account_approval::AccountApprovalPlan>,
     ) -> Result<AuditEntry, StoreOpError> {
         let audit_key = self.audit_key.clone();
         self.fenced_write(|tx| {
@@ -1162,6 +1176,20 @@ impl EncryptedStore {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
+            if let Some(plan) = confirmed {
+                // The prepared signer must hold the key that was confirmed, and that
+                // key must still be stored when we record the signature.
+                if current
+                    .as_ref()
+                    .map(|(version, incarnation)| (*version as u64, incarnation.as_str()))
+                    != Some(identity)
+                {
+                    return Ok(Err(StoreOpError::ApprovalStale));
+                }
+                if let Err(error) = plan.check(credential_id, identity, payload_hash) {
+                    return Ok(Err(error));
+                }
+            }
             match current {
                 Some((version, incarnation)) if incarnation == identity.1 => {
                     if version != identity.0 as i64 {

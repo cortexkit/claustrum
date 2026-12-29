@@ -1771,12 +1771,19 @@ an SSH key only.
 
 | When an admin operation widens | Operations |
 |---|---|
-| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, resuming/receiving a transfer, preparing a GitHub App manifest, asking ahead for a new App, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing except account-device approval, setting the federation self id, resuming/receiving a transfer, preparing a GitHub App manifest, asking ahead for a new App, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| At every safety level | Letting a new device into your CortexKit account with `ck account devices approve`. |
 | Always | Creating a grant, approving or reissuing enrollment, minting a handle, creating a GitHub App (asked before GitHub opens), sending a key to another computer (`ck auth transfer send`), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
 | When a switch changes | Turning on multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with a saved key, also one that is switched off or damaged | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
 | When new reach is added | Storing or replacing a credential (including explicit category, media choice and identity-policy variants), creating a gateway, setting categories or provider ids, and reclassifying. A replacement that revives a retired or corrupt record also widens, even without a grant. |
+
+Account-device approval is separate from vault access changes. Compare the
+twelve digits in the question with the code on the new device; decline if they
+do not match. This works at Locked without changing the safety level, and on a
+headless Linux computer it uses the terminal where you ran the command. The vault
+must be running, and the local CortexKit service must support this check.
 
 Reach means a principal gains a permitted operation on an active or needs-reauth
 credential. This includes access from stored grants, from modules connected now

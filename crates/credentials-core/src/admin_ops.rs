@@ -15,6 +15,8 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
+use crate::account_approval;
+pub use crate::account_approval::AccountApprovalPlan;
 use crate::admin_approval::{ApprovalContext, ApprovalGuard};
 use crate::admin_widening::WideningClass;
 use crate::agent_secret::SecretPut;
@@ -2417,6 +2419,24 @@ pub fn apply_with_deposit_identity_and_flow_pins(
     Ok((result, identity))
 }
 
+/// Apply the same authenticated operator signing request after a local interactive yes.
+pub fn apply_with_confirmed_account_approval(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+    context: ApprovalContext<'_>,
+    plan: AccountApprovalPlan,
+) -> Result<serde_json::Value, StoreOpError> {
+    if !matches!(op, AdminOpBody::OperatorSign { .. }) {
+        return Err(StoreOpError::ApprovalStale);
+    }
+    let runtime = ApplyRuntime {
+        account_approval: Some(&plan),
+        ..ApplyRuntime::default()
+    };
+    apply_inner(store, op, actor, context, None, &mut None, runtime)
+}
+
 /// Apply a paired-device change: the row ops (`logout`, `remove`, `reactivate`,
 /// `set_plan`, `set_charge_basis`, `clear_condition`, `set_this_computer_only`,
 /// `secret_set_this_computer_only`) refuse inside their own transaction when the row no
@@ -2429,8 +2449,8 @@ pub fn apply_fenced(
     fence: IncarnationFence<'_>,
 ) -> Result<serde_json::Value, StoreOpError> {
     let runtime = ApplyRuntime {
-        machine: None,
         fence,
+        ..ApplyRuntime::default()
     };
     apply_inner(store, op, actor, context, None, &mut None, runtime)
 }
@@ -2442,6 +2462,7 @@ struct ApplyRuntime<'a> {
     machine: Option<&'a str>,
     /// The row incarnation a paired-device change was reviewed against.
     fence: IncarnationFence<'a>,
+    account_approval: Option<&'a AccountApprovalPlan>,
 }
 
 /// Apply an admin operation with the daemon's local fleet machine identity.
@@ -2455,12 +2476,62 @@ pub fn apply_on_machine(
 ) -> Result<serde_json::Value, StoreOpError> {
     let runtime = ApplyRuntime {
         machine: Some(machine),
-        fence: IncarnationFence::NONE,
+        ..ApplyRuntime::default()
     };
     apply_inner(store, op, actor, context, None, &mut None, runtime)
 }
 
 impl AdminOpBody {
+    fn account_approval_input(&self) -> Option<(&str, Vec<u8>)> {
+        let Self::OperatorSign {
+            id, payload_b64, ..
+        } = self
+        else {
+            return None;
+        };
+        if !account_approval::is_machine_key(id) {
+            return None;
+        }
+        // The signing applier still checks base64, after checking key eligibility.
+        let payload = base64::engine::general_purpose::STANDARD
+            .decode(payload_b64)
+            .ok()?;
+        Some((id, payload))
+    }
+
+    /// Advisory question derived from a public account-service transcript, never caller copy.
+    pub fn account_approval_summary(&self) -> Option<String> {
+        let (id, payload) = self.account_approval_input()?;
+        let text = account_approval::decode(id, &payload).ok()??;
+        text.check_deadline().ok()?;
+        Some(text.summary())
+    }
+
+    /// Capture the exact payload and key incarnation before showing the question.
+    pub fn plan_account_approval(
+        &self,
+        store: &EncryptedStore,
+    ) -> Result<Option<AccountApprovalPlan>, StoreOpError> {
+        let Some((id, payload)) = self.account_approval_input() else {
+            return Ok(None);
+        };
+        if !account_approval::is_candidate(id, &payload) {
+            return Ok(None);
+        }
+        let key = operator_signing_snapshot(store, id, None)?;
+        let Some(text) = account_approval::decode(id, &payload)? else {
+            return Ok(None);
+        };
+        text.check_deadline()?;
+        Ok(Some(AccountApprovalPlan::new(
+            id,
+            key.record.record_version,
+            key.incarnation,
+            &payload,
+            text,
+        )))
+    }
+
     pub fn flow_pin_replacement(&self) -> Option<(&str, &VaultRecord)> {
         match self {
             Self::Store {
@@ -2824,6 +2895,32 @@ fn apply_inner(
     })
 }
 
+fn operator_signing_snapshot(
+    store: &EncryptedStore,
+    id: &str,
+    confirmed: Option<&AccountApprovalPlan>,
+) -> Result<crate::store::StoredRead, StoreOpError> {
+    let refusal = || StoreOpError::Encode("key is not marked for operator signing".into());
+    let snapshot = match store.get_with_stale_pending_and_digest(id) {
+        Ok(record) => record,
+        Err(StoreOpError::NotFound) if confirmed.is_some() => {
+            return Err(StoreOpError::ApprovalStale);
+        }
+        Err(StoreOpError::NotFound) => return Err(refusal()),
+        Err(e) => return Err(e),
+    };
+    let record = &snapshot.record;
+    if confirmed
+        .is_some_and(|plan| !plan.matches_key(id, (record.record_version, &snapshot.incarnation)))
+    {
+        return Err(StoreOpError::ApprovalStale);
+    }
+    if record.kind != CredentialKind::SigningKey || !record.operator_sign {
+        return Err(refusal());
+    }
+    Ok(snapshot)
+}
+
 fn apply_op(
     store: &EncryptedStore,
     op: AdminOpBody,
@@ -2833,7 +2930,11 @@ fn apply_op(
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
     runtime: ApplyRuntime<'_>,
 ) -> Result<serde_json::Value, StoreOpError> {
-    let ApplyRuntime { machine, fence } = runtime;
+    let ApplyRuntime {
+        machine,
+        fence,
+        account_approval,
+    } = runtime;
     if !op.has_valid_schema_version() {
         return Err(StoreOpError::Encode(format!(
             "unsupported admin op schema version/variant pairing {}",
@@ -2938,16 +3039,8 @@ fn apply_op(
         AdminOpBody::OperatorSign {
             id, payload_b64, ..
         } => {
-            let refusal = || StoreOpError::Encode("key is not marked for operator signing".into());
-            let snapshot = match store.get_with_stale_pending_and_digest(&id) {
-                Ok(record) => record,
-                Err(StoreOpError::NotFound) => return Err(refusal()),
-                Err(e) => return Err(e),
-            };
+            let snapshot = operator_signing_snapshot(store, &id, account_approval)?;
             let record = snapshot.record;
-            if record.kind != CredentialKind::SigningKey || !record.operator_sign {
-                return Err(refusal());
-            }
             let payload = base64::engine::general_purpose::STANDARD
                 .decode(&payload_b64)
                 .map_err(|_| StoreOpError::Encode("payload is not valid base64".into()))?;
@@ -2957,6 +3050,14 @@ fn apply_op(
                 return Err(StoreOpError::Encode(
                     "payload exceeds the 64 KiB operator signing cap".into(),
                 ));
+            }
+            let needs_approval = crate::account_approval::decode(&id, &payload)?.is_some();
+            match (needs_approval, account_approval) {
+                (true, None) if matches!(context, ApprovalContext::Offline) => {
+                    return Err(StoreOpError::ApprovalRequiresVault);
+                }
+                (true, None) | (false, Some(_)) => return Err(StoreOpError::ApprovalStale),
+                _ => {}
             }
             let corrupt = || StoreOpError::Corrupt("unusable signing key".into());
             let pem = std::str::from_utf8(record.payload.expose()).map_err(|_| corrupt())?;
@@ -2968,11 +3069,12 @@ fn apply_op(
             // Operator permission always requires durable history, even if a record
             // was stored without the separate bus-signature audit opt-in.
             // The returned seq backs the signature an operator script shows.
-            let audit_entry = store.append_signature_audit(
+            let audit_entry = store.append_operator_signature_audit(
                 &id,
                 (record.record_version, &snapshot.incarnation),
                 &payload,
                 actor,
+                account_approval,
             )?;
             let signature = prepared.sign();
             let signature_bytes = base64::engine::general_purpose::STANDARD
@@ -5656,6 +5758,157 @@ mod operator_sign_tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    const ACCOUNT_KEY: &str = "signing:ck-account-machine:1";
+
+    fn account_vectors() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/account-approval-v1/transcripts.json"
+        ))
+        .unwrap()
+    }
+
+    fn account_sign_op(id: &str, payload: &str) -> AdminOpBody {
+        AdminOpBody::OperatorSign {
+            v: 1,
+            id: id.into(),
+            payload_b64: base64::engine::general_purpose::STANDARD.encode(payload),
+        }
+    }
+
+    #[test]
+    fn account_approval_requires_live_confirmation_without_audit() {
+        let (_root, store) = vault();
+        put(
+            &store,
+            ACCOUNT_KEY,
+            &record(CredentialKind::SigningKey, true),
+        );
+        let vectors = account_vectors();
+        let transcript = vectors["approvals"][0]["transcript"].as_str().unwrap();
+        let before = store.audit_tip().unwrap();
+        for (actor, context) in [
+            ("offline-cli", ApprovalContext::Offline),
+            ("route-admin", ApprovalContext::Exempt),
+        ] {
+            let result = apply(
+                &store,
+                account_sign_op(ACCOUNT_KEY, transcript),
+                actor,
+                context,
+            );
+            assert!(
+                match context {
+                    ApprovalContext::Offline =>
+                        matches!(result, Err(StoreOpError::ApprovalRequiresVault)),
+                    _ => matches!(result, Err(StoreOpError::ApprovalStale)),
+                },
+                "{result:?}"
+            );
+        }
+        assert_eq!(store.audit_tip().unwrap(), before);
+    }
+
+    #[test]
+    fn account_approval_cannot_substitute_payload_or_sign_after_expiry() {
+        let (_root, store) = vault();
+        put(
+            &store,
+            ACCOUNT_KEY,
+            &record(CredentialKind::SigningKey, true),
+        );
+        let vectors = account_vectors();
+        let transcript = vectors["approvals"][0]["transcript"].as_str().unwrap();
+        let (prefix, _) = transcript.rsplit_once('|').unwrap();
+        let op = account_sign_op(ACCOUNT_KEY, transcript);
+        let plan = op.plan_account_approval(&store).unwrap().unwrap();
+        let before = store.audit_tip().unwrap();
+        // Change only the expiry; the human comparison code is identical.
+        let changed = account_sign_op(ACCOUNT_KEY, &format!("{prefix}|2000000000001"));
+        assert!(matches!(
+            apply_with_confirmed_account_approval(
+                &store,
+                changed,
+                "route-admin",
+                ApprovalContext::Exempt,
+                plan
+            ),
+            Err(StoreOpError::ApprovalStale)
+        ));
+        // Model a plan whose deadline passed while the question was outstanding.
+        let expired = format!("{prefix}|0");
+        let expired_op = account_sign_op(ACCOUNT_KEY, &expired);
+        assert!(matches!(
+            expired_op.plan_account_approval(&store),
+            Err(StoreOpError::ApprovalStale)
+        ));
+        let key = store
+            .get_with_stale_pending_and_digest(ACCOUNT_KEY)
+            .unwrap();
+        let text = account_approval::decode(ACCOUNT_KEY, expired.as_bytes())
+            .unwrap()
+            .unwrap();
+        let expired_plan = AccountApprovalPlan::new(
+            ACCOUNT_KEY,
+            key.record.record_version,
+            key.incarnation,
+            expired.as_bytes(),
+            text,
+        );
+        assert!(matches!(
+            apply_with_confirmed_account_approval(
+                &store,
+                expired_op,
+                "route-admin",
+                ApprovalContext::Exempt,
+                expired_plan
+            ),
+            Err(StoreOpError::ApprovalStale)
+        ));
+        assert_eq!(store.audit_tip().unwrap(), before);
+    }
+
+    #[test]
+    fn other_account_transcripts_and_keys_keep_the_existing_operator_signature() {
+        let (_root, store) = vault();
+        let catalog_key = "signing:catalog:1";
+        for id in [ACCOUNT_KEY, catalog_key] {
+            put(&store, id, &record(CredentialKind::SigningKey, true));
+        }
+        let samples = account_vectors();
+        let exchange: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-module/tests/fixtures/account-machine/vectors.json"
+        ))
+        .unwrap();
+        let exchange = exchange["proofs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|proof| proof["name"] == "worker:cortexkit-account")
+            .unwrap();
+        let ordinary = samples["ordinary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(std::iter::once(exchange))
+            .map(|case| (ACCOUNT_KEY, case["transcript"].as_str().unwrap()));
+        let approval_on_catalog = (
+            catalog_key,
+            samples["approvals"][0]["transcript"].as_str().unwrap(),
+        );
+        for (id, payload) in ordinary.chain(std::iter::once(approval_on_catalog)) {
+            let op = account_sign_op(id, payload);
+            assert!(op.approval_preview().is_none());
+            assert!(op.plan_account_approval(&store).unwrap().is_none());
+            let result = apply(&store, op, "offline-cli", ApprovalContext::Offline).unwrap();
+            UnparsedPublicKey::new(&ED25519, unhex(result["public_key_hex"].as_str().unwrap()))
+                .verify(
+                    payload.as_bytes(),
+                    &unhex(result["signature_hex"].as_str().unwrap()),
+                )
+                .unwrap();
+        }
     }
 
     #[test]

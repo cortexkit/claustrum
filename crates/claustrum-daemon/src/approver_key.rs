@@ -298,7 +298,7 @@ pub(crate) async fn serve(
     routes: &RouteEpochs,
 ) -> Result<(), ModuleError> {
     let header = request.header;
-    let pending = request.confirmed_token;
+    let pending = request.pending_confirmation;
     let params = request.body.map_err(ModuleError::Json)?.params;
     let client = admin.home().outbound();
     let empty = params.as_object().is_some_and(serde_json::Map::is_empty);

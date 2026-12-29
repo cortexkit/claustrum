@@ -2162,11 +2162,38 @@ with only `key_id`, `public_key_hex`, and `signature_hex`, in that order. This i
 the machine-readable interface for operator-terminal account authentication.
 Pass `--audit-seq` to include `audit_seq` as the first field so a script can
 identify the row in `ck auth audit` and compare its payload hash. The audit row
-is written either way. Refusal exits 1 with a diagnostic on stderr and no
-signature on stdout. Don't enable `operator_sign` on a key whose signatures
+is written either way. Except for the account-device approval refusals below,
+signing refusals exit 1 with a diagnostic on stderr and no signature on stdout.
+Don't enable `operator_sign` on a key whose signatures
 require a separate approval, such as the root keys `signing:cortexkit-root:1` and
-`signing:gh-manifest-root:1`, because this path would sign without that approval.
+`signing:gh-manifest-root:1`, because this path does not ask for those keys.
 Bus `credential.sign` authorization and unflagged key behavior are unchanged.
+
+**Letting a new device into a CortexKit account.** The vault advertises
+`account-approve-check/v1`. For `signing:ck-account-machine:<n>`, an enrollment
+approval transcript starting `cortexkit-machine-approve|v1|` requires a person's
+confirmation on this computer at every safety level, regardless of
+`terminal_widening`. An unsupported version, malformed transcript, or lookalike
+approval prefix is refused without a question. The exact transcript is the
+account service's 20 pipe-delimited UTF-8 fields with no line ending. The vault
+requires a `machine` approver and uses only the target fingerprint in that
+transcript to display the code. Its first eight bytes, interpreted as a
+big-endian integer modulo 10¹², are printed as twelve digits grouped `dddd-dddd-dddd`.
+Exchange, collect, refresh, withdraw, cancel and removal transcripts are not
+approval transcripts. Other keys keep their existing behavior.
+
+`admin.approval_preview` returns the question for a valid, unexpired transcript;
+`ck auth` shows it on stderr. On commit the vault asks the service with
+`kind:"operation"`, `operation:"admin.op"`, `answer_at:"this_computer"` and the
+actual caller route. The management operation is declared in `confirm_operations`,
+not `routine_operations`; ordinary admin questions do not name it and keep their
+existing safety rules. The service must advertise `operator-confirm-answer-at/v1`.
+Only `outcome:"confirmed"`, `answered_at:"this_computer"`, `interactive:true`
+allows one signature. A closed route or cancelled call withdraws a pending question.
+The audit transaction checks the exact payload hash, key version and incarnation,
+and the challenge expiry before the vault signs. A refusal returns no signature
+and writes no signature audit row. The existing approval exits apply: declined 7,
+unavailable or stale 8, and offline `approval_requires_vault` 9.
 
 ### `admin.signing_public_key` and `ck auth public-key`
 

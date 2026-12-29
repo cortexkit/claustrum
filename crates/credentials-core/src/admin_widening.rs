@@ -522,7 +522,9 @@ impl AdminOpBody {
         use zeroize::Zeroize;
         use AdminOpBody::*;
 
-        if self.widening_class() == WideningClass::Never {
+        if self.widening_class() == WideningClass::Never
+            && self.account_approval_summary().is_none()
+        {
             return None;
         }
         fn blank_record(record: &mut crate::VaultRecord) {

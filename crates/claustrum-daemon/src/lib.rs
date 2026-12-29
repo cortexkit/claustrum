@@ -111,6 +111,7 @@ mod recovery_passkey_phone;
 mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
+mod recovery_transfer;
 mod secret_call_route;
 mod secret_delete_names;
 #[cfg(test)]
@@ -1108,7 +1109,7 @@ where
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());
     let hub = start_hub(Arc::clone(&hub_health));
-    let _sharing_guards = hub_tasks::start(
+    let _sharing_guards = hub_tasks::start_observing(
         Arc::clone(surface.store()),
         outbound.clone(),
         async move {
@@ -1121,6 +1122,7 @@ where
         },
         admin.fleet_recovery(),
         admin.sync_outgoing(),
+        Some(Arc::clone(&surface.recovery_transfer_peers)),
     );
     let names_from = outbound.clone();
     let _computer_names_guard = AbortOnDrop(tokio::spawn(hub_tasks::keep_computer_names(

@@ -522,11 +522,15 @@ fn recovery_import_peer_form_never_takes_material_or_uses_an_offline_vault() {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|sample| sample["case"] == "vault_not_running")
         .unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
-        sample["stdout"]
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("recovery words or a recovery file"));
+    let expected_stdout = format!("{}\n", sample["stdout"]);
+    assert_eq!(output.stdout, expected_stdout.as_bytes());
+    let expected = "The vault isn't running on this computer. Run `ck module start claustrum` and try again. (vault_not_running)\n";
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+
+    let output = vault.output(&command[..3]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
     assert!(!vault.data.exists());
 }
 

@@ -221,33 +221,92 @@ pub(super) fn decode_refusal(value: Value) -> Option<(Failure, bool)> {
     ))
 }
 
+pub(super) fn giver_code(code: &str) -> Option<RefusalCode> {
+    RefusalCode::deserialize(
+        serde::de::value::StrDeserializer::<serde::de::value::Error>::new(code),
+    )
+    .ok()
+}
+
+macro_rules! local_codes {
+    ($($name:ident => $code:literal),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        pub(super) enum LocalCode { $($name),+ }
+
+        impl LocalCode {
+            #[cfg(test)]
+            pub const ALL: &'static [Self] = &[$(Self::$name),+];
+
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$name => $code),+ }
+            }
+
+            pub fn parse(code: &str) -> Option<Self> {
+                match code { $($code => Some(Self::$name),)+ _ => None }
+            }
+        }
+    };
+}
+
+local_codes! {
+    InvalidParams => "invalid_params",
+    StoreError => "store_error",
+    ApprovalDeclined => "approval_declined",
+    ApprovalUnavailable => "approval_unavailable",
+    AccountPasswordMissing => "account_password_missing",
+    TransferNameUnusable => "transfer_name_unusable",
+    TransferComputerRemoved => "transfer_computer_removed",
+    TransferReplyInvalid => "transfer_reply_invalid",
+    TransferSenderChanged => "transfer_sender_changed",
+    TransferSenderUnavailable => "transfer_sender_unavailable",
+    VaultUpdateNeeded => "vault_update_needed",
+    VaultLocked => "vault_locked",
+    VaultNotRunning => "vault_not_running",
+    AdminRefused => "admin_refused",
+    RecoveryBusy => "recovery_busy",
+    RecoveryKeyExists => "recovery_key_exists",
+    RecoveryKeyUnreadable => "recovery_key_unreadable",
+    RecoveryKeyChanged => "recovery_key_changed",
+    RecoveryChangeUnfinished => "recovery_change_unfinished",
+    RecoveryNoApprover => "recovery_no_approver",
+    RecoveryPeerUnreachable => "recovery_peer_unreachable",
+    RecoveryNoOffer => "recovery_no_offer",
+    RecoveryOfferUnusable => "recovery_offer_unusable",
+    RecoveryOffersUnknown => "recovery_offers_unknown",
+    RecoverySelectionRequired => "recovery_selection_required",
+    RecoveryKeyNotOffered => "recovery_key_not_offered",
+    RecoveryTransferDeclined => "recovery_transfer_declined",
+    RecoveryTransferExpired => "recovery_transfer_expired",
+    RecoveryTransferCancelled => "recovery_transfer_cancelled",
+    RecoveryTransferUnconfirmed => "recovery_transfer_unconfirmed",
+}
+
 fn failed_class(code: &str) -> Option<RefusalClass> {
+    use LocalCode::*;
     use RefusalClass::*;
-    if let Ok(peer) = RefusalCode::deserialize(serde::de::value::StrDeserializer::<
-        serde::de::value::Error,
-    >::new(code))
-    {
+    if let Some(peer) = giver_code(code) {
         return Some(peer.class());
     }
-    Some(match code {
-        "transfer_sender_unavailable" => Transient,
-        "vault_update_needed"
-        | "transfer_computer_removed"
-        | "transfer_reply_invalid"
-        | "transfer_sender_changed"
-        | "recovery_key_changed" => Permanent,
+    Some(match LocalCode::parse(code)? {
+        TransferSenderUnavailable => Transient,
+        VaultUpdateNeeded
+        | TransferComputerRemoved
+        | TransferReplyInvalid
+        | TransferSenderChanged
+        | RecoveryKeyChanged => Permanent,
         _ => return None,
     })
 }
 
 fn refusal_class(code: &str) -> Option<RefusalClass> {
+    use LocalCode::*;
     use RefusalClass::*;
     if let Some(class) = failed_class(code) {
         return Some(class);
     }
-    Some(match code {
-        "approval_unavailable" | "vault_locked" => Transient,
-        "approval_declined" | "account_password_missing" | "transfer_name_unusable" => Permanent,
+    Some(match LocalCode::parse(code)? {
+        ApprovalUnavailable | VaultLocked => Transient,
+        ApprovalDeclined | AccountPasswordMissing | TransferNameUnusable => Permanent,
         _ => {
             let (_, class) = [
                 RecoveryReason::ChangeUnfinished,
@@ -273,24 +332,28 @@ pub(super) struct Failure {
     cause: Option<String>,
     class: RefusalClass,
     #[serde(skip)]
-    pub detail: Option<String>,
+    pub other_computer: Option<String>,
     #[serde(skip)]
     pub retry_at_ms: Option<u64>,
 }
 
 impl Failure {
-    pub fn new(code: &str, class: RefusalClass) -> Self {
+    pub fn new(code: LocalCode, class: RefusalClass) -> Self {
+        Self::with_code(code.as_str(), class)
+    }
+
+    fn with_code(code: &str, class: RefusalClass) -> Self {
         Self {
             code: code.into(),
             cause: None,
             class,
-            detail: None,
+            other_computer: None,
             retry_at_ms: None,
         }
     }
 
     fn mapped(code: &str, cause: &str, class: RefusalClass) -> Self {
-        let mut failure = Self::new(code, class);
+        let mut failure = Self::with_code(code, class);
         if cause != code {
             failure.cause = Some(cause.into());
         }
@@ -299,8 +362,8 @@ impl Failure {
 
     pub fn refusal(cause: &str, class: RefusalClass, retry_at_ms: Option<u64>) -> Self {
         let code = match cause {
-            "transfer_no_reader" => "recovery_no_approver",
-            "transfer_sender_unavailable" => "recovery_peer_unreachable",
+            "transfer_no_reader" => LocalCode::RecoveryNoApprover.as_str(),
+            "transfer_sender_unavailable" => LocalCode::RecoveryPeerUnreachable.as_str(),
             _ => cause,
         };
         let mut failure = Self::mapped(code, cause, class);
@@ -309,37 +372,39 @@ impl Failure {
     }
 
     pub fn unconfirmed() -> Self {
-        Self::new("recovery_transfer_unconfirmed", RefusalClass::Transient)
+        Self::new(
+            LocalCode::RecoveryTransferUnconfirmed,
+            RefusalClass::Transient,
+        )
     }
 
     pub fn not_running() -> Self {
-        Self::new("vault_not_running", RefusalClass::Transient)
+        Self::new(LocalCode::VaultNotRunning, RefusalClass::Transient)
     }
 
     pub fn admin_frame(text: String) -> Self {
         if text == "vault_locked/transient" {
-            Self::new("vault_locked", RefusalClass::Transient)
+            Self::new(LocalCode::VaultLocked, RefusalClass::Transient)
         } else {
-            let mut failure = Self::new("admin_refused", RefusalClass::Permanent);
-            failure.detail = Some(text);
-            failure
+            Self::new(LocalCode::AdminRefused, RefusalClass::Permanent)
         }
     }
 
     pub fn from_attempt(attempt: &Attempt) -> Option<Self> {
+        use LocalCode::*;
         use RefusalClass::*;
         let reason = attempt.reason.as_deref();
         if reason == Some("cancel_unconfirmed") {
             return Some(Self::mapped(
-                "recovery_transfer_cancelled",
+                RecoveryTransferCancelled.as_str(),
                 "cancel_unconfirmed",
                 Permanent,
             ));
         }
         Some(match attempt.state {
-            Phase::Declined => Self::new("recovery_transfer_declined", Permanent),
-            Phase::Expired => Self::new("recovery_transfer_expired", Permanent),
-            Phase::Cancelled => Self::new("recovery_transfer_cancelled", Permanent),
+            Phase::Declined => Self::new(RecoveryTransferDeclined, Permanent),
+            Phase::Expired => Self::new(RecoveryTransferExpired, Permanent),
+            Phase::Cancelled => Self::new(RecoveryTransferCancelled, Permanent),
             Phase::Unfinished => {
                 let (code, _) = RecoveryReason::ChangeUnfinished.parts();
                 Self::mapped(code, reason?, Transient)

@@ -283,6 +283,49 @@ async fn transfer_walk_keeps_refusal_priority_and_checks_budget_only_before_the_
 }
 
 #[tokio::test(start_paused = true)]
+async fn recovery_refusal_names_the_computer_that_gave_the_reported_reason() {
+    let script = Script::new(
+        summary(vec![offer(FROM), offer(OTHER)], None, false, None),
+        [
+            (
+                FROM,
+                Step::now(refusal("transfer_clock", "permanent", "sender", false)),
+            ),
+            (
+                OTHER,
+                Step::now(refusal("transfer_no_reader", "permanent", "sender", false)),
+            ),
+        ],
+    );
+    let Err((failure, _)) = transfer(&script, None, false).await else {
+        panic!("expected a refusal");
+    };
+    assert_eq!(
+        words::refusal(failure.code(), failure.other_computer.as_deref(), None),
+        "Nobody can approve this on Travel (bbbbbbbb) right now. Open Alfonso there and try again. (recovery_no_approver)"
+    );
+}
+
+#[test]
+fn recovery_receipt_escapes_computer_names_only_for_the_human_output() {
+    let mut attempt: Attempt = serde_json::from_value(attempt(FROM, "waiting", None)).unwrap();
+    attempt.sender.name = "Studio\n\x1b[2J".into();
+    attempt.receiver.name = "Home\r\t".into();
+    let (state, from, to) = success_receipt(&attempt);
+    assert_eq!(
+        other_computer(&attempt.sender, &attempt.receiver),
+        r"Studio\n\u{1b}[2J (aaaaaaaa)"
+    );
+    assert_eq!(
+        receipt_words(&attempt, state, from, to),
+        r"Waiting for approval: Studio\n\u{1b}[2J (aaaaaaaa) to Home\r\t (cccccccc)."
+    );
+    let json = receipt_json(&attempt);
+    assert_eq!(json["from"]["name"], "Studio\n\x1b[2J");
+    assert_eq!(json["to"]["name"], "Home\r\t");
+}
+
+#[tokio::test(start_paused = true)]
 async fn transfer_join_uses_its_own_sender_and_never_walks() {
     let script = Script::new(
         summary(

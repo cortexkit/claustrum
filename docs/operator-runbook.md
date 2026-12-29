@@ -3184,6 +3184,13 @@ command does not cancel the request. If your computers keep different keys, use
 `--expect-id <32 hex>` to select one; the IDs do not tell you which key is newer.
 An existing different or unreadable key requires `--replace`.
 
+For example, after you run `ck auth recovery-key import --from-other-computer`
+and answer the question here, the terminal may say “Waiting for approval:
+Studio (aaaaaaaa) to Home (cccccccc). Answer on Studio (aaaaaaaa) or on a phone
+connected to it by 30 December, 14:05 UTC+01:00.” The time is shown in this
+computer's time zone. After answering, run `ck auth status` to see whether the
+key was stored.
+
 During setup, ask whether to import from another computer. Only if the person chooses
 that option, call this command once with `--json`.
 Do not pass recovery material, repeat the request, or replace a key automatically.

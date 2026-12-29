@@ -2,6 +2,7 @@
 
 mod clock;
 mod reply;
+pub(super) mod words;
 
 use super::{
     admin_client::{self, RouteCommit, APPROVAL_RPC_MAX_WAIT},
@@ -14,9 +15,12 @@ use credentials_core::{
     admin_ops::{
         AdminOpBody, RecoveryTransferStartArgs, RecoveryTransferStatusArgs, ADMIN_OP_SCHEMA_V2,
     },
-    recovery_transfer::{offer_display_ids, RefusalClass::*},
+    recovery_transfer::{offer_display_ids, Endpoint, RefusalClass::*},
 };
-use reply::{Attempt, AttemptStatus, Failure, Offer, OffersReason, Phase, Start, Summary, Timing};
+use reply::{
+    Attempt, AttemptStatus, Failure, LocalCode::*, Offer, OffersReason, Phase, Start, Summary,
+    Timing,
+};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 use std::{
@@ -44,7 +48,7 @@ pub(super) fn run(globals: &ParsedOptions, options: &ParsedOptions) -> Result<()
         .optional("--expect-id")
         .map(|id| id.to_ascii_lowercase());
     let outcome = if expected.as_deref().is_some_and(|id| !reply::valid_id(id)) {
-        Err((Failure::new("invalid_params", Permanent), None))
+        Err((Failure::new(InvalidParams, Permanent), None))
     } else {
         let route = Route::resolve(globals).map_err(|failure| (failure, None));
         route.and_then(|route| {
@@ -111,20 +115,18 @@ fn status(request_id: Option<String>, start_id: Option<String>) -> AdminOpBody {
     })
 }
 
-fn local_failure(error: impl std::fmt::Display) -> Failure {
-    let mut failure = Failure::new("store_error", Transient);
-    failure.detail = Some(error.to_string());
-    failure
+fn local_failure(_: impl std::fmt::Display) -> Failure {
+    Failure::new(StoreError, Transient)
 }
 
 fn initial_refusal(route: RouteCommit) -> Failure {
     match route {
         RouteCommit::Refused(text) => Failure::admin_frame(text),
         RouteCommit::LocalFailure(text) => local_failure(text),
-        RouteCommit::VaultClosed(_) => Failure::new("vault_locked", Transient),
+        RouteCommit::VaultClosed(_) => Failure::new(VaultLocked, Transient),
         RouteCommit::Committed(value) => reply::decode_refusal(value)
             .map(|(failure, _)| failure)
-            .unwrap_or_else(|| Failure::new("recovery_offers_unknown", Transient)),
+            .unwrap_or_else(|| Failure::new(RecoveryOffersUnknown, Transient)),
         _ => Failure::not_running(),
     }
 }
@@ -132,7 +134,6 @@ fn initial_refusal(route: RouteCommit) -> Failure {
 struct Selection {
     boot: String,
     offers: Vec<Offer>,
-    joining: bool,
 }
 
 fn choose(summary: Summary, expect: Option<&str>) -> Result<Selection, Failure> {
@@ -144,7 +145,7 @@ fn choose(summary: Summary, expect: Option<&str>) -> Result<Selection, Failure> 
         transfer,
     } = summary;
     if !reply::valid_id(&boot_id) || offers.iter().any(|offer| !offer.valid()) {
-        return Err(Failure::new("recovery_offers_unknown", Transient));
+        return Err(Failure::new(RecoveryOffersUnknown, Transient));
     }
     let selected_key = expect.or_else(|| {
         (!conflict)
@@ -158,7 +159,6 @@ fn choose(summary: Summary, expect: Option<&str>) -> Result<Selection, Failure> 
     }) {
         return Ok(Selection {
             boot: boot_id,
-            joining: true,
             offers: vec![Offer {
                 sender: attempt.sender,
                 receiver: attempt.receiver,
@@ -169,26 +169,25 @@ fn choose(summary: Summary, expect: Option<&str>) -> Result<Selection, Failure> 
     if offers.is_empty() {
         return Err(match offers_reason.unwrap_or(OffersReason::Unknown) {
             OffersReason::NoComputer | OffersReason::NoKey => {
-                Failure::new("recovery_no_offer", Permanent)
+                Failure::new(RecoveryNoOffer, Permanent)
             }
-            OffersReason::Unusable => Failure::new("recovery_offer_unusable", Permanent),
-            OffersReason::ComputerRemoved => Failure::new("transfer_computer_removed", Permanent),
-            OffersReason::Unknown => Failure::new("recovery_offers_unknown", Transient),
+            OffersReason::Unusable => Failure::new(RecoveryOfferUnusable, Permanent),
+            OffersReason::ComputerRemoved => Failure::new(TransferComputerRemoved, Permanent),
+            OffersReason::Unknown => Failure::new(RecoveryOffersUnknown, Transient),
         });
     }
     if conflict && expect.is_none() {
-        return Err(Failure::new("recovery_selection_required", Permanent));
+        return Err(Failure::new(RecoverySelectionRequired, Permanent));
     }
     if let Some(id) = selected_key.map(str::to_owned) {
         offers.retain(|offer| offer.recovery_key_id == id);
     }
     if offers.is_empty() {
-        return Err(Failure::new("recovery_key_not_offered", Permanent));
+        return Err(Failure::new(RecoveryKeyNotOffered, Permanent));
     }
     Ok(Selection {
         boot: boot_id,
         offers,
-        joining: false,
     })
 }
 
@@ -197,15 +196,11 @@ async fn transfer(rpc: &impl Rpc, expect: Option<&str>, replace: bool) -> Outcom
     let summary = match initial {
         RouteCommit::Committed(value) if value.get("error").is_none() => {
             serde_json::from_value(value)
-                .map_err(|_| (Failure::new("recovery_offers_unknown", Transient), None))?
+                .map_err(|_| (Failure::new(RecoveryOffersUnknown, Transient), None))?
         }
         other => return Err((initial_refusal(other), None)),
     };
-    let Selection {
-        boot,
-        offers,
-        joining,
-    } = choose(summary, expect).map_err(|failure| (failure, None))?;
+    let Selection { boot, offers } = choose(summary, expect).map_err(|failure| (failure, None))?;
     let walk = Sample::now();
     let mut best: Option<Failure> = None;
     for (index, offer) in offers.iter().enumerate() {
@@ -216,20 +211,24 @@ async fn transfer(rpc: &impl Rpc, expect: Option<&str>, replace: bool) -> Outcom
         {
             break;
         }
-        let (suffix, _) = offer_display_ids(&offer.sender.computer, &offer.receiver.computer)
-            .expect("selection checked both computer IDs");
-        let name_hint = if joining { "" } else { ", name used here" };
-        eprintln!(
-            "Checking {} ({suffix}{name_hint}) for the recovery key.",
-            offer.sender.name
-        );
-        match start(rpc, &boot, offer, replace).await? {
+        let computer = other_computer(&offer.sender, &offer.receiver);
+        eprintln!("Checking {computer} for the recovery key.");
+        let outcome = start(rpc, &boot, offer, replace)
+            .await
+            .map_err(|(mut failure, id)| {
+                failure.other_computer = Some(computer.clone());
+                (failure, id)
+            })?;
+        match outcome {
             (Start::AlreadyKept(id), _) => return Ok(Success::AlreadyKept(id)),
             (Start::Started(attempt), filing) => {
                 return wait_for_receipt(rpc, &boot, attempt, filing).await
             }
-            (Start::Refused(failure, false), _) => return Err((failure, None)),
-            (Start::Refused(failure, true), _) => {
+            (Start::Refused(mut failure, can_walk), _) => {
+                failure.other_computer = Some(computer);
+                if !can_walk {
+                    return Err((failure, None));
+                }
                 if best
                     .as_ref()
                     .is_none_or(|old| failure.walk_priority() < old.walk_priority())
@@ -246,7 +245,7 @@ fn start_id() -> Result<String, Failure> {
     let mut bytes = [0; 16];
     SystemRandom::new()
         .fill(&mut bytes)
-        .map_err(|_| Failure::new("store_error", Transient))?;
+        .map_err(|_| Failure::new(StoreError, Transient))?;
     Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 
@@ -397,7 +396,8 @@ async fn wait_for_receipt(
         !matches!(attempt.state, Phase::Requesting) || attempt.reason.is_some()
     }
     fn outcome(attempt: Box<Attempt>) -> Outcome {
-        if let Some(failure) = Failure::from_attempt(&attempt) {
+        if let Some(mut failure) = Failure::from_attempt(&attempt) {
+            failure.other_computer = Some(other_computer(&attempt.sender, &attempt.receiver));
             return Err((failure, Some(attempt.request_id)));
         }
         Ok(Success::Receipt(attempt))
@@ -466,6 +466,24 @@ fn kept_json(recovery_key_id: &str) -> Value {
     json!({"state": "already_kept", "recovery_key_id": recovery_key_id})
 }
 
+fn other_computer(sender: &Endpoint, receiver: &Endpoint) -> String {
+    let (from, _) = offer_display_ids(&sender.computer, &receiver.computer)
+        .expect("the reply checked both computer IDs");
+    words::display_computer(&sender.name, from)
+}
+
+fn receipt_words(attempt: &Attempt, state: &str, from: &str, to: &str) -> String {
+    let words = match state {
+        "waiting" => "Waiting for approval",
+        "approved" => "Approved; the key is not yet kept",
+        "committing" => "Keeping the recovery key",
+        _ => "Recovery key stored",
+    };
+    let from = words::display_computer(&attempt.sender.name, from);
+    let to = words::display_computer(&attempt.receiver.name, to);
+    format!("{words}: {from} to {to}.")
+}
+
 fn render(outcome: Outcome, json_output: bool) -> Result<(), CliError> {
     match outcome {
         Ok(Success::AlreadyKept(recovery_key_id)) => {
@@ -480,52 +498,36 @@ fn render(outcome: Outcome, json_output: bool) -> Result<(), CliError> {
             if json_output {
                 println!("{}", receipt_json(&attempt));
             } else {
-                let words = match state {
-                    "waiting" => "Waiting for approval",
-                    "approved" => "Approved; the key is not yet kept",
-                    "committing" => "Keeping the recovery key",
-                    _ => "Recovery key stored",
-                };
-                println!(
-                    "{words}: {} ({from}) to {} ({to}).",
-                    attempt.sender.name, attempt.receiver.name
-                );
+                println!("{}", receipt_words(&attempt, state, from, to));
             }
-            if state == "waiting"
-                && attempt
-                    .answer_at
-                    .is_some_and(|at| at.local_desktop && !at.phone)
-            {
-                eprintln!("Answer on {} ({from}).", attempt.sender.name);
+            if state == "waiting" {
+                if let Some(answer) = attempt.answer_at.and_then(|at| {
+                    words::answer_at(
+                        at,
+                        &words::display_computer(&attempt.sender.name, from),
+                        words::deadline(attempt.expires_at_ms).as_deref(),
+                    )
+                }) {
+                    eprintln!("{answer}");
+                }
             }
         }
         Err((failure, request_id)) => {
             if json_output {
                 println!("{}", failure_json(&failure, request_id.as_deref()));
-            } else {
-                eprintln!("refused: {}", failure.code());
             }
-            if let Some(detail) = &failure.detail {
-                eprintln!("{detail}");
+            let retry = failure.retry_at_ms.and_then(words::deadline);
+            eprintln!(
+                "{}",
+                words::refusal(
+                    failure.code(),
+                    failure.other_computer.as_deref(),
+                    retry.as_deref()
+                )
+            );
+            if words::offers_other_import(failure.code()) {
+                eprintln!("You can also import from recovery words or a recovery file.");
             }
-            if let Some(retry) = failure.retry_at_ms {
-                eprintln!("Try again after {retry} ms since the Unix epoch on the giving computer's clock. A card still open there can be declined sooner.");
-            }
-            match failure.code() {
-                "recovery_transfer_unconfirmed" | "recovery_change_unfinished" => {
-                    eprintln!(
-                        "See ck auth status to check what the vault did before trying again."
-                    );
-                }
-                "recovery_key_exists" | "recovery_key_unreadable" => {
-                    eprintln!("Use --replace only if you intend to replace the recovery key here.");
-                }
-                "recovery_selection_required" | "recovery_key_not_offered" => {
-                    eprintln!("See ck auth status before choosing a key ID with --expect-id.");
-                }
-                _ => {}
-            }
-            eprintln!("You can also import from recovery words or a recovery file.");
             return Err(CliError::Reported(ExitCode::from(failure.exit())));
         }
     }

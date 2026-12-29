@@ -79,8 +79,7 @@ pub(in crate::recovery_transfer) struct Job {
 }
 
 impl GivingService {
-    /// Run on a blocking thread. The settings check and reservation are ordered
-    /// with filing and reconciliation; an existing live request may still retry.
+    #[cfg(test)]
     pub(in crate::recovery_transfer) fn admit(
         &self,
         store: &EncryptedStore,
@@ -88,6 +87,27 @@ impl GivingService {
         receiver_public: &[u8; 32],
         mutation: &super::DecodedMutation,
         admission: Option<Admission>,
+    ) -> GivingResult<MutationResult> {
+        self.admit_with(
+            store,
+            receiver,
+            receiver_public,
+            mutation,
+            admission,
+            |_, now| Ok((now, now)),
+        )
+    }
+
+    /// Run on a blocking thread. The settings check and reservation are ordered
+    /// with filing and reconciliation; an existing live request may still retry.
+    pub(in crate::recovery_transfer) fn admit_with(
+        &self,
+        store: &EncryptedStore,
+        receiver: &str,
+        receiver_public: &[u8; 32],
+        mutation: &super::DecodedMutation,
+        admission: Option<Admission>,
+        fence: impl FnOnce(&mut Giving, TimeSample) -> GivingResult<(TimeSample, TimeSample)>,
     ) -> GivingResult<MutationResult> {
         let result = self.with_giving(|giving, now| {
             giving.maintain(now);
@@ -127,7 +147,9 @@ impl GivingService {
                     })?;
                 }
             }
-            let result = giving.mutate(receiver, receiver_public, mutation, now)?;
+            let (observed, now) = fence(giving, now)?;
+            let result =
+                giving.mutate_observed(receiver, receiver_public, mutation, observed, now)?;
             if let MutationResult::Reserved { receipt, .. } = &result {
                 let key = RequestKey {
                     id: receipt.request_id.clone(),
@@ -148,6 +170,35 @@ impl GivingService {
 }
 
 impl Giving {
+    pub(in crate::recovery_transfer) fn known_request(
+        &mut self,
+        id: &str,
+        now: TimeSample,
+    ) -> bool {
+        self.maintain(now);
+        self.reservations.contains_key(id)
+    }
+
+    pub(in crate::recovery_transfer) fn check_live_binding(
+        &self,
+        id: &str,
+        current: &Candidate,
+    ) -> GivingResult<()> {
+        let changed = self.reservations.get(id).is_some_and(|entry| {
+            entry.body.receiver.computer == current.peer().computer
+                && entry.phase.is_live()
+                && entry
+                    .approval
+                    .as_ref()
+                    .and_then(|work| work.prepared.evidence.candidate())
+                    != Some(current)
+        });
+        if changed {
+            return Err(refusal(RefusalCode::TransferBindingChanged));
+        }
+        Ok(())
+    }
+
     fn prepare_card(
         &mut self,
         key: &RequestKey,

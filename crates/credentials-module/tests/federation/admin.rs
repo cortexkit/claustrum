@@ -1881,6 +1881,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "recovery_transfer/giving_approvals.rs",
         "recovery_transfer/giving_tests.rs",
         "recovery_transfer/mod.rs",
+        "recovery_transfer/peer.rs",
+        "recovery_transfer/peer_tests.rs",
         "recovery_transfer/publications.rs",
         "recovery_transfer/roster.rs",
         "recovery_transfer/tests.rs",

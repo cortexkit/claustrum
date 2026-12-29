@@ -1,5 +1,5 @@
 //! In-process reservations and accounting for outgoing recovery transfers.
-#![allow(dead_code, reason = "transfer routes are not registered yet")]
+#![allow(dead_code, reason = "release and local status are not registered yet")]
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -41,7 +41,7 @@ pub(super) fn refusal(code: RefusalCode) -> RefusalBody {
     }
 }
 
-type GivingResult<T> = Result<T, RefusalBody>;
+pub(super) type GivingResult<T> = Result<T, RefusalBody>;
 
 pub(crate) struct GivingService {
     state: Mutex<Giving>,
@@ -278,7 +278,7 @@ impl Giving {
         &self.process_id
     }
 
-    fn check_process(&self, process_id: &str) -> GivingResult<()> {
+    pub(super) fn check_process(&self, process_id: &str) -> GivingResult<()> {
         if self.process_id != process_id {
             return Err(refusal(RefusalCode::TransferProcessChanged));
         }
@@ -371,6 +371,17 @@ impl Giving {
         mutation: &DecodedMutation,
         now: TimeSample,
     ) -> GivingResult<MutationResult> {
+        self.mutate_observed(receiver, receiver_public, mutation, now, now)
+    }
+
+    fn mutate_observed(
+        &mut self,
+        receiver: &str,
+        receiver_public: &[u8; 32],
+        mutation: &DecodedMutation,
+        observed: TimeSample,
+        now: TimeSample,
+    ) -> GivingResult<MutationResult> {
         let body = mutation.body();
         if receiver != body.receiver.computer || mutation.verify(receiver_public).is_err() {
             return Err(refusal(RefusalCode::NotFound));
@@ -384,13 +395,14 @@ impl Giving {
                 .ok_or_else(|| refusal(RefusalCode::InvalidParams))?,
         };
         self.maintain(now);
-        self.apply_mutation(body, key, now)
+        self.apply_mutation(body, key, observed, now)
     }
 
     fn apply_mutation(
         &mut self,
         body: &RequestBody,
         key: RequestKey,
+        observed: TimeSample,
         now: TimeSample,
     ) -> GivingResult<MutationResult> {
         if let Some(entry) = self.reservations.get_mut(&key.id) {
@@ -436,8 +448,8 @@ impl Giving {
         }
 
         let fresh = match body.action {
-            MutationAction::Start => within_transfer_skew(now.wall_ms, body.issued_at_ms),
-            MutationAction::Cancel => not_too_far_ahead(now.wall_ms, body.issued_at_ms),
+            MutationAction::Start => within_transfer_skew(observed.wall_ms, body.issued_at_ms),
+            MutationAction::Cancel => not_too_far_ahead(observed.wall_ms, body.issued_at_ms),
             MutationAction::Ack => return Err(refusal(RefusalCode::TransferRequestUnknown)),
         };
         if !fresh {
@@ -455,8 +467,11 @@ impl Giving {
                 issued_at_ms: body.issued_at_ms,
                 expires_at_ms: body.expires_at_ms,
             };
-            let clock = RequestClock::at_observation(now, signed)
+            let mut clock = RequestClock::at_observation(observed, signed)
                 .ok_or_else(|| refusal(RefusalCode::TransferExpired))?;
+            if clock.remaining(now).is_zero() {
+                return Err(refusal(RefusalCode::TransferExpired));
+            }
             (Some(clock), Phase::Requesting)
         } else {
             self.reservation_available()?;

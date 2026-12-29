@@ -29,6 +29,7 @@ pub(crate) mod desktop_sign;
 mod giving;
 #[cfg(test)]
 pub(crate) use giving::approval_replay;
+pub(crate) mod peer;
 mod publications;
 mod roster;
 #[cfg(test)]
@@ -49,9 +50,12 @@ pub(crate) enum EvidenceError {
 }
 
 #[derive(Clone, Copy)]
-#[allow(dead_code, reason = "transfer routes are not registered yet")]
 pub(crate) enum Side {
     Giver,
+    #[allow(
+        dead_code,
+        reason = "the receiving route does not use peer evidence yet"
+    )]
     Receiver,
 }
 
@@ -90,8 +94,6 @@ pub(crate) struct Candidate {
     material: Material,
 }
 
-// No routes use these checks until both ends of the transfer protocol exist.
-#[allow(dead_code, reason = "transfer routes are not registered yet")]
 impl Candidate {
     pub(crate) fn own(&self) -> &Endpoint {
         &self.material.own.endpoint
@@ -120,6 +122,7 @@ impl Candidate {
         self.material.local.generation
     }
 
+    #[allow(dead_code, reason = "the receiving route does not query offers yet")]
     pub(crate) fn check_offer(
         &self,
         offer: &Offer,
@@ -148,21 +151,47 @@ impl Candidate {
         process: &str,
         mutation: &DecodedMutation,
     ) -> Result<(), EvidenceError> {
+        self.check_mutation_identity(authenticated_receiver, mutation)?;
         let body = mutation.body();
-        if authenticated_receiver != self.peer().computer
-            || body.action != MutationAction::Start
-            || body.fleet_id != self.fleet()
-            || &body.sender != self.own()
-            || &body.receiver != self.peer()
-            || body.sender_key_id != self.material.local.public_key_id
-            || mutation.verify(self.peer_public()).is_err()
-        {
+        if body.action != MutationAction::Start {
             return Err(EvidenceError::Ineligible);
         }
         if body.process_id != process
             || body.sender_binding_sha256 != self.binding_digest(process, &body.recovery_key_id)?
         {
             return Err(EvidenceError::Changed);
+        }
+        self.check_mutation_names(mutation)
+    }
+
+    fn check_mutation_identity(
+        &self,
+        authenticated_receiver: &str,
+        mutation: &DecodedMutation,
+    ) -> Result<(), EvidenceError> {
+        let body = mutation.body();
+        let same_identity = |signed: &Endpoint, current: &Endpoint| {
+            signed.computer == current.computer && signed.machine_id == current.machine_id
+        };
+        if authenticated_receiver != self.peer().computer
+            || body.fleet_id != self.fleet()
+            || !same_identity(&body.sender, self.own())
+            || !same_identity(&body.receiver, self.peer())
+            || body.sender.name == body.receiver.name
+            || mutation.verify(self.peer_public()).is_err()
+        {
+            return Err(EvidenceError::Ineligible);
+        }
+        Ok(())
+    }
+
+    fn check_mutation_names(&self, mutation: &DecodedMutation) -> Result<(), EvidenceError> {
+        let body = mutation.body();
+        if &body.sender != self.own()
+            || &body.receiver != self.peer()
+            || body.sender_key_id != self.material.local.public_key_id
+        {
+            return Err(EvidenceError::Ineligible);
         }
         Ok(())
     }
@@ -213,6 +242,7 @@ pub(crate) struct PeerEvidence {
     pub(super) reads: tokio::sync::Mutex<()>,
     publication_changed: tokio::sync::Notify,
     giving: OnceLock<Option<Arc<giving::GivingService>>>,
+    peer_refreshes: peer::Refreshes,
     #[cfg(test)]
     pub(crate) desktop_sign_gate: Mutex<Option<desktop_sign::TestGate>>,
 }
@@ -435,7 +465,6 @@ impl PeerEvidence {
 
 // Each read is consumed at its own completion, not after the other replies.
 // A read can retire watch evidence but cannot establish committed sharing.
-#[allow(dead_code, reason = "transfer routes are not registered yet")]
 impl PeerEvidence {
     fn check_pairing_read(&self, body: Option<Value>) -> bool {
         let fresh = body.as_ref().and_then(|body| {
@@ -545,6 +574,15 @@ impl PeerEvidence {
         let _read = tokio::time::timeout_at(deadline, self.reads.lock())
             .await
             .map_err(|_| EvidenceError::Unavailable)?;
+        // A timed-out call may evict the cached route without ending its watch.
+        // Open a route if needed, recording changes the read observes but requiring
+        // a new set of reads under one stable opening before admitting anything.
+        if client.route_opening("callosum").is_none() {
+            let warm = callosum_lookup(Some(client), "callosum.paired_devices_read", deadline)
+                .await
+                .ok();
+            self.check_pairing_read(warm);
+        }
         let opening = client.route_opening("callosum");
         let revision = Arc::clone(&self.lock().watch_revision);
         let names = async {

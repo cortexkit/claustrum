@@ -214,6 +214,11 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         "Ask before a sign-in moves here",
     ),
     ("federation.login_move_take", "Take over a sign-in"),
+    ("federation.recovery_key_request", "Request a recovery key"),
+    (
+        "federation.recovery_key_collect",
+        "Read a recovery key request",
+    ),
     (
         "federation.login_move_cancel",
         "Stop a sign-in from moving here",

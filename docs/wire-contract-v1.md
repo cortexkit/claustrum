@@ -4465,10 +4465,13 @@ Error, as described in § 2.
 
 These are the v1 message bodies for `federation.recovery_key_request` (mutation)
 and `federation.recovery_key_collect` (query) on `claustrum/vault`. The shared
-codec does not expose either operation or grant transfer authority. The carrier
-must authenticate a currently paired `fed-computer` caller. A request mutation
-never returns a seal, and a collection query neither files a card nor grants
-approval.
+codec does not grant transfer authority. Both operations are on the existing
+`vault` share; the carrier must authenticate a currently paired `fed-computer`
+caller. Neither operation takes bearer credentials. The vault checks the offer
+without reserving a request or filing a card. Starting repeats the checks and
+queues filing only after the signed request has been admitted. A request
+mutation never returns a seal, and a collection query neither files a card nor
+grants approval.
 
 An endpoint is exactly `{computer,machine_id,name}`. `computer` is
 `fed-computer:` and the first 16 bytes of SHA-256 of the raw 32-byte Noise

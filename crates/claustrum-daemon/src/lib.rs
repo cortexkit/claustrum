@@ -112,6 +112,7 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 mod recovery_transfer;
+use recovery_transfer::peer as transfer_peer;
 mod secret_call_route;
 mod secret_delete_names;
 #[cfg(test)]
@@ -2174,7 +2175,7 @@ struct RouteRequest {
     header: subc_protocol::EnvelopeHeader,
     grant_deadline: grant_revoke_wait::Deadline,
     body: Result<ReadRequest, serde_json::Error>,
-    bus_hub_tls_body: Option<Box<[u8]>>,
+    strict_body: Option<Box<[u8]>>,
     fleet_ticket: Option<callosum_fleet::Ticket>,
     confirmed_token: Option<read_surface::confirmed_account_token::Pending>,
 }
@@ -2193,17 +2194,17 @@ fn count_route_decode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String,
 impl RouteRequest {
     fn decode(frame: Frame) -> Self {
         let body = serde_json::from_slice::<ReadRequest>(&frame.body);
-        // Keep the original rotation request so its strict decoder can reject
+        // Keep the original request so the strict decoders can reject
         // duplicate parameter names instead of seeing a last-value-wins JSON map.
-        let bus_hub_tls_body = body
+        let strict_body = body
             .as_ref()
-            .is_ok_and(|request| request.method == OP_BUS_HUB_TLS_ROTATE)
+            .is_ok_and(|r| r.method == OP_BUS_HUB_TLS_ROTATE || transfer_peer::is_op(&r.method))
             .then(|| frame.body.into_boxed_slice());
         Self {
             header: frame.header,
             grant_deadline: grant_revoke_wait::Deadline::from_arrival(),
             body,
-            bus_hub_tls_body,
+            strict_body,
             fleet_ticket: None,
             confirmed_token: None,
         }
@@ -2344,7 +2345,11 @@ async fn dispatch_request(
         return approver_key::serve(op, decoded, writer, surface, admin, bind, routes).await;
     }
     let method = decoded.body.as_ref().ok();
-    if let Some(body) = decoded.bus_hub_tls_body {
+    if let Some(body) = decoded.strict_body {
+        if let Some(request) = method.filter(|r| transfer_peer::is_op(&r.method)) {
+            return transfer_peer::serve(writer, header, surface, admin, &caller, request, &body)
+                .await;
+        }
         return Box::pin(bus_hub_tls::serve(
             writer,
             header,
@@ -4313,22 +4318,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         serde_json::Map::from_iter([("shares".to_owned(), json!([{
             "id": "vault",
             "label": "Use sign-ins and secrets saved here",
-            "operations": [
-                federation::ingress::OP_REMOTE_TOKEN,
-                federation::ingress::OP_REPORT_AUTH_FAILURE,
-                federation::ingress::OP_REPORT_CONDITION,
-                federation::ingress::OP_CLEAR_CONDITION,
-                federation::ingress::OP_TRANSFER_DELIVER,
-                federation::ingress::OP_SECRET_USE,
-                federation::ingress::OP_SECRET_TARGETS,
-                federation::ingress::OP_SECRET_SSH_SIGN,
-                federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
-                federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
-                federation::ingress::OP_SECRET_GRANT_STATES,
-                federation::ingress::OP_LOGIN_MOVE_READY,
-                federation::ingress::OP_LOGIN_MOVE_TAKE,
-                federation::ingress::OP_LOGIN_MOVE_CANCEL,
-            ],
+            "operations": federation::ingress::FEDERATION_OPS,
             "peer_classes": ["computer"],
         }]))]),
     ), (
@@ -4497,7 +4487,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         // out loud is that the manifest stops depending on an upstream default staying
         // what it is.
         concurrency: Concurrency::ModuleManaged,
-        operations: manage_phone::with_operations(vec![
+        operations: transfer_peer::with_operations(manage_phone::with_operations(vec![
             ManagementOperation { name: "secret.phone_keys_register".into(), description: Some("Register the public keys a phone uses to protect secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.deposit_keys".into(), description: Some("Show the public keys used to protect a deposited secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.deposit".into(), description: Some("Save a secret typed on this device in the vault.".into()), kind: ManagementOperationKind::Mutate },
@@ -4876,7 +4866,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 description: Some("Stop a paired computer's sign-in from moving here, unless it has arrived.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
-        ]),
+        ])),
         config_schema: json!({ "type": "object" }),
         observability: Vec::new(),
         identity_scope: Vec::new(),
@@ -5660,6 +5650,11 @@ mod tests {
             ("credential.report_condition", "Report a sign-in problem"),
             ("credential.clear_condition", "Clear a sign-in problem"),
             ("federation.remote_token", "Provide a sign-in token"),
+            ("federation.recovery_key_request", "Request a recovery key"),
+            (
+                "federation.recovery_key_collect",
+                "Read a recovery key request",
+            ),
             (
                 "federation.report_auth_failure",
                 "Report a shared sign-in rejection",
@@ -5867,6 +5862,14 @@ mod tests {
             (
                 "federation.login_move_cancel",
                 ManagementOperationKind::Mutate,
+            ),
+            (
+                federation::ingress::OP_RECOVERY_KEY_REQUEST,
+                ManagementOperationKind::Mutate,
+            ),
+            (
+                federation::ingress::OP_RECOVERY_KEY_COLLECT,
+                ManagementOperationKind::Query,
             ),
         ] {
             assert!(federation::is_federation_op(op), "{op} must be allowlisted");

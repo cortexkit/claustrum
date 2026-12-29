@@ -17,6 +17,8 @@
 //! 3. **The home-side ops** ([`HomeVault::serve`]): `federation.remote_token`,
 //!    the federation report/clear and secret operations, each
 //!    running its fixed order of checks and stopping at the first refusal.
+//!    Recovery-key transfer uses the same member mapping and allowlist, but its
+//!    dispatcher keeps the original parameter bytes for strict decoding.
 //!
 //! Every credential-shaped refusal is the same `not_found` body a local scoped read
 //! answers, byte for byte, so a member cannot tell "no grant" from "no such id" from
@@ -90,8 +92,10 @@ pub const OP_SECRET_GRANT_STATES: &str = "federation.secret_grant_states";
 pub const OP_LOGIN_MOVE_READY: &str = "federation.login_move_ready";
 pub const OP_LOGIN_MOVE_TAKE: &str = "federation.login_move_take";
 pub const OP_LOGIN_MOVE_CANCEL: &str = "federation.login_move_cancel";
+pub const OP_RECOVERY_KEY_REQUEST: &str = "federation.recovery_key_request";
+pub const OP_RECOVERY_KEY_COLLECT: &str = "federation.recovery_key_collect";
 /// The closed allowlist of a federation channel. Nothing else is dispatched there.
-pub const FEDERATION_OPS: [&str; 14] = [
+pub const FEDERATION_OPS: [&str; 16] = [
     OP_REMOTE_TOKEN,
     OP_REPORT_AUTH_FAILURE,
     OP_REPORT_CONDITION,
@@ -106,6 +110,8 @@ pub const FEDERATION_OPS: [&str; 14] = [
     OP_LOGIN_MOVE_READY,
     OP_LOGIN_MOVE_TAKE,
     OP_LOGIN_MOVE_CANCEL,
+    OP_RECOVERY_KEY_REQUEST,
+    OP_RECOVERY_KEY_COLLECT,
 ];
 
 /// The HPKE `info` of a sealed token reply. A transfer envelope uses a different

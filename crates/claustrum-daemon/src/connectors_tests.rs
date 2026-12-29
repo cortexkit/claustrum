@@ -1434,6 +1434,14 @@ mod connectors_contract {
                 | federation::ingress::OP_LOGIN_MOVE_READY
                 | federation::ingress::OP_LOGIN_MOVE_TAKE
                 | federation::ingress::OP_LOGIN_MOVE_CANCEL => None,
+                federation::ingress::OP_RECOVERY_KEY_REQUEST => {
+                    assert!(matches!(op.kind, ManagementOperationKind::Mutate));
+                    None
+                }
+                federation::ingress::OP_RECOVERY_KEY_COLLECT => {
+                    assert!(matches!(op.kind, ManagementOperationKind::Query));
+                    None
+                }
                 // Fleet admission uses the attested caller and method, not a grant selector.
                 name if crate::fleet_ops::OPS.contains(&name) => None,
                 // The fleet record guard and signing operations admit only Connected

@@ -194,17 +194,26 @@ fn fit_shown_grants(page: &mut Value, budget: usize, base_len: impl FnOnce(&Valu
     let Some(mut space) = budget.checked_sub(base_len(page) + overhead) else {
         return;
     };
-    let mut keep = 0;
-    for row in &rows {
-        let bytes = json_len(row) + usize::from(keep != 0);
+    let mut keep = vec![false; rows.len()];
+    let mut any = false;
+    let indices = 0..rows.len();
+    let kept = |&i: &usize| rows[i]["grant"]["removing_since_ms"].is_number();
+    for i in indices
+        .clone()
+        .filter(kept)
+        .chain(indices.filter(|i| !kept(i)))
+    {
+        let bytes = json_len(&rows[i]) + usize::from(any);
         let Some(left) = space.checked_sub(bytes) else {
             break;
         };
         space = left;
-        keep += 1;
+        keep[i] = true;
+        any = true;
     }
-    if keep != 0 {
-        rows.truncate(keep);
+    if any {
+        let mut keep = keep.into_iter();
+        rows.retain(|_| keep.next().unwrap_or(false));
         page["shown_grants"] = Value::Array(rows);
     }
 }

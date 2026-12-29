@@ -146,12 +146,24 @@ impl FleetRecordTransaction<'_, '_> {
         now: u64,
     ) -> rusqlite::Result<()> {
         let RecordHeader { fleet_id, key, .. } = header;
-        self.tx.execute(
+        let changed = self.tx.execute(
             "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms = ?5
              WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4
                  AND completed_at_ms IS NULL",
             params![fleet_id, key.id, key.digest, record, sql_i64(now)?],
         )?;
+        if changed != 0 {
+            self.tx.execute(
+                "DELETE FROM fleet_pending_shown_revokes AS kept
+                 WHERE kept.fleet_id = ?1 AND kept.confirmed_at_ms IS NOT NULL AND EXISTS (
+                     SELECT 1 FROM fleet_secret_off_target_removal_intents AS intent
+                     WHERE intent.fleet_id = kept.fleet_id AND intent.grant_id = kept.grant_id
+                       AND intent.target_computer_id = kept.target_computer_id
+                       AND intent.record_id = ?2 AND intent.record_digest = ?3 AND intent.record = ?4
+                 )",
+                params![fleet_id, key.id, key.digest, record],
+            )?;
+        }
         Ok(())
     }
 
@@ -195,7 +207,7 @@ impl FleetRecordTransaction<'_, '_> {
         row_key: Option<&str>,
         record_id: &str,
         issued_at_ms: u64,
-    ) -> rusqlite::Result<()> {
+    ) -> rusqlite::Result<RecordKey> {
         let intent = Intent::with_id(record_id, grant_id, row_key, issued_at_ms);
         let (bytes, digest) = intent.build_with_scope(fleet, Computers::Fleet)?;
         self.tx.execute(
@@ -205,7 +217,10 @@ impl FleetRecordTransaction<'_, '_> {
             params![fleet, target, record_id, digest, bytes, grant_id, row_key],
         )?;
         self.store.note_fleet_revoke_queued();
-        Ok(())
+        Ok(RecordKey {
+            id: record_id.to_owned(),
+            digest,
+        })
     }
 
     pub(in crate::store) fn has_open_off_target_removal(

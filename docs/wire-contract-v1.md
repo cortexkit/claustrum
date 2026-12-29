@@ -6910,7 +6910,8 @@ Readers fail closed on a `mode` other than absent and `"fleet"`.
  ssh_keys?: [{credential_id, incarnation, fingerprint, grants: [], fleet_grants: [<grant>]}],
  other_computers?: [{computer: "fed-computer:<32 hex>", secrets: [{name, sync?, local?,
    fleet_grants: [<grant>]}]}],
- shown_grants?: [{computer: "fed-computer:<32 lowercase hex>", name, grant: <grant>, can_revoke}]}
+ shown_grants?: [{computer: "fed-computer:<32 lowercase hex>", name, grant: <grant>, can_revoke}],
+ shown_grants_incomplete?: true}
 ```
 
 `grants` and `flow_grants` are always empty: the switch retires the rows they listed.
@@ -6923,7 +6924,7 @@ computer has no secret for; it is omitted when there are none. Until `catch_up.c
 is true, every `fleet_grants` is empty and `ssh_keys` and `other_computers` are absent.
 
 `<grant>` is `{grant_id, holder, duration, expires_at_ms?, record_digest?, methods?,
-local_use?, last_use_ms?, sign_in?, state, removing?}`. `grant_id` is the record id (32 lowercase hex) of a
+local_use?, last_use_ms?, sign_in?, state, removing?, removing_since_ms?}`. `grant_id` is the record id (32 lowercase hex) of a
 record-backed grant, or a local grant's local id. `holder` is `{kind: "agent", agent_id,
 workers}` or `{kind: "flow", flow_id, version, install_id}`; a local grant's `agent_id`
 is `null` when it names no agent, and its `workers` is `false`. `duration` is `once`,
@@ -6982,18 +6983,35 @@ is the remote secret's name, not a local secret of the same name. The grant's ID
 digest identify the record, not its payload or delivery container. The entry carries
 no `sync`, `local`, `local_use` or `last_use_ms`.
 
-Here `state: "live"` means only that the target reports the grant as applied, not that
-this vault verified it is serving now. This is also true with `removing: true`: this vault
-has queued a removal for that grant but the target still reports it as applied.
-`can_revoke` is `false` while `removing: true` is present and `true` otherwise. A checked
-revoke that covers the grant suppresses the entry even while the target is offline and
-the available status still says applied. A row's disappearance does not prove that the
-target stopped serving, and no shown rows is not evidence that no other computer has access.
+Here `state: "live"` means only that the target last reported the grant as applied, not
+that this vault verified it is serving now. After a successful press on this vault,
+the entry stays with `removing: true`, `can_revoke: false`, and `removing_since_ms` (the
+Unix time of the press in milliseconds, present only on a kept shown revocation). Its
+display fields come from the row checked at the press. The same row isn't listed twice.
+It survives a restart, a failed status lookup, and the return of the checked revoke to
+this vault. Without a press, unusable status still leaves the offer out of the list.
 
-Items sort by `computer`, then `name`, `grant_id`, and `record_digest`. Only the longest
-prefix that fits the ordinary local response body limit (4,194,283 UTF-8 bytes for the
-entire reply including the `result` wrapper) is included. Checked rows are never trimmed
-to make room. The `shown_grants` member is omitted when empty; older readers can ignore it.
+A kept row ends on an `applied` report from its target for the exact **revoke** ID and
+record digest, when a fresh roster resolves the target to the fingerprint kept at the
+press. A queue acknowledgment, a report about the grant, an unknown record, or an
+unverifiable answer is not confirmation. The vault durably remembers this confirmation;
+later status loss does not bring the row back. The page checks status and the daemon
+also asks while revocations are waiting, at most one background batch every five
+minutes and once after reconnect. A row also ends if Connected Devices refuses the
+queue entry, the grant expires, the fleet changes, or the kept pairing ends. After a
+refusal a still-reported grant is revocable again. A row's disappearance does not prove
+that the target stopped serving, and no shown rows is not evidence that no other computer
+has access.
+
+Items sort by `computer`, then `name`, `grant_id`, and `record_digest`. When the ordinary
+local response body limit (4,194,283 UTF-8 bytes including the `result` wrapper) requires
+trimming, kept revocations have priority over unpressed rows; remaining items keep their
+usual order. Checked rows are never trimmed to make room. `shown_grants` is omitted when
+empty. Optional `shown_grants_incomplete: true` means some kept rows could not be read,
+not that the list was trimmed. The flag may appear without `shown_grants`; it does not
+affect the checked page or `catch_up`. A client then tells the person that some
+revocations may still be waiting and never infers confirmation from a missing row.
+Older readers can ignore the new members.
 
 `crates/credentials-module/tests/fixtures/secrets-page-fleet-v1/` pins recorded phone
 and trusted Desktop samples of this reply, a `secret.revoke_grant` that removes another
@@ -7311,7 +7329,9 @@ even on a vault that does not understand the shown form.
 The vault checks fresh Connected Devices status for all retained versions of the ID,
 then checks the current pairing. Only the matching report of application, with all other
 retained versions ended, can start a removal. The ordinary `{"outcome":"revoked"}` means
-that removal has **started**, or that it was already open. The signed revoke covers the
+that removal has **started**, or that it was already open. The press keeps the reviewed
+display fields with the removal intent; repeating it doesn't change them or their time.
+The signed revoke covers the
 whole grant ID in the fleet, including later versions; it is not a signature over the
 requested digest. Neither the reply nor a row's disappearance proves that the other
 computer, which may be offline, has stopped serving the grant.

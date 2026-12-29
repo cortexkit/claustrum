@@ -154,11 +154,14 @@ const LOST_CARDS_SCHEMA_VERSION: u32 = 95;
 const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
 /// The last attempt to read a local GitHub Copilot login's quota.
 const COPILOT_USAGE_SCHEMA_VERSION: u32 = 97;
+/// Terminal permission changes that Approvals has not taken yet.
 const TERMINAL_HISTORY_SCHEMA_VERSION: u32 = 99;
 /// A durable result for each restore run that committed to this vault.
 const RESTORE_RECEIPTS_SCHEMA_VERSION: u32 = 100;
 /// The old computer stops using logins after a replacement notice.
 const REPLACEMENT_SCHEMA_VERSION: u32 = 101;
+/// Revocations of shown grants that the other computer has not confirmed yet.
+const PENDING_SHOWN_REVOKES_SCHEMA_VERSION: u32 = 102;
 
 #[path = "store_replacement.rs"]
 mod replacement;

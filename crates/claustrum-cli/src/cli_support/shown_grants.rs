@@ -4,6 +4,15 @@ use credentials_core::federation::MEMBER_ID_PREFIX;
 use credentials_core::store::ShownRevokeRequest;
 
 const PREFIX: &str = "shown:";
+pub(super) const INCOMPLETE: &str = "Some revocations may still be waiting for another computer.";
+
+pub(super) fn waiting_label(computer: &str, since_ms: i64) -> String {
+    let since = chrono::DateTime::from_timestamp_millis(since_ms).map_or_else(
+        || format!("{since_ms} ms since epoch"),
+        |date| date.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+    );
+    format!("Revoking… waiting for {computer} (since {since})")
+}
 
 pub(super) fn reference(computer: &str, grant_id: &str, record_digest: &str) -> Option<String> {
     let fingerprint = computer.strip_prefix(MEMBER_ID_PREFIX)?;

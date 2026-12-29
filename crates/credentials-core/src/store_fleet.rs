@@ -498,6 +498,10 @@ impl EncryptedStore {
                     rusqlite_err("fleet transaction refused")
                 })?;
                 if changed {
+                    tx.execute(
+                        "DELETE FROM fleet_pending_shown_revokes WHERE fleet_id != ?1",
+                        [fleet],
+                    )?;
                     // Acquire the projection lock while the SQL transaction is open and
                     // prune only after commit. This keeps another fleet change or ingest
                     // from passing between commit and pruning.

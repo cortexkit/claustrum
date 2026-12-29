@@ -392,6 +392,7 @@
               },
               "record_digest": "79a92e0f2126b1a03c93552bd7607ebc6c00f29d3e1c518c5b11d33c2955700b",
               "removing": true,
+              "removing_since_ms": 1700000000000,
               "state": "live"
             },
             "name": "deploy-key"
@@ -413,6 +414,7 @@
               ],
               "record_digest": "0e65da68be86c0f00de5df2202bb0843c980f8e64ab7b8719b4b3c88412a8e3e",
               "removing": true,
+              "removing_since_ms": 1700000000000,
               "state": "live"
             },
             "name": "deploy-key"
@@ -431,6 +433,7 @@
               },
               "record_digest": "36d9b2a1a238269049478de333d9e8979a976cae51511a2f6f92f80cbe851307",
               "removing": true,
+              "removing_since_ms": 1700000000000,
               "sign_in": true,
               "state": "live"
             },
@@ -606,6 +609,27 @@
         }
       }
     ],
+    "confirmed_page": {
+      "result": {
+        "catch_up": {
+          "complete": true
+        },
+        "mode": "fleet",
+        "secrets": [
+          {
+            "fleet_grants": [],
+            "flow_grants": [],
+            "grants": [],
+            "host": "api.test",
+            "incarnation": "00000000000000000000000000000001",
+            "kind": "agent_api_key",
+            "location": "header:X-Api-Key",
+            "name": "deploy-key",
+            "state": "active"
+          }
+        ]
+      }
+    },
     "offline_page": {
       "result": {
         "catch_up": {
@@ -623,6 +647,68 @@
             "location": "header:X-Api-Key",
             "name": "deploy-key",
             "state": "active"
+          }
+        ],
+        "shown_grants": [
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "permanent",
+              "grant_id": "00000000000000000000000000000110",
+              "holder": {
+                "agent_id": "build-agent",
+                "kind": "agent",
+                "workers": false
+              },
+              "record_digest": "79a92e0f2126b1a03c93552bd7607ebc6c00f29d3e1c518c5b11d33c2955700b",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "state": "live"
+            },
+            "name": "deploy-key"
+          },
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "version",
+              "grant_id": "00000000000000000000000000000112",
+              "holder": {
+                "flow_id": "deploy",
+                "install_id": "studio-install",
+                "kind": "flow",
+                "version": 2
+              },
+              "methods": [
+                "GET"
+              ],
+              "record_digest": "0e65da68be86c0f00de5df2202bb0843c980f8e64ab7b8719b4b3c88412a8e3e",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "state": "live"
+            },
+            "name": "deploy-key"
+          },
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "hour",
+              "expires_at_ms": 3000000000000,
+              "grant_id": "00000000000000000000000000000111",
+              "holder": {
+                "agent_id": "build-agent",
+                "kind": "agent",
+                "workers": false
+              },
+              "record_digest": "36d9b2a1a238269049478de333d9e8979a976cae51511a2f6f92f80cbe851307",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "sign_in": true,
+              "state": "live"
+            },
+            "name": "studio-login"
           }
         ]
       }
@@ -669,8 +755,152 @@
             "name": "deploy-key",
             "state": "active"
           }
+        ],
+        "shown_grants": [
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "permanent",
+              "grant_id": "00000000000000000000000000000110",
+              "holder": {
+                "agent_id": "build-agent",
+                "kind": "agent",
+                "workers": false
+              },
+              "record_digest": "79a92e0f2126b1a03c93552bd7607ebc6c00f29d3e1c518c5b11d33c2955700b",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "state": "live"
+            },
+            "name": "deploy-key"
+          },
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "version",
+              "grant_id": "00000000000000000000000000000112",
+              "holder": {
+                "flow_id": "deploy",
+                "install_id": "studio-install",
+                "kind": "flow",
+                "version": 2
+              },
+              "methods": [
+                "GET"
+              ],
+              "record_digest": "0e65da68be86c0f00de5df2202bb0843c980f8e64ab7b8719b4b3c88412a8e3e",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "state": "live"
+            },
+            "name": "deploy-key"
+          },
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "hour",
+              "expires_at_ms": 3000000000000,
+              "grant_id": "00000000000000000000000000000111",
+              "holder": {
+                "agent_id": "build-agent",
+                "kind": "agent",
+                "workers": false
+              },
+              "record_digest": "36d9b2a1a238269049478de333d9e8979a976cae51511a2f6f92f80cbe851307",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "sign_in": true,
+              "state": "live"
+            },
+            "name": "studio-login"
+          }
         ]
       }
+    }
+  },
+  "incomplete_kept_revocations": {
+    "reply": {
+      "result": {
+        "catch_up": {
+          "complete": true
+        },
+        "mode": "fleet",
+        "other_computers": [
+          {
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "secrets": [
+              {
+                "fleet_grants": [
+                  {
+                    "duration": "permanent",
+                    "grant_id": "00000000000000000000000000000121",
+                    "holder": {
+                      "agent_id": "build-agent",
+                      "kind": "agent",
+                      "workers": false
+                    },
+                    "record_digest": "9deec32bc953a175071de2af053dde0f1322c8110144480ded69f9bce950afd2",
+                    "state": "unconfirmed"
+                  }
+                ],
+                "name": "deploy-key"
+              }
+            ]
+          }
+        ],
+        "secrets": [
+          {
+            "fleet_grants": [
+              {
+                "duration": "permanent",
+                "grant_id": "00000000000000000000000000000099",
+                "holder": {
+                  "agent_id": "build-agent",
+                  "kind": "agent",
+                  "workers": false
+                },
+                "last_use_ms": 1700000000000,
+                "record_digest": "f71e053e2de5cc2857b02d377aa6ecbc0ed0d78bc4976c78930bf6c0fa6ca3b4",
+                "state": "live"
+              }
+            ],
+            "flow_grants": [],
+            "grants": [],
+            "host": "api.test",
+            "incarnation": "00000000000000000000000000000001",
+            "kind": "agent_api_key",
+            "location": "header:X-Api-Key",
+            "name": "deploy-key",
+            "state": "active"
+          }
+        ],
+        "shown_grants": [
+          {
+            "can_revoke": true,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "permanent",
+              "grant_id": "00000000000000000000000000000123",
+              "holder": {
+                "agent_id": "build-agent",
+                "kind": "agent",
+                "workers": false
+              },
+              "record_digest": "2b869eb4b2d228c4547e54d97b43387fcbd2e9d89e6bbaa3e6e1287da35ee032",
+              "state": "live"
+            },
+            "name": "deploy-key"
+          }
+        ],
+        "shown_grants_incomplete": true
+      }
+    },
+    "request": {
+      "method": "secret.list",
+      "params": {}
     }
   },
   "ordinary_delivery": {
@@ -1182,6 +1412,7 @@
               },
               "record_digest": "166e0e0aac2a4ab72bcf4d49fad76dc9624c3aa3ebd29c5985bc6902f0a33730",
               "removing": true,
+              "removing_since_ms": 1700000000000,
               "state": "live"
             },
             "name": "deploy-key"
@@ -1203,6 +1434,7 @@
               ],
               "record_digest": "848425a171783de97b90c3247d200407b27708939bf1efbae3828ce1d32375c5",
               "removing": true,
+              "removing_since_ms": 1700000000000,
               "state": "live"
             },
             "name": "deploy-key"
@@ -1221,6 +1453,7 @@
               },
               "record_digest": "ce1b6240fbedba4edfa04f4db9c585660e7945949afc17fecabacc854408c2d3",
               "removing": true,
+              "removing_since_ms": 1700000000000,
               "sign_in": true,
               "state": "live"
             },
@@ -1390,6 +1623,27 @@
         }
       }
     ],
+    "confirmed_page": {
+      "result": {
+        "catch_up": {
+          "complete": true
+        },
+        "mode": "fleet",
+        "secrets": [
+          {
+            "fleet_grants": [],
+            "flow_grants": [],
+            "grants": [],
+            "host": "api.test",
+            "incarnation": "00000000000000000000000000000001",
+            "kind": "agent_api_key",
+            "location": "header:X-Api-Key",
+            "name": "deploy-key",
+            "state": "active"
+          }
+        ]
+      }
+    },
     "offline_page": {
       "result": {
         "catch_up": {
@@ -1407,6 +1661,68 @@
             "location": "header:X-Api-Key",
             "name": "deploy-key",
             "state": "active"
+          }
+        ],
+        "shown_grants": [
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "permanent",
+              "grant_id": "00000000000000000000000000000100",
+              "holder": {
+                "agent_id": "build-agent",
+                "kind": "agent",
+                "workers": false
+              },
+              "record_digest": "166e0e0aac2a4ab72bcf4d49fad76dc9624c3aa3ebd29c5985bc6902f0a33730",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "state": "live"
+            },
+            "name": "deploy-key"
+          },
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "version",
+              "grant_id": "00000000000000000000000000000102",
+              "holder": {
+                "flow_id": "deploy",
+                "install_id": "studio-install",
+                "kind": "flow",
+                "version": 2
+              },
+              "methods": [
+                "GET"
+              ],
+              "record_digest": "848425a171783de97b90c3247d200407b27708939bf1efbae3828ce1d32375c5",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "state": "live"
+            },
+            "name": "deploy-key"
+          },
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "hour",
+              "expires_at_ms": 3000000000000,
+              "grant_id": "00000000000000000000000000000101",
+              "holder": {
+                "agent_id": "build-agent",
+                "kind": "agent",
+                "workers": false
+              },
+              "record_digest": "ce1b6240fbedba4edfa04f4db9c585660e7945949afc17fecabacc854408c2d3",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "sign_in": true,
+              "state": "live"
+            },
+            "name": "studio-login"
           }
         ]
       }
@@ -1452,6 +1768,68 @@
             "location": "header:X-Api-Key",
             "name": "deploy-key",
             "state": "active"
+          }
+        ],
+        "shown_grants": [
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "permanent",
+              "grant_id": "00000000000000000000000000000100",
+              "holder": {
+                "agent_id": "build-agent",
+                "kind": "agent",
+                "workers": false
+              },
+              "record_digest": "166e0e0aac2a4ab72bcf4d49fad76dc9624c3aa3ebd29c5985bc6902f0a33730",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "state": "live"
+            },
+            "name": "deploy-key"
+          },
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "version",
+              "grant_id": "00000000000000000000000000000102",
+              "holder": {
+                "flow_id": "deploy",
+                "install_id": "studio-install",
+                "kind": "flow",
+                "version": 2
+              },
+              "methods": [
+                "GET"
+              ],
+              "record_digest": "848425a171783de97b90c3247d200407b27708939bf1efbae3828ce1d32375c5",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "state": "live"
+            },
+            "name": "deploy-key"
+          },
+          {
+            "can_revoke": false,
+            "computer": "fed-computer:3333cccc3333cccc3333cccc3333cccc",
+            "grant": {
+              "duration": "hour",
+              "expires_at_ms": 3000000000000,
+              "grant_id": "00000000000000000000000000000101",
+              "holder": {
+                "agent_id": "build-agent",
+                "kind": "agent",
+                "workers": false
+              },
+              "record_digest": "ce1b6240fbedba4edfa04f4db9c585660e7945949afc17fecabacc854408c2d3",
+              "removing": true,
+              "removing_since_ms": 1700000000000,
+              "sign_in": true,
+              "state": "live"
+            },
+            "name": "studio-login"
           }
         ]
       }

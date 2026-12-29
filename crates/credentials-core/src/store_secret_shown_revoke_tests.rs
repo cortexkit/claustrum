@@ -10,6 +10,7 @@ use cortexkit_fleet_records::{
     fingerprint, Cancel, Computers, DeviceKey, KeyBook, Kind, Record, Revoke, Signer,
 };
 use p256::ecdsa::SigningKey;
+use std::collections::BTreeSet;
 
 const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MACHINE: &str = "00000000000000000000000000000001";
@@ -411,10 +412,15 @@ fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
     secret_page::switched(&store, FLEET, true);
     let (r, _) = offer(&store, A, "first", None, 44);
     let good = evidence(&store, &r, &[(&r, applied_a())]);
-    for table in ["fleet_secret_off_target_removal_intents", "audit_log"] {
+    for table in [
+        "fleet_secret_off_target_removal_intents",
+        "fleet_pending_shown_revokes",
+        "audit_log",
+    ] {
         exec(&store, &format!("CREATE TRIGGER fail_write BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'test write failure'); END;"));
         assert_eq!(apply(&store, &r, &good), Err(SecretError::StoreError));
         assert_eq!(state(&store), (0, 0));
+        assert!(store.fleet_shown_revoke_probes().unwrap().is_empty());
         exec(&store, "DROP TRIGGER fail_write");
     }
     let revoked = Ok(json!({"outcome":"revoked"}));
@@ -432,6 +438,7 @@ fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
     });
     assert_eq!(apply(&store, &r, &good), revoked);
     assert_eq!(state(&store), (1, 1));
+    assert_eq!(store.fleet_shown_revoke_probes().unwrap().len(), 1);
     let (first_id, record, target, row_key) = queued(&store);
     assert_eq!((target.as_str(), row_key), (A, None));
     let Record::Revoke(wire) = Record::decode(&record).unwrap() else {
@@ -480,6 +487,8 @@ fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
         )
         .unwrap();
     assert_eq!(page["shown_grants"][0]["grant"]["removing"], true);
+    assert_eq!(page["shown_grants"][0]["grant"]["removing_since_ms"], NOW);
+    assert_eq!(page["shown_grants"][0]["name"], "first");
     assert_eq!(page["shown_grants"][0]["can_revoke"], false);
     // Listing retired the ended sibling; a new request uses the new group.
     assert_eq!(
@@ -494,10 +503,88 @@ fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
         .finish_local_fleet_revoke(&first_id, LocalRevokeSubmission::Refused)
         .unwrap();
     assert_eq!(state(&store), (0, 1));
+    assert!(store.fleet_shown_revoke_probes().unwrap().is_empty());
+    let restored = store
+        .secret_desktop_list_with(
+            FleetPageInputs {
+                machine: Some(MACHINE),
+                shown_groups: &[snapshot(&store, &other)],
+                shown_statuses: Some(&reply(&statuses[1..]).statuses),
+                ..Default::default()
+            },
+            || NOW + 1,
+        )
+        .unwrap();
+    assert_eq!(restored["shown_grants"][0]["can_revoke"], true);
     assert_eq!(apply(&store, &other, &good), revoked);
     assert_eq!(state(&store), (1, 2));
     assert_ne!(queued(&store).0, first_id);
     assert_eq!(queued(&store).2, B);
+}
+
+#[test]
+fn kept_shown_revocations_expire_or_end_with_the_pairing_or_fleet() {
+    const OTHER_FLEET: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    for end in ["expiry", "pairing", "fleet"] {
+        let (_root, store) = taxonomy_tests::rig("kept-shown-scope", 74);
+        if end == "fleet" {
+            store.fleet_name_current(OTHER_FLEET).unwrap();
+            store
+                .seed_agent_move_epoch_for_tests(&format!("fed-computer:{MACHINE}"))
+                .unwrap();
+        }
+        secret_page::switched(&store, FLEET, true);
+        let expires = (end == "expiry").then_some(NOW + 100);
+        let (r, _) = offer(&store, A, "first", expires, 44);
+        let good = evidence(&store, &r, &[(&r, applied_a())]);
+        assert_eq!(apply(&store, &r, &good), Ok(json!({"outcome":"revoked"})));
+        let kept = |now| store.secret_desktop_list(|| now).unwrap();
+        assert_eq!(
+            kept(NOW)["shown_grants"][0]["grant"]["removing_since_ms"],
+            NOW
+        );
+        let probes = store.fleet_shown_revoke_probes().unwrap();
+        assert_eq!(probes.len(), 1);
+        let mut ended = BTreeSet::new();
+        let mut roster = reply(&[]).roster;
+        let mut now = NOW as u64;
+        match end {
+            "expiry" => {
+                now = expires.unwrap() as u64;
+                assert_eq!(
+                    kept(now as i64 - 1)["shown_grants"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+            "pairing" => {
+                roster.insert(A.into(), FP_B.into());
+                ended.insert((A.into(), FP_A.into()));
+            }
+            "fleet" => {
+                let change = store.fleet_adopt(OTHER_FLEET).unwrap();
+                assert!(change.adopted);
+            }
+            _ => unreachable!(),
+        }
+        store
+            .settle_shown_revokes(&probes, Some(&roster), &ended, &BTreeSet::new(), now)
+            .unwrap();
+        assert!(kept(now as i64).get("shown_grants").is_none());
+        let count = store
+            .store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM fleet_pending_shown_revokes",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{end}");
+    }
 }
 
 fn checked_cancel(
@@ -641,6 +728,148 @@ async fn deliver(store: &EncryptedStore, bytes: &[u8], key: &SigningKey) {
         )
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn racing_confirmations_survive_restart_before_signed_delivery() {
+    let (root, store) = taxonomy_tests::rig("confirmed-shown-restart", 76);
+    secret_page::switched(&store, FLEET, true);
+    let (request, offer_bytes) = offer(&store, A, "first", None, 44);
+    let good = evidence(&store, &request, &[(&request, applied_a())]);
+    assert_eq!(
+        apply(&store, &request, &good),
+        Ok(json!({"outcome":"revoked"}))
+    );
+    let probes = store.fleet_shown_revoke_probes().unwrap();
+    let key = probes[0].revoke.as_ref().unwrap();
+    let exact = BTreeSet::from([(A.to_owned(), key.clone())]);
+    let wrong = [
+        (
+            reply(&[]).roster,
+            BTreeSet::from([(
+                A.into(),
+                RecordKey {
+                    id: request.grant_id.clone(),
+                    digest: request.record_digest.clone(),
+                },
+            )]),
+        ),
+        (
+            reply(&[]).roster,
+            BTreeSet::from([(
+                A.into(),
+                RecordKey {
+                    id: "other".into(),
+                    digest: key.digest.clone(),
+                },
+            )]),
+        ),
+        (BTreeMap::from([(A.into(), FP_B.into())]), exact.clone()),
+    ];
+    for (roster, applied) in wrong {
+        store
+            .settle_shown_revokes(&probes, Some(&roster), &BTreeSet::new(), &applied, 21)
+            .unwrap();
+        assert_eq!(
+            store.secret_desktop_list(|| 21).unwrap()["shown_grants"][0]["grant"]
+                ["removing_since_ms"],
+            NOW
+        );
+    }
+    let roster = reply(&[]).roster;
+    exec(
+        &store,
+        "CREATE TABLE test_confirmations (at_ms INTEGER);
+         CREATE TRIGGER count_confirmation AFTER UPDATE ON fleet_pending_shown_revokes
+         WHEN NEW.confirmed_at_ms IS NOT NULL
+         BEGIN INSERT INTO test_confirmations VALUES (NEW.confirmed_at_ms); END;",
+    );
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let settle = || {
+            start.wait();
+            store
+                .settle_shown_revokes(&probes, Some(&roster), &BTreeSet::new(), &exact, 22)
+                .unwrap();
+        };
+        let other = scope.spawn(settle);
+        settle();
+        other.join().unwrap();
+    });
+    let confirmations = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row("SELECT count(*) FROM test_confirmations", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(confirmations, 1);
+    let state = |store: &EncryptedStore| {
+        store.store.with_conn(|conn| conn.query_row(
+        "SELECT pressed_at_ms IS NULL AND grant_digest IS NULL AND display_json IS NULL
+                AND expires_at_ms IS NULL AND revoke_id IS NULL AND revoke_digest IS NULL,
+                confirmed_at_ms, (SELECT completed_at_ms IS NULL FROM fleet_secret_off_target_removal_intents)
+         FROM fleet_pending_shown_revokes",
+        [], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)),
+    )).unwrap()
+    };
+    assert_eq!(state(&store), (true, 22, true));
+    let (_, queued_bytes, _, _) = queued(&store);
+    let path = root.join("confirmed-copy.db");
+    store
+        .store
+        .with_conn(|conn| conn.execute("VACUUM INTO ?1", [path.to_str().unwrap()]))
+        .unwrap();
+    drop(store);
+    let descriptor = cortexkit_store::StorageDescriptor {
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+        isolation: cortexkit_store::Isolation::Module,
+        backend: cortexkit_store::StorageBackend::Sqlite {
+            path: path.to_string_lossy().into_owned(),
+        },
+    };
+    let reopened = EncryptedStore::open(
+        crate::test_support::open_ready_sqlite(&descriptor).unwrap(),
+        MasterKey::from_bytes([76; 32]),
+    )
+    .unwrap();
+    assert_eq!(state(&reopened), (true, 22, true));
+    record_shown(&reopened, Some(MACHINE), &offer_bytes, 23).unwrap();
+    let page = reopened
+        .secret_desktop_list_with(
+            FleetPageInputs {
+                machine: Some(MACHINE),
+                shown_groups: &reopened.fleet_shown_groups(Some(MACHINE), 23).unwrap(),
+                shown_statuses: Some(&reply(&[(&request, applied_a())]).statuses),
+                ..Default::default()
+            },
+            || 23,
+        )
+        .unwrap();
+    assert!(page.get("shown_grants").is_none());
+    assert!(reopened
+        .shown_revoke_group(&request, Some(MACHINE), 23)
+        .unwrap()
+        .is_none());
+
+    let signer = SigningKey::from_bytes((&[47; 32]).into()).unwrap();
+    let identity = Signer::Device {
+        fingerprint: fingerprint(signer.verifying_key().to_encoded_point(false).as_bytes()),
+    };
+    let signed = fleet_records::signed(
+        &Record::decode(&queued_bytes).unwrap(),
+        None,
+        &identity,
+        &signer,
+    );
+    deliver(&reopened, &signed, &signer).await;
+    assert!(reopened.fleet_shown_revoke_probes().unwrap().is_empty());
+    assert!(reopened
+        .shown_revoke_group(&request, Some(MACHINE), 23)
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]

@@ -439,6 +439,7 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
     );
     // Later migrations add these empty tables.
     for table in [
+        "fleet_pending_shown_revokes",
         "fleet_record_arrivals",
         "login_moves",
         "replacement_ledger",

@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::{EncryptedStore, FleetPageInputs};
-use crate::fleet_record_guard::record_duration;
 use crate::store::fleet_records::{
-    shown::ShownRetirement, FleetRecordTransaction, ShownGrant, ShownStatus,
+    pending_shown::{KeptShownRows, ShownDisplay, ShownRow},
+    shown::ShownRetirement,
+    FleetRecordTransaction, ShownGrant, ShownStatus,
 };
 
 impl EncryptedStore {
@@ -18,18 +19,31 @@ impl EncryptedStore {
         now: i64,
         reply: &mut Value,
     ) -> Option<ShownRetirement<'_>> {
-        let statuses = page.shown_statuses?;
-        if page.shown_groups.is_empty() {
+        if reply["mode"] != "fleet" {
             return None;
         }
+        let now = u64::try_from(now).unwrap_or_default();
         let records = FleetRecordTransaction::for_read(tx, self);
         // A failure reading this optional projection must not replace the checked page.
-        let rows = shown_rows(&records, page, u64::try_from(now).unwrap_or_default()).ok()?;
-        if !rows.is_empty() {
-            reply["shown_grants"] = Value::Array(rows);
+        let mut kept = KeptShownRows::default();
+        if records.kept_shown_rows(now, &mut kept).is_err() || kept.incomplete {
+            reply["shown_grants_incomplete"] = json!(true);
+        }
+        let statuses = page
+            .shown_statuses
+            .filter(|_| !page.shown_groups.is_empty());
+        if statuses.is_some() {
+            if let Ok(rows) = shown_rows(&records, page, now, &kept.covered) {
+                kept.rows.extend(rows);
+            }
+        }
+        if !kept.rows.is_empty() {
+            kept.rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            reply["shown_grants"] =
+                Value::Array(kept.rows.into_iter().map(|(_, row)| row).collect());
         }
         records
-            .shown_retirement(self, page.machine, page.shown_groups, statuses)
+            .shown_retirement(self, page.machine, page.shown_groups, statuses?)
             .ok()
             .flatten()
     }
@@ -67,7 +81,8 @@ fn shown_rows(
     records: &FleetRecordTransaction<'_, '_>,
     page: FleetPageInputs<'_>,
     now: u64,
-) -> rusqlite::Result<Vec<Value>> {
+    kept: &BTreeSet<(String, String)>,
+) -> rusqlite::Result<Vec<ShownRow>> {
     let Some(statuses) = page.shown_statuses else {
         return Ok(Vec::new());
     };
@@ -95,7 +110,9 @@ fn shown_rows(
             continue;
         };
         let grant = member.grant.as_ref();
-        applied.insert(grant.key.id.as_str(), grant);
+        if !kept.contains(&(grant.key.id.clone(), grant.target.clone())) {
+            applied.insert(grant.key.id.as_str(), grant);
+        }
     }
     let pending = removing_ids(records, &applied)?;
     let mut rows = Vec::new();
@@ -104,28 +121,12 @@ fn shown_rows(
             continue;
         };
         let removing = pending.contains(&grant.key.id);
-        let holder = json!(grant.holder);
-        let mut listed = json!({
-            "grant_id": grant.key.id,
-            "record_digest": grant.key.digest,
-            "duration": record_duration(&holder, grant.expires_at_ms),
-            "holder": holder,
-            "state": "live",
-        });
-        if let Some(expires_at_ms) = grant.expires_at_ms {
-            listed["expires_at_ms"] = json!(expires_at_ms);
-        }
-        if let Some(methods) = &grant.methods {
-            listed["methods"] = json!(methods);
-        }
-        if grant.sign_in {
-            listed["sign_in"] = json!(true);
-        }
+        let mut listed = ShownDisplay::from_grant(grant).grant(&grant.key, grant.expires_at_ms);
         if removing {
             listed["removing"] = json!(true);
         }
         let computer = format!("{}{fingerprint}", crate::federation::MEMBER_ID_PREFIX);
-        let sort_key = (computer, &grant.name, &grant.key);
+        let sort_key = (computer, grant.name.clone(), grant.key.clone());
         let entry = json!({
             "computer": sort_key.0,
             "name": grant.name,
@@ -134,8 +135,7 @@ fn shown_rows(
         });
         rows.push((sort_key, entry));
     }
-    rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    Ok(rows.into_iter().map(|(_, entry)| entry).collect())
+    Ok(rows)
 }
 
 #[cfg(test)]

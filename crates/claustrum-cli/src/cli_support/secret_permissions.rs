@@ -21,6 +21,7 @@ pub(super) struct Permissions {
     ssh: Vec<SshKey>,
     elsewhere: Vec<Computer>,
     shown: Vec<ShownRow>,
+    shown_incomplete: bool,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +33,8 @@ struct Page {
     other_computers: Vec<Computer>,
     #[serde(default)]
     shown_grants: Vec<ShownRow>,
+    #[serde(default)]
+    shown_grants_incomplete: bool,
 }
 
 #[derive(Deserialize)]
@@ -174,12 +177,13 @@ struct ShownRow {
 #[derive(Deserialize)]
 struct ShownGrant {
     record_digest: String,
+    removing_since_ms: Option<i64>,
     #[serde(flatten)]
     details: Grant,
 }
 
 impl ShownRow {
-    fn print(&self) -> Result<(), CliError> {
+    fn line(&self) -> String {
         let grant = &self.grant.details;
         let mut line = format!(
             "Remote report: secret|{} computer={} holder={} signer=unknown state={} duration={}",
@@ -191,7 +195,16 @@ impl ShownRow {
         );
         grant.append_scope(&mut line);
         if grant.removing {
-            line.push_str("; removal has started");
+            if let Some(since) = self.grant.removing_since_ms {
+                write!(
+                    line,
+                    "; {}",
+                    shown_grants::waiting_label(&self.computer, since)
+                )
+                .unwrap();
+            } else {
+                line.push_str("; removal has started");
+            }
         } else if self.can_revoke && grant.state == "live" {
             if let Some(reference) =
                 shown_grants::reference(&self.computer, &grant.grant_id, &self.grant.record_digest)
@@ -199,7 +212,11 @@ impl ShownRow {
                 write!(line, " {reference}").unwrap();
             }
         }
-        reportln!("{}", line.escape_debug())
+        line
+    }
+
+    fn print(&self) -> Result<(), CliError> {
+        reportln!("{}", self.line().escape_debug())
     }
 }
 
@@ -293,11 +310,13 @@ impl Permissions {
             ssh: page.ssh_keys,
             elsewhere: page.other_computers,
             shown: page.shown_grants,
+            shown_incomplete: page.shown_grants_incomplete,
         })
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.shown.is_empty()
+        !self.shown_incomplete
+            && self.shown.is_empty()
             && self.by_name.values().all(Vec::is_empty)
             && self
                 .ssh
@@ -362,6 +381,9 @@ impl Permissions {
             reportln!(
                 "This vault cannot confirm whether access still works there, even if the row disappears."
             )?;
+        }
+        if self.shown_incomplete {
+            reportln!("{}", shown_grants::INCOMPLETE)?;
         }
         Ok(())
     }

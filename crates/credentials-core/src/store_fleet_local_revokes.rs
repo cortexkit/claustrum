@@ -142,6 +142,16 @@ impl EncryptedStore {
                 // counting as started: the page then shows what the other computer reports,
                 // and the person can remove the grant again.
                 tx.execute(
+                    "DELETE FROM fleet_pending_shown_revokes
+                     WHERE revoke_id = ?1 AND EXISTS (
+                       SELECT 1 FROM fleet_secret_off_target_removal_intents AS intent
+                       WHERE intent.record_id = ?1 AND intent.completed_at_ms IS NULL
+                         AND intent.fleet_id = fleet_pending_shown_revokes.fleet_id
+                         AND intent.record_digest = fleet_pending_shown_revokes.revoke_digest
+                     )",
+                    [record_id],
+                )?;
+                tx.execute(
                     "DELETE FROM fleet_secret_off_target_removal_intents
                      WHERE record_id = ?1 AND completed_at_ms IS NULL",
                     [record_id],

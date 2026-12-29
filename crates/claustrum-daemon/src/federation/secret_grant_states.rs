@@ -49,7 +49,7 @@ pub const GRANT_STATE_WAIT_LIMIT_MS: u64 = 2_000;
 const GRANT_STATE_ANSWER_DEADLINE: Duration = Duration::from_secs(10);
 
 const STATUS_CAPABILITY: &str = "fleet-record-status-guards/v1";
-const STATUS_METHOD: &str = "callosum.fleet_record_status";
+pub(super) const STATUS_METHOD: &str = "callosum.fleet_record_status";
 /// THRESHOLD: the most records Connected Devices accepts in one status request.
 pub(super) const MAX_RELAY_STATUS_RECORDS: usize = 64;
 
@@ -254,6 +254,8 @@ pub(super) fn permanent_refusal(reason: &str) -> bool {
 }
 
 type ShownRosterReply = Pin<Box<dyn Future<Output = Option<BTreeMap<String, String>>> + Send>>;
+pub use super::hub_binding::ShownPairings;
+type ShownPairingsReply<'a> = Pin<Box<dyn Future<Output = Option<ShownPairings>> + Send + 'a>>;
 
 /// How the refresh reaches the paired computers' vaults. `ask` sends one request and
 /// returns its reply body, or `None` when no usable reply came back.
@@ -264,6 +266,14 @@ pub trait GrantStateAsker: Send + Sync {
     /// Strict roster for shown grants only. An unavailable roster is not an empty roster.
     fn shown_paired(&self, _budget: Duration) -> ShownRosterReply {
         Box::pin(async { None })
+    }
+
+    fn shown_pairings(&self, budget: Duration) -> ShownPairingsReply<'_> {
+        Box::pin(async move {
+            self.shown_paired(budget)
+                .await
+                .map(super::hub_binding::ShownPairings::from_unique)
+        })
     }
 
     fn ask(
@@ -325,6 +335,25 @@ impl GrantStateAsker for OutboundAsker {
                 .await
                 .ok()?;
             shown_computers_by_machine(&reply)
+        })
+    }
+
+    fn shown_pairings(&self, budget: Duration) -> ShownPairingsReply<'_> {
+        Box::pin(async move {
+            let reply = self
+                .0
+                .call(
+                    "callosum",
+                    RouteCall {
+                        target: management_surface("callosum"),
+                        prelude: None,
+                        request: json!({"method": "callosum.peer_keys_read", "params": {}}),
+                    },
+                    budget,
+                )
+                .await
+                .ok()?;
+            super::hub_binding::shown_pairings(&reply)
         })
     }
 
@@ -433,7 +462,14 @@ async fn relayed_ends(
 async fn relay_page(
     asker: &dyn GrantStateAsker,
     pending: &PendingRemovals,
-    snapshot: impl Future<Output = Vec<ShownGroup>>,
+    snapshot: impl Future<
+        Output = (
+            Vec<ShownGroup>,
+            Vec<credentials_core::store::fleet_records::ShownRevokeProbe>,
+        ),
+    >,
+    store: Arc<EncryptedStore>,
+    clock: &GrantStateClock,
     machine: Option<&str>,
     limit: Instant,
 ) -> (BTreeSet<CopyKey>, shown_grant_states::Evidence) {
@@ -447,12 +483,12 @@ async fn relay_page(
                 .as_ref()
                 .is_some_and(supports_relay)
     };
-    let (ended, batches) = if pending.is_empty() {
-        let batches = shown_grant_states::batches(snapshot.await);
-        if batches.is_empty() || !supports().await {
+    let (ended, (groups, probes), supported) = if pending.is_empty() {
+        let (groups, probes) = snapshot.await;
+        if groups.is_empty() && probes.is_empty() {
             return Default::default();
         }
-        (BTreeSet::new(), batches)
+        (BTreeSet::new(), (groups, probes), supports().await)
     } else {
         // A slow candidate snapshot cannot defer any of the checked removal requests.
         let (ended, shown) = tokio::join!(
@@ -465,12 +501,34 @@ async fn relay_page(
             },
             snapshot
         );
-        let Some(ended) = ended else {
-            return Default::default();
-        };
-        (ended, shown_grant_states::batches(shown))
+        let supported = ended.is_some();
+        (ended.unwrap_or_default(), shown, supported)
     };
-    let evidence = shown_grant_states::collect(asker, batches, machine, limit).await;
+    let evidence = if probes.is_empty() {
+        if supported {
+            shown_grant_states::collect(asker, shown_grant_states::batches(groups), machine, limit)
+                .await
+        } else {
+            Default::default()
+        }
+    } else {
+        let (evidence, roster, applied) = shown_grant_states::collect_with_revokes(
+            asker,
+            &probes,
+            groups,
+            machine,
+            supported,
+            u64::try_from(clock()).unwrap_or_default(),
+            limit,
+        )
+        .await;
+        let now = u64::try_from(clock()).unwrap_or_default();
+        let task = tokio::task::spawn_blocking(move || {
+            shown_grant_states::settle(&store, &probes, roster.as_ref(), &applied, now);
+        });
+        let _ = timeout_at(limit, task).await;
+        evidence
+    };
     (ended, evidence)
 }
 
@@ -590,26 +648,31 @@ impl GrantStateCache {
                 if listed.is_empty() {
                     BTreeMap::new()
                 } else {
-                    self.refresh_direct(&asker, clock, stale, limit).await
+                    self.refresh_direct(&asker, clock.clone(), stale, limit)
+                        .await
                 }
             };
             let snapshot = async {
+                let store = Arc::clone(&store);
                 match machine.clone() {
                     Some(machine) => timeout_at(
                         limit,
                         tokio::task::spawn_blocking(move || {
-                            store.fleet_shown_groups(
-                                Some(&machine),
-                                u64::try_from(now).unwrap_or_default(),
-                            )
+                            let groups = store
+                                .fleet_shown_groups(
+                                    Some(&machine),
+                                    u64::try_from(now).unwrap_or_default(),
+                                )
+                                .unwrap_or_default();
+                            let probes = store.fleet_shown_revoke_probes().unwrap_or_default();
+                            (groups, probes)
                         }),
                     )
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .and_then(Result::ok)
                     .unwrap_or_default(),
-                    None => Vec::new(),
+                    None => Default::default(),
                 }
             };
             tokio::join!(
@@ -618,6 +681,8 @@ impl GrantStateCache {
                     asker.as_ref(),
                     &pending,
                     snapshot,
+                    Arc::clone(&store),
+                    &clock,
                     machine.as_deref(),
                     limit
                 )

@@ -559,6 +559,35 @@ fn both_secret_list_commands_print_remote_reports_and_only_one_revocation_refere
 }
 
 #[test]
+fn remote_revocation_waiting_date_and_incomplete_warning_are_printed_once() {
+    let vault = GrantCliVault::new("pending-shown-reports");
+    vault.bootstrap();
+    let mut page = shown_page();
+    page["result"]["shown_grants"][0]["grant"]["removing_since_ms"] = json!(1_700_000_000_000_i64);
+    page["result"]["shown_grants_incomplete"] = json!(true);
+    for verb in ["list", "grants"] {
+        let out = list_online(&vault, verb, page.clone());
+        let (stdout, stderr) = checked_text(&out);
+        assert!(out.status.success() && stderr.is_empty(), "{verb}: {out:?}");
+        assert_eq!(
+            terminal_samples()["waiting_and_incomplete"]["stdout"],
+            stdout
+        );
+    }
+    page["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("shown_grants");
+    let out = list_online(&vault, "grants", page);
+    let (stdout, stderr) = checked_text(&out);
+    assert!(out.status.success() && stderr.is_empty(), "{out:?}");
+    assert_eq!(
+        stdout,
+        "Some revocations may still be waiting for another computer.\n"
+    );
+}
+
+#[test]
 fn remote_reports_distinguish_permissions_for_the_same_holder_and_key() {
     let vault = GrantCliVault::new("shown-same-holder");
     vault.bootstrap();

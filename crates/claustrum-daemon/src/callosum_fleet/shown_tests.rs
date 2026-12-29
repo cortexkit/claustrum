@@ -153,9 +153,12 @@ impl ShownJourney {
                     .unwrap()
                     .iter()
                     .map(|key| {
-                        let row = &status[key["id"].as_str().unwrap()];
-                        assert_eq!(key["digest"], row["digest"]);
-                        row.clone()
+                        if let Some(row) = status.get(key["id"].as_str().unwrap()) {
+                            assert_eq!(key["digest"], row["digest"]);
+                            row.clone()
+                        } else {
+                            json!({"id":key["id"],"digest":key["digest"],"known":false})
+                        }
                     })
                     .collect();
                 Box::pin(ready(Reply::Ok(json!({"records":rows}))))
@@ -549,6 +552,17 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
         for row in expected.as_array_mut().unwrap() {
             row["can_revoke"] = json!(false);
             row["grant"]["removing"] = json!(true);
+            let id = row["grant"]["grant_id"].as_str().unwrap();
+            let since = journey
+                .vault
+                .db()
+                .query_row(
+                    "SELECT pressed_at_ms FROM fleet_pending_shown_revokes WHERE grant_id = ?1",
+                    [id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap();
+            row["grant"]["removing_since_ms"] = json!(since);
         }
         assert_eq!(removing["result"]["shown_grants"], expected);
 
@@ -578,10 +592,43 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
         &journey.vault.store,
         FLEET,
         agent_input(&id(0x99), MACHINE),
-        now_ms(),
+        10,
         &incarnation,
     );
+    let (_, intact) = journey.desktop(LIST, json!({})).await;
+    assert!(!intact["result"]["secrets"][0]["fleet_grants"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert_key_released(&journey.use_local().await);
+    let another_signer = SigningKey::from_bytes((&[67; 32]).into()).unwrap();
+    let (fresh, bytes) = fixtures::device_grant(
+        agent_input(&id(0x123), PEER),
+        FLEET,
+        1_800_000_000_000,
+        1_800_000_060_000,
+        &another_signer,
+    );
+    assert_eq!(journey.guard(SHOWN, &bytes).await, wrap_result(json!({})));
+    journey.answer_applied(&fresh, "applied");
+    let (_, intact) = journey.desktop(LIST, json!({})).await;
+    assert_eq!(
+        intact["result"]["shown_grants"][0]["grant"]["grant_id"],
+        fresh.id
+    );
+    journey
+        .vault
+        .db()
+        .execute("DROP TABLE fleet_pending_shown_revokes", [])
+        .unwrap();
+    let (_, incomplete) = journey.desktop(LIST, json!({})).await;
+    let mut expected = intact;
+    expected["result"]["shown_grants_incomplete"] = json!(true);
+    assert_eq!(incomplete, expected);
+    samples.insert(
+        "incomplete_kept_revocations",
+        json!({"request":{"method":LIST,"params":{}},"reply":incomplete}),
+    );
     check_shown_samples("routes.json", &serde_json::to_value(samples).unwrap());
 }
 
@@ -687,6 +734,7 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
     assert_key_released(&use_key().await);
 
     let mut cancellations = Vec::new();
+    let mut target_deliveries = Vec::new();
     for (key, _) in offers {
         let record = &submitted[&key.id];
         assert_eq!(
@@ -705,19 +753,9 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
         );
         let signed_record: Value = serde_json::from_slice(&signed).unwrap();
         assert_eq!(signed_record["record"], *record);
-        assert_eq!(
-            guard_reply(
-                &studio.surface,
-                &studio.admin,
-                GUARD_CHANNEL,
-                DELIVER,
-                params(&signed)
-            )
-            .await,
-            wrap_result(json!({}))
-        );
         let reply = journey.guard(DELIVER, &signed).await;
         assert_eq!(reply, wrap_result(json!({})));
+        target_deliveries.push(signed);
         let mut shape = record.clone();
         shape.as_object_mut().unwrap().remove("id");
         shape.as_object_mut().unwrap().remove("issued_at_ms");
@@ -725,15 +763,15 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
             json!({"method":lifecycle::REVOKE_SIGN,"record_fields":shape,"delivery_reply":reply}),
         );
     }
-    let denied = use_key().await;
-    assert_eq!(denied["result"]["status"], "approval_required", "{denied}");
-    assert!(denied["result"]["request_id"].is_string());
-    assert!(denied["result"].get("key_b64url").is_none());
+    assert_key_released(&use_key().await);
     let offline_page = journey.phone(LIST, json!({})).await;
     assert_eq!(offline_page["result"]["mode"], "fleet");
-    assert!(
-        offline_page["result"].get("shown_grants").is_none(),
-        "{offline_page}"
+    assert_eq!(
+        offline_page["result"]["shown_grants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        offers.len()
     );
     assert!(!journey.vault.store.fleet_shown_groups(Some(MACHINE), now_ms()).unwrap().is_empty(),
         "checked cancel hides the offer without needing to retire it or to change its applied status");
@@ -789,27 +827,56 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
         .fleet_shown_groups(Some(MACHINE), now_ms())
         .unwrap()
         .is_empty());
-    for (_, bytes) in offers {
+    journey.stand.answer(
+        TARGET_MODULE,
+        STATUS,
+        Reply::RouteRefusal("unavailable".into()),
+    );
+    let restarted_page = guard_reply(&reopened, &restarted, PHONE_CHANNEL, LIST, json!({})).await;
+    assert_eq!(
+        restarted_page["result"]["shown_grants"],
+        offline_page["result"]["shown_grants"]
+    );
+    assert!(restarted_page["result"]
+        .get("shown_grants_incomplete")
+        .is_none());
+    assert_key_released(&use_key().await);
+    for signed in target_deliveries {
         assert_eq!(
-            guard_reply(&reopened, &restarted, GUARD_CHANNEL, SHOWN, params(bytes)).await,
+            guard_reply(
+                &studio.surface,
+                &studio.admin,
+                GUARD_CHANNEL,
+                DELIVER,
+                params(&signed)
+            )
+            .await,
             wrap_result(json!({}))
         );
     }
-    assert!(!reopened
-        .store()
-        .fleet_shown_groups(Some(MACHINE), now_ms())
-        .unwrap()
-        .is_empty());
-    let restarted_page = guard_reply(&reopened, &restarted, PHONE_CHANNEL, LIST, json!({})).await;
-    assert_eq!(restarted_page["result"]["mode"], "fleet");
-    assert!(
-        restarted_page["result"].get("shown_grants").is_none(),
-        "{restarted_page}"
-    );
+    let denied = use_key().await;
+    assert_eq!(denied["result"]["status"], "approval_required", "{denied}");
+    assert!(denied["result"].get("key_b64url").is_none());
+    journey.restore_status();
+    for probe in reopened.store().fleet_shown_revoke_probes().unwrap() {
+        let revoke = probe.revoke.unwrap();
+        let mut row = journey.answer_applied(&revoke, "applied");
+        row["kind"] = json!("fleet-revoke/v1");
+        journey.status.lock().unwrap().insert(revoke.id, row);
+    }
     journey
         .stand
         .answer(TARGET_MODULE, keybook::PEERS, Reply::Ok(studio_roster()));
-    json!({"offline_roster":roster,"cancellations":cancellations,"offline_page":offline_page,"restarted_page":restarted_page})
+    let confirmed_page = guard_reply(&reopened, &restarted, PHONE_CHANNEL, LIST, json!({})).await;
+    assert!(
+        confirmed_page["result"].get("shown_grants").is_none(),
+        "{confirmed_page}"
+    );
+    // The test continues on the original vault, so settle its copy too.
+    assert!(journey.phone(LIST, json!({})).await["result"]
+        .get("shown_grants")
+        .is_none());
+    json!({"offline_roster":roster,"cancellations":cancellations,"offline_page":offline_page,"restarted_page":restarted_page,"confirmed_page":confirmed_page})
 }
 
 async fn promotion_after_pairing(journey: &ShownJourney) -> Value {
@@ -882,19 +949,24 @@ async fn promotion_after_pairing(journey: &ShownJourney) -> Value {
 }
 
 fn check_shown_samples(name: &str, cases: &Value) {
-    // Every test `secret_put` mints a fresh incarnation for this local key. It is not
-    // part of the offer identity, so use one synthetic incarnation in the recording.
-    fn normalize_local_incarnation(value: &mut Value) {
+    // The local incarnation and wall clock times aren't part of the offer identity.
+    fn normalize(value: &mut Value) {
         match value {
             Value::Object(object) => {
                 if let Some(incarnation) = object.get_mut("incarnation") {
                     *incarnation = json!("00000000000000000000000000000001");
                 }
+                if let Some(pressed) = object.get_mut("removing_since_ms") {
+                    *pressed = json!(1_700_000_000_000_i64);
+                }
+                if let Some(last_use) = object.get_mut("last_use_ms") {
+                    *last_use = json!(1_700_000_000_000_i64);
+                }
                 for child in object.values_mut() {
-                    normalize_local_incarnation(child);
+                    normalize(child);
                 }
             }
-            Value::Array(values) => values.iter_mut().for_each(normalize_local_incarnation),
+            Value::Array(values) => values.iter_mut().for_each(normalize),
             _ => {}
         }
     }
@@ -902,12 +974,133 @@ fn check_shown_samples(name: &str, cases: &Value) {
         .join("../credentials-module/tests/fixtures/shown-grants-v1");
     let path = dir.join(name);
     let mut cases = cases.clone();
-    normalize_local_incarnation(&mut cases);
+    normalize(&mut cases);
     let rendered = format!("{}\n", serde_json::to_string_pretty(&cases).unwrap());
     if std::env::var_os("CK_EMIT_SECRET_VECTORS").as_deref() == Some(std::ffi::OsStr::new("1")) {
         std::fs::write(&path, &rendered).unwrap();
     }
     assert_eq!(std::fs::read_to_string(path).unwrap(), rendered);
+}
+
+fn seed_waiting_revoke(db: &rusqlite::Connection, n: u16) -> RecordKey {
+    let key = RecordKey {
+        id: format!("{n:032x}"),
+        digest: format!("{n:064x}"),
+    };
+    let display = json!({"name":"synthetic-key","holder":{"kind":"agent","agent_id":"fixture","workers":false},
+        "duration":"permanent","methods":null,"sign_in":false});
+    db.execute(
+        "INSERT INTO fleet_pending_shown_revokes (fleet_id, grant_id, target_computer_id,
+          pairing_fingerprint, grant_digest, display_json, pressed_at_ms, revoke_id, revoke_digest)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 20, ?7, ?8)",
+        rusqlite::params![
+            FLEET,
+            format!("{:032x}", n + 100),
+            PEER,
+            STUDIO,
+            key.digest,
+            display.to_string(),
+            key.id,
+            key.digest
+        ],
+    )
+    .unwrap();
+    key
+}
+
+#[tokio::test(start_paused = true)]
+async fn shown_revoke_background_status_waits_five_minutes_or_for_a_reconnect() {
+    let vault = RouteRig::on_machine(MACHINE);
+    secret_page::switched(&vault.store, FLEET, true);
+    let carrier = &vault.surface.fleet_carrier;
+    let count = Arc::new(AtomicU64::new(0));
+    let seen = count.clone();
+    carrier.stub.set(Arc::new(move |call| {
+        let reply = match call.request["method"].as_str().unwrap() {
+            keybook::PEERS => studio_roster(),
+            STATUS => {
+                let key = &call.request["params"]["records"][0];
+                let attempt = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if attempt == 0 {
+                    json!({"records":[{"id":key["id"],"digest":key["digest"],"known":false}]})
+                } else {
+                    let mut row = json!({"id":key["id"],"digest":key["digest"],"known":true,
+                        "kind":"fleet-revoke/v1","targets_complete":true,
+                        "targets":[{"machine_id":PEER,"state":"applied","revision":1,"result_at_ms":20}]});
+                    if attempt == 1 {
+                        row["targets"][0]["fingerprint"] = json!(SC_FP);
+                    }
+                    json!({"records":[row]})
+                }
+            }
+            method => panic!("unexpected callosum method {method}"),
+        };
+        Box::pin(ready(Ok(reply)))
+    })).unwrap_or_else(|_| panic!("new stub"));
+    let mut run = std::pin::pin!(Carrier::run_revokes(
+        Arc::clone(&vault.surface),
+        None,
+        Duration::from_secs(60)
+    ));
+    let calls = || count.load(std::sync::atomic::Ordering::SeqCst);
+    completed_revoke_pass(run.as_mut(), &vault.surface).await;
+    assert_eq!(calls(), 0);
+
+    seed_waiting_revoke(&vault.db(), 1);
+    carrier.revoke_wake.notify_one();
+    completed_revoke_pass(run.as_mut(), &vault.surface).await;
+    assert_eq!(calls(), 1);
+    assert!(vault.store.fleet_shown_revoke_probes().unwrap()[0]
+        .revoke
+        .is_some());
+
+    tokio::time::advance(Duration::from_secs(5 * 60 - 1)).await;
+    tokio::select! { biased;
+        _ = run.as_mut() => panic!("sender ended"),
+        _ = tokio::task::yield_now() => {},
+    }
+    assert_eq!(calls(), 1);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    completed_revoke_pass(run.as_mut(), &vault.surface).await;
+    assert_eq!(calls(), 2);
+    assert!(vault.store.fleet_shown_revoke_probes().unwrap()[0]
+        .revoke
+        .is_some());
+
+    carrier.revoke_wake.notify_one();
+    completed_revoke_pass(run.as_mut(), &vault.surface).await;
+    assert_eq!(calls(), 3);
+    assert!(vault.store.fleet_shown_revoke_probes().unwrap()[0]
+        .revoke
+        .is_none());
+    tokio::time::advance(Duration::from_secs(5 * 60)).await;
+    completed_revoke_pass(run.as_mut(), &vault.surface).await;
+    assert_eq!(calls(), 3);
+}
+
+#[tokio::test]
+async fn kept_shown_revokes_take_status_batch_space_before_unpressed_grants() {
+    let journey = ShownJourney::new().await;
+    let (key, bytes) = &review_offers(0x100)[0];
+    assert_eq!(journey.guard(SHOWN, bytes).await, wrap_result(json!({})));
+    journey.answer_applied(key, "applied");
+    for n in 1..64 {
+        seed_waiting_revoke(&journey.vault.db(), n);
+    }
+    let fits = journey.phone(LIST, json!({})).await;
+    assert_eq!(fits["result"]["shown_grants"].as_array().unwrap().len(), 64);
+    assert!(fits["result"]["shown_grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["can_revoke"] == true));
+    seed_waiting_revoke(&journey.vault.db(), 64);
+    let before = journey.status_reads();
+    let full = journey.phone(LIST, json!({})).await;
+    assert_eq!(journey.status_reads(), before + 1);
+    let rows = full["result"]["shown_grants"].as_array().unwrap();
+    assert_eq!(rows.len(), 64);
+    assert!(rows.iter().all(|row| row["can_revoke"] == false));
 }
 
 fn callosum() -> Principal {

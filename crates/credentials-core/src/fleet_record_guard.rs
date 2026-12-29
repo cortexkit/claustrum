@@ -529,14 +529,9 @@ impl FleetRecordGuard {
                 awaiting_switch |= row.answer.reason.as_deref() == Some("awaiting_switch");
                 if let Some(end) = row.header.deliver_until_ms {
                     deadline(end.saturating_add(1));
-                    if let Some((start, end)) =
-                        secret_delivery::held_hour_deadlines(tx, &row.header.key, now_ms)?
-                    {
-                        deadline(start);
-                        deadline(end);
-                    }
                 }
             }
+            tx.held_hour_deadlines(now_ms, &mut deadline)?;
             work.retry |= awaiting_switch && catch_up == SecretCatchUpStatus::Complete;
             for grant in tx.accepted_grants(&fleet)? {
                 if let Some(expiry) = grant.expires_at_ms {

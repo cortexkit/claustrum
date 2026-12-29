@@ -509,6 +509,21 @@ pub(in crate::store) const CARDS: CardTable = CardTable {
 };
 
 impl FleetRecordTransaction<'_, '_> {
+    pub(crate) fn held_hour_deadlines(
+        &self,
+        now: u64,
+        deadline: impl FnMut(u64),
+    ) -> rusqlite::Result<()> {
+        let tx = self.transaction();
+        if !secret_permission_schema_present(tx)? {
+            return Ok(());
+        }
+        let Ok(now) = i64::try_from(now) else {
+            return Ok(());
+        };
+        hour::held_deadlines(tx, now, deadline)
+    }
+
     /// The exact container pinned by a new-format card for this record and digest.
     /// The boolean says whether the choice was the reserved hour rather than a permanent grant.
     pub(crate) fn pinned_card_answer(

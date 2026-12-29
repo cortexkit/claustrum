@@ -5,14 +5,11 @@
 use std::{collections::BTreeSet, sync::LazyLock};
 
 use cingulate_grant::{GrantPayload, Holder, Row, SecretKind, SubjectKind};
-use cortexkit_fleet_records::{Computers, Grant, Record};
+use cortexkit_fleet_records::Grant;
 
 use super::{
-    answer, applied,
-    delivery::{accepted_grant, decode_grant_payload, Delivery},
-    flow_bindings::applied_flow_binding,
-    secret_preparation::flow_of,
-    Evaluation,
+    answer, applied, delivery::accepted_grant, flow_bindings::applied_flow_binding,
+    secret_preparation::flow_of, Evaluation,
 };
 use crate::agent_policy::secret_vocabulary::{self, SecretActions};
 use crate::store::fleet_records::{
@@ -46,34 +43,6 @@ pub(super) fn is_secret(payload: &GrantPayload) -> bool {
             SubjectKind::Secret | SubjectKind::Credential
         )
     })
-}
-
-/// A pending hour has two boundaries that can change its answer without a store write.
-/// Use the same card match as the evaluator; another record with the reserved ID is not a timer.
-pub(super) fn held_hour_deadlines(
-    tx: &FleetRecordTransaction<'_, '_>,
-    key: &RecordKey,
-    now: u64,
-) -> rusqlite::Result<Option<(u64, u64)>> {
-    let Some(container) = tx.containers(key)?.into_iter().next() else {
-        return Ok(None);
-    };
-    let delivery = Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let (Record::Grant(grant), Some(payload)) = (delivery.record, delivery.payload) else {
-        return Ok(None);
-    };
-    let Computers::Listed(computers) = &grant.computers else {
-        return Ok(None);
-    };
-    if !tx.pinned_card_answer(key)?.is_some_and(|(_, hour)| hour)
-        && !tx.matches_outstanding_hour(key, delivery.raw, &payload, now)?
-    {
-        return Ok(None);
-    }
-    let end = decode_grant_payload(&grant, computers, Some(&payload))
-        .ok()
-        .and_then(|payload| u64::try_from(payload.expires_at_ms()?).ok());
-    Ok(end.map(|end| (grant.issued_at_ms, end)))
 }
 
 pub(crate) fn is_secret_row(row: &GrantRow) -> bool {

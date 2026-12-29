@@ -664,11 +664,13 @@ struct CarrierStub {
     devices: Arc<Mutex<Value>>,
     peers: Arc<Mutex<Value>>,
     reports: mpsc::UnboundedReceiver<Value>,
+    device_reads: mpsc::UnboundedReceiver<()>,
 }
 
 impl CarrierStub {
     fn attach(surface: &Arc<ReadSurface>, devices: Value, peers: Value, fail_first: bool) -> Self {
         let (send, reports) = mpsc::unbounded_channel();
+        let (device_read, device_reads) = mpsc::unbounded_channel();
         let devices = Arc::new(Mutex::new(devices));
         let peers = Arc::new(Mutex::new(peers));
         let reply_devices = Arc::clone(&devices);
@@ -679,7 +681,11 @@ impl CarrierStub {
             .stub
             .set(Arc::new(move |call| {
                 let reply = match call.request["method"].as_str().unwrap() {
-                    keybook::DEVICES => reply_devices.lock().unwrap().clone(),
+                    keybook::DEVICES => {
+                        let reply = reply_devices.lock().unwrap().clone();
+                        let _ = device_read.send(());
+                        reply
+                    }
                     keybook::PEERS => reply_peers.lock().unwrap().clone(),
                     REPORT => {
                         // Report tasks can still finish as the test closes its receiver.
@@ -699,6 +705,7 @@ impl CarrierStub {
             devices,
             peers,
             reports,
+            device_reads,
         }
     }
 
@@ -2650,6 +2657,248 @@ async fn the_permission_of_a_key_deleted_earlier_ends_once_the_records_are_here(
         "a permission ends only once"
     );
     assert_eq!((listed(), queued()), (0, 1));
+}
+
+struct RecordedHour {
+    answer: Value,
+    machine: String,
+    start: u64,
+    key: RecordKey,
+    record: Vec<u8>,
+    payload: Vec<u8>,
+}
+
+impl RecordedHour {
+    fn setup(store: &EncryptedStore, path: &Path) -> Self {
+        use credentials_core::{agent_secret::SecretScope, test_support::secret_page};
+        use rusqlite::params;
+
+        let recording: Value = serde_json::from_slice(include_bytes!(
+            "../../../credentials-module/tests/fixtures/cingulate/grant-hour-v1/key-card.json"
+        ))
+        .unwrap();
+        let case = &recording["paired-phone"];
+        let body = &case["file"]["params"];
+        let answer = case["requester_get"]["reply"]["result"].clone();
+        let decode = |value: &Value| URL_SAFE_NO_PAD.decode(value.as_str().unwrap()).unwrap();
+        let statement = decode(&body["grant"]["local_statement_b64url"]);
+        let question: Value = serde_json::from_slice(&statement).unwrap();
+        let request = question["request_id"].as_str().unwrap();
+        let expires = question["request_expires_at_ms"].as_i64().unwrap();
+        let (agent, secret) = (&question["agent_id"], &question["secret"]);
+        let agent = agent.as_str().unwrap();
+        let name = secret["name"].as_str().unwrap();
+        let incarnation = secret["incarnation"].as_str().unwrap();
+        let scope = &question["scope"];
+        let (kind, dest) = (secret["kind"].as_str().unwrap(), &question["use"]);
+        let destination = json!({"kind":kind,"use":dest}).to_string();
+        let source = &body["grant"]["alternatives"][0];
+        let source_record = decode(&source["record_b64url"]);
+        let source_payload = decode(&source["payload_b64url"]);
+        let source: Value = serde_json::from_slice(&source_record).unwrap();
+        let fleet = source["fleet_id"].as_str().unwrap();
+        let machine = source["computers"][0].as_str().unwrap().to_owned();
+        secret_page::switched(store, fleet, true);
+        secret_page::agent_secret(
+            store,
+            name,
+            incarnation,
+            &SecretScope::ApiKey {
+                host: dest["host"].as_str().unwrap().into(),
+                path_prefix: None,
+                location: dest["location"].as_str().unwrap().into(),
+            },
+        );
+
+        // The producer's statement and source predate the timer. Rebuild only the local
+        // filing rows; applying the recorded answer performs the real settlement.
+        let mut db = rusqlite::Connection::open(path).unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute("INSERT INTO secret_filed_requests
+            (request_id,statement_bytes,statement_sha256,request_expires_at_ms,mode,filing_destination)
+            VALUES (?1,?2,?3,?4,'fleet',?5)", params![request, statement, fingerprint(&statement), expires, destination]).unwrap();
+        tx.execute(
+            "INSERT INTO secret_agent_card_generations
+            (computer_id,agent_id,secret_name,incarnation,generation) VALUES (?1,?2,?3,?4,1)",
+            params![machine, agent, name, incarnation],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,
+            secret_name,incarnation,asking_owner,asking_kind,asking_ref,asking_epoch,coverage,
+            request_body,expires_at_ms,local_program,attempts,card_id)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,'head',?8,?9,?10,?11,?12,0,1,?13)",
+            params![
+                request,
+                fleet,
+                machine,
+                agent,
+                name,
+                incarnation,
+                scope["owner"].as_str().unwrap(),
+                scope["ref"].as_str().unwrap(),
+                scope["epoch"].as_i64().unwrap(),
+                question["coverage"].as_str().unwrap(),
+                serde_json::to_vec(body).unwrap(),
+                expires,
+                answer["elicitation_id"].as_str().unwrap()
+            ],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO secret_prepared_records (record_id,record_digest,payload_digest,record,
+            payload,deliver_until_ms,request_id,generation,incarnation,binding_name,destination)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10)",
+            params![
+                source["id"].as_str().unwrap(),
+                fingerprint(&source_record),
+                source["payload_digest"].as_str().unwrap(),
+                source_record,
+                source_payload,
+                source["deliver_until_ms"].as_i64().unwrap(),
+                request,
+                incarnation,
+                name,
+                destination
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        // The test can independently change which signing devices the carrier knows,
+        // while keeping the record and payload exactly as the producer wrote them.
+        #[derive(serde::Deserialize)]
+        struct Container {
+            record: Box<serde_json::value::RawValue>,
+            payload: String,
+        }
+        let signed: Container =
+            serde_json::from_slice(&decode(&answer["grant_container_b64url"])).unwrap();
+        let record = signed.record.get().as_bytes().to_vec();
+        let grant: Value = serde_json::from_slice(&record).unwrap();
+        Self {
+            answer,
+            machine,
+            record,
+            start: grant["issued_at_ms"].as_u64().unwrap(),
+            key: RecordKey {
+                id: grant["id"].as_str().unwrap().into(),
+                digest: fingerprint(signed.record.get().as_bytes()),
+            },
+            payload: URL_SAFE_NO_PAD.decode(signed.payload).unwrap(),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_carrier_timer_applies_the_pinned_hour_at_start_or_key_retry() {
+    use std::sync::atomic::AtomicU64;
+
+    for unknown_signer in [false, true] {
+        let (surface, _, store, db, _root) = scoped_rig_with_db(246);
+        let mut recorded = RecordedHour::setup(&store, &db);
+        let surface = Arc::new(
+            Arc::try_unwrap(surface)
+                .ok()
+                .unwrap()
+                .with_fleet_record_machine(Some(&recorded.machine)),
+        );
+        let first = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+        let second = SigningKey::from_bytes((&[6; 32]).into()).unwrap();
+        let exact_signer = if unknown_signer { &second } else { &first };
+        let exact = fixtures::sign_filed_grant(&recorded.record, &recorded.payload, exact_signer);
+        recorded.answer["grant_container_b64url"] = json!(URL_SAFE_NO_PAD.encode(&exact));
+        let first_phone = phone_row(&db, 1, &first);
+        let second_phone = phone_row(&db, 2, &second);
+        let mut stub = CarrierStub::attach(
+            &surface,
+            json!({"devices":[first_phone]}),
+            json!({"peers":[]}),
+            false,
+        );
+        let start = recorded.start;
+        let before = start - 10;
+        let clock = Arc::new(AtomicU64::new(before));
+        TEST_NOW_MS
+            .scope(Arc::clone(&clock), async {
+                store
+                    .apply_agent_card_record(&recorded.answer, before as i64)
+                    .unwrap();
+                let mut seq = 1;
+                if unknown_signer {
+                    let other =
+                        fixtures::sign_filed_grant(&recorded.record, &recorded.payload, &first);
+                    deliver(&surface, &params(&other)).await;
+                    stub.report(&recorded.key, seq, "waiting", Some("guard_unavailable"))
+                        .await;
+                    seq += 1;
+                }
+                deliver(&surface, &params(&exact)).await;
+                stub.report(
+                    &recorded.key,
+                    seq,
+                    "waiting",
+                    Some(if unknown_signer {
+                        "signer_unknown"
+                    } else {
+                        "guard_unavailable"
+                    }),
+                )
+                .await;
+                while stub.device_reads.try_recv().is_ok() {}
+
+                // The test sends no store notifications. Only the scheduled start or the key
+                // retry can drive the loop after the last delivery above.
+                let retry = Duration::from_secs(if unknown_signer { 2 } else { 60 });
+                let (_quiescent, _timer) = carrier_timer(&surface, retry);
+                clock.store(start - 1, Ordering::SeqCst);
+                tokio::time::advance(Duration::from_millis(9)).await;
+                assert_eq!(
+                    store
+                        .fleet_held_record(&recorded.key)
+                        .unwrap()
+                        .unwrap()
+                        .answer
+                        .state,
+                    ResultState::Waiting
+                );
+                clock.store(start, Ordering::SeqCst);
+                tokio::time::advance(Duration::from_millis(1)).await;
+                if unknown_signer {
+                    tokio::time::timeout(Duration::from_secs(1), stub.device_reads.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(
+                        store
+                            .fleet_held_record(&recorded.key)
+                            .unwrap()
+                            .unwrap()
+                            .answer
+                            .reason
+                            .as_deref(),
+                        Some("signer_unknown")
+                    );
+                    clock.store(start + 1, Ordering::SeqCst);
+                    stub.devices.lock().unwrap()["devices"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(second_phone);
+                    tokio::time::advance(Duration::from_secs(2)).await;
+                }
+                stub.report(&recorded.key, seq + 1, "applied", None).await;
+                let db = rusqlite::Connection::open(&db).unwrap();
+                let retained: Vec<u8> = db
+                    .query_row(
+                        "SELECT container FROM fleet_record_containers WHERE record_id=?1",
+                        [&recorded.key.id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(retained, exact);
+            })
+            .await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

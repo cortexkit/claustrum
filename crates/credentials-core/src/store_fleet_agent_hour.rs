@@ -46,6 +46,7 @@ struct HourSource {
 }
 
 struct MatchedHour {
+    start: u64,
     end: i64,
     deliver_until_ms: i64,
     payload_digest: String,
@@ -146,6 +147,7 @@ impl HourSource {
         }
         let (expected, expected_payload) = hour_grant(&base, &source, reserved, issued).ok()?;
         let hour = MatchedHour {
+            start: expected.issued_at_ms,
             end: expected_payload.expires_at_ms()?,
             deliver_until_ms: i64::try_from(expected.deliver_until_ms).ok()?,
             payload_digest: expected.payload_digest.clone(),
@@ -183,6 +185,67 @@ pub(super) fn outstanding_delivery(
         .is_some_and(|hour| now < hour.end))
 }
 
+/// A pending hour has two boundaries that can change its answer without a store write.
+/// Start with the sent cards, so unrelated held records never load a container here.
+pub(super) fn held_deadlines(
+    tx: &Transaction<'_>,
+    now: i64,
+    mut deadline: impl FnMut(u64),
+) -> rusqlite::Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT c.request_id, h.record_id, p.record, a.expires_at_ms,
+                CASE WHEN c.settled_card_id IS NULL THEN (
+                     SELECT k.container FROM fleet_record_containers k
+                      WHERE k.record_id=h.record_id AND k.record_digest=h.record_digest
+                      LIMIT 1) END
+           FROM secret_agent_cards c CROSS JOIN fleet_held_records h
+             ON h.record_id=json_extract(CAST(c.request_body AS TEXT), '$.grant.hour.grant_id')
+            AND h.phase='held'
+           LEFT JOIN secret_prepared_records p ON p.request_id=c.request_id
+            AND p.record_id=h.record_id AND p.record_digest=h.record_digest
+           LEFT JOIN secret_pending_answers a ON a.card_id=c.settled_card_id AND a.request_id=c.request_id
+            AND a.answered_choice_id='grant:' || h.record_id AND a.container_hash IS NOT NULL
+          WHERE c.active=1 AND c.attempts>0 AND (
+                (c.settled_card_id IS NULL AND COALESCE(c.answer_until_ms, c.expires_at_ms)>?1)
+                OR (c.settled_card_id IS NOT NULL AND p.record IS NOT NULL AND a.expires_at_ms>?1))",
+    )?;
+    let mut rows = stmt.query([now])?;
+    while let Some(row) = rows.next()? {
+        if let (Some(record), Some(end)) = (
+            row.get::<_, Option<Vec<u8>>>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+        ) {
+            // Settlement already checked the canonical record and saved its signed end.
+            let Record::Grant(grant) =
+                Record::decode(&record).map_err(|_| rusqlite::Error::InvalidQuery)?
+            else {
+                return Err(rusqlite::Error::InvalidQuery);
+            };
+            deadline(grant.issued_at_ms);
+            deadline(u64::try_from(end).map_err(|_| rusqlite::Error::InvalidQuery)?);
+        } else if let Some(container) = row.get::<_, Option<Vec<u8>>>(4)? {
+            let request: String = row.get(0)?;
+            let reserved: String = row.get(1)?;
+            let Ok(wire) = serde_json::from_slice::<HourContainer<'_>>(&container) else {
+                continue;
+            };
+            let Ok(payload) = BASE64_URL_SAFE_NO_PAD.decode(wire.payload) else {
+                continue;
+            };
+            if let Some(hour) = HourSource::load(tx, &request, &reserved)?
+                .and_then(|source| {
+                    source.matches(&reserved, wire.record.get().as_bytes(), &payload)
+                })
+                .filter(|hour| now < hour.end)
+            {
+                deadline(hour.start);
+                deadline(u64::try_from(hour.end).map_err(|_| rusqlite::Error::InvalidQuery)?);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Does the guard already hold an answer to this active card with `grant.hour`? This lookup does
 /// not authenticate a signature: even an answer still waiting for keys must prevent a resend.
 pub(in crate::store) fn guard_has_answer(tx: &Connection, request: &str) -> rusqlite::Result<bool> {
@@ -199,8 +262,9 @@ pub(in crate::store) fn guard_has_answer(tx: &Connection, request: &str) -> rusq
         return Ok(false);
     };
     let matched: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM fleet_accepted_grants g WHERE g.grant_id=?2 OR EXISTS (
-                     SELECT 1 FROM secret_prepared_records p WHERE p.request_id=?1 AND p.record_id=g.grant_id))
+        "SELECT EXISTS (SELECT 1 FROM fleet_accepted_grants WHERE grant_id IN (
+                     SELECT record_id FROM secret_prepared_records WHERE request_id=?1
+                     UNION ALL SELECT ?2))
              OR EXISTS (SELECT 1 FROM secret_prepared_records p JOIN fleet_held_records h
                          ON h.record_id=p.record_id AND h.record_digest=p.record_digest
                          WHERE p.request_id=?1 AND p.record_id!=?2 AND h.phase='held')",

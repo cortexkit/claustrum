@@ -93,6 +93,61 @@ fn ask_for(store: &EncryptedStore, agent: &str, now: i64, epoch: u64) -> OpenCar
 }
 
 #[tokio::test]
+async fn unrelated_held_grants_keep_only_their_ordinary_delivery_deadline() {
+    use crate::test_support::fleet_records::{device_grant, grant_input};
+
+    let (_root, store) = vault("hour-scheduler-unrelated-grant");
+    let guard = FleetRecordGuard::new(SSH_MACHINE.into());
+    let mut input = grant_input("aa".repeat(16), SSH_MACHINE);
+    input.expires_at_ms = Some(NOW + 100);
+    let end = (NOW + DAY) as u64;
+    let (bot_key, bot) = device_grant(input, FLEET, (NOW + 1) as u64, end, &approver());
+    assert_eq!(
+        deliver(&guard, &store, &bot, NOW, None)
+            .await
+            .reason
+            .as_deref(),
+        Some("keybook_unavailable")
+    );
+    // The scheduler needs only this record's header. Unreadable unrelated container bytes
+    // would fail the check if it tried to decode them to look for an hour.
+    store
+        .fenced_write(|tx| {
+            tx.execute(
+                "UPDATE fleet_record_containers SET container=x'00' WHERE record_id=?1",
+                [&bot_key.id],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        guard
+            .recheck_work(&store, NOW as u64)
+            .unwrap()
+            .next_deadline_ms,
+        Some(end + 1)
+    );
+
+    let (card, body) = filed(&store, false, FleetCardMode::GrantHour);
+    // Sharing a reserved ID isn't enough: this record predates the actual source grant.
+    let (_, _, wrong) = signed_hour(&body, NOW - 1);
+    assert_eq!(
+        deliver(&guard, &store, &wrong, NOW, None)
+            .await
+            .reason
+            .as_deref(),
+        Some("keybook_unavailable")
+    );
+    assert_eq!(
+        guard
+            .recheck_work(&store, NOW as u64)
+            .unwrap()
+            .next_deadline_ms,
+        Some((NOW + HOUR) as u64)
+    );
+    assert_eq!(state(&store, &card).pinned, None);
+}
+
+#[tokio::test]
 async fn either_order_waits_for_the_scheduled_start_without_a_second_card() {
     for feed_first in [true, false] {
         let (_root, store) = vault("hour-acceptance-start");
@@ -107,6 +162,13 @@ async fn either_order_waits_for_the_scheduled_start_without_a_second_card() {
         let held = deliver(&guard, &store, &signed, NOW + 1, Some(book())).await;
         assert_eq!(held.reason.as_deref(), Some("answer_pending"));
         assert_eq!(state(&store, &card).pinned.is_some(), feed_first);
+        assert_eq!(
+            guard
+                .recheck_work(&store, (NOW + 1) as u64)
+                .unwrap()
+                .next_deadline_ms,
+            Some(issued as u64)
+        );
         assert_eq!(rows(&store, "fleet_secret_grant_use"), 0);
         if !feed_first {
             page(&store, &answer, NOW + 1).unwrap();

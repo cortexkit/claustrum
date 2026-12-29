@@ -496,49 +496,68 @@ mod tests {
     use credentials_core::test_support::approver_texts::{jcs, recovery_transfer, NOW};
     use p256::ecdsa::{signature::Signer, DerSignature, SigningKey};
 
-    #[test]
-    fn a_phone_needs_all_proofs_on_one_current_row_at_admission_and_release() {
-        const DEVICE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        let signer = SigningKey::from_slice(&[11; 32]).unwrap();
-        let point = signer.verifying_key().to_encoded_point(false);
-        let fingerprint = sha256(point.as_bytes());
-        // Written, not recorded: this test constructs the row directly. Connected
-        // Devices must supply every proof on the same row.
-        let row = json!({
-            "class":"phone", "fingerprint":DEVICE, "pairing_id":"direct:1",
-            "approval_key_source":"self", "attested_by":"android_key", "direct_pairing":true,
-            "approval_public_key_b64url":URL_SAFE_NO_PAD.encode(point.as_bytes()),
-            "approval_key_fingerprint":fingerprint,
-        });
-        let frozen = Signers::from_roster(&json!({"devices":[row.clone()]}), None).unwrap();
-        assert!(frozen.feature_question().is_ok());
-
+    fn signed_allow(
+        signer: &SigningKey,
+        route: AnsweredRoute,
+        device: &str,
+    ) -> (Statement, VerifiedAllow) {
+        let fingerprint = sha256(signer.verifying_key().to_encoded_point(false).as_bytes());
         let vector = recovery_transfer(&fingerprint, "Vault receiver");
         let statement =
             decode_card_statement(&URL_SAFE_NO_PAD.encode(&vector.statements[0])).unwrap();
         let card = transfer_card(&statement).unwrap();
         let envelope = jcs(&json!({
             "v":"ck-vault-recovery-transfer-envelope/v1", "decision":"allow",
-            "device_fingerprint":DEVICE, "issued_at_ms":NOW,
+            "device_fingerprint":device, "issued_at_ms":NOW,
             "request_id":card.request_id, "statement_sha256":statement.sha256(),
         }));
         let signature: DerSignature = signer.sign(&envelope);
         let allow = VerifiedAllow {
             envelope_b64url: URL_SAFE_NO_PAD.encode(envelope),
             signature_b64url: URL_SAFE_NO_PAD.encode(signature.as_bytes()),
-            route: AnsweredRoute::Phone {
+            route,
+            fingerprint,
+        };
+        (statement, allow)
+    }
+
+    fn phone_approval() -> (Value, Statement, VerifiedAllow) {
+        const DEVICE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let signer = SigningKey::from_slice(&[11; 32]).unwrap();
+        let point = signer.verifying_key().to_encoded_point(false);
+        let (statement, allow) = signed_allow(
+            &signer,
+            AnsweredRoute::Phone {
                 device: DEVICE.to_owned(),
                 build: PhoneBuild::Production,
             },
-            fingerprint,
-        };
+            DEVICE,
+        );
+        // Connected Devices must supply every proof on the same row.
+        let row = json!({
+            "class":"phone", "fingerprint":DEVICE, "pairing_id":"direct:1",
+            "approval_key_source":"self", "attested_by":"android_key", "direct_pairing":true,
+            "approval_public_key_b64url":URL_SAFE_NO_PAD.encode(point.as_bytes()),
+            "approval_key_fingerprint":allow.fingerprint,
+        });
+        (row, statement, allow)
+    }
+
+    #[test]
+    fn a_phone_needs_all_proofs_on_one_current_row_at_admission_and_release() {
+        let (row, statement, allow) = phone_approval();
+        let frozen = Signers::from_roster(&json!({"devices":[row.clone()]}), None).unwrap();
+        assert!(frozen.feature_question().is_ok());
         let filed = frozen.filing(&statement);
         assert!(allow
             .recheck(&statement, &filed, &frozen, None, NOW as u64)
             .is_ok());
 
         let mut refusals = Vec::new();
-        let compressed = signer.verifying_key().to_encoded_point(true);
+        let compressed = SigningKey::from_slice(&[11; 32])
+            .unwrap()
+            .verifying_key()
+            .to_encoded_point(true);
         for (field, value) in [
             (
                 "approval_public_key_b64url",
@@ -575,7 +594,7 @@ mod tests {
         refusals.push((
             "reduced projection",
             json!({"devices":[{
-                "class":"phone", "fingerprint":DEVICE, "pairing_id":"direct:1"
+                "class":"phone", "fingerprint":row["fingerprint"], "pairing_id":"direct:1"
             }]}),
         ));
         let mut attested_only = row.clone();
@@ -619,5 +638,53 @@ mod tests {
             .intersect(&frozen)
             .feature_question()
             .is_err());
+    }
+
+    #[test]
+    fn recheck_refuses_a_current_phone_not_named_by_the_filed_card() {
+        let (row, statement, allow) = phone_approval();
+        let current = Signers::from_roster(&json!({"devices":[row]}), None).unwrap();
+        let mut filed = current.filing(&statement);
+        assert_eq!(
+            allow.recheck(&statement, &filed, &current, None, NOW as u64),
+            Ok(())
+        );
+        filed.eligible_devices = vec!["bb".repeat(16)];
+        assert_eq!(
+            allow.recheck(&statement, &filed, &current, None, NOW as u64),
+            Err(RefusalCode::TransferApprovalInvalid)
+        );
+    }
+
+    #[test]
+    fn recheck_requires_the_vaults_exact_desktop_signing_proof() {
+        let signer = SigningKey::from_slice(&[11; 32]).unwrap();
+        let point = signer.verifying_key().to_encoded_point(false);
+        let fingerprint = sha256(point.as_bytes());
+        let (statement, allow) =
+            signed_allow(&signer, AnsweredRoute::LocalDesktop {}, &fingerprint);
+        let current = Signers::from_roster(
+            &json!({"devices":[]}),
+            Some(HeldApproverKey {
+                public_key: point.as_bytes().to_vec(),
+                fingerprint: fingerprint.clone(),
+                registered: true,
+            }),
+        )
+        .unwrap();
+        let filed = current.filing(&statement);
+        let proof = DesktopProof {
+            envelope_b64url: allow.envelope_b64url.clone(),
+            fingerprint,
+        };
+        let recheck = |proof| allow.recheck(&statement, &filed, &current, proof, NOW as u64);
+        assert_eq!(recheck(Some(&proof)), Ok(()));
+        assert_eq!(recheck(None), Err(RefusalCode::TransferApprovalInvalid));
+        let mut other_envelope = proof.clone();
+        other_envelope.envelope_b64url.push('A');
+        assert_eq!(
+            recheck(Some(&other_envelope)),
+            Err(RefusalCode::TransferApprovalInvalid)
+        );
     }
 }

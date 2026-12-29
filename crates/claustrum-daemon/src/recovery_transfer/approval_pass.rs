@@ -371,6 +371,8 @@ impl Pass {
             approval.recheck(&signers.signers, now)?;
             Ok(now)
         };
+        #[cfg(test)]
+        super::peer::FencePoint::BeforeAuditAppend.pause(&self.peers);
         let result = self.store.append_recovery_transfer_approved_while_live(
             &approval.prepared.statement,
             &approval.card_id,
@@ -379,6 +381,8 @@ impl Pass {
             frozen.local_generation(),
             || check(state).map(|_| ()),
         );
+        #[cfg(test)]
+        super::peer::FencePoint::AfterAuditAppend.pause(&self.peers);
         #[cfg(test)]
         let result = if self.lose_committed_append_result && matches!(result, Ok(Ok(_))) {
             Err(credentials_core::store::StoreOpError::Store(

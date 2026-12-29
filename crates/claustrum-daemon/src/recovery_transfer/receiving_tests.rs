@@ -19,6 +19,8 @@ use super::{
     *,
 };
 
+include!("receiving_local_checks_tests.rs");
+
 const WALL: u64 = 1_800_000_000_000;
 const BOOT: &str = "00000000000000000000000000000009";
 

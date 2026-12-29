@@ -48,6 +48,8 @@ pub(super) mod progress;
 #[cfg(test)]
 #[path = "receiving_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{install_local_attempt, with_receiving_locked};
 
 // THRESHOLD: Send an identical start again only before this much time since signing.
 const START_RESEND_LIMIT: Duration = Duration::from_secs(120);

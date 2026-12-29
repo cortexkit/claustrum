@@ -661,6 +661,10 @@ mod tests {
 
     mod transfer_tests {
         include!("recovery_transfer/local_route_tests.rs");
+
+        mod local_checks {
+            include!("recovery_transfer/local_checks_tests.rs");
+        }
     }
 
     use super::*;

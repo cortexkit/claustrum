@@ -4,6 +4,8 @@ use credentials_core::{recovery_transfer::SignedMutation, signing::key_id_for_pu
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use tokio::time::Instant;
 
+include!("giving_local_checks_tests.rs");
+
 const WALL: u64 = 10_000_000;
 const NONCE: &str = "000000000000000000000000000000ff";
 

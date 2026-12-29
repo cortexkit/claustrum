@@ -150,17 +150,38 @@ pub(crate) fn limit_shown_grants(mut page: Value) -> Value {
     page
 }
 
+// Measure escaping and UTF-8 bytes without cloning the checked page or allocating
+// another frame-sized buffer. The boundary test compares this with the real wrapper.
+fn json_len(value: &impl serde::Serialize) -> usize {
+    struct Size(usize);
+    impl std::io::Write for Size {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Size(0);
+    serde_json::to_writer(&mut size, value).expect("a JSON value serializes");
+    size.0
+}
+
 fn wrapped_page_len(page: &Value) -> usize {
-    serde_json::to_vec(&crate::wrap_result(page))
-        .expect("a JSON value serializes")
-        .len()
+    #[derive(serde::Serialize)]
+    struct Wrapped<'a> {
+        result: &'a Value,
+    }
+    json_len(&Wrapped { result: page })
 }
 
 fn fit_shown_grants(page: &mut Value, budget: usize, base_len: impl FnOnce(&Value) -> usize) {
     let Some(fields) = page.as_object_mut() else {
         return;
     };
-    let Some(Value::Array(rows)) = fields.remove("shown_grants") else {
+    let Some(Value::Array(mut rows)) = fields.remove("shown_grants") else {
         return;
     };
     if rows.is_empty() {
@@ -172,20 +193,18 @@ fn fit_shown_grants(page: &mut Value, budget: usize, base_len: impl FnOnce(&Valu
     let Some(mut space) = budget.checked_sub(base_len(page) + overhead) else {
         return;
     };
-    let mut prefix = Vec::new();
-    for row in rows {
-        let bytes = serde_json::to_vec(&row)
-            .expect("a JSON value serializes")
-            .len()
-            + usize::from(!prefix.is_empty());
+    let mut keep = 0;
+    for row in &rows {
+        let bytes = json_len(row) + usize::from(keep != 0);
         let Some(left) = space.checked_sub(bytes) else {
             break;
         };
         space = left;
-        prefix.push(row);
+        keep += 1;
     }
-    if !prefix.is_empty() {
-        page["shown_grants"] = Value::Array(prefix);
+    if keep != 0 {
+        rows.truncate(keep);
+        page["shown_grants"] = Value::Array(rows);
     }
 }
 
@@ -710,6 +729,11 @@ async fn serve_with_pairing(
             || before_deadline(tokio::time::Instant::now(), deadline),
             clock,
         );
+        let result = if matches!(op, PhoneOperation::List) {
+            result.map(limit_shown_grants)
+        } else {
+            result
+        };
         (op, result)
     })
     .await
@@ -717,7 +741,6 @@ async fn serve_with_pairing(
         return answer(Err(SecretError::StoreError));
     };
     match (op, result) {
-        (PhoneOperation::List, result) => answer(result.map(limit_shown_grants)),
         // The store returns role refusals unchanged; the daemon projects a
         // successful set of connected ids through the same catalog as the desktop.
         (PhoneOperation::ConnectedProviders(_, providers, resources), Ok(value))

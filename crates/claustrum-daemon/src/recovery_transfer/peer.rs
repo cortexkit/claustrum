@@ -44,7 +44,7 @@ use super::{
     approval_pass,
     giving::{
         approvals::Authorization, refusal, Giving, GivingResult, GivingService, MutationResult,
-        RequestKey,
+        Release, RequestKey,
     },
     Candidate, EvidenceError, PeerEvidence, Side,
 };
@@ -59,7 +59,29 @@ pub(super) enum FencePoint {
     Offer,
     Reserve,
     Receipt,
+    Seal,
     Release,
+    BeforeAuditAppend,
+    AfterAuditAppend,
+}
+
+#[cfg(test)]
+impl FencePoint {
+    pub(super) fn pause(self, peers: &PeerEvidence) {
+        let gate = {
+            let mut slot = peers.peer_fence_gate.lock().unwrap();
+            if slot.as_ref().is_some_and(|(expected, _)| *expected == self) {
+                slot.take().map(|(_, gate)| gate)
+            } else {
+                None
+            }
+        };
+        if let Some(gate) = gate {
+            let _ = gate.queued.send(());
+            let _ = gate.resume.blocking_recv();
+            let _ = gate.done.send(());
+        }
+    }
 }
 
 pub(crate) fn is_op(method: &str) -> bool {
@@ -336,7 +358,7 @@ impl Peer<'_> {
             .giving
             .on_blocking(move |state, _| {
                 #[cfg(test)]
-                fence.pause(FencePoint::Offer);
+                FencePoint::Offer.pause(&fence.peers);
                 let now = fence.check()?;
                 state.check_offer_capacity(&fence.current.peer().computer, now)?;
                 let sender_binding_sha256 = fence
@@ -413,7 +435,7 @@ impl Peer<'_> {
                     // This is the last check before reserving, after waiting for the giver
                     // lock and reading the local withdrawal obligations.
                     #[cfg(test)]
-                    fence.pause(FencePoint::Reserve);
+                    FencePoint::Reserve.pause(&fence.peers);
                     Ok((observed, fence.check()?))
                 },
             )
@@ -441,7 +463,7 @@ impl Peer<'_> {
             .giving
             .on_blocking(move |state, _| {
                 #[cfg(test)]
-                fence.pause(FencePoint::Receipt);
+                FencePoint::Receipt.pause(&fence.peers);
                 let now = fence.check()?;
                 let receipt = state.poll(
                     &fence.current.peer().computer,
@@ -518,7 +540,7 @@ impl Peer<'_> {
                 // of sealing and signing, under the same lock that orders cancellation.
                 let final_check = || {
                     #[cfg(test)]
-                    fence.pause(FencePoint::Release);
+                    FencePoint::Release.pause(&fence.peers);
                     approval.recheck(
                         &signers.signers,
                         fence.giving.sample().map_err(|error| error.code)?,
@@ -529,13 +551,18 @@ impl Peer<'_> {
                     }
                     let final_at = fence.check().map_err(|error| error.code)?;
                     signers.check_phone(&approval.allow.route)?;
-                    if final_at.wall_ms >= sealed.context.expires_at_ms {
-                        return Err(RefusalCode::TransferExpired);
-                    }
                     Ok(final_at)
                 };
-                state.mark_released(&key, &approval.card_id, checked_at, final_check)?;
-                Ok(ReplyKind::Sealed(sealed))
+                match state.mark_released(
+                    &key,
+                    &approval.card_id,
+                    checked_at,
+                    sealed.context.expires_at_ms,
+                    final_check,
+                )? {
+                    Release::Sealed => Ok(ReplyKind::Sealed(sealed)),
+                    Release::SealWindowEnded => Ok(ReplyKind::Receipt(receipt)),
+                }
             })
             .await?)
     }
@@ -570,26 +597,6 @@ struct Fence {
 }
 
 impl Fence {
-    #[cfg(test)]
-    fn pause(&self, point: FencePoint) {
-        let gate = {
-            let mut slot = self.peers.peer_fence_gate.lock().unwrap();
-            if slot
-                .as_ref()
-                .is_some_and(|(expected, _)| *expected == point)
-            {
-                slot.take().map(|(_, gate)| gate)
-            } else {
-                None
-            }
-        };
-        if let Some(gate) = gate {
-            let _ = gate.queued.send(());
-            let _ = gate.resume.blocking_recv();
-            let _ = gate.done.send(());
-        }
-    }
-
     fn check(&self) -> Result<super::clock::TimeSample, RefusalBody> {
         self.peers
             .check_current(&self.store, &self.outbound, Side::Giver, &self.current)
@@ -632,6 +639,8 @@ impl Fence {
             issued_at_ms: now.wall_ms,
             expires_at_ms,
         };
+        #[cfg(test)]
+        FencePoint::Seal.pause(&self.peers);
         let kept = self
             .store
             .read_confirmed_recovery_key()

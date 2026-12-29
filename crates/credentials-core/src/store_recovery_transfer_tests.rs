@@ -14,6 +14,7 @@ use std::path::Path;
 const SEED: u8 = 63;
 const END: u64 = 10_000;
 const APPROVER_KEY: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const GIVING_MACHINE: &str = "33333333333333333333333333333333";
 
 fn descriptor(dir: &Path) -> StorageDescriptor {
     StorageDescriptor {
@@ -312,7 +313,7 @@ fn statement() -> Statement {
         request_id: "11111111111111111111111111111111",
         sender: &Endpoint {
             computer: "fed-computer:22222222222222222222222222222222".into(),
-            machine_id: "33333333333333333333333333333333".into(),
+            machine_id: GIVING_MACHINE.into(),
             name: "Giving computer".into(),
         },
         receiver: &Endpoint {
@@ -468,5 +469,84 @@ fn transfer_approval_audit_waits_for_the_writer_and_refuses_a_stale_generation()
         .iter()
         .all(|row| row.op != "recovery_key_transfer_approved"));
     assert!(append(store.recovery_transfer_generation().unwrap()).is_ok());
+    assert_eq!(store.verify_audit_chain().unwrap(), None);
+}
+
+#[test]
+fn transfer_approval_audit_refuses_a_replaced_desktop_key() {
+    use crate::{recovery_transfer::RefusalCode, store::approver_key::NewApproverKey};
+
+    let (_dir, store) = rig("transfer-audit-desktop-key", SEED);
+    let register = |scalar| {
+        let held = store
+            .keep_approver_key(
+                GIVING_MACHINE,
+                NewApproverKey::from_scalar_for_test(&[scalar; 32]),
+            )
+            .unwrap();
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO fleet_desktop_key (singleton, public_key) VALUES (1, ?1)",
+                    [&held.public_key],
+                )
+            })
+            .unwrap();
+        held.fingerprint
+    };
+    let old = register(1);
+    store.delete_approver_key(1).unwrap();
+    let replacement = register(2);
+    assert_ne!(old, replacement);
+
+    let before = store.read_audit(None).unwrap();
+    let statement = statement();
+    let generation = store.recovery_transfer_generation().unwrap();
+    let append = |fingerprint: &str| {
+        store
+            .append_recovery_transfer_approved_while_live(
+                &statement,
+                "guarded-card",
+                RecoveryTransferApproverRoute::LocalDesktop,
+                fingerprint,
+                generation,
+                || Ok(()),
+            )
+            .unwrap()
+    };
+    let refused = append(&old);
+    assert_eq!(store.read_audit(None).unwrap(), before);
+    assert_eq!(refused.unwrap_err(), RefusalCode::TransferApprovalInvalid);
+    assert_eq!(
+        append(&replacement).unwrap().op,
+        "recovery_key_transfer_approved"
+    );
+    assert_eq!(store.verify_audit_chain().unwrap(), None);
+}
+
+#[test]
+fn transfer_approval_audit_honors_the_before_append_refusal() {
+    use crate::recovery_transfer::RefusalCode;
+
+    let (_dir, store) = rig("transfer-audit-callback", SEED);
+    let before = store.read_audit(None).unwrap();
+    let statement = statement();
+    let generation = store.recovery_transfer_generation().unwrap();
+    let append = |check| {
+        store
+            .append_recovery_transfer_approved_while_live(
+                &statement,
+                "guarded-card",
+                RecoveryTransferApproverRoute::Phone,
+                APPROVER_KEY,
+                generation,
+                || check,
+            )
+            .unwrap()
+    };
+    let refused = append(Err(RefusalCode::TransferExpired));
+    assert_eq!(store.read_audit(None).unwrap(), before);
+    assert_eq!(refused.unwrap_err(), RefusalCode::TransferExpired);
+    assert_eq!(append(Ok(())).unwrap().op, "recovery_key_transfer_approved");
     assert_eq!(store.verify_audit_chain().unwrap(), None);
 }

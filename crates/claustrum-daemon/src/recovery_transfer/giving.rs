@@ -145,6 +145,11 @@ pub(super) enum MutationResult {
     Existing(Receipt),
 }
 
+pub(super) enum Release {
+    Sealed,
+    SealWindowEnded,
+}
+
 #[derive(Clone)]
 pub(super) struct CardReceipt {
     pub(super) card_id: String,
@@ -619,8 +624,9 @@ impl Giving {
         key: &RequestKey,
         card_id: &str,
         now: TimeSample,
+        seal_expires_at_ms: u64,
         recheck: impl FnOnce() -> Result<TimeSample, RefusalCode>,
-    ) -> GivingResult<()> {
+    ) -> GivingResult<Release> {
         self.maintain(now);
         let entry = self.entry(key)?;
         match &entry.phase {
@@ -638,12 +644,15 @@ impl Giving {
                 if !matches!(entry.phase, Phase::Approved(_)) {
                     return Err(refusal(RefusalCode::TransferExpired));
                 }
+                if checked_at.wall_ms >= seal_expires_at_ms {
+                    return Ok(Release::SealWindowEnded);
+                }
                 entry.released = true;
-                Ok(())
+                Ok(Release::Sealed)
             }
             Err(code) => {
-                // A lost proof read or a seal whose own window ended does not
-                // establish that the request or the winning signer is invalid.
+                // A lost proof read or elapsed poll deadline does not show that
+                // the request or the winning signer is invalid.
                 if !matches!(
                     code,
                     RefusalCode::TransferApprovalsUnavailable | RefusalCode::TransferExpired

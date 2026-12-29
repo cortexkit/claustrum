@@ -542,7 +542,7 @@ fn cancel_before_release_prevents_a_seal_and_cancel_after_release_preserves_givi
     let cancel = f.control(&first, MutationAction::Cancel);
     existing(f.mutate(&mut g, &cancel, 0, 0), ReceiptState::Cancelled);
     assert_eq!(
-        error(g.mark_released(&key, "card-id", now, || panic!("cancelled"))).code,
+        error(g.mark_released(&key, "card-id", now, u64::MAX, || panic!("cancelled"))).code,
         RefusalCode::TransferRequestConflict
     );
     assert!(g.reports(now)[0].state == ReceiptState::Cancelled);
@@ -550,12 +550,12 @@ fn cancel_before_release_prevents_a_seal_and_cancel_after_release_preserves_givi
     let next = f.start(2, 1, 0, 60_000);
     let (key, _) = reserved(f.mutate(&mut g, &next, 0, 0));
     approve(&mut g, &key, now);
-    accept(g.mark_released(&key, "card-id", now, || Ok(now)));
+    accept(g.mark_released(&key, "card-id", now, u64::MAX, || Ok(now)));
     let cancel = f.control(&next, MutationAction::Cancel);
     existing(f.mutate(&mut g, &cancel, 0, 0), ReceiptState::Cancelled);
     existing(f.mutate(&mut g, &next, 0, 0), ReceiptState::Cancelled);
     assert_eq!(
-        error(g.mark_released(&key, "card-id", now, || panic!("cancelled"))).code,
+        error(g.mark_released(&key, "card-id", now, u64::MAX, || panic!("cancelled"))).code,
         RefusalCode::TransferRequestConflict
     );
     assert!(g.reports(now)[1].state == ReceiptState::Approved);
@@ -576,7 +576,7 @@ fn a_late_ack_after_cancel_does_not_consume_the_same_receivers_new_request() {
     let start = f.start(1, 1, 0, 60_000);
     let (old, _) = reserved(f.mutate(&mut g, &start, 0, 0));
     approve(&mut g, &old, now);
-    accept(g.mark_released(&old, "card-id", now, || Ok(now)));
+    accept(g.mark_released(&old, "card-id", now, u64::MAX, || Ok(now)));
     let cancel = f.control(&start, MutationAction::Cancel);
     existing(f.mutate(&mut g, &cancel, 1, 1), ReceiptState::Cancelled);
 
@@ -597,7 +597,12 @@ fn a_late_ack_after_cancel_does_not_consume_the_same_receivers_new_request() {
         Some(WALL + 60_002)
     );
     assert_eq!(
-        error(g.mark_released(&old, "card-id", f.at(3, 3), || panic!("already delivered"))).code,
+        error(
+            g.mark_released(&old, "card-id", f.at(3, 3), u64::MAX, || panic!(
+                "already delivered"
+            ))
+        )
+        .code,
         RefusalCode::TransferRequestConflict
     );
     existing(f.mutate(&mut g, &next, 4, 4), ReceiptState::Requesting);
@@ -611,9 +616,9 @@ fn later_release_rechecks_and_a_matching_ack_can_arrive_after_the_live_end() {
     let start = f.start(1, 1, 119_000, 60_000);
     let (key, _) = reserved(f.mutate(&mut g, &start, 0, 0));
     approve(&mut g, &key, now);
-    accept(g.mark_released(&key, "card-id", now, || Ok(now)));
+    accept(g.mark_released(&key, "card-id", now, u64::MAX, || Ok(now)));
     assert_eq!(
-        error(g.mark_released(&key, "card-id", now, || Err(
+        error(g.mark_released(&key, "card-id", now, u64::MAX, || Err(
             RefusalCode::TransferApprovalInvalid
         )))
         .code,
@@ -655,13 +660,46 @@ fn later_release_rechecks_and_a_matching_ack_can_arrive_after_the_live_end() {
 }
 
 #[test]
+fn a_transient_release_refusal_leaves_the_request_approved_for_retry() {
+    let f = Fixture::new();
+    let now = f.at(0, 0);
+    for reason in [
+        RefusalCode::TransferApprovalsUnavailable,
+        RefusalCode::TransferExpired,
+    ] {
+        let mut g = Giving::new(f.process.clone());
+        let start = f.start(1, 1, 0, 60_000);
+        let (key, _) = reserved(f.mutate(&mut g, &start, 0, 0));
+        approve(&mut g, &key, now);
+
+        assert_eq!(
+            error(g.mark_released(&key, "card-id", now, u64::MAX, || Err(reason))).code,
+            reason
+        );
+        assert!(
+            matches!(
+                accept(g.poll(&endpoint(1).computer, &f.process, &key, NONCE, now)).state,
+                ReceiptState::Approved
+            ),
+            "{reason:?} must leave the request approved"
+        );
+        assert!(matches!(
+            accept(g.mark_released(&key, "card-id", now, u64::MAX, || Ok(now))),
+            Release::Sealed
+        ));
+    }
+}
+
+#[test]
 fn passing_the_statement_end_during_the_last_recheck_prevents_first_release() {
     let f = Fixture::new();
     let mut g = Giving::new(f.process.clone());
     let start = f.start(1, 1, 119_000, 60_000);
     let (key, _) = reserved(f.mutate(&mut g, &start, 0, 0));
     approve(&mut g, &key, f.at(0, 0));
-    let refused = g.mark_released(&key, "card-id", f.at(59_999, 1), || Ok(f.at(60_000, 2)));
+    let refused = g.mark_released(&key, "card-id", f.at(59_999, 1), WALL + 60_000, || {
+        Ok(f.at(60_000, 2))
+    });
     assert_eq!(error(refused).code, RefusalCode::TransferExpired);
     assert!(g.reports(f.at(60_000, 2))[0].state == ReceiptState::Expired);
     existing(f.mutate(&mut g, &start, 60_000, 2), ReceiptState::Expired);
@@ -674,7 +712,7 @@ fn expiry_after_release_frees_the_slot_but_does_not_claim_nothing_was_given() {
     let start = f.start(1, 1, 119_000, 60_000);
     let (key, _) = reserved(f.mutate(&mut g, &start, 0, 0));
     approve(&mut g, &key, f.at(0, 0));
-    accept(g.mark_released(&key, "card-id", f.at(0, 0), || Ok(f.at(0, 0))));
+    accept(g.mark_released(&key, "card-id", f.at(0, 0), u64::MAX, || Ok(f.at(0, 0))));
     assert_eq!(
         error(g.check_offer_capacity(&endpoint(1).computer, f.at(59_999, 59_999))).code,
         RefusalCode::TransferReceiverBusy

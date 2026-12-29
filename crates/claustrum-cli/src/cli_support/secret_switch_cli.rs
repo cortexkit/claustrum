@@ -567,6 +567,15 @@ fn explain_live_automatic(
     state: AutomaticSwitchState,
     readiness: Option<LiveReadiness>,
 ) -> Option<String> {
+    // Whether the records have arrived is known only to the running vault: it depends on the
+    // key book it holds now. The store alone always reads as "not yet", so its answer wins.
+    let state = match (state, &readiness) {
+        (
+            AutomaticSwitchState::Held(AutomaticSwitchHold::NothingDelivered),
+            Some(LiveReadiness::Clear | LiveReadiness::Blocked(_)),
+        ) => AutomaticSwitchState::Clear,
+        _ => state,
+    };
     match readiness {
         Some(LiveReadiness::Switched) => None,
         Some(LiveReadiness::Clear) if state == AutomaticSwitchState::Clear => Some(
@@ -911,6 +920,31 @@ mod tests {
         )
         .unwrap();
         assert!(line.contains("timed out"), "{line}");
+    }
+
+    #[test]
+    fn the_running_vault_decides_whether_the_records_have_arrived() {
+        let state = AutomaticSwitchState::Held(AutomaticSwitchHold::NothingDelivered);
+        let clear = explain_live_automatic(state, Some(LiveReadiness::Clear)).unwrap();
+        assert!(clear.contains("no blockers"), "{clear}");
+        let blocked = |refusal| {
+            let answer = admin_client::RouteCommit::Committed(
+                serde_json::json!({"ready": false, "refusal": refusal}),
+            );
+            explain_live_automatic(state, Some(live_readiness(answer))).unwrap()
+        };
+        let app = blocked(
+            serde_json::json!({"code": "apps_feature_missing", "kind": "phone", "name": "My phone"}),
+        );
+        assert!(app.contains("Alfonso on My phone"), "{app}");
+        assert!(!app.contains("must deliver"), "{app}");
+        let records = blocked(serde_json::json!({"code": "fleet_delivery_not_ready"}));
+        assert!(records.contains("Connected Devices"), "{records}");
+        // Without an answer from the vault, the store's reading stays.
+        let unchecked =
+            explain_live_automatic(state, Some(LiveReadiness::Unchecked("timed out".into())))
+                .unwrap();
+        assert!(unchecked.contains("Connected Devices"), "{unchecked}");
     }
 
     #[test]

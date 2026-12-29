@@ -213,6 +213,7 @@ pub(crate) fn discard_for_recovery(
     }
     arrivals::discard_for_recovery(tx)?;
     left_out::discard_for_recovery(tx)?;
+    crate::store::recovery_transfer_store::discard_for_recovery(tx)?;
     super::super::sync::forget_computer_for_recovery_tx(tx)?;
     // The backup may come from another computer, so its answer says nothing about this one.
     // The next read of Connected Devices gives the right one.

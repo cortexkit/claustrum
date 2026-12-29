@@ -2694,6 +2694,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `invalidate` | Mark a credential as needing re-authentication. |
 | `rotate_master_key` | Re-wrap the vault under a new master key. |
 | `recovery_key_change_discarded` | Discard an unfinished recovery-key change without keeping a new key. The pending deletion and audit row commit together; the actor is the repairing CLI or `operator_app:alfonso-desktop`. |
+| `recovery_key_transfer_approved` | The giving vault accepted an authenticated approval to transfer a recovery key. It is not a file export or proof of release or import. The actor is `vault`, the alarm is `admin_write`, and `payload_hash` is the exact statement's SHA-256. The target is `recovery-transfer\|<computer>\|<machine_id>\|<recovery_key_id>\|<request_id>\|<card>\|<route>\|<fingerprint>`: the receiving computer's two IDs, the key and request IDs, the card ID encoded as unpadded base64url, the answer route (`phone` or `local_desktop`), and the SHA-256 fingerprint of the approver's key. |
 | `refresh_commit` | Commit new tokens from a vault-owned refresh. |
 | `credential.installation_token` | Release a checked GitHub clone token to `reserved:entorhinal`. The target is `opaque:cortexkit-github\|<installation_id>:<repository>`. No token or payload hash is stored. |
 | `github_app.relay_slot_open` | Record a confirmed GitHub App relay slot open; the payload holds a keyed digest of the slot. |
@@ -3389,6 +3390,12 @@ that was live then (including ones revoked since, because revocation lives in th
 table), its open refresh intents, and older key versions. Revoke the handles that should stay
 dead rather than deleting rows, and re-check keys other machines remember
 ([section 11](#keys-other-machines-see-rotate-with---replace)).
+
+A whole-database snapshot also contains any `recovery.transfer_withdrawals` and
+`recovery.transfer_progress` settings. They contain only public bookkeeping, never key
+material or permission to resume a transfer. Recovery that resets fleet records clears both.
+An ordinary reopen can use pending withdrawals only to clean up old approval cards; receiver
+progress is status information, not a way to restart a request or acknowledge an import.
 
 After `ck auth recover`, the permissions of your Fonsos, bots and automations come back by
 themselves. They stay on hold until Connected Devices has delivered them and every removal

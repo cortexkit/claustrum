@@ -1326,6 +1326,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generic_mcp_refresh_authenticates_as_the_sign_in_did() {
+        let mut cred: OAuthCredential = serde_json::from_value(json!({
+            "access_token": "inert-access", "refresh_token": "inert-refresh",
+            "expires_at_ms": null, "token_url": "https://server.example.test/token",
+            "client_id": "test-client", "client_secret": "inert-secret", "scopes": [],
+        }))
+        .unwrap();
+        for (method, basic) in [
+            (McpTokenAuth::ClientSecretBasic, true),
+            (McpTokenAuth::ClientSecretPost, false),
+        ] {
+            cred.mcp_token_auth = Some(method);
+            let http = FixtureTransport::ok(200, r#"{"access_token":"inert-new-access"}"#);
+            GenericMcpAdapter
+                .refresh_for_record_with_metadata(
+                    "oauth:mcp",
+                    &cred,
+                    Some("https://server.example.test/mcp"),
+                    &http,
+                )
+                .await
+                .unwrap();
+            let request = &http.requests()[0];
+            let header = |wanted: &str| {
+                request
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                    .map(|(_, value)| value.as_str())
+            };
+            let fields: std::collections::BTreeMap<_, _> =
+                url::form_urlencoded::parse(&request.body).collect();
+            // Only one of the two places carries the client, never both.
+            let in_form = (!basic).then_some("inert-secret");
+            assert_eq!(fields.get("client_secret").map(|v| v.as_ref()), in_form);
+            assert_eq!(fields.contains_key("client_id"), !basic);
+            assert_eq!(
+                header("authorization").is_some_and(|value| value.starts_with("Basic ")),
+                basic
+            );
+            assert_eq!(header("user-agent"), Some("CortexKit"));
+        }
+    }
+
+    #[tokio::test]
     async fn only_a_lasting_refusal_to_register_says_the_program_is_not_let_in() {
         for (status, refused) in [
             (400, true),

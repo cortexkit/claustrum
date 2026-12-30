@@ -13234,7 +13234,7 @@ explanation apply only to start.
 
 <!-- recovery-transfer-desktop-refusals:begin -->
 | Code | Class | Operations | Start origin | Can show the question | When it happens |
-| --- | --- | --- | --- | --- | --- | --- |
+| --- | --- | --- | --- | --- | --- |
 | `account_password_missing` | `permanent` | start | local | yes | This computer could not ask for confirmation because the account password is missing. |
 | `approval_declined` | `permanent` | start | local | yes | The local confirmation was declined. |
 | `approval_unavailable` | `transient` | start | local | yes | The local confirmation service was unavailable or could not return a usable answer. |

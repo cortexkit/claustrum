@@ -397,6 +397,62 @@ fn inventory_maps_live_head_permissions_and_leaves_the_rest_off_the_card() {
 }
 
 #[test]
+fn the_switch_card_keeps_the_reviewed_flow_destination_and_omits_an_unreadable_one() {
+    let (_dir, _, store) = forwarded_rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    flow_grant(&store, "reviewed", "install-reviewed", Some(r#"["GET"]"#));
+    flow_grant(
+        &store,
+        "unreadable",
+        "install-unreadable",
+        Some(r#"["GET"]"#),
+    );
+
+    // Both grants depend on the same broad live rule. Only the reviewed destination
+    // narrows that rule to the reports subtree.
+    let reviewed = json!({
+        "host": "x.test", "path_prefix": "/repos/a/reports", "location": "header:X-Api-Key"
+    });
+    for (id, destination) in [
+        ("reviewed", reviewed.to_string()),
+        ("unreadable", "{}".into()),
+    ] {
+        assert_eq!(
+            sql(
+                &store,
+                "UPDATE secret_flow_grants SET destination=?1 WHERE grant_id=?2",
+                rusqlite::params![destination, id]
+            ),
+            1
+        );
+    }
+
+    let prepared = prepare_switch(&guard, &store, 1).unwrap();
+    let unreadable = prepared
+        .entries
+        .iter()
+        .find(|entry| entry.grant_id == "unreadable")
+        .unwrap();
+    assert!(matches!(
+        unreadable.outcome,
+        SwitchOutcome::Unmappable { .. }
+    ));
+    assert!(unreadable.destination.is_none());
+
+    let (body, _) = card_body(&store, &prepared.run_id);
+    let records = card_records(&body.unwrap());
+    assert_eq!(records.len(), 1);
+    let payload: Value = serde_json::from_slice(&records[0].1).unwrap();
+    let [row] = payload["rows"].as_array().unwrap().as_slice() else {
+        panic!("expected one flow on the switch card");
+    };
+    assert_eq!(row["holder"]["install_id"], "install-reviewed");
+    assert_eq!(row["subject"]["destination"]["kind"], "agent_api_key");
+    assert_eq!(row["subject"]["destination"]["use"], reviewed);
+    assert_eq!(row["methods"], json!(["GET"]));
+}
+
+#[test]
 fn a_saved_key_grant_on_a_remote_vault_goes_on_that_vaults_own_card() {
     let (_dir, _, store) = forwarded_rig();
     sql(

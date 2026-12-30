@@ -145,7 +145,8 @@ proptest = { workspace = true }
 # Direct sqlite access for the §13 corrupt-envelope conformance test (tamper with a
 # row's ciphertext on disk, then prove the read path quarantines fail-closed).
 # Hooks let the manifest-watch test count its queries and projected columns.
-rusqlite = { workspace = true, features = ["hooks"] }
+# Functions let refresh tests return a precise SQLite error during a token save.
+rusqlite = { workspace = true, features = ["functions", "hooks"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 subc-os = { workspace = true, features = ["test-support"] }

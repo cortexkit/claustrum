@@ -2726,6 +2726,41 @@ mod receipt_tests {
     }
 
     #[test]
+    fn a_flow_receipt_does_not_replay_outside_the_stored_destination() {
+        let (_root, store) = setup("receipt-flow-destination");
+        flow_grant(&store, "flow-1");
+        let set_destination = |prefix| {
+            let destination = json!({
+                "host": "x.test", "path_prefix": prefix, "location": "header:X-Api-Key"
+            });
+            store
+                .fenced_write(|tx| {
+                    tx.execute(
+                        "UPDATE secret_flow_grants SET destination=?1 WHERE grant_id='flow-1'",
+                        [destination.to_string()],
+                    )
+                })
+                .unwrap();
+        };
+        let seals = Cell::new(0);
+        let aad = aad();
+        set_destination("/repos/a/canary-token");
+        assert_eq!(forward_flow(&store, &aad, NOW, &seals), Ok(sealed(1)));
+        assert_eq!(forward_flow(&store, &aad, NOW + 1, &seals), Ok(sealed(1)));
+
+        // Keep the receipt's grant live and its supporting rule unchanged, but give
+        // that grant a different destination under the same rule.
+        set_destination("/repos/a/reports");
+        assert_eq!(
+            forward_flow(&store, &aad, NOW + 2, &seals),
+            Err(SecretError::NotFound)
+        );
+        assert_eq!(seals.get(), 1);
+        assert_eq!(releases(&store), 1);
+        assert_eq!(refusals(&store), 1);
+    }
+
+    #[test]
     fn receipts_survive_restart_and_are_swept_after_expiry() {
         let tag = "receipt-restart";
         let (root, store) = setup(tag);

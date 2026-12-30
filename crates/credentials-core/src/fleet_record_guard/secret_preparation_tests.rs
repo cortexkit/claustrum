@@ -1,5 +1,6 @@
 use super::*;
-use crate::agent_secret::{AskingScope, FlowIdentity, SecretFlowApproval, UseTarget};
+use crate::agent_secret::{AskingScope, FlowIdentity, SecretError, SecretFlowApproval, UseTarget};
+use crate::store::flow_entries::EntryFlowError;
 
 fn head_scope() -> AskingScope {
     AskingScope {
@@ -8,6 +9,34 @@ fn head_scope() -> AskingScope {
         scope_ref: "head-scope".into(),
         epoch: 1,
     }
+}
+
+#[test]
+fn direct_fleet_preparation_refuses_a_query_destination() {
+    let (_dir, _, store) = secret_rig();
+    seed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let mut call = flow_call();
+    let UseTarget::ApiKey { query, .. } = &mut call.target else {
+        unreachable!()
+    };
+    *query = Some("view=latest".to_owned().into());
+    assert!(matches!(
+        guard.prepare_flow_install_grant(&store, 1, SecretPreparation::FlowSecret(&call)),
+        Err(EntryFlowError::Secret(SecretError::InvalidParams))
+    ));
+    store
+        .with_fleet_record_transaction(|tx| {
+            assert!(tx
+                .previous_flow_preparation(&call.flow.install_id, &call.name)?
+                .is_none());
+            Ok(())
+        })
+        .unwrap();
+
+    assert!(guard
+        .prepare_flow_install_grant(&store, 1, SecretPreparation::FlowSecret(&flow_call()))
+        .is_ok());
 }
 
 pub(super) fn flow_call() -> SecretFlowApproval {

@@ -88,6 +88,21 @@
       "about": "This computer can’t open the vault, and there’s no recovery key. Without the original key, the saved items can’t be opened."
     },
     {
+      "code": "key_name_not_current",
+      "group": "disk",
+      "about": "The protection of the vault key’s name is not up to date. Restart the vault, or restart the CortexKit service if the computer’s machine ID can’t be read."
+    },
+    {
+      "code": "key_name_unreadable",
+      "group": "disk",
+      "about": "The vault can’t check the record that protects its key’s name. Follow the step in the doctor finding without deleting the record."
+    },
+    {
+      "code": "key_source_not_this_computer",
+      "group": "disk",
+      "about": "The vault’s key record doesn’t belong to this computer. The next step depends on whether the vault has been keyed."
+    },
+    {
       "code": "key_source_unreadable",
       "group": "disk",
       "about": "The vault can’t read the record of where its key is kept. Send a diagnostic report so the record can be repaired."

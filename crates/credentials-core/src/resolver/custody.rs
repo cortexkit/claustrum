@@ -425,6 +425,11 @@ impl Custody {
         self.ordinary
     }
 
+    /// Whether this data home's machine ID can be read under the custody rules.
+    pub fn machine_id_is_readable(&self) -> bool {
+        read_machine_id(&self.data_home.join("cortexkit").join(MACHINE_ID)).is_ok()
+    }
+
     pub fn state(&self) -> &CustodyState {
         &self.state
     }

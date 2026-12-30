@@ -96,7 +96,7 @@ pub use source_record::{
     key_source, key_source_for_open_store, key_source_with_overrides, key_source_without_store,
     parse_key_source_record, read_key_source,
 };
-pub(crate) use source_record::{read_store_key_state, StoreKeyState};
+pub use source_record::{read_store_key_state, StoreKeyState};
 
 /// How the master key is stored for this vault.
 #[derive(Debug, Clone, PartialEq, Eq)]

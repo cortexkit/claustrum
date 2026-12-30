@@ -376,8 +376,9 @@ pub(super) fn has_audit_key(conn: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
+/// What a read of the vault database can establish about prior key setup.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StoreKeyState {
+pub enum StoreKeyState {
     NeverKeyed,
     Keyed,
     Unverified,
@@ -420,7 +421,9 @@ pub(super) fn store_key_state(data_dir: &Path) -> Result<StoreKeyState, MasterKe
     Ok(inspect_store(data_dir, read_store_key_state)?.unwrap_or(StoreKeyState::NeverKeyed))
 }
 
-pub(crate) fn read_store_key_state(conn: &Connection) -> rusqlite::Result<StoreKeyState> {
+/// Classify a store through an existing read connection, without opening a key slot.
+/// The caller is responsible for guarding the read against a concurrent writer.
+pub fn read_store_key_state(conn: &Connection) -> rusqlite::Result<StoreKeyState> {
     if has_audit_key(conn)? {
         return Ok(StoreKeyState::Keyed);
     }

@@ -12,7 +12,7 @@ use super::{
     add_flow_grant, agent_secret_listing, cli, material_file, open_leased_store, GrantCliVault,
     HANG_GUARD,
 };
-use super::{common::route_daemon::spawn_route_server, isolated_cli};
+use super::{common::route_daemon::spawn_route_server_for, isolated_cli};
 
 const SECRET: &str = "deploy-key";
 const FLOW_GRANT: &str = "04040404040404040404040404040404";
@@ -117,6 +117,22 @@ fn admin_online_with_stdout(
     reply: Option<(FrameType, Value)>,
     stdout: std::process::Stdio,
 ) -> std::process::Output {
+    admin_script(
+        vault,
+        args,
+        vec![(expected, reply)],
+        std::process::Stdio::null(),
+        stdout,
+    )
+}
+
+fn admin_script(
+    vault: &GrantCliVault,
+    args: &[&str],
+    steps: Vec<(Value, Option<(FrameType, Value)>)>,
+    stdin: std::process::Stdio,
+    stdout: std::process::Stdio,
+) -> std::process::Output {
     let key = resolver::resolve(
         &ResolverConfig {
             data_dir: vault.data_dir.clone(),
@@ -127,83 +143,101 @@ fn admin_online_with_stdout(
         None,
     )
     .unwrap();
-    let mac = AdminMacKey::derive(&key);
+    let mac = Arc::new(AdminMacKey::derive(&key));
     let key_id = key.key_id();
     let vault_id = credentials_core::vault_id_for(&vault.data_dir).unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&seen);
-    let peer = spawn_route_server(&vault.root, move |mut stream| async move {
-        let mut nonce = None;
-        loop {
-            let Some(frame) = tokio::time::timeout(HANG_GUARD, read_frame(&mut stream))
-                .await
-                .expect("CLI route stopped responding")
-                .expect("read CLI route")
-            else {
-                break;
-            };
-            let body: Value = serde_json::from_slice(&frame.body).unwrap();
-            let (ty, response) = match (body["op"].as_str(), body["method"].as_str()) {
-                (Some("catalog.list"), _) => (
-                    FrameType::Response,
-                    json!({"modules":[{"module_id":credentials_core::MODULE_ID}]}),
-                ),
-                (Some("route.open"), _) => {
-                    assert_eq!(body["target"]["module_id"], credentials_core::MODULE_ID);
-                    (
+    let count = steps.len();
+    let mut steps = steps.into_iter();
+    let peer = spawn_route_server_for(&vault.root, count, move |mut stream| {
+        let mac = Arc::clone(&mac);
+        let recorded = Arc::clone(&recorded);
+        let (expected, reply) = steps.next().unwrap();
+        async move {
+            let mut nonce = None;
+            loop {
+                let Some(frame) = tokio::time::timeout(HANG_GUARD, read_frame(&mut stream))
+                    .await
+                    .expect("CLI route stopped responding")
+                    .expect("read CLI route")
+                else {
+                    break;
+                };
+                let body: Value = serde_json::from_slice(&frame.body).unwrap();
+                let (ty, response) = match (body["op"].as_str(), body["method"].as_str()) {
+                    (Some("catalog.list"), _) => (
                         FrameType::Response,
-                        json!({"route_channel":7,"route_epoch":3}),
-                    )
-                }
-                (_, Some("admin.challenge")) => {
-                    assert_eq!((frame.header.channel, frame.header.epoch), (7, 3));
-                    let fresh = generate_admin_nonce().unwrap();
-                    nonce = Some(fresh);
-                    recorded.lock().unwrap().push("admin.challenge");
-                    (
-                        FrameType::Response,
-                        json!({"result": {
-                            "nonce_hex": hex(&fresh), "key_id_hex": key_id.to_hex(),
-                            "vault_id_hex": hex(&vault_id),
-                        }}),
-                    )
-                }
-                (_, Some("admin.op")) => {
-                    assert_eq!((frame.header.channel, frame.header.epoch), (7, 3));
-                    let signed = body["params"]["op_body"].as_str().unwrap();
-                    let tag =
-                        decode_lower_hex_32(body["params"]["tag_hex"].as_str().unwrap()).unwrap();
-                    assert!(mac.verify(
-                        &TranscriptParts {
-                            vault_id: &vault_id,
-                            key_id,
-                            nonce: &nonce.take().expect("admin.op follows its challenge"),
-                            op_body: signed.as_bytes(),
-                        },
-                        &tag,
-                    ));
-                    assert_eq!(serde_json::from_str::<Value>(signed).unwrap(), expected);
-                    recorded.lock().unwrap().push("admin.op");
-                    let Some(reply) = &reply else { break };
-                    reply.clone()
-                }
-                _ => panic!("expected a vault route and its signed operator request"),
-            };
-            let response = Frame::build(
-                ty,
-                Flags::new(false, Priority::Passive, false),
-                frame.header.channel,
-                frame.header.epoch,
-                frame.header.corr,
-                serde_json::to_vec(&response).unwrap(),
-            )
-            .unwrap();
-            write_frame(&mut stream, &response).await.unwrap();
+                        json!({"modules":[{"module_id":credentials_core::MODULE_ID}]}),
+                    ),
+                    (Some("route.open"), _) => {
+                        assert_eq!(body["target"]["module_id"], credentials_core::MODULE_ID);
+                        (
+                            FrameType::Response,
+                            json!({"route_channel":7,"route_epoch":3}),
+                        )
+                    }
+                    (_, Some("admin.challenge")) => {
+                        assert_eq!((frame.header.channel, frame.header.epoch), (7, 3));
+                        let fresh = generate_admin_nonce().unwrap();
+                        nonce = Some(fresh);
+                        recorded.lock().unwrap().push("admin.challenge");
+                        (
+                            FrameType::Response,
+                            json!({"result": {
+                                "nonce_hex": hex(&fresh), "key_id_hex": key_id.to_hex(),
+                                "vault_id_hex": hex(&vault_id),
+                            }}),
+                        )
+                    }
+                    (_, Some("admin.op")) => {
+                        assert_eq!((frame.header.channel, frame.header.epoch), (7, 3));
+                        let signed = body["params"]["op_body"].as_str().unwrap();
+                        let tag = decode_lower_hex_32(body["params"]["tag_hex"].as_str().unwrap())
+                            .unwrap();
+                        assert!(mac.verify(
+                            &TranscriptParts {
+                                vault_id: &vault_id,
+                                key_id,
+                                nonce: &nonce.take().expect("admin.op follows its challenge"),
+                                op_body: signed.as_bytes(),
+                            },
+                            &tag,
+                        ));
+                        let mut op: Value = serde_json::from_str(signed).unwrap();
+                        if expected["op"] == "admin.secret_edit" {
+                            let edit_id = op.as_object_mut().unwrap().remove("edit_id").unwrap();
+                            let id = edit_id.as_str().unwrap();
+                            assert_eq!(id.len(), 26);
+                            assert!(matches!(id.as_bytes()[0], b'0'..=b'7'));
+                            assert!(id
+                                .bytes()
+                                .all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&c)));
+                        }
+                        assert_eq!(op, expected);
+                        recorded.lock().unwrap().push("admin.op");
+                        let Some(reply) = &reply else { break };
+                        reply.clone()
+                    }
+                    _ => panic!("expected a vault route and its signed operator request"),
+                };
+                let response = Frame::build(
+                    ty,
+                    Flags::new(false, Priority::Passive, false),
+                    frame.header.channel,
+                    frame.header.epoch,
+                    frame.header.corr,
+                    serde_json::to_vec(&response).unwrap(),
+                )
+                .unwrap();
+                write_frame(&mut stream, &response).await.unwrap();
+            }
         }
     });
     let mut command = cli();
     isolated_cli::assert_isolated(&command);
     let out = command
+        .stdin(stdin)
         .stdout(stdout)
         .args(args)
         .arg("--data-dir")
@@ -218,10 +252,115 @@ fn admin_online_with_stdout(
     let (stdout, stderr) = checked_text(&out);
     assert_eq!(
         *seen.lock().unwrap(),
-        ["admin.challenge", "admin.op"],
-        "{args:?} did not send one authenticated admin request:\n{stdout}{stderr}"
+        ["admin.challenge", "admin.op"].repeat(count),
+        "{args:?} did not send the expected authenticated requests:\n{stdout}{stderr}"
     );
     out
+}
+
+#[test]
+fn secret_edit_cli_reads_the_reviewed_row_sends_the_edit_and_prints_current_rules() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
+    let vault = GrantCliVault::new("secret-edit-route");
+    vault.bootstrap();
+    let item = "00000000000000000000000000000019";
+    let incarnation = "00000000000000000000000000000031";
+    let row = json!({
+        "name":SECRET, "kind":"agent_api_key", "state":"active", "incarnation":incarnation,
+        "revision":16, "location":"authorization_bearer", "rules":[
+            {"host":"api.example.test", "path_prefix":""}, {"host":"api.example.test", "path_prefix":"/old"}
+        ], "sync":{"items":[{"item_id":item, "version":20, "owner":"fixture", "created_at_ms":1, "in_use":true}]},
+    });
+    let mut next = row.clone();
+    next["revision"] = json!(17);
+    next["rules"][1]["path_prefix"] = json!("/new");
+    let list = json!({"op":"secret.list", "v":1});
+    let result = |value| Some((FrameType::Response, json!({"result":value})));
+    let value = "synthetic-edit-route-only-value";
+    let material = SecretMaterial::ApiKey(value.as_bytes().to_vec().into());
+    let key_file = material_file(&vault.root, 0o600, &format!("{value}\n"));
+    let stdin = std::fs::File::open(key_file).unwrap().into();
+    let out = admin_script(
+        &vault,
+        &[
+            "secret",
+            "edit",
+            "--name",
+            SECRET,
+            "--remove-host",
+            "api.example.test/old",
+            "--add-host",
+            "api.example.test/new",
+            "--new-value",
+        ],
+        vec![
+            (list.clone(), result(json!({"secrets":[row]}))),
+            (
+                json!({"op":"admin.secret_edit", "v":1, "name":SECRET, "incarnation":incarnation,
+                    "revision":16, "items":[{"item_id":item, "version":20}],
+                    "scope":{"rules":[{"host":"api.example.test"},{"host":"api.example.test","path_prefix":"/new"}]},
+                    "material_b64url":URL_SAFE_NO_PAD.encode(deposit_plaintext(&material).expose()),
+                }),
+                result(json!({"status":"edited", "incarnation":incarnation, "revision":17})),
+            ),
+            (list, result(json!({"secrets":[next]}))),
+        ],
+        stdin,
+        std::process::Stdio::piped(),
+    );
+    let (stdout, stderr) = checked_text(&out);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        stdout,
+        "secret deploy-key:\n  rule=api.example.test (every path)\n  rule=api.example.test/new\n"
+    );
+    assert!(!stdout.contains(value) && !stderr.contains(value));
+    assert_eq!(stderr, "API key: ");
+}
+
+#[test]
+fn secret_edit_cli_refuses_a_partial_or_annotated_removal_before_prompting() {
+    let vault = GrantCliVault::new("secret-edit-invalid-removal");
+    vault.bootstrap();
+    let list = json!({"result":{"secrets":[{
+        "name":SECRET, "kind":"agent_api_key", "state":"active",
+        "incarnation":"00000000000000000000000000000031", "revision":16,
+        "location":"authorization_bearer", "rules":[
+            {"host":"api.example.test", "path_prefix":"/one"},
+            {"host":"api.example.test", "path_prefix":"/two"}
+        ]
+    }]}});
+    for (tail, expected) in [
+        (&[][..], "must name exactly one whole listed rule"),
+        (&["(every", "path)"][..], "leave out '(every path)'"),
+    ] {
+        let mut args = vec![
+            "secret",
+            "edit",
+            "--name",
+            SECRET,
+            "--new-value",
+            "--remove-host",
+            "api.example.test",
+        ];
+        args.extend_from_slice(tail);
+        let out = admin_online(
+            &vault,
+            &args,
+            json!({"op":"secret.list","v":1}),
+            Some((FrameType::Response, list.clone())),
+        );
+        let (stdout, stderr) = checked_text(&out);
+        assert!(!out.status.success());
+        assert!(stdout.is_empty());
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(
+            stderr.contains("rule=api.example.test/one\nrule=api.example.test/two"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("API key:"), "{stderr}");
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -263,7 +402,7 @@ fn assert_local_metadata(stdout: &str) {
     assert!(
         stdout.lines().any(|line| {
             line.starts_with("deploy-key agent_api_key active ")
-                && line.contains("prefix=/v1")
+                && line.contains("rule=api.example.test/v1")
                 && line.contains("location=authorization_bearer")
         }),
         "secret list dropped local metadata:\n{stdout}"

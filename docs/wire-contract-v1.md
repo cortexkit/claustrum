@@ -8956,9 +8956,11 @@ of legacy `host`/`path_prefix`/`origin`; other row and grant fields are unchange
 `fill <name> on <origin>, …`, in canonical order for **both Fonso and flow grants**. A Fonso's
 grant that also covers [signing in](#signing-in-with-a-saved-login) reads
 `sign in to <origin> with <name>` instead.
-Legacy labels are unchanged. `ck auth secret list` prints one `rule=<host><prefix>`
-token per canonical rule followed by `location=…`, or one `origin=<origin>` token
-per canonical origin. Unreadable scope prints `<name> <kind> <state> scope=unreadable`.
+In its human-readable output, `ck auth secret list` prints one
+`rule=<host>[:<port>][<prefix>]` per canonical rule followed by
+`location=…`, or one `origin=<origin>` per canonical origin. An IPv6 address is
+bracketed. A rule without a prefix is followed by `(every path)`; the annotation
+is not part of the rule. Unreadable scope prints `<name> <kind> <state> scope=unreadable`.
 
 #### Deposit and sealed-body byte encodings
 
@@ -13407,8 +13409,9 @@ passwords are not editable. Use the same material encoding and scope limits
 as for `admin.secret_put`. Include `items` for a synced name as for
 `admin.secret_delete`; the edit does not choose between conflicting values.
 
-A change always asks Verify it's you on the same desktop route and checks the
-edit again after the answer. The summary shows every added website in full.
+A change always asks Verify it's you and checks the edit again after the answer.
+The desktop asks on its `operator.op` route. The terminal uses the authenticated
+`admin.op` route and needs the running vault. The summary shows every added website in full.
 If the summary cannot fit in 200 characters, `limit_exceeded` is returned
 without asking. The settings for several websites, Basic sign-in, and reader
 support for ports or addresses gate additions that need them, not removals or
@@ -13416,12 +13419,17 @@ value-only edits. The local-program setting does not gate an edit.
 
 Success is `{"status":"edited","incarnation":…, "revision":…}`. With only a
 canonically unchanged scope, the revision stays the same and there is no
-question. Repeating a completed edit on this desktop returns `already_edited`
+question. Repeating a completed edit from the same caller returns `already_edited`
 with the recorded numbers and no question, even if the row no longer exists.
 Reusing its id with different members is `invalid_params`. A missing or corrupt
 row is `not_found` before a question. `row_changed` is permanent and includes
 the current `secret.list` row in `error.row`; the member is absent if the row
 disappeared or became corrupt while the question was open.
+
+For `admin.op`, an edit refusal is the typed result body (`{"error":{…}}`),
+including `error.row` or `error.computer` when applicable. A failed terminal
+confirmation stays an `admin_refused` Error frame, with `approval_declined/permanent`
+or `approval_unavailable/transient` and the usual detail in its message.
 
 <a id="adminsecret_revoke_grant-shown-form"></a>**`admin.secret_revoke_grant`: shown form.**
 

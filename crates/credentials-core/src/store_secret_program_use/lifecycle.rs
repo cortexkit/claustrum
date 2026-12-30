@@ -76,10 +76,22 @@ pub(in crate::store) fn expire_program_requests(
 
 impl EncryptedStore {
     pub(in crate::store) fn end_program_starts_on_open(&self) -> Result<(), StoreOpError> {
+        // Commands that must leave the vault's files alone when they refuse also open the
+        // store, so write only when there is a request to end.
+        let any_open = self.store.with_conn(|conn| {
+            Ok(
+                read_schema_version(conn)? >= SECRET_PROGRAM_STARTS_SCHEMA_VERSION
+                    && conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM secret_program_open_starts)",
+                        [],
+                        |row| row.get(0),
+                    )?,
+            )
+        })?;
+        if !any_open {
+            return Ok(());
+        }
         self.fenced_write(|tx| {
-            if read_schema_version(tx)? < SECRET_PROGRAM_STARTS_SCHEMA_VERSION {
-                return Ok(());
-            }
             // Reopening may load a backup from before an approval was used.
             // End all program requests so even a late answer cannot release a key.
             end_requests(tx, "SELECT request_id FROM secret_program_open_starts", [])

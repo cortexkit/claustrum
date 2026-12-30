@@ -664,6 +664,15 @@ mod tests {
     }
 
     #[test]
+    fn recovery_transfer_reader_reply_with_an_error_is_unreadable() {
+        let mut reply = json!({"apps":[{"kind":"phone","lacks":[]}]});
+        assert_eq!(has_reader(&reply, "phone"), Some(true));
+        assert_eq!(has_reader(&reply, "desktop"), Some(false));
+        reply["error"] = json!({"code":"consent_unavailable","class":"transient"});
+        assert_eq!(has_reader(&reply, "phone"), None);
+    }
+
+    #[test]
     fn recovery_transfer_desktop_filing_keeps_eligible_phones_unless_over_the_limit() {
         let (row, statement, _) = phone_approval();
         let desktop = super::super::desktop_sign::TransferKey::fixed(&[21; 32]);

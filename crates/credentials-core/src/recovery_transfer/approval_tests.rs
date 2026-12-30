@@ -210,3 +210,21 @@ fn partners_pin_thirteen_statement_and_eleven_envelope_refusals() {
         assert_eq!(error.name(), text(row, "error"), "{}", row["name"]);
     }
 }
+
+#[test]
+fn a_desktop_yes_is_signed_only_while_its_card_counts() {
+    let samples = example!("statements.json");
+    let row = &samples["cases"].as_array().unwrap()[0];
+    let statement = decode_card_statement(text(row, "statement_b64url")).unwrap();
+    let (issue, end) = (
+        time(&row["facts"], "issued_at_ms"),
+        time(&row["facts"], "expires_at_ms"),
+    );
+    let key = DesktopTransferKey::from_scalar_for_test(&[7; 32]);
+    for at in [issue, end - 1] {
+        assert!(key.sign_allow(&statement, at).is_ok());
+    }
+    for at in [issue - 1, end] {
+        assert!(key.sign_allow(&statement, at).is_err());
+    }
+}

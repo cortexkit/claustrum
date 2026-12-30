@@ -1075,6 +1075,9 @@ mod phone_program_places {
     #[cfg(target_os = "macos")]
     const HEADER: &[u8] = b"\xcf\xfa\xed\xfe synthetic program ";
 
+    // A list showing program places uses one background reader across all vaults.
+    static LIST_REFRESH_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn write_program(file: &Path, revision: u8) {
         fs::write(file, [HEADER, &[revision]].concat()).unwrap();
         fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1165,10 +1168,7 @@ mod phone_program_places {
         reply
     }
 
-    #[tokio::test]
-    async fn confirms_the_file_shown_in_the_phone_list_and_retries_without_asking() {
-        let rig = rig_with_machine(173, Some(Ok(confirmed())), |_, _| None, Some(MACHINE));
-        let fixture = fixture(&rig).await;
+    async fn register_listing_phone(rig: &Rig) {
         rig.store.record_secrets_sync(false).unwrap();
         let sender = credentials_core::kem::generate_key().unwrap();
         let (deposit, _) = credentials_core::kem::public_half(&sender).unwrap();
@@ -1189,6 +1189,99 @@ mod phone_program_places {
             ).await,
             PhoneAnswer::Reply(reply) if reply == json!({"status":"stored"})
         ));
+    }
+
+    async fn finish_list_refresh() {
+        // On this test's current-thread runtime, the refresh is the only task
+        // that can outlive the list handler. If none started, there is nothing to join.
+        let metrics = tokio::runtime::Handle::current().metrics();
+        while metrics.num_alive_tasks() != 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn assert_list_saw_cache_and_refreshed(rig: &Rig, fixture: &Fixture, reply: Value) {
+        let listed = &reply["secrets"][0]["programs"][0];
+        assert_eq!(listed["place_id"], fixture.place.place_id, "{reply}");
+        assert_eq!(listed["state"], "ok", "the list replies from the cache");
+        finish_list_refresh().await;
+        let page = rig.admin.secret_page().await;
+        let next = rig
+            .store
+            .secret_desktop_list_with(page.inputs(), || 0)
+            .unwrap();
+        assert_eq!(next["secrets"][0]["programs"][0]["state"], "missing");
+    }
+
+    #[tokio::test]
+    async fn desktop_list_refreshes_the_program_state_for_the_next_list() {
+        let _serial = LIST_REFRESH_TEST.lock().await;
+        let rig = rig_with_machine(175, None, |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        fs::remove_file(&fixture.file).unwrap();
+        let PhoneAnswer::Reply(reply) = rig
+            .admin
+            .serve_trusted_desktop_secrets(secret_phone::LIST_OP, &json!({}))
+            .await
+        else {
+            panic!("expected a desktop list");
+        };
+        assert_list_saw_cache_and_refreshed(&rig, &fixture, reply).await;
+    }
+
+    #[tokio::test]
+    async fn phone_list_refreshes_the_program_state_for_the_next_list() {
+        let _serial = LIST_REFRESH_TEST.lock().await;
+        let rig = rig_with_machine(176, None, |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        register_listing_phone(&rig).await;
+        fs::remove_file(&fixture.file).unwrap();
+        let reply = phone_list(&rig).await;
+        assert_list_saw_cache_and_refreshed(&rig, &fixture, reply).await;
+    }
+
+    #[tokio::test]
+    async fn terminal_list_refreshes_the_program_state_for_the_next_list() {
+        use crate::admin_surface::AdminOutcome;
+        use credentials_core::admin_auth::{TranscriptParts, ADMIN_NONCE_LEN};
+
+        let _serial = LIST_REFRESH_TEST.lock().await;
+        let seed = 177;
+        let rig = rig_with_machine(seed, None, |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        fs::remove_file(&fixture.file).unwrap();
+        let body = r#"{"op":"secret.list","v":1}"#;
+        rig.admin
+            .record_bind(CHANNEL, subc_protocol::Principal::Direct);
+        let AdminOutcome::Challenge { nonce_hex, .. } = rig.admin.challenge(CHANNEL) else {
+            panic!("expected a terminal challenge");
+        };
+        assert_eq!(nonce_hex.len(), 2 * ADMIN_NONCE_LEN);
+        let nonce =
+            std::array::from_fn(|i| u8::from_str_radix(&nonce_hex[2 * i..2 * i + 2], 16).unwrap());
+        let key = MasterKey::from_bytes([seed; MASTER_KEY_LEN]);
+        let tag = AdminMacKey::derive(&key).sign(&TranscriptParts {
+            vault_id: &credentials_core::vault_id_for(rig.db.parent().unwrap()).unwrap(),
+            key_id: key.key_id(),
+            nonce: &nonce,
+            op_body: body.as_bytes(),
+        });
+        let AdminOutcome::Ok(reply) = rig
+            .admin
+            .execute(CHANNEL, body.as_bytes(), &hex(&tag))
+            .await
+        else {
+            panic!("expected a terminal list");
+        };
+        assert_list_saw_cache_and_refreshed(&rig, &fixture, reply).await;
+    }
+
+    #[tokio::test]
+    async fn confirms_the_file_shown_in_the_phone_list_and_retries_without_asking() {
+        let _serial = LIST_REFRESH_TEST.lock().await;
+        let rig = rig_with_machine(173, Some(Ok(confirmed())), |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        register_listing_phone(&rig).await;
         let ticket = rig
             .store
             .begin_secret_program_reading(fixture.owner(), &fixture.place.place_id)
@@ -1198,6 +1291,7 @@ mod phone_program_places {
             .complete_secret_program_reading(ticket, &observed)
             .unwrap();
         let page = phone_list(&rig).await;
+        finish_list_refresh().await;
         let listed = &page["secrets"][0]["programs"][0];
         assert_eq!(listed["state"], "changed", "{page}");
         let mut confirm = fixture.remove();

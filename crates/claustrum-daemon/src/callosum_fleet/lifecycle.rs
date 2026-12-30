@@ -722,6 +722,9 @@ impl Carrier {
                 *self.last_delivery.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(Instant::now());
                 self.resync_changed.notify_one();
+                if answer.reason.as_deref() == Some("record_unsettled") {
+                    return transient("record_unsettled");
+                }
                 if let Some(reason) = answer.reason.as_deref() {
                     // Early refusals are not reportable: the container has not
                     // been authenticated. A forged conflicting digest could
@@ -1037,7 +1040,7 @@ impl Carrier {
         let Some((_, rows)) = keys else {
             return true;
         };
-        let Ok(keys) = rows.verification_keys(store, guard.machine_id()) else {
+        let Ok(keys) = rows.verification_keys(store) else {
             return true;
         };
         match store.settle_watched_card_answers_with_clock(&keys, now, || {

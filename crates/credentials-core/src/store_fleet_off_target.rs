@@ -1,12 +1,14 @@
-use cortexkit_fleet_records::{Cancel, Computers};
-use rusqlite::{params, OptionalExtension};
+use cortexkit_fleet_records::{Cancel, Computers, Kind};
+use rusqlite::{named_params, params, OptionalExtension};
 
 use super::{
     sql_i64, EncryptedStore, FleetRecordTransaction, HeldContainer, Intent, RecordHeader,
     RecordKey, SecretCatchUpStatus, OWN_REMOVAL_UNRESOLVED,
 };
 use crate::{
-    fleet_record_guard::InertSecretCopy, store::grant_revoke::record_matches, StoreOpError,
+    fleet_record_guard::InertSecretCopy,
+    store::{fleet_guard_state::StandingHold, grant_revoke::record_matches},
+    StoreOpError,
 };
 
 /// Catch-up state and inert copies from the same Secrets-page read snapshot.
@@ -46,6 +48,87 @@ impl EncryptedStore {
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    pub(crate) fn has_retained_signed_return(
+        &self,
+        header: &RecordHeader,
+        bytes: &[u8],
+    ) -> rusqlite::Result<bool> {
+        let RecordHeader { fleet_id, key, .. } = header;
+        self.tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM fleet_retained_signed_returns
+              WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND container = ?4)",
+            params![fleet_id, key.id, key.digest, bytes],
+            |row| row.get(0),
+        )
+    }
+
+    pub(crate) fn is_unresolved_held_return(
+        &self,
+        header: &RecordHeader,
+        record: &[u8],
+    ) -> rusqlite::Result<bool> {
+        let RecordHeader { fleet_id, key, .. } = header;
+        if header.kind != Kind::Revoke
+            || StandingHold::read(self.tx)?
+                .and_then(|hold| hold.fleet)
+                .as_ref()
+                != Some(fleet_id)
+        {
+            return Ok(false);
+        }
+        self.tx.query_row(
+            &format!(
+                "SELECT EXISTS (
+                    SELECT 1 FROM fleet_local_revoke_intents AS i
+                    WHERE fleet_id = :fleet AND record_id = :id AND record_digest = :digest
+                      AND record = :record AND {OWN_REMOVAL_UNRESOLVED}
+                    UNION ALL
+                    SELECT 1 FROM fleet_secret_off_target_removal_intents AS i
+                    WHERE fleet_id = :fleet AND record_id = :id AND record_digest = :digest
+                      AND record = :record AND {OWN_REMOVAL_UNRESOLVED})"
+            ),
+            named_params! {
+                ":fleet": fleet_id, ":id": key.id, ":digest": key.digest, ":record": record,
+                ":revoke_kind": super::encode(&Kind::Revoke)?,
+            },
+            |row| row.get(0),
+        )
+    }
+
+    /// Called only after verification, in the same writer transaction that checks the hold.
+    pub(crate) fn retain_verified_signed_return(
+        &self,
+        header: &RecordHeader,
+        record: &[u8],
+        hash: &str,
+        bytes: &[u8],
+    ) -> rusqlite::Result<bool> {
+        if !self.is_unresolved_held_return(header, record)? {
+            return Ok(false);
+        }
+        let RecordHeader { fleet_id, key, .. } = header;
+        self.tx.execute(
+            "INSERT INTO fleet_retained_signed_returns
+                (fleet_id, record_id, record_digest, container_hash, container)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![fleet_id, key.id, key.digest, hash, bytes],
+        )?;
+        // A return addressed elsewhere does not apply the removal here. Keep any local
+        // narrowing and the refusal fact; only record that the signed bytes came back.
+        self.tx.execute(
+            "UPDATE fleet_local_revoke_intents SET signed_container_hash = ?5,
+                 state = CASE WHEN state = 'refused' THEN state ELSE 'signed' END
+             WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4",
+            params![fleet_id, key.id, key.digest, record, hash],
+        )?;
+        self.tx.execute(
+            "UPDATE fleet_secret_off_target_removal_intents SET signed_container_hash = ?5
+             WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4",
+            params![fleet_id, key.id, key.digest, record, hash],
+        )?;
+        Ok(true)
+    }
+
     pub(crate) fn hold_off_target_container(
         &self,
         fleet: &str,

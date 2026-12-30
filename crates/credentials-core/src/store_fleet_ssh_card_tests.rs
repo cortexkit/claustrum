@@ -839,7 +839,7 @@ fn watched_card_waits_for_first_counting_but_rejects_a_newer_registration() {
                 SSH_MACHINE,
             )
             .unwrap()
-            .verification_keys(&store, SSH_MACHINE)
+            .verification_keys(&store)
             .unwrap()
         };
 

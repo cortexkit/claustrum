@@ -12,8 +12,9 @@ use std::{
 };
 
 use cortexkit_fleet_records::{
+    self as records,
     result::{ResultRecord, State},
-    EffectiveSet, KeyBook, Kind, Refusal, Signer, MAX_CONTAINER_BYTES,
+    EffectiveSet, KeyBook, Kind, Refusal, MAX_CONTAINER_BYTES,
 };
 
 use crate::agent_policy::github_vocabulary::{
@@ -208,21 +209,19 @@ impl Evaluation<'_> {
         Ok(false)
     }
 
-    fn peer_key_may_arrive(&self, signer: Option<&Signer>) -> bool {
-        self.watched_rows.is_some()
-            && matches!(signer, Some(Signer::Computer { box_id }) if box_id != self.machine)
-    }
-
-    fn signature_result<T>(
+    fn verify_container(
         &self,
-        signer: Option<&Signer>,
-        result: Result<T, Refusal>,
-    ) -> Result<T, Refusal> {
-        match result {
-            Err(Refusal::SignatureInvalid) if self.peer_key_may_arrive(signer) => {
-                Err(Refusal::SignerUnknown)
-            }
-            other => other,
+        tx: &FleetRecordTransaction<'_, '_>,
+        incoming: &delivery::Delivery<'_>,
+        bytes: &[u8],
+        context: records::Context<'_>,
+    ) -> rusqlite::Result<Result<records::Verified, Refusal>> {
+        if self.waiting_bounds && incoming.bad_list_digest {
+            Ok(Err(Refusal::SignatureInvalid))
+        } else if let Some(watched) = self.watched_rows {
+            watched.verify(tx, incoming.signer.as_ref(), bytes, context)
+        } else {
+            Ok(records::verify(bytes, &context))
         }
     }
     /// Whether this vault had accepted exactly this record before a recovery deleted it. Its
@@ -329,7 +328,12 @@ impl FleetRecordGuard {
             Ok(delivery) => delivery,
             Err(code) => return Ok(answer(code)),
         };
-        if watched.is_some() && incoming.bad_list_digest {
+        let route = off_target::classify(&incoming, &self.machine);
+        if watched.is_some()
+            && incoming.bad_list_digest
+            && !(incoming.header.kind == Kind::Revoke
+                && matches!(route, Some(off_target::OffTarget::Verify { .. })))
+        {
             return Ok(answer("signature_invalid"));
         }
         let container_hash = sha256_hex_of_bytes(bytes);
@@ -344,12 +348,21 @@ impl FleetRecordGuard {
                 keys,
                 watched,
                 |tx, env, loaded, dispatch| {
+                    if watched.is_some() && incoming.bad_list_digest {
+                        if env.fleet == incoming.header.fleet_id
+                            && tx.is_unresolved_held_return(&incoming.header, incoming.raw)?
+                        {
+                            tx.drop_off_target_container(env.fleet, &container_hash)?;
+                            return Ok(Step::Done(answer("wrong_computer"), None));
+                        }
+                        return Ok(Step::Done(answer("signature_invalid"), None));
+                    }
                     let key = &incoming.header.key;
                     if !dropped_shown {
                         tx.drop_shown_delivery(&incoming.header.fleet_id, key);
                         dropped_shown = true;
                     }
-                    if let Some(route) = off_target::classify(&incoming, env.machine) {
+                    if let Some(route) = route {
                         let step = off_target::deliver(tx, env, &incoming, bytes, route, loaded)?;
                         if matches!(step, Step::Done(..)) {
                             tx.forget_unheld_arrival(key, &container_hash)?;
@@ -573,9 +586,7 @@ impl FleetRecordGuard {
                     .fleet_guard_book_checks_fleet(epoch, &fleet)
                     .then_some(rows)
             });
-            let watch_keys = watched_rows
-                .map(|rows| rows.keys_in(tx, &self.machine))
-                .transpose()?;
+            let watch_keys = watched_rows.map(|rows| rows.keys_in(tx)).transpose()?;
             let evaluation = Evaluation {
                 machine: &self.machine,
                 fleet: &fleet,
@@ -820,6 +831,7 @@ fn answer(code: &str) -> RecordAnswer {
         "no_current_fleet"
         | "fleet_mismatch"
         | "keybook_unavailable"
+        | "record_unsettled"
         | "migration_held"
         | "signer_unknown"
         | "vocabulary_unknown"

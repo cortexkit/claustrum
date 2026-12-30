@@ -913,7 +913,7 @@ fn forwarded_program_input_is_refused_before_looking_up_the_key() {
 }
 
 #[test]
-fn program_input_reports_a_start_already_bound_to_different_arguments_as_used() {
+fn program_input_conflicting_arguments_cannot_take_or_end_the_original_request() {
     let (root, store) = rig("program-input-start-bound");
     put_basic(&store, "key");
     programs_on(&store);
@@ -958,6 +958,45 @@ fn program_input_reports_a_start_already_bound_to_different_arguments_as_used() 
     assert_eq!(
         body(refused.explained()),
         json!({"error":{"code":"start_used","class":"permanent"}})
+    );
+
+    let without_machine = |params: &Value| match preflight_program_input(
+        &store,
+        None,
+        Some(&principal("aft")),
+        params,
+        true,
+        || 1000,
+    ) {
+        Ok(_) => panic!("a caller without a machine must be refused"),
+        Err(refused) => body(refused.explained()),
+    };
+    let open = || {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM secret_program_open_starts WHERE request_id='filed')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        without_machine(&call),
+        SecretError::SecretSetupIncomplete.body()
+    );
+    assert!(
+        open(),
+        "refusing a different command must not close the original caller's request"
+    );
+
+    let mut original = call;
+    original["target"]["args"] = json!(["original"]);
+    assert_eq!(
+        without_machine(&original),
+        SecretError::SecretSetupIncomplete.body()
+    );
+    assert!(
+        !open(),
+        "refusing the original command must close its request"
     );
 }
 
@@ -1042,6 +1081,49 @@ fn program_input_place(
         .unwrap()
         .place;
     (place, incarnation)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn program_input_can_retry_the_same_approval_request_after_a_store_error() {
+    let _fixture = PROGRAM_INPUT_FIXTURES.lock().await;
+    let (root, store) = rig("program-input-store-error");
+    put_basic(&store, "key");
+    programs_on(&store);
+    let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    let file = program_input_fixture(&root, "archive-tool", program_input_bytes());
+    let (place, _) = program_input_place(&store, &db, "key", &file, &file, program_input_bytes());
+    let mut call = program_input_params();
+    call["target"]["program"] = json!(file);
+    call["target"]["written"] = json!(file);
+    call["target"]["sha256"] = json!(place.confirmed.sha256);
+    let aft = principal("aft");
+    let ask = || async {
+        body(
+            serve_program_input(&store, Some(MACHINE), Some(&aft), &call, || 1000, async {
+                true
+            })
+            .await
+            .unwrap(),
+        )
+    };
+    let original = ask().await;
+    assert_eq!(original["status"], "approval_required");
+    assert!(original["request_id"].is_string());
+
+    // Fail the place-reading write without breaking preflight or request cleanup.
+    db.execute_batch(
+        "CREATE TRIGGER fail_place_read BEFORE UPDATE OF reading_started ON secret_program_places
+         BEGIN SELECT RAISE(ABORT, 'fixture store error'); END;",
+    )
+    .unwrap();
+    assert_eq!(ask().await, SecretError::StoreError.body());
+    db.execute_batch("DROP TRIGGER fail_place_read").unwrap();
+    assert_eq!(
+        ask().await,
+        original,
+        "a transient store error must not make the caller ask the person for approval again"
+    );
 }
 
 #[test]

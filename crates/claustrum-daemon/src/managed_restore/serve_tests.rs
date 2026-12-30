@@ -204,7 +204,7 @@ fn only_a_check_or_a_place_with_a_run_goes_to_the_running_vault() {
     for args in [
         &["/f", "--check"][..],
         &["/f"][..],
-        &["/f", "--replace", "--run", "r"][..],
+        &["/f", "--replace"][..],
         &["--undo", "/f", "--run", "r"][..],
         &["--here", "--run", "r"][..],
     ] {

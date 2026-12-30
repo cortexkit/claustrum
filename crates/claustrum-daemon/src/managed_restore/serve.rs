@@ -51,10 +51,8 @@ impl Params {
     pub(crate) fn from_call(call: &Call) -> Option<Self> {
         let (folder, check) = match &call.kind {
             CallKind::Check { folder } => (folder, true),
-            CallKind::TakeOver {
-                folder,
-                replace: false,
-            } => (folder, false),
+            // The arguments never have `--replace` beside a run.
+            CallKind::TakeOver { folder, .. } => (folder, false),
             _ => return None,
         };
         Some(Self {

@@ -1739,6 +1739,8 @@ fn remove_secret_edit_additions(tables: &mut TableRows) {
         "secret_edit_initialization",
         "secret_edit_receipts",
         "secret_switch_card_withdrawals",
+        "sync_secret_continuations",
+        "sync_secret_replacement_waits",
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "{table}");
     }
@@ -1861,7 +1863,9 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "fleet_local_removals",
         "fleet_paused_fleets",
         "fleet_own_key_history",
+        "secret_program_open_starts",
         "secret_program_places",
+        "secret_program_spent_starts",
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "new table {table}");
     }

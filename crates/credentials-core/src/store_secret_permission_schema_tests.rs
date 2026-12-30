@@ -373,8 +373,12 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "restore_receipts",
                 "secret_edit_initialization",
                 "secret_edit_receipts",
+                "secret_program_open_starts",
                 "secret_program_places",
+                "secret_program_spent_starts",
                 "secret_switch_card_withdrawals",
+                "sync_secret_continuations",
+                "sync_secret_replacement_waits",
                 "terminal_history_outbox",
             ]
             .map(str::to_owned),
@@ -388,6 +392,11 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
         assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
         let names = rows(conn, "SELECT name FROM pragma_table_info('secret_edit_receipts') ORDER BY cid")?;
         assert_eq!(names, ["caller", "edit_id", "request_mac", "incarnation", "revision"].map(|name| vec![Value::Text(name.into())]));
+        let names = rows(conn, "SELECT name FROM pragma_table_info('sync_secret_continuations') ORDER BY cid")?;
+        assert_eq!(names, ["item_id", "incarnation", "lineage", "by_owner", "by_item"].map(|name| vec![Value::Text(name.into())]));
+        let names = rows(conn, "SELECT name FROM pragma_table_info('sync_secret_replacement_waits') ORDER BY cid")?;
+        let expected = "incarnation held_item held_version former_fingerprint former_stream former_floor former_started_over by_owner by_item by_fingerprint by_stream by_started_over";
+        assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
         let names = rows(conn, "SELECT name FROM pragma_table_info('secret_program_places') ORDER BY cid")?;
         let expected = "place_id incarnation machine_id path confirmed_file confirmed_size \
                         confirmed_sha256 confirmed_at_ms confirmation_id reading_started \
@@ -395,6 +404,13 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                         reading_ctime reading_ctime_nsec reading_sha256 reading_rule_version \
                         reading_state reading_reason";
         assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
+        for (table, expected) in [
+            ("secret_program_open_starts", "asking_owner asking_kind asking_ref asking_epoch start_id request_id call_digest binding_digest"),
+            ("secret_program_spent_starts", "asking_owner asking_kind asking_ref asking_epoch start_id forget_at_ms"),
+        ] {
+            let names = rows(conn, &format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid"))?;
+            assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
+        }
         check_shapes(conn, true)
     })
     .unwrap();

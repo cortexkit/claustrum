@@ -32,7 +32,7 @@ fn rule_count(scope: &SecretScope) -> Option<usize> {
     }
 }
 
-fn valid_lineage(lineage: &str) -> bool {
+pub(super) fn valid_lineage(lineage: &str) -> bool {
     is_lower_hex_16_bytes(lineage)
         || lineage.split_once('@').is_some_and(|(id, version)| {
             is_lower_hex_16_bytes(id)

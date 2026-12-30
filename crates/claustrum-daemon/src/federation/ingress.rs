@@ -1808,6 +1808,17 @@ impl HomeVault {
         grant_deadline: crate::grant_revoke_wait::Deadline,
         ssh: bool,
     ) -> Result<Value, Refusal> {
+        if !ssh
+            && params
+                .get("call")
+                .is_some_and(crate::secret_use::is_program_input)
+        {
+            return Err(if params["sender"] == "aft" {
+                Refusal::InvalidParams("program input must come from this computer".into())
+            } else {
+                Refusal::NotFound
+            });
+        }
         // 1. Only a home-role vault serves forwarded secret ops; nothing else falls back
         // to local state or forwards again. A home that has switched to fleet permissions
         // serves no forwarded op at all.

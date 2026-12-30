@@ -736,7 +736,7 @@ fn this_computer_only_is_set_on_the_computer_the_password_belongs_to() {
     a.send(&b).unwrap();
     let refusal = b
         .store
-        .check_secret_this_computer_only_target("sudo", None)
+        .check_secret_this_computer_only_target("sudo", None, true)
         .unwrap_err();
     assert_eq!(
         refusal.wire_code(),

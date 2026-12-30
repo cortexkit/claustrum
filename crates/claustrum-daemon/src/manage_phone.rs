@@ -1107,10 +1107,13 @@ fn check_mark(
         return Ok(Err(not_found()));
     }
     let marked = if secret {
-        store.check_secret_this_computer_only_target(name, None)
+        store.check_secret_this_computer_only_target(name, Some(incarnation), keep)
     } else {
         store.check_this_computer_only_target(name, None)
     };
+    if let Err(error @ StoreOpError::SyncReplacementPending { .. }) = &marked {
+        return Ok(Err(store_refusal(error)));
+    }
     let unchanged = matches!(marked, Ok(marked) if marked == keep);
     if keep && !unchanged {
         store.check_sync_update_needed(domain, name)?;

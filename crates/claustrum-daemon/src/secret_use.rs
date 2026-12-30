@@ -1,12 +1,16 @@
 //! The trusted sender boundary for secret release. Scope authority comes only from ScopeStamp.
 use base64::Engine as _;
+use credentials_core::store::{
+    secret_program_places::ProgramPlaceOperationError,
+    secret_program_use::{ProgramInputTarget, ProgramStart},
+};
 use credentials_core::{
     agent_secret::*,
     fleet_record_guard::VerifiedAgentStamp,
     secret::SecretString,
     store::{
         EncryptedStore, FleetAgentUse, ForwardedUse, LocalUseOutcome, OpenCard, OwnCardLifetime,
-        ReleaseRequest, SealedRelease,
+        ReleaseRequest, SealedRelease, SecretHomeRole,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -275,6 +279,95 @@ pub(crate) fn well_formed_sudo_start(params: &Value) -> bool {
 
 fn aft(principal: Option<&Principal>) -> bool {
     matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "aft")
+}
+
+pub(crate) fn is_program_input(params: &Value) -> bool {
+    params.pointer("/target/use").and_then(Value::as_str) == Some("program_input")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProgramInputParams {
+    name: String,
+    #[serde(default = "default_coverage")]
+    coverage: String,
+    stamp: Value,
+    target: ProgramInputTarget,
+}
+
+fn serve_program_input(
+    store: &EncryptedStore,
+    machine: Option<&str>,
+    principal: Option<&Principal>,
+    params: &Value,
+    platform_supported: bool,
+    clock: impl Fn() -> i64,
+) -> Result<UseAnswer, Refused> {
+    if !aft(principal) {
+        return Err(UseAnswer::Reply(SecretError::NotFound.body()).into());
+    }
+    let ProgramInputParams {
+        name,
+        coverage,
+        stamp,
+        target,
+    } = serde_json::from_value(params.clone()).map_err(|_| UseAnswer::InvalidParams)?;
+    if validate_name(&name).is_err() || !target.valid_start_id() {
+        return Err(UseAnswer::InvalidParams.into());
+    }
+    let stamp = match decode_stamp(stamp) {
+        Ok(stamp) if stamp.kind != ScopeKind::Federated => Some(stamp),
+        Err(StampError::Unmapped) => None,
+        Ok(_) | Err(StampError::Invalid) => return Err(UseAnswer::InvalidParams.into()),
+    };
+    if !platform_supported {
+        return Err(
+            UseAnswer::Reply(ProgramPlaceOperationError::UnsupportedPlatform.body()).into(),
+        );
+    }
+    let home_error = match store.secret_serving_role() {
+        SecretHomeRole::Single | SecretHomeRole::Home { .. } => None,
+        SecretHomeRole::Remote { home_member } => {
+            Some(ProgramPlaceOperationError::HomeElsewhere(home_member))
+        }
+        SecretHomeRole::RemoteSetupIncomplete { self_member } => Some(
+            ProgramPlaceOperationError::RemoteSetupIncomplete(self_member),
+        ),
+        SecretHomeRole::StoreError => {
+            return Err(UseAnswer::Reply(SecretError::StoreError.body()).into())
+        }
+    };
+    if let Some(error) = home_error {
+        return Err(UseAnswer::Reply(error.body()).into());
+    }
+    local_enabled(store)?;
+
+    let Some((scope, _)) = stamp.as_ref().and_then(|stamp| {
+        stamp_agent(stamp).filter(|agent| !agent.is_empty())?;
+        asking(stamp)
+    }) else {
+        store.record_secret_use_refusal(SecretSender::Aft, Some(&name), "unmapped");
+        return Err(Refused::not_found(UseRefusalReason::NoFonso));
+    };
+    if coverage != "scope" {
+        return Err(local_error(store, &name, SecretError::InvalidParams).into());
+    }
+    target
+        .validate_card_members()
+        .map_err(|error| local_error(store, &name, error))?;
+
+    match store.preflight_program_start(&name, machine, &scope, &target, clock()) {
+        Err(SecretError::NotFound) => Err(Refused::not_found(UseRefusalReason::UnknownName)),
+        Err(error) => Err(UseAnswer::Reply(error.body()).into()),
+        Ok(ProgramStart::Used) => Err(UseAnswer::Reply(serde_json::json!({"error": {
+            "code": "start_used", "class": "permanent"
+        }}))
+        .into()),
+        // Until this vault can file the reviewed card, there is nothing to store or release.
+        Ok(ProgramStart::Unknown | ProgramStart::Matching { .. }) => {
+            Ok(UseAnswer::Reply(OpenCard::approval_required(None)))
+        }
+    }
 }
 
 fn local_body(error: SecretError) -> Value {
@@ -819,6 +912,17 @@ pub(crate) fn serve_agent_use(
     card: OwnCardLifetime,
     clock: impl Fn() -> i64,
 ) -> Result<UseAnswer, NeedsCardLifetime> {
+    if is_program_input(params) {
+        return Ok(serve_program_input(
+            store,
+            machine,
+            principal,
+            params,
+            cfg!(any(target_os = "linux", target_os = "macos")),
+            clock,
+        )
+        .unwrap_or_else(Refused::explained));
+    }
     let basal_flow = matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "basal")
         && is_flow_addressed(params);
     if (is_local_use(params) || (is_target_only(params) && !basal_flow)) && !aft(principal) {
@@ -932,9 +1036,8 @@ pub(crate) fn serve_agent_use(
     })
 }
 
-/// The forwardable form of a secret call from `principal`, or `None` when the caller is
-/// not admitted to `method` (the local serve functions then refuse it with `not_found`,
-/// before anything is looked up). Admission is the local one: `secret.use` from AFT,
+/// The forwardable form of a secret call from `principal`, or `None` for program input or
+/// a caller that the local handler refuses. Admission is the local one: `secret.use` from AFT,
 /// Cerebellum or basal, `secret.ssh_sign` from AFT only, and the two flow ops from basal only.
 pub fn sender_call<'a>(
     method: &str,
@@ -942,6 +1045,9 @@ pub fn sender_call<'a>(
     params: &'a Value,
 ) -> Option<crate::federation::remote_read::SecretCall<'a>> {
     use crate::federation::remote_read::SecretCall;
+    if method == "secret.use" && is_program_input(params) {
+        return None;
+    }
     let Some(Principal::Reserved { module_id }) = principal else {
         return None;
     };
@@ -1114,6 +1220,13 @@ pub(crate) fn serve_forwarded_attempt<E>(
     seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
     clock: impl Fn() -> i64,
 ) -> ForwardedUseAnswer<E> {
+    if is_program_input(call) {
+        return if sender == SecretSender::Aft {
+            ForwardedUseAnswer::InvalidParams
+        } else {
+            ForwardedUseAnswer::Reply(SecretError::NotFound.body())
+        };
+    }
     if is_target_only(call)
         && sender != SecretSender::Aft
         && !(sender == SecretSender::Basal && is_flow_addressed(call))

@@ -730,6 +730,8 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         "secret_edit_initialization",
         "secret_edit_receipts",
         "secret_switch_card_withdrawals",
+        "sync_secret_continuations",
+        "sync_secret_replacement_waits",
     ] {
         let index = added.iter().position(|name| name == table).unwrap();
         added.remove(index);
@@ -805,7 +807,9 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "replacement_sign_in_fence",
             "replacement_token_fence",
             "restore_receipts",
+            "secret_program_open_starts",
             "secret_program_places",
+            "secret_program_spent_starts",
             "settings_ref_sets",
             "stored_tokens",
             "terminal_history_outbox"
@@ -823,6 +827,8 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
     }
     assert!(rows(&store, "restore_receipts").is_empty());
     assert!(rows(&store, "secret_program_places").is_empty());
+    assert!(rows(&store, "secret_program_open_starts").is_empty());
+    assert!(rows(&store, "secret_program_spent_starts").is_empty());
     assert!(rows(&store, "terminal_history_outbox").is_empty());
     for ((table, mut after), (_, before)) in
         snapshot(&store, &tables_before).into_iter().zip(&before)

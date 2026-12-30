@@ -501,6 +501,11 @@ impl EncryptedStore {
                 Ok(true) => return Ok(Ok(())),
                 Err(error) => return Ok(Err(error)),
             }
+            if let SyncName::Secret(secret) = name {
+                if let Some(error) = sync::replacement::refusal(tx, secret)? {
+                    return Ok(Err(error));
+                }
+            }
             if let Err(error) = SyncChangeReview::KeepOnlyHere(items).prepare(self, tx, name)? {
                 return Ok(Err(error));
             }
@@ -530,9 +535,17 @@ impl EncryptedStore {
         &self,
         name: &str,
         incarnation: Option<&str>,
+        keep: bool,
     ) -> Result<bool, StoreOpError> {
-        self.store
-            .with_read(|conn| secret_target(conn, &self.key, name, incarnation))?
+        self.store.with_read(|conn| {
+            let target = secret_target(conn, &self.key, name, incarnation)?;
+            if keep && matches!(target, Ok(false)) {
+                if let Some(error) = sync::replacement::refusal(conn, name)? {
+                    return Ok(Err(error));
+                }
+            }
+            Ok(target)
+        })?
     }
 
     /// `admin.secret_set_this_computer_only`: setting the mark keeps the secret here

@@ -132,13 +132,11 @@ impl LocalUse {
                 let purpose = local_text(text("purpose")?, MAX_LOCAL_PURPOSE_BYTES)?;
                 let expects = local_text(text("expects")?, MAX_LOCAL_EXPECTS_BYTES)?;
                 let undoable = text("undoable")?;
-                if !matches!(undoable, "yes" | "no" | "unknown") {
-                    return Err(InvalidParams);
-                }
+                validate_local_undoable(undoable)?;
                 LocalUseKind::Sudo {
                     user: user.into(),
-                    purpose,
-                    expects,
+                    purpose: purpose.into(),
+                    expects: expects.into(),
                     undoable: undoable.into(),
                     start_id: None,
                 }
@@ -173,8 +171,8 @@ impl LocalUse {
         };
         Ok(Self {
             kind,
-            command,
-            workdir,
+            command: command.into(),
+            workdir: workdir.into(),
         })
     }
 
@@ -271,14 +269,31 @@ impl LocalUse {
     }
 }
 
-fn local_text(value: &str, cap: usize) -> Result<String, SecretError> {
+pub fn validate_local_intent(
+    purpose: &str,
+    expects: &str,
+    undoable: &str,
+) -> Result<(), SecretError> {
+    local_text(purpose, MAX_LOCAL_PURPOSE_BYTES)?;
+    local_text(expects, MAX_LOCAL_EXPECTS_BYTES)?;
+    validate_local_undoable(undoable)
+}
+
+fn validate_local_undoable(undoable: &str) -> Result<(), SecretError> {
+    if !matches!(undoable, "yes" | "no" | "unknown") {
+        return Err(SecretError::InvalidParams);
+    }
+    Ok(())
+}
+
+fn local_text(value: &str, cap: usize) -> Result<&str, SecretError> {
     if value.len() > cap {
         return Err(SecretError::LimitExceeded);
     }
     if value.is_empty() || value.chars().any(unreadable_card_character) {
         return Err(SecretError::InvalidParams);
     }
-    Ok(value.into())
+    Ok(value)
 }
 
 fn unreadable_card_character(c: char) -> bool {

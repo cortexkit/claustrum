@@ -169,6 +169,8 @@ const SECRET_PROGRAM_PLACE_READING_SCHEMA_VERSION: u32 = 105;
 const SECRET_EDIT_SCHEMA_VERSION: u32 = 106;
 const SECRET_EDIT_RECEIPTS_SCHEMA_VERSION: u32 = 107;
 const SECRET_OPEN_APPROVALS_SCHEMA_VERSION: u32 = 108;
+const SECRET_PROGRAM_STARTS_SCHEMA_VERSION: u32 = 109;
+const SECRET_SYNC_REPLACEMENT_SCHEMA_VERSION: u32 = 110;
 
 #[path = "store_replacement.rs"]
 mod replacement;
@@ -1369,6 +1371,11 @@ pub enum StoreOpError {
     /// A paired-device change named a row incarnation the vault no longer holds.
     /// Only a caller that passes an expected incarnation can receive it.
     RowChanged,
+    /// The vault still serves a secret while another computer sends its replacement.
+    SyncReplacementPending {
+        computer: String,
+        name: Option<String>,
+    },
     /// A paired-device change named a login copy; `home_member` is the
     /// `fed-computer:` member that holds the login and must make the change.
     ManageHomeElsewhere {
@@ -1595,6 +1602,9 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::RowChanged => {
                 f.write_str("row_changed/permanent: the row changed since it was read")
             }
+            StoreOpError::SyncReplacementPending { .. } => f.write_str(
+                "sync_replacement_pending/transient: this secret is waiting for its replacement",
+            ),
             StoreOpError::ManageHomeElsewhere { home_member } => write!(
                 f,
                 "manage_home_elsewhere/permanent: {home_member} holds this login"
@@ -1620,6 +1630,7 @@ impl StoreOpError {
             Self::SyncChangeOutdated => Some("statement_outdated"),
             Self::SyncUpdateNeeded => Some(SYNC_UPDATE_NEEDED),
             Self::SyncConflictUnresolved { .. } => Some("sync_conflict_unresolved"),
+            Self::SyncReplacementPending { .. } => Some("sync_replacement_pending"),
             Self::ThisComputerOnlySynced => Some("this_computer_only_synced"),
             Self::ThisComputerOnlyBusy => Some("this_computer_only_busy"),
             Self::ThisComputerOnlyNotApplicable | Self::ThisComputerOnlyElsewhere { .. } => {
@@ -1695,9 +1706,10 @@ impl StoreOpError {
     /// Stable class paired with [`Self::wire_code`].
     pub fn wire_class(&self) -> Option<&'static str> {
         match self {
-            Self::ApprovalStale | Self::ThisComputerOnlyBusy | Self::CredentialMoving => {
-                Some("transient")
-            }
+            Self::ApprovalStale
+            | Self::ThisComputerOnlyBusy
+            | Self::CredentialMoving
+            | Self::SyncReplacementPending { .. } => Some("transient"),
             Self::ModuleSecret(error) => Some(error.class()),
             Self::ReplacementLoginBlocked(_) => Some("auth_required"),
             _ => self.wire_code().map(|_| "permanent"),
@@ -2306,6 +2318,8 @@ pub use secret_edit::{
 };
 #[path = "store_secret_program_places.rs"]
 pub mod secret_program_places;
+#[path = "store_secret_program_use.rs"]
+pub mod secret_program_use;
 #[path = "store_agent_secrets.rs"]
 mod store_agent_secrets;
 #[path = "sync_key.rs"]

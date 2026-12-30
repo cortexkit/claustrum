@@ -25,7 +25,7 @@ use crate::{
 
 use super::*;
 
-#[path = "desktop_reply_samples.rs"]
+#[path = "desktop_reply_sample_tests.rs"]
 pub(in crate::recovery_transfer) mod desktop_reply_samples;
 
 const DESKTOP: u16 = 1;

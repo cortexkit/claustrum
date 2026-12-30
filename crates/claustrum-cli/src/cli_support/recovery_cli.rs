@@ -231,7 +231,8 @@ pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(),
             Ok(())
         }
         Some("import") if options.has_flag("--json") => Err(CliError::Usage(
-            "--json requires --from-other-computer".into(),
+            "--json requires --from-other-computer; see `ck auth recovery-key import --help`"
+                .into(),
         )),
         Some("import") => guard_input_flags(options),
         Some("passkey-file") if !options.has_flag("--phone") => Err(CliError::Usage(

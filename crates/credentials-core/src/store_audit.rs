@@ -1182,8 +1182,6 @@ impl EncryptedStore {
     ) -> Result<Result<AuditEntry, RefusalCode>, StoreOpError> {
         let record =
             recovery_transfer_approval_record(statement, card_id, route, approver_key_fingerprint)?;
-        let card = transfer_card(statement)
-            .ok_or_else(|| StoreOpError::Encode("invalid recovery transfer audit fields".into()))?;
         self.fenced_write_or_rollback(|tx| {
             if Self::read_recovery_transfer_generation(tx)? != generation {
                 return Ok(Err(
@@ -1193,15 +1191,6 @@ impl EncryptedStore {
                         RefusalCode::TransferBindingChanged
                     },
                 ));
-            }
-            if route == RecoveryTransferApproverRoute::LocalDesktop
-                && !self.transfer_approver_key_is_current(
-                    tx,
-                    &card.sender.machine_id,
-                    approver_key_fingerprint,
-                )?
-            {
-                return Ok(Err(RefusalCode::TransferApprovalInvalid));
             }
             if let Err(code) = before_append() {
                 return Ok(Err(code));

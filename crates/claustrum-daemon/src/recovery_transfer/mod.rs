@@ -261,6 +261,7 @@ pub(crate) struct PeerEvidence {
     giving: OnceLock<Option<Arc<giving::GivingService>>>,
     receiving: OnceLock<Option<Arc<receiving::ReceivingService>>>,
     peer_refreshes: peer::Refreshes,
+    transfer_key: Mutex<Option<Arc<desktop_sign::TransferKey>>>,
     #[cfg(test)]
     pub(crate) desktop_sign_gate: Mutex<Option<desktop_sign::TestGate>>,
     #[cfg(test)]

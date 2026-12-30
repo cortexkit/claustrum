@@ -364,9 +364,9 @@ impl Giving {
     ) -> bool {
         self.work_for_job(job, now).is_some_and(|work| {
             work.proof.is_none()
+                && work.candidate.is_none()
                 && work.filed.as_ref().is_some_and(|filed| {
-                    filed.answer_at.local_desktop
-                        && filed.signers.desktop_fingerprint() == Some(fingerprint)
+                    filed.answer_at.local_desktop && filed.signers.is_desktop_signer(fingerprint)
                 })
         })
     }
@@ -414,7 +414,11 @@ impl Giving {
                     RecoveryTransferWithdrawalError::Store(_) => RefusalCode::StoreError,
                 })
             })?;
-        let signers = work.prepared.signers.intersect(current);
+        let signers = work
+            .prepared
+            .signers
+            .intersect(current)
+            .for_filing(&answer_at);
         let filed = Arc::new(Filed {
             payload: signers.filing(&work.prepared.statement),
             signers,
@@ -526,11 +530,10 @@ impl Giving {
         if card.card_id != card_id
             || work.candidate.is_some()
             || work.proof.is_some()
-            || work
+            || !work
                 .filed
                 .as_ref()
-                .and_then(|filed| filed.signers.desktop_fingerprint())
-                != Some(proof.fingerprint.as_str())
+                .is_some_and(|filed| filed.signers.is_desktop_signer(&proof.fingerprint))
         {
             return false;
         }

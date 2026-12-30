@@ -2243,6 +2243,7 @@ impl RouteRequest {
             .as_ref()
             .is_ok_and(|r| {
                 r.method == OP_BUS_HUB_TLS_ROTATE
+                    || r.method == approver_key::TRANSFER_ALLOW
                     || transfer_peer::is_op(&r.method)
                     || transfer_local::is_op(&r.method)
             })
@@ -2291,6 +2292,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_status_route::DISCARD
                 | federation::sync_resolve::OP
                 | approver_key::SIGN
+                | approver_key::TRANSFER_ALLOW
                 | approver_key::TAP_SIGN
         ) || login_daemon::Method::parse(&self.method).is_some()
             || transfer_local::is_op(&self.method)
@@ -4322,6 +4324,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             callosum_fleet::DENY_CAPABILITY.to_owned(),
             approver_key::LIFT_CAPABILITY.to_owned(),
             approver_key::TAP_CAPABILITY.to_owned(),
+            approver_key::TRANSFER_ALLOW_CAPABILITY.to_owned(),
             transfer_local::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
@@ -4596,6 +4599,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "approver.key_status".into(), description: Some("Show whether this vault keeps this computer's approval key.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "approver.key_create".into(), description: Some("Make an approval key for a computer that has no other safe place for one.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "approver.sign".into(), description: Some("Sign one approval after the person at this computer has confirmed it.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "approver.transfer_allow".into(), description: Some("Allow a recovery key transfer after the person at this computer has confirmed it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "approver.key_delete".into(), description: Some("Delete the approval key this vault keeps for this computer.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "approver.tap_key_status".into(), description: Some("Show whether this computer has a key for everyday permissions.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "approver.tap_key_create".into(), description: Some("Make this computer's key for everyday permissions, which need only a press.".into()), kind: ManagementOperationKind::Mutate },
@@ -5328,6 +5332,7 @@ mod tests {
                 "fleet-deny-sign/v1",
                 "approver-sign-lift/v1",
                 "approver-tap-key/v1",
+                "vault-recovery-transfer-local/v1",
                 "recovery-key-transfer/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
@@ -5346,6 +5351,19 @@ mod tests {
                 "secret-delete-elsewhere/v1",
                 "secret-copies/v1",
             ]
+        );
+    }
+
+    #[test]
+    fn recovery_transfer_allow_manifest_declares_a_mutation() {
+        let operations = test_access::management_operations();
+        let operation = operations
+            .iter()
+            .find(|op| op.name == "approver.transfer_allow")
+            .unwrap();
+        assert_eq!(
+            operation.kind,
+            subc_protocol::manifest::ManagementOperationKind::Mutate
         );
     }
 
@@ -5651,6 +5669,7 @@ mod tests {
             ("approver.key_status", "Show this computer's approval key"),
             ("approver.key_create", "Make this computer's approval key"),
             ("approver.sign", "Sign an approval after Verify it's you"),
+            ("approver.transfer_allow", "Allow a recovery key transfer"),
             ("approver.key_delete", "Delete this computer's approval key"),
             (
                 "approver.tap_key_status",

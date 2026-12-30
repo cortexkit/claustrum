@@ -36,6 +36,7 @@ use crate::{
 const TRANSFER_CARD: &str = "el-transfer-sign-test";
 const TRANSFER_RECEIVER_NAME: &str = "Vault receiver ✈\u{fe0f}";
 const TRANSFER_QUESTION: &str = "Give the recovery key to Vault receiver ✈ (33333333333333333333333322222222) from 22222222222222222222222222222222?";
+const TRANSFER_SCALAR: [u8; 32] = [0x58; 32];
 
 struct TransferRig {
     rig: Rig,
@@ -51,14 +52,18 @@ impl TransferRig {
     async fn new() -> Self {
         use credentials_core::recovery_transfer::{decode_card_statement, transfer_card};
 
-        let mut rig = Rig::new(148);
-        let public_key = rig.create().await;
+        let rig = Rig::new(148);
+        assert!(rig.store.approver_key(MACHINE).unwrap().is_none());
+        let held = rig
+            .surface
+            .recovery_transfer_peers
+            .set_test_transfer_key(&TRANSFER_SCALAR);
+        let public_key = held.public_key.clone();
         let text = texts::recovery_transfer(&fingerprint(&public_key), TRANSFER_RECEIVER_NAME);
         let statement = URL_SAFE_NO_PAD.encode(&text.statements[0]);
         let parsed = decode_card_statement(&statement).unwrap();
         let card = transfer_card(&parsed).unwrap();
         assert_eq!(card.receiver.name, TRANSFER_RECEIVER_NAME);
-        let held = rig.store.approver_key(MACHINE).unwrap().unwrap();
         let replay = Replay::new(&statement, &json!({"devices":[]}), Some(held));
         replay.install_waiting_desktop(
             &rig.surface.recovery_transfer_peers,
@@ -118,86 +123,131 @@ impl TransferRig {
         assert!(self.rig.signatures().is_empty());
         assert!(!self.replay.has_desktop_proof());
     }
+
+    fn allow_params(&self) -> Value {
+        json!({"statement_b64url": self.pending["vault_recovery_transfer"]["statement_b64url"]})
+    }
+
+    fn verified_allow(&self, reply: &Value, issued_at_ms: u64) {
+        use credentials_core::recovery_transfer::{
+            decode_approval_envelope, verify_approval, ApprovalSigner,
+        };
+
+        assert_eq!(reply.as_object().unwrap().len(), 2);
+        let params = self.allow_params();
+        let statement =
+            decode_card_statement(params["statement_b64url"].as_str().unwrap()).unwrap();
+        let envelope = reply["envelope_b64url"].as_str().unwrap();
+        let signature = reply["signature_b64url"].as_str().unwrap();
+        let fingerprint = fingerprint(&self.public_key);
+        assert_eq!(
+            decode_approval_envelope(envelope, &statement)
+                .unwrap()
+                .issued_at_ms,
+            issued_at_ms
+        );
+        let signer = || ApprovalSigner::LocalDesktop {
+            public_key: &self.public_key,
+        };
+        assert_eq!(
+            verify_approval(&statement, envelope, signature, signer(), issued_at_ms),
+            Ok(fingerprint)
+        );
+        let der = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        let raw = p256::ecdsa::Signature::from_der(&der).unwrap();
+        assert_eq!(URL_SAFE_NO_PAD.encode(raw.to_der().as_bytes()), signature);
+        assert!(verify_approval(
+            &statement,
+            envelope,
+            &URL_SAFE_NO_PAD.encode(raw.to_bytes()),
+            signer(),
+            issued_at_ms
+        )
+        .is_err());
+    }
 }
 
 #[tokio::test]
-async fn recovery_transfer_sign_rejects_extra_parts_and_non_point_fingerprints_before_prompt() {
-    use p256::{elliptic_curve::sec1::ToEncodedPoint, pkcs8::EncodePublicKey};
-
+async fn recovery_transfer_allow_asks_the_exact_question_and_returns_der_without_a_held_key() {
     let mut f = TransferRig::new().await;
-    let key = p256::PublicKey::from_sec1_bytes(&f.public_key).unwrap();
-    let fp_inputs = [
-        fingerprint(key.to_encoded_point(true).as_bytes()),
-        fingerprint(key.to_public_key_der().unwrap().as_bytes()),
-        fingerprint(
-            p256::ecdsa::SigningKey::from_slice(&[0x41; 32])
-                .unwrap()
-                .verifying_key()
-                .to_encoded_point(false)
-                .as_bytes(),
-        ),
-    ];
-    for wrong in fp_inputs {
-        let text = texts::recovery_transfer(&wrong, TRANSFER_RECEIVER_NAME);
-        assert_eq!(f.rig.sign(&text).await, not_signable(Value::Null));
-    }
-    for (field, value) in [
-        ("payloads_b64url", json!([])),
-        ("envelope", Value::Null),
-        ("tap_statement_b64url", json!("dGFw")),
-        ("denies", json!([])),
-        ("unknown", Value::Null),
-    ] {
-        let mut request = params(&f.text);
-        request[field] = value;
-        assert_eq!(
-            f.rig.call(SIGN, request).await,
-            not_signable(Value::Null),
-            "{field}"
-        );
-    }
-    let mut extra = f.text.clone();
-    extra.statements.push(extra.statements[0].clone());
-    assert_eq!(f.rig.sign(&extra).await, not_signable(Value::Null));
+    assert_eq!(f.rig.sign(&f.text).await, not_signable(Value::Null));
     assert!(f.rig.asked().is_empty());
     assert!(f.reads().is_empty());
     f.assert_unsigned();
 
-    let reply = f.rig.sign(&f.text).await;
-    verified(&reply, &f.text.input, &f.public_key);
+    let params = f.allow_params();
+    let mut questions = f.rig.hold();
+    f.rig.request(DESKTOP, 1, TRANSFER_ALLOW, &params).await;
+    let question = wait_for_signal(questions.recv()).await.unwrap();
     assert_eq!(f.rig.asked()[0]["summary"], TRANSFER_QUESTION);
+    assert!(f.reads().is_empty());
+    f.assert_unsigned();
+    f.replay.clock(NOW as u64 + 9);
+    question.answer.send(()).unwrap();
+    let (kind, body) = f.rig.reply().await;
+    assert_eq!(kind, FrameType::Response);
+    f.verified_allow(&body["result"], NOW as u64 + 9);
     assert_eq!(f.reads(), [json!({"elicitation_id": TRANSFER_CARD})]);
-    assert_eq!(
-        f.rig.signatures()[0].payload_hash.as_deref(),
-        Some(fingerprint(&f.text.input).as_str())
-    );
     assert!(f.replay.has_desktop_proof());
-    assert_eq!(f.rig.sign(&f.text).await, not_signable(Value::Null));
+    assert_eq!(
+        f.rig.call(TRANSFER_ALLOW, params).await,
+        not_signable(Value::Null)
+    );
     assert!(f.rig.asked().is_empty());
-    assert_eq!(f.rig.signatures().len(), 1);
 }
 
 #[tokio::test]
-async fn recovery_transfer_sign_reads_the_exact_pending_card_after_the_question() {
+async fn recovery_transfer_allow_refuses_duplicate_parameters_and_other_routes() {
+    let mut f = TransferRig::new().await;
+    let params = f.allow_params();
+    for channel in [UNMARKED, PAIRED_APP, PHONE, SCOPED, MODULE, CALLOSUM] {
+        assert_eq!(
+            f.rig.call_on(channel, TRANSFER_ALLOW, params.clone()).await,
+            (FrameType::Response, uniform_not_found())
+        );
+    }
+    let statement = &params["statement_b64url"];
+    let duplicate = format!(
+        r#"{{"method":"{TRANSFER_ALLOW}","params":{{"statement_b64url":"AA","statement_b64url":{statement}}}}}"#
+    );
+    f.rig
+        .send(FrameType::Request, DESKTOP, 1, duplicate.into_bytes())
+        .await;
+    let (kind, body) = f.rig.reply().await;
+    assert_eq!(kind, FrameType::Error);
+    assert_eq!(body["code"], "invalid_params");
+    assert!(f.rig.asked().is_empty());
+    f.assert_unsigned();
+}
+
+#[tokio::test]
+async fn recovery_transfer_allow_rereads_and_refuses_declined_ended_or_substituted_cards() {
     let mut f = TransferRig::new().await;
     let mut questions = f.rig.hold();
+    let params = f.allow_params();
     for case in [
         "answered",
+        "declined",
         "withdrawn",
         "replaced",
+        "another-statement",
         "missing",
         "refused",
         "no-reply",
     ] {
-        f.rig.request(DESKTOP, 1, SIGN, &params(&f.text)).await;
+        f.rig.request(DESKTOP, 1, TRANSFER_ALLOW, &params).await;
         let question = wait_for_signal(questions.recv()).await.unwrap();
         let mut record = f.pending.clone();
         let before = f.reads().len();
         let reply = match case {
-            "answered" => {
+            "answered" | "declined" => {
                 record["state"] = json!("answered");
                 record["answered_at_ms"] = json!(NOW + 1);
-                record["answered_choice_id"] = json!("allow");
+                record["answered_choice_id"] = json!(if case == "declined" {
+                    "decline"
+                } else {
+                    "allow"
+                });
                 record["answered_route"] = json!({"kind":"phone", "device":"abcdabcdabcdabcdabcdabcdabcdabcd", "build":"production"});
                 Reply::Ok(record)
             }
@@ -207,6 +257,13 @@ async fn recovery_transfer_sign_reads_the_exact_pending_card_after_the_question(
             }
             "replaced" => {
                 record["elicitation_id"] = json!("el-replacement");
+                Reply::Ok(record)
+            }
+            "another-statement" => {
+                let other =
+                    texts::recovery_transfer(&fingerprint(&f.public_key), "Another receiver");
+                record["vault_recovery_transfer"]["statement_b64url"] =
+                    json!(URL_SAFE_NO_PAD.encode(&other.statements[0]));
                 Reply::Ok(record)
             }
             "missing" => Reply::RouteRefusal("elicitation_not_found".into()),
@@ -231,13 +288,12 @@ async fn recovery_transfer_sign_reads_the_exact_pending_card_after_the_question(
 }
 
 #[tokio::test]
-async fn recovery_transfer_sign_checks_cancellation_and_time_after_the_job_is_queued() {
+async fn recovery_transfer_allow_checks_cancellation_and_time_after_the_job_is_queued() {
     for boundary in [
         "cancel-route",
         "close-route",
         "cancel-transfer",
         "changed-back",
-        "lost-signer",
         "sleep",
         "end",
     ] {
@@ -255,14 +311,14 @@ async fn recovery_transfer_sign_checks_cancellation_and_time_after_the_job_is_qu
             resume: gate,
             done,
         });
-        f.rig.request(DESKTOP, 7, SIGN, &params(&f.text)).await;
+        let params = f.allow_params();
+        f.rig.request(DESKTOP, 7, TRANSFER_ALLOW, &params).await;
         wait_for_signal(waiting).await.unwrap();
         assert_eq!(f.reads(), [json!({"elicitation_id": TRANSFER_CARD})]);
         match boundary {
             "cancel-route" => f.rig.send(FrameType::Cancel, DESKTOP, 7, Vec::new()).await,
             "close-route" => f.rig.send(FrameType::Goodbye, DESKTOP, 7, Vec::new()).await,
             "cancel-transfer" => f.replay.cancel(),
-            "lost-signer" => f.rig.store.delete_approver_key(NOW as u64).unwrap(),
             "changed-back" => {
                 for member in [texts::OTHER_MEMBER, MEMBER] {
                     f.rig
@@ -297,6 +353,40 @@ async fn recovery_transfer_sign_checks_cancellation_and_time_after_the_job_is_qu
         }
         f.assert_unsigned();
     }
+}
+
+#[tokio::test]
+async fn recovery_transfer_allow_logs_no_key_statement_envelope_or_signature() {
+    let logs = credentials_core::test_support::log_capture::CapturedLogs::new();
+    let _capture = logs.on_this_thread();
+    let mut f = TransferRig::new().await;
+    let params = f.allow_params();
+    let request = crate::ReadRequest {
+        method: TRANSFER_ALLOW.into(),
+        params: params.clone(),
+    };
+    assert!(!format!("{request:?}").contains(params["statement_b64url"].as_str().unwrap()));
+    let reply = f.rig.call(TRANSFER_ALLOW, params.clone()).await;
+    f.verified_allow(&reply, NOW as u64);
+    f.rig.call(TRANSFER_ALLOW, params.clone()).await;
+    let envelope = reply["envelope_b64url"].as_str().unwrap();
+    logs.assert_never_logged(
+        TRANSFER_ALLOW,
+        [
+            URL_SAFE_NO_PAD.encode(TRANSFER_SCALAR),
+            TRANSFER_SCALAR
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+            format!("{TRANSFER_SCALAR:?}"),
+            URL_SAFE_NO_PAD.encode(&f.public_key),
+            fingerprint(&f.public_key),
+            params["statement_b64url"].as_str().unwrap().to_owned(),
+            envelope.to_owned(),
+            String::from_utf8(URL_SAFE_NO_PAD.decode(envelope).unwrap()).unwrap(),
+            reply["signature_b64url"].as_str().unwrap().to_owned(),
+        ],
+    );
 }
 
 pub(crate) const DESKTOP: u16 = 90;
@@ -781,7 +871,15 @@ async fn approver_calls_answer_only_this_computers_marked_alfonso() {
     rig.create().await;
     let text = texts::permission(&"ab".repeat(32), texts::one_bot());
     for method in [
-        STATUS, CREATE, SIGN, DELETE, TAP_STATUS, TAP_CREATE, TAP_SIGN, TAP_DELETE,
+        STATUS,
+        CREATE,
+        SIGN,
+        TRANSFER_ALLOW,
+        DELETE,
+        TAP_STATUS,
+        TAP_CREATE,
+        TAP_SIGN,
+        TAP_DELETE,
     ] {
         for channel in [UNMARKED, PAIRED_APP, PHONE, SCOPED, MODULE, CALLOSUM] {
             // Malformed parameters get the same answer: nothing read them.
@@ -836,6 +934,11 @@ async fn approver_parameters_are_closed() {
         (TAP_DELETE, json!({"extra":true})),
         (TAP_CREATE, json!([])),
         (TAP_SIGN, json!({})),
+        (TRANSFER_ALLOW, json!({})),
+        (
+            TRANSFER_ALLOW,
+            json!({"statement_b64url":"AA","extra":true}),
+        ),
         (TAP_SIGN, json!(["AA", "AA", "AA"])),
         (
             TAP_SIGN,

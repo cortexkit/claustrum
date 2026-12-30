@@ -2,21 +2,21 @@
 
 use std::{sync::Arc, time::Duration};
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
-    recovery_transfer::{not_too_far_ahead, transfer_card},
-    store::{approver_key::TransferText, EncryptedStore},
+    recovery_transfer::{transfer_card, DesktopTransferKey, Statement},
+    store::EncryptedStore,
 };
 use serde_json::{json, Value};
 use tokio::time::Instant;
 
 use crate::{
     access_cingulate::Cingulate,
+    blocking_task,
     federation::{OutboundClient, OutboundError, HOME_OP_DEADLINE},
 };
 
 use super::{
-    approvals::{giving_question_text, DesktopProof, Record, State},
+    approvals::{giving_question_text, sha256, DesktopProof, DesktopSigner, Record, State},
     clock::TimeSample,
     giving::{
         approvals::{Job, Step},
@@ -36,15 +36,66 @@ pub(crate) enum Refusal {
     RouteClosed,
 }
 
+pub(super) struct TransferKey {
+    key: DesktopTransferKey,
+    pub(super) signer: DesktopSigner,
+}
+
+impl TransferKey {
+    fn new(key: DesktopTransferKey) -> Self {
+        let public_key = key.public_key();
+        let fingerprint = sha256(&public_key);
+        Self {
+            key,
+            signer: DesktopSigner {
+                public_key,
+                fingerprint,
+            },
+        }
+    }
+
+    fn generate() -> Option<Self> {
+        DesktopTransferKey::generate().map(Self::new)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixed(scalar: &[u8; 32]) -> Self {
+        Self::new(DesktopTransferKey::from_scalar_for_test(scalar))
+    }
+}
+
+impl PeerEvidence {
+    pub(super) fn transfer_key(&self) -> Option<Arc<TransferKey>> {
+        let mut slot = self.transfer_key.lock().ok()?;
+        if slot.is_none() {
+            *slot = Some(Arc::new(TransferKey::generate()?));
+        }
+        slot.clone()
+    }
+
+    fn existing_transfer_key(&self) -> Result<Arc<TransferKey>, Refusal> {
+        self.transfer_key
+            .lock()
+            .map_err(|_| Refusal::Store)?
+            .clone()
+            .ok_or(Refusal::NotSignable)
+    }
+}
+
+pub(crate) struct Signed {
+    pub(crate) envelope_b64url: String,
+    pub(crate) signature_b64url: String,
+}
+
 pub(crate) struct Check {
     giving: Arc<GivingService>,
     peers: Arc<PeerEvidence>,
     outbound: Option<OutboundClient>,
     store: Arc<EncryptedStore>,
-    text: TransferText,
+    statement: Statement,
+    transfer_key: Arc<TransferKey>,
     job: Job,
     generation: u64,
-    machine: String,
     question: String,
 }
 
@@ -54,13 +105,16 @@ impl Check {
         outbound: Option<OutboundClient>,
         store: Arc<EncryptedStore>,
         machine: String,
-        text: TransferText,
+        statement: Statement,
     ) -> Result<Self, Refusal> {
         let giving = peers.giving().ok_or(Refusal::NotSignable)?;
+        #[cfg(test)]
         let checked = Arc::clone(&store);
         let keeper = Arc::clone(&giving);
-        let (text, job, generation, machine, question) = tokio::task::spawn_blocking(move || {
-            let card = transfer_card(text.statement()).ok_or(Refusal::NotSignable)?;
+        let transfer_key = peers.existing_transfer_key()?;
+        let fingerprint = transfer_key.signer.fingerprint.clone();
+        let (statement, job, generation, question) = blocking_task(move || {
+            let card = transfer_card(&statement).ok_or(Refusal::NotSignable)?;
             if card.sender.machine_id != machine {
                 return Err(Refusal::NotSignable);
             }
@@ -73,23 +127,10 @@ impl Check {
             };
             let job = keeper
                 .with_giving(|state, now| {
-                    Ok(not_too_far_ahead(now.wall_ms, text.issued_at_ms())
-                        .then(|| {
-                            state.desktop_job(
-                                &key,
-                                text.statement().bytes(),
-                                text.fingerprint(),
-                                now,
-                            )
-                        })
-                        .flatten())
+                    Ok(state.desktop_job(&key, statement.bytes(), &fingerprint, now))
                 })
                 .map_err(|_| Refusal::Store)?
                 .ok_or(Refusal::NotSignable)?;
-            let held = checked.approver_key(&machine).map_err(|_| Refusal::Store)?;
-            if !held.is_some_and(|held| held.registered && held.fingerprint == text.fingerprint()) {
-                return Err(Refusal::NotSignable);
-            }
             let generation = match job.prepared.evidence.candidate() {
                 Some(candidate) => candidate.local_generation(),
                 #[cfg(test)]
@@ -99,7 +140,7 @@ impl Check {
                 #[cfg(not(test))]
                 None => return Err(Refusal::NotSignable),
             };
-            Ok((text, job, generation, machine, question))
+            Ok((statement, job, generation, question))
         })
         .await
         .map_err(|_| Refusal::Store)??;
@@ -108,10 +149,10 @@ impl Check {
             peers,
             outbound,
             store,
-            text,
+            statement,
+            transfer_key,
             job,
             generation,
-            machine,
             question,
         })
     }
@@ -123,7 +164,7 @@ impl Check {
     pub(crate) async fn sign(
         self,
         route_live: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Result<Vec<u8>, Refusal> {
+    ) -> Result<Signed, Refusal> {
         if !route_live() {
             return Err(Refusal::RouteClosed);
         }
@@ -169,7 +210,7 @@ impl Check {
             &value,
             &self.job.key,
             Some(card_id),
-            self.text.statement(),
+            &self.statement,
             &filed.payload,
         )
         .is_some_and(|record| record.state == State::Pending)
@@ -177,7 +218,7 @@ impl Check {
             return Err(Refusal::NotSignable);
         }
         let card_id = card_id.clone();
-        tokio::task::spawn_blocking(move || self.sign_pending(sent, &card_id, &route_live))
+        blocking_task(move || self.sign_pending(sent, &card_id, &route_live))
             .await
             .map_err(|_| Refusal::Store)?
     }
@@ -197,9 +238,7 @@ impl Check {
                 .map_err(|_| Refusal::NotSignable)?;
         }
         let now = self.giving.sample().map_err(|_| Refusal::Store)?;
-        if !state.desktop_job_is_current(&self.job, self.text.fingerprint(), now)
-            || !not_too_far_ahead(now.wall_ms, self.text.issued_at_ms())
-        {
+        if !state.desktop_job_is_current(&self.job, &self.transfer_key.signer.fingerprint, now) {
             return Err(Refusal::NotSignable);
         }
         Ok(now)
@@ -210,7 +249,7 @@ impl Check {
         sent: TimeSample,
         card_id: &str,
         route_live: &dyn Fn() -> bool,
-    ) -> Result<Vec<u8>, Refusal> {
+    ) -> Result<Signed, Refusal> {
         #[cfg(test)]
         let done = {
             let gate = self.peers.desktop_sign_gate.lock().unwrap().take();
@@ -239,20 +278,26 @@ impl Check {
         sent: TimeSample,
         card_id: &str,
         route_live: &dyn Fn() -> bool,
-    ) -> Result<Vec<u8>, Refusal> {
+    ) -> Result<Signed, Refusal> {
         self.check_pending(state, route_live)?;
-        let mut last_check = Ok(());
+        let fingerprint = &self.transfer_key.signer.fingerprint;
         let signed = self
             .store
-            .sign_transfer_text_while_live(&self.machine, &self.text, self.generation, || {
-                last_check = self
-                    .check_pending(state, route_live)
-                    .and_then(|now| check_read_age(sent, now));
-                last_check.is_ok()
+            .while_recovery_transfer_generation(self.generation, || {
+                let now = self.check_pending(state, route_live)?;
+                check_read_age(sent, now)?;
+                let (envelope_b64url, signature_b64url) = self
+                    .transfer_key
+                    .key
+                    .sign_allow(&self.statement, now.wall_ms)
+                    .map_err(|_| Refusal::NotSignable)?;
+                Ok(Signed {
+                    envelope_b64url,
+                    signature_b64url,
+                })
             })
-            .map_err(|_| Refusal::Store)?;
-        last_check?;
-        let signed = signed.ok().flatten().ok_or(Refusal::NotSignable)?;
+            .map_err(|_| Refusal::Store)?
+            .ok_or(Refusal::NotSignable)??;
         if self
             .store
             .recovery_transfer_generation()
@@ -261,23 +306,15 @@ impl Check {
         {
             return Err(Refusal::NotSignable);
         }
-        let held = self
-            .store
-            .approver_key(&self.machine)
-            .map_err(|_| Refusal::Store)?;
-        if !held.is_some_and(|held| held.registered && held.fingerprint == self.text.fingerprint())
-        {
-            return Err(Refusal::NotSignable);
-        }
         let now = self.check_pending(state, route_live)?;
         let proof = DesktopProof {
-            envelope_b64url: URL_SAFE_NO_PAD.encode(self.text.bytes()),
-            fingerprint: self.text.fingerprint().to_owned(),
+            envelope_b64url: signed.envelope_b64url.clone(),
+            fingerprint: fingerprint.clone(),
         };
         if !state.keep_desktop_proof(&self.job.key, card_id, proof, now) {
             return Err(Refusal::NotSignable);
         }
-        Ok(signed.input)
+        Ok(signed)
     }
 }
 

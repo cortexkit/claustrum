@@ -128,6 +128,19 @@ impl RecoveryTransferProgress {
 }
 
 impl EncryptedStore {
+    /// Run a synchronous, store-free step under the writer fence only if the
+    /// giving request's generation has not changed.
+    pub fn while_recovery_transfer_generation<T>(
+        &self,
+        generation: u64,
+        action: impl FnOnce() -> T,
+    ) -> Result<Option<T>, StoreOpError> {
+        self.fenced_write(|tx| {
+            Ok((Self::read_recovery_transfer_generation(tx)? == generation).then(action))
+        })
+        .map_err(Into::into)
+    }
+
     /// Read cleanup obligations on the live store or after an ordinary reopen.
     pub fn recovery_transfer_withdrawals(
         &self,

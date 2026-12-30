@@ -81,6 +81,10 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     (approver_key::STATUS, "Show this computer's approval key"),
     (approver_key::CREATE, "Make this computer's approval key"),
     (approver_key::SIGN, "Sign an approval after Verify it's you"),
+    (
+        approver_key::TRANSFER_ALLOW,
+        "Allow a recovery key transfer",
+    ),
     (approver_key::DELETE, "Delete this computer's approval key"),
     (
         approver_key::TAP_STATUS,

@@ -17,12 +17,11 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     agent_secret::MAX_ENVELOPE_ITEMS,
     federation::is_lower_hex_sha256,
-    recovery_transfer::decode_card_statement,
+    recovery_transfer::{decode_card_statement, Statement},
     store::{
         approver_key::{
             ApprovalText, CardEnvelope, FaultyPart, HeldApproverKey, HeldTapKey, LiftedDocuments,
-            NewApproverKey, Reader, SignableText, TapRefusal, TapText, TransferText,
-            MAX_CARD_DIGESTS,
+            NewApproverKey, Reader, SignableText, TapRefusal, TapText, MAX_CARD_DIGESTS,
         },
         fleet_records::DesktopKeyChange,
     },
@@ -57,6 +56,8 @@ pub(crate) mod tests;
 pub(crate) const STATUS: &str = "approver.key_status";
 pub(crate) const CREATE: &str = "approver.key_create";
 pub(crate) const SIGN: &str = "approver.sign";
+pub(crate) const TRANSFER_ALLOW: &str = "approver.transfer_allow";
+pub(crate) const TRANSFER_ALLOW_CAPABILITY: &str = "vault-recovery-transfer-local/v1";
 pub(crate) const DELETE: &str = "approver.key_delete";
 pub(crate) const TAP_STATUS: &str = "approver.tap_key_status";
 pub(crate) const TAP_CREATE: &str = "approver.tap_key_create";
@@ -75,6 +76,7 @@ pub(crate) enum Op {
     Status,
     Create,
     Sign,
+    TransferAllow,
     Delete,
     TapStatus,
     TapCreate,
@@ -88,6 +90,7 @@ impl Op {
             STATUS => Some(Self::Status),
             CREATE => Some(Self::Create),
             SIGN => Some(Self::Sign),
+            TRANSFER_ALLOW => Some(Self::TransferAllow),
             DELETE => Some(Self::Delete),
             TAP_STATUS => Some(Self::TapStatus),
             TAP_CREATE => Some(Self::TapCreate),
@@ -175,6 +178,17 @@ struct TapSignWire<'a> {
     payload_b64url: &'a str,
 }
 
+#[derive(Deserialize)]
+struct TransferAllowCall {
+    params: TransferAllowWire,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TransferAllowWire {
+    statement_b64url: String,
+}
+
 fn tap_sign_params(params: &Value) -> Option<TapText> {
     if !params.is_object() {
         return None;
@@ -244,25 +258,15 @@ fn sign_params(params: &Value) -> Option<ApprovalText> {
     })
 }
 
-fn transfer_sign_params(params: &Value) -> Option<Result<TransferText, Refusal>> {
-    let fields = params.as_object()?;
-    let statements = fields.get("statements_b64url")?.as_array()?;
-    let statement = statements
-        .iter()
-        .filter_map(Value::as_str)
-        .find_map(|encoded| decode_card_statement(encoded).ok())?;
-    let refusal = Refusal::NotSignable(None);
-    if fields.len() != 2 || statements.len() != 1 {
-        return Some(Err(refusal));
-    }
-    Some(
-        fields
-            .get("input_b64url")
-            .and_then(Value::as_str)
-            .and_then(|input| URL_SAFE_NO_PAD.decode(input).ok())
-            .and_then(|input| TransferText::read(input, statement))
-            .ok_or(refusal),
-    )
+fn is_transfer_sign(params: &Value) -> bool {
+    params["statements_b64url"]
+        .as_array()
+        .is_some_and(|statements| {
+            statements
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|encoded| decode_card_statement(encoded).is_ok())
+        })
 }
 
 #[derive(Debug)]
@@ -339,9 +343,20 @@ pub(crate) async fn serve(
             Some(text) => tap_sign(surface, text).await?,
             None => return bad_params(writer, header).await,
         },
-        Op::Sign => {
-            let transfer = transfer_sign_params(&params);
-            let ordinary = if transfer.is_none() {
+        Op::Sign | Op::TransferAllow => {
+            let live = || admitted_bind(Some(bind), &routes.0, header, &params).is_some();
+            if op == Op::TransferAllow
+                && admitted_bind(Some(bind), &routes.0, header, &Value::Null).is_none()
+            {
+                return send_live_operator_frame(
+                    writer,
+                    header,
+                    routes,
+                    route_result_frame(header, uniform_not_found())?,
+                )
+                .await;
+            }
+            let ordinary = if op == Op::Sign && !is_transfer_sign(&params) {
                 let Some(text) = sign_params(&params) else {
                     return bad_params(writer, header).await;
                 };
@@ -349,20 +364,30 @@ pub(crate) async fn serve(
             } else {
                 None
             };
-            let live = || admitted_bind(Some(bind), &routes.0, header, &params).is_some();
+            let transfer = if op == Op::TransferAllow {
+                let Some(call) = request
+                    .strict_body
+                    .as_deref()
+                    .and_then(|body| serde_json::from_slice::<TransferAllowCall>(body).ok())
+                else {
+                    return bad_params(writer, header).await;
+                };
+                decode_card_statement(&call.params.statement_b64url).ok()
+            } else {
+                None
+            };
             let cancellation = pending.as_ref().map(|pending| pending.cancellation());
             let signing = async {
                 match (transfer, ordinary, cancellation) {
-                    (Some(Ok(text)), _, Some(cancellation)) => {
+                    (Some(statement), _, Some(cancellation)) => {
                         let routes = Arc::clone(routes);
                         let route_live = move || {
                             routes.matches(header.channel, header.epoch)
                                 && cancellation.has_changed().is_ok()
                                 && !*cancellation.borrow()
                         };
-                        sign_transfer(surface, admin, header, text, route_live, live).await
+                        transfer_allow(surface, admin, header, statement, route_live, live).await
                     }
-                    (Some(Err(refusal)), _, _) => Ok(Err(refusal)),
                     (None, Some(text), _) => sign(surface, admin, header, text, live).await,
                     _ => Ok(Err(Refusal::NotSignable(None))),
                 }
@@ -598,11 +623,11 @@ async fn tap_delete(surface: &Arc<ReadSurface>) -> Result<Answer, ModuleError> {
         .map_err(Refusal::from))
 }
 
-async fn sign_transfer(
+async fn transfer_allow(
     surface: &Arc<ReadSurface>,
     admin: &AdminSurface,
     header: EnvelopeHeader,
-    text: TransferText,
+    statement: Statement,
     route_live: impl Fn() -> bool + Send + Sync + 'static,
     live: impl Fn() -> bool,
 ) -> Result<Answer, ModuleError> {
@@ -620,7 +645,7 @@ async fn sign_transfer(
         admin.home().outbound().cloned(),
         Arc::clone(surface.store()),
         machine,
-        text,
+        statement,
     )
     .await
     {
@@ -631,7 +656,8 @@ async fn sign_transfer(
         return Ok(Ok(None));
     }
     let question = OperatorConfirmRequest::new(check.question(), header.channel, header.epoch);
-    if let Err(refusal) = confirm_here(admin.desktop_confirmation(), question, SIGN).await {
+    if let Err(refusal) = confirm_here(admin.desktop_confirmation(), question, TRANSFER_ALLOW).await
+    {
         return Ok(Err(match refusal {
             HereRefusal::Declined => Refusal::Declined,
             HereRefusal::PasswordMissing => Refusal::PasswordMissing,
@@ -644,9 +670,10 @@ async fn sign_transfer(
     let signed = check.sign(route_live).await;
     Ok(if live() {
         match signed {
-            Ok(signature) => Ok(Some(
-                json!({"signature_b64url": URL_SAFE_NO_PAD.encode(signature)}),
-            )),
+            Ok(signed) => Ok(Some(json!({
+                "envelope_b64url": signed.envelope_b64url,
+                "signature_b64url": signed.signature_b64url,
+            }))),
             Err(reason) => refuse(reason),
         }
     } else {

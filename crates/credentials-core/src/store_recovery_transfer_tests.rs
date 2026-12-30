@@ -473,54 +473,30 @@ fn transfer_approval_audit_waits_for_the_writer_and_refuses_a_stale_generation()
 }
 
 #[test]
-fn transfer_approval_audit_refuses_a_replaced_desktop_key() {
-    use crate::{recovery_transfer::RefusalCode, store::approver_key::NewApproverKey};
+fn transfer_approval_audit_uses_the_desktop_proof_check_without_a_registered_key() {
+    use crate::recovery_transfer::RefusalCode;
 
     let (_dir, store) = rig("transfer-audit-desktop-key", SEED);
-    let register = |scalar| {
-        let held = store
-            .keep_approver_key(
-                GIVING_MACHINE,
-                NewApproverKey::from_scalar_for_test(&[scalar; 32]),
-            )
-            .unwrap();
-        store
-            .with_raw_conn(|conn| {
-                conn.execute(
-                    "INSERT INTO fleet_desktop_key (singleton, public_key) VALUES (1, ?1)",
-                    [&held.public_key],
-                )
-            })
-            .unwrap();
-        held.fingerprint
-    };
-    let old = register(1);
-    store.delete_approver_key(1).unwrap();
-    let replacement = register(2);
-    assert_ne!(old, replacement);
-
+    assert!(store.approver_key(GIVING_MACHINE).unwrap().is_none());
     let before = store.read_audit(None).unwrap();
     let statement = statement();
     let generation = store.recovery_transfer_generation().unwrap();
-    let append = |fingerprint: &str| {
+    let append = |desktop_proof| {
         store
             .append_recovery_transfer_approved_while_live(
                 &statement,
                 "guarded-card",
                 RecoveryTransferApproverRoute::LocalDesktop,
-                fingerprint,
+                APPROVER_KEY,
                 generation,
-                || Ok(()),
+                || desktop_proof,
             )
             .unwrap()
     };
-    let refused = append(&old);
+    let refused = append(Err(RefusalCode::TransferApprovalInvalid));
     assert_eq!(store.read_audit(None).unwrap(), before);
     assert_eq!(refused.unwrap_err(), RefusalCode::TransferApprovalInvalid);
-    assert_eq!(
-        append(&replacement).unwrap().op,
-        "recovery_key_transfer_approved"
-    );
+    assert_eq!(append(Ok(())).unwrap().op, "recovery_key_transfer_approved");
     assert_eq!(store.verify_audit_chain().unwrap(), None);
 }
 

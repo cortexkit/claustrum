@@ -306,7 +306,7 @@ async fn recovery_refusal_names_the_computer_that_gave_the_reported_reason() {
     };
     assert_eq!(
         words::refusal(failure.code(), failure.other_computer.as_deref(), None),
-        "Nobody can approve this on Travel (bbbbbbbb) right now. Open Alfonso there, update it if you can, and try again. (recovery_no_approver)"
+        "Nobody can allow this on Travel (bbbbbbbb) right now. Open Alfonso there and sign in to it if it asks, or use a phone that is paired with Travel (bbbbbbbb). Alfonso may need an update. (recovery_no_approver)"
     );
 }
 

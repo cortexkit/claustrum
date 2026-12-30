@@ -1409,6 +1409,7 @@ mod connectors_contract {
                 | "approver.key_status"
                 | "approver.key_create"
                 | "approver.sign"
+                | "approver.transfer_allow"
                 | "approver.key_delete"
                 | "approver.tap_key_status"
                 | "approver.tap_key_create"

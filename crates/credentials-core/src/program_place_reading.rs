@@ -137,7 +137,10 @@ pub(crate) struct RequestPaths {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RequestReadError {
+    // Only the native reader compares the caller's file with the approved places.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Stale,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     NotListed,
     Refused(ProgramRefusal),
 }

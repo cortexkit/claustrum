@@ -407,7 +407,9 @@ fn select_program_input(
         .written
         .as_ref()
         .map_err(|error| match *error {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             RequestReadError::Stale => E::Stale,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             RequestReadError::NotListed => E::NotListed,
             RequestReadError::Refused(reason) => E::Refused(reason),
         })?;
@@ -514,7 +516,8 @@ fn program_start_was_spent(
     )
 }
 
-#[cfg(test)]
+// These tests file and approve runs, which the vault only serves on Linux and macOS.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "store_secret_program_use/filing_tests.rs"]
 mod filing_tests;
 
@@ -525,6 +528,7 @@ mod tests {
         audit::{AuditCtx, AuditOp},
         secret::Secret,
         store::taxonomy_tests::{reopen, rig},
+        test_support::absolute_program_test_path,
     };
     use serde_json::{json, Value};
 
@@ -533,8 +537,11 @@ mod tests {
 
     fn members() -> Value {
         json!({
-            "use": "program_input", "program": "/opt/tools/archiver", "written": "/bin/archiver",
-            "sha256": "a".repeat(64), "args": ["", "a b\"c"], "workdir": "/work/example",
+            "use": "program_input",
+            "program": absolute_program_test_path("/opt/tools/archiver"),
+            "written": absolute_program_test_path("/bin/archiver"),
+            "sha256": "a".repeat(64), "args": ["", "a b\"c"],
+            "workdir": absolute_program_test_path("/work/example"),
             "start_id": START, "purpose": "save an archive", "expects": "an archive", "undoable": "no"
         })
     }
@@ -1072,11 +1079,11 @@ mod tests {
                         ProgramStart::Used
                     );
                     for (member, different) in [
-                        ("program", json!("/bin/another")),
-                        ("written", json!("/bin/another")),
+                        ("program", json!(absolute_program_test_path("/bin/another"))),
+                        ("written", json!(absolute_program_test_path("/bin/another"))),
                         ("sha256", json!("b".repeat(64))),
                         ("args", json!(["a b\"c", ""])),
-                        ("workdir", json!("/other")),
+                        ("workdir", json!(absolute_program_test_path("/other"))),
                         ("purpose", json!("another purpose")),
                         ("expects", json!("another result")),
                         ("undoable", json!("yes")),

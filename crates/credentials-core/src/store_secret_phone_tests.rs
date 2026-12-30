@@ -860,7 +860,8 @@ fn an_older_phone_pairing_lookup_cannot_replace_a_newer_observation() {
 
 #[test]
 fn phone_list_prepares_grant_statements_once_per_call() {
-    let source = include_str!("store_secret_phone.rs");
+    // A Windows checkout can have CRLF even though the source is the same.
+    let source = include_str!("store_secret_phone.rs").replace("\r\n", "\n");
     let list = source.split("\nfn list(\n").nth(1).unwrap();
     let loop_start = list.find("for secret in &mut secrets").unwrap();
     for statement in ["let mut grants = tx.prepare", "let mut flows = tx.prepare"] {

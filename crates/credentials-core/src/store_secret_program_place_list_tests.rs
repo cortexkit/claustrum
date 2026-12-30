@@ -1,6 +1,7 @@
 use super::*;
 use crate::program_place_reading::{ProgramReadError, ProgramReading, ProgramRefusal};
 use crate::store::FleetPageInputs;
+use crate::test_support::absolute_program_test_path;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::{oneshot, Mutex};
@@ -51,31 +52,31 @@ fn program_place_list_sample_contains_all_states_and_only_this_computers_places(
     );
     let web_owner = owner("web", web);
     let only_owner = owner("only", only);
-    let confirmed = file("/opt/sample/backup-a");
+    let confirmed = file(absolute_program_test_path("/opt/sample/backup-a"));
     let mut ids = Vec::new();
     for (owner, chosen, resolved, refusal) in [
         (
             web_owner,
             "/opt/sample/working",
-            confirmed.file.as_str(),
+            "/opt/sample/backup-a",
             None,
         ),
         (web_owner, "/opt/sample/moved", "/opt/sample/backup-b", None),
         (
             only_owner,
             "/opt/sample/gone",
-            confirmed.file.as_str(),
+            "/opt/sample/backup-a",
             Some(ProgramRefusal::Missing),
         ),
         (
             only_owner,
             "/opt/sample/refused",
-            confirmed.file.as_str(),
+            "/opt/sample/backup-a",
             Some(ProgramRefusal::PathUnsafe),
         ),
     ] {
         let place = store
-            .add_secret_program_place(owner, chosen, &confirmed, NOW)
+            .add_secret_program_place(owner, &absolute_program_test_path(chosen), &confirmed, NOW)
             .unwrap()
             .place;
         let ticket = store
@@ -84,7 +85,7 @@ fn program_place_list_sample_contains_all_states_and_only_this_computers_places(
         let observed = match refusal {
             Some(reason) => ProgramReading::refused(reason),
             None => ProgramReading {
-                file: Some(resolved.to_owned()),
+                file: Some(absolute_program_test_path(resolved)),
                 identity: Some(ProgramFileIdentity {
                     device: 1,
                     inode: 2,
@@ -108,7 +109,7 @@ fn program_place_list_sample_contains_all_states_and_only_this_computers_places(
                 machine_id: Some(AWAY),
                 ..web_owner
             },
-            "/opt/sample/away",
+            &absolute_program_test_path("/opt/sample/away"),
             &confirmed,
             NOW,
         )
@@ -129,6 +130,18 @@ fn program_place_list_sample_contains_all_states_and_only_this_computers_places(
                     let id = place["place_id"].as_str().unwrap();
                     let index = ids.iter().position(|actual| actual == id).unwrap();
                     place["place_id"] = json!(format!("{:032x}", index + 1));
+                    #[cfg(windows)]
+                    {
+                        // Check the native paths, then drop the drive for the published sample.
+                        let sample_path = |value: &mut Value| {
+                            *value = json!(value.as_str().unwrap().strip_prefix("C:").unwrap());
+                        };
+                        sample_path(&mut place["path"]);
+                        sample_path(&mut place["file"]);
+                        if let Some(found) = place.get_mut("found") {
+                            sample_path(&mut found["file"]);
+                        }
+                    }
                 }
                 places.sort_by(|a, b| a["place_id"].as_str().cmp(&b["place_id"].as_str()));
             }
@@ -237,7 +250,10 @@ async fn program_place_lists_show_the_cache_during_refresh_and_can_refresh_again
 }
 
 fn add_listed_place(store: &EncryptedStore, owner: SecretProgramPlaceOwner<'_>) {
-    let confirmed = file(format!("/opt/sample/{}", owner.name));
+    let confirmed = file(absolute_program_test_path(&format!(
+        "/opt/sample/{}",
+        owner.name
+    )));
     store
         .add_secret_program_place(owner, &confirmed.file, &confirmed, NOW)
         .unwrap();

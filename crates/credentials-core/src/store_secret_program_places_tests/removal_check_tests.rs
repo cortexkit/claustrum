@@ -1,13 +1,14 @@
 use super::*;
+use crate::test_support::absolute_program_test_path;
 
 #[test]
 fn program_removal_checks_route_and_phone_home_but_allows_terminal_cleanup_without_value() {
     let (_root, store) = rig("program-removal-gates", 52);
     let incarnation = put(&store, &api_key("sample", "authorization_bearer"));
     let owner = owner("sample", &incarnation);
-    let path = "/synthetic/entry";
+    let path = absolute_program_test_path("/synthetic/entry");
     let place = store
-        .add_secret_program_place(owner, path, &file(path), NOW)
+        .add_secret_program_place(owner, &path, &file(&path), NOW)
         .unwrap()
         .place;
     let remove = |allow_elsewhere, live| {

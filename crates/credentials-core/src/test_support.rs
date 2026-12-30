@@ -9,6 +9,17 @@ pub mod secret_page;
 
 pub use ready_store::{open_ready_sqlite, write_ready_store};
 
+/// Spell a synthetic program path without relying on a real file or current drive.
+pub fn absolute_program_test_path(path: &str) -> String {
+    assert!(path.starts_with('/'));
+    // A leading slash roots a path, but Windows also needs a drive to make it absolute.
+    if cfg!(windows) {
+        format!("C:{path}")
+    } else {
+        path.to_owned()
+    }
+}
+
 thread_local! {
     static KEEP_DRIVE_FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

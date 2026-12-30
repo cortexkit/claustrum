@@ -26,6 +26,8 @@ mod reread;
 mod resolve;
 #[path = "store_restore_names.rs"]
 pub(super) mod restore_names;
+#[path = "store_sync_secret_members.rs"]
+pub(super) mod secret_members;
 pub use resolve::{present_sync_items, valid_sync_items, SyncResolve, SyncResolveCandidate};
 #[path = "store_sync_status.rs"]
 mod status;

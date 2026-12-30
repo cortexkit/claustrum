@@ -71,7 +71,7 @@ impl LegacyBackings {
             return Ok(LegacyBacking::default());
         };
         let equal = readable.is_some_and(|(scope, envelope)| {
-            matches!(item.decode(), live::SyncValue::Secret(kept_scope, kept_material)
+            matches!(item.decode(), live::SyncValue::Secret(kept_scope, kept_material, _)
                 if *scope == kept_scope && agent_secret::open(key, incarnation, name, scope, envelope)
                     .is_ok_and(|material| material == kept_material))
         });

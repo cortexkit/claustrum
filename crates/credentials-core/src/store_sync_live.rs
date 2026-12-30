@@ -54,6 +54,10 @@ struct SecretFields<'a> {
     kind: &'a str,
     scope: Value,
     material: &'a str,
+    #[serde(rename = "lineage")]
+    _lineage: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "rule_ids")]
+    _rule_ids: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -68,10 +72,13 @@ pub(super) struct CredentialValue {
     account_id: Option<String>,
 }
 
-#[derive(PartialEq, Eq)]
 pub(super) enum SyncValue {
     Credential(Box<CredentialValue>),
-    Secret(SecretScope, SecretMaterial),
+    Secret(
+        SecretScope,
+        SecretMaterial,
+        Option<super::secret_members::SecretMembers>,
+    ),
     /// What this build can't read: something a newer vault wrote, or a secret for an address
     /// that isn't allowed any more. It is kept and passed on unchanged, but never installed,
     /// until a build that reads it takes it in.
@@ -88,7 +95,7 @@ impl SyncValue {
             (Self::Credential(a), Self::Credential(b)) => {
                 a.record.kind == b.record.kind && a.record.payload == b.record.payload
             }
-            (Self::Secret(a_scope, a_material), Self::Secret(b_scope, b_material)) => {
+            (Self::Secret(a_scope, a_material, _), Self::Secret(b_scope, b_material, _)) => {
                 a_scope == b_scope && a_material == b_material
             }
             (Self::Waiting(a), Self::Waiting(b)) => a == b,
@@ -103,9 +110,9 @@ impl SyncValue {
         }
     }
 
-    /// Whether two copies of one item version agree. A writer leaves the account id out
-    /// for a vault that hasn't declared that it reads it, so one version can arrive both
-    /// with and without it. Two different account ids are still a difference.
+    /// One version can arrive with or without members that the recipient learned to read.
+    /// Lineage and rule identities are not secret content. Two different account IDs still
+    /// describe a change to the credential.
     pub(super) fn same_version_value(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Credential(a), Self::Credential(b))
@@ -113,7 +120,10 @@ impl SyncValue {
             {
                 a.equal_but_for_account_id(b)
             }
-            _ => self == other,
+            (Self::Secret(..), Self::Secret(..)) => self.equal_group(other),
+            (Self::Credential(a), Self::Credential(b)) => a == b,
+            (Self::Waiting(a), Self::Waiting(b)) => a == b,
+            _ => false,
         }
     }
 }
@@ -311,7 +321,8 @@ fn read_value(name: &ItemName, value: &Value) -> Option<SyncValue> {
             let material = agent_secret::decode_deposit_plaintext(fields.kind, &frame).ok()?;
             let scope = decode_scope(fields.kind, &fields.scope)?;
             agent_secret::validate_material_for_scope(&scope, &material).ok()?;
-            Some(SyncValue::Secret(scope, material))
+            let members = super::secret_members::SecretMembers::read(&scope, value)?;
+            Some(SyncValue::Secret(scope, material, members))
         }
     }
 }
@@ -1859,7 +1870,7 @@ impl EncryptedStore {
                 };
                 self.sync_credential_tx(tx, id, winner.owner, value, old_value, apply.now)?
             }
-            SyncValue::Secret(scope, material) => {
+            SyncValue::Secret(scope, material, members) => {
                 if current_value
                     .as_ref()
                     .is_some_and(|old| old.equal_group(&winner.value))
@@ -1869,6 +1880,14 @@ impl EncryptedStore {
                     delete_secret_tx(self, tx, row, apply.now)?;
                     let incarnation =
                         self.sync_create_secret_tx(tx, row, scope, material, apply.now)?;
+                    super::secret_members::install(
+                        tx,
+                        &incarnation,
+                        scope,
+                        &winner.id,
+                        winner.version,
+                        members.as_ref(),
+                    )?;
                     if let Some((_, machine)) = local_programs::split_address(id) {
                         local_programs::bind_row_tx(tx, &incarnation, machine)?;
                     }

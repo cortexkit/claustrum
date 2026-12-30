@@ -1,6 +1,6 @@
 //! Vault-side snapshots and delivery state for the sync hub transport.
 
-use super::{account_id, apply, features, handover, live, memory, status, *};
+use super::{account_id, apply, features, handover, live, memory, secret_members, status, *};
 use crate::{
     hub_counters::HubGeneration,
     sync_seal::{PublicKey, SecretsMode},
@@ -483,7 +483,7 @@ impl EncryptedStore {
             if kind == Kind::List && !ordinary_preflight {
                 return Ok(None);
             }
-            let (mut plain, floor, digest, left_out) =
+            let (mut plain, floor, digest, left_out, enriched) =
                 match self.outgoing_content(tx, target, own_box, own_key_id, kind, abandon_id)? {
                     Outgoing::Unreadable => {
                         set_active_once(
@@ -499,7 +499,8 @@ impl EncryptedStore {
                         floor,
                         digest,
                         left_out,
-                    } => (plain, floor, digest, left_out),
+                        enriched,
+                    } => (plain, floor, digest, left_out, enriched),
                 };
             if kind != Kind::EmptyAbandon && !force && stream.digest.as_deref() == Some(&digest) {
                 return Ok(None);
@@ -524,6 +525,11 @@ impl EncryptedStore {
                 memory::record_left_out_tx(tx, target.fingerprint, target.stream_key)?;
             }
             if let Plaintext::List(list) = &mut plain {
+                for item in &list.items {
+                    if enriched.contains(&item.item_id) {
+                        secret_members::persist_projection(tx, &self.key, item)?;
+                    }
+                }
                 list.generation = generation.get().to_string();
                 list.for_you.floor = floor;
             }
@@ -607,11 +613,20 @@ impl EncryptedStore {
         kind: Kind,
         abandon_id: Option<String>,
     ) -> rusqlite::Result<Outgoing> {
+        let mut enriched = BTreeSet::new();
         let mut plain = match kind {
             Kind::Ended => Plaintext::Ended {},
             _ => {
                 let (items, notes) = if kind == Kind::List {
-                    let Some(mut items) = owned_items(conn, &self.key, own_box)? else {
+                    let capable = features::declares(
+                        conn,
+                        target.fingerprint,
+                        target.stream_key,
+                        super::edit_backfill::SECRET_EDIT_CAPABILITY,
+                    )?;
+                    let Some(mut items) =
+                        owned_items(conn, &self.key, own_box, capable, &mut enriched)?
+                    else {
                         return Ok(Outgoing::Unreadable);
                     };
                     features::hold_back_unreadable(
@@ -669,6 +684,7 @@ impl EncryptedStore {
             floor,
             digest,
             left_out,
+            enriched,
         })
     }
 
@@ -775,6 +791,7 @@ enum Outgoing {
         digest: [u8; 32],
         /// Remembered deletions were left out so that the list fits.
         left_out: bool,
+        enriched: BTreeSet<String>,
     },
 }
 
@@ -789,6 +806,8 @@ fn owned_items(
     conn: &Connection,
     key: &MasterKey,
     own_box: &str,
+    capable: bool,
+    enriched: &mut BTreeSet<String>,
 ) -> rusqlite::Result<Option<Vec<Item>>> {
     let local_only = this_computer_only::local_only(conn)?;
     let mut stmt = conn.prepare(
@@ -812,7 +831,7 @@ fn owned_items(
         if corrupt {
             return Ok(None);
         }
-        let Some((bytes, _)) = live::open_owned_value(key, &id, &name, version, &blob) else {
+        let Some((bytes, decoded)) = live::open_owned_value(key, &id, &name, version, &blob) else {
             return Ok(None);
         };
         let value =
@@ -828,7 +847,15 @@ fn owned_items(
             })
             .transpose()?;
         let version = (version, row.get(4)?);
-        items.push(Item::own(id, own_box.into(), name, version, from, value));
+        let mut item = Item::own(id, own_box.into(), name, version, from, value);
+        match secret_members::project(&mut item, &decoded, capable) {
+            secret_members::Projection::Enriched => {
+                enriched.insert(item.item_id.clone());
+            }
+            secret_members::Projection::Withheld => continue,
+            secret_members::Projection::Unchanged => {}
+        }
+        items.push(item);
     }
     Ok(Some(items))
 }
@@ -910,6 +937,145 @@ mod tests {
         store
             .record_sync_delivery(&target(key), OWN, write)
             .unwrap();
+    }
+
+    #[test]
+    fn sync_secret_members_are_prepared_once_and_do_not_change_the_legacy_list() {
+        use crate::agent_secret::{self, SecretMaterial};
+        use base64::{
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+            Engine as _,
+        };
+        use serde_json::json;
+
+        const ITEM: &str = "77889900aabbccdd112233445566eeff";
+        const VERSION: u64 = 7;
+        let name = SyncName::Secret("legacy");
+        let (_root, store, key) = setup("sync-lineage-legacy");
+        let (_copy_root, copy, copy_key) = setup("sync-lineage-copy");
+        let frame = agent_secret::deposit_plaintext(&SecretMaterial::ApiKey(
+            b"fixture-example-key".to_vec().into(),
+        ));
+        let value = json!({"kind":"agent_api_key","scope":{
+            "host":"example.com","path_prefix":"","location":"authorization_bearer"},
+            "material":STANDARD.encode(frame.expose())});
+        let put = agent_secret::SecretPut {
+            name: "legacy".into(),
+            kind: "agent_api_key".into(),
+            host: Some("example.com".into()),
+            path_prefix: None,
+            port: None,
+            location: Some("authorization_bearer".into()),
+            origin: None,
+            rules: None,
+            origins: None,
+            program: None,
+            r#use: None,
+            targets: None,
+            material_b64url: URL_SAFE_NO_PAD.encode(frame.expose()),
+        };
+        for vault in [&store, &copy] {
+            startup_complete(vault);
+            vault.secret_put_audited(&put, "operator:test").unwrap();
+            vault.fenced_write(|tx| {
+                let lineage: String = tx.query_row("SELECT lineage FROM agent_secrets WHERE name = 'legacy'", [], |r| r.get(0))?;
+                assert!(crate::federation::is_lower_hex_16_bytes(&lineage));
+                assert!(tx.execute("DELETE FROM sync_owned_items WHERE domain = 'secret' AND name = 'legacy'", [])? > 0);
+                let envelope = seal_owned_value(&vault.key, name, ITEM, VERSION, &serde_json::to_vec(&value).unwrap())?;
+                tx.execute("INSERT INTO sync_owned_items (item_id, domain, name, version, created_at_ms, envelope)
+                            VALUES (?1, 'secret', 'legacy', ?2, 1, ?3)", params![ITEM, sql_i64(VERSION)?, envelope])?;
+                associate_backing_tx(tx, name, ITEM)?;
+                tx.execute("UPDATE agent_secrets SET lineage = NULL, held_item = ?1, held_version = ?2 WHERE name = 'legacy'",
+                    params![ITEM, sql_i64(VERSION)?])?;
+                Ok(())
+            }).unwrap();
+        }
+        let declare = |vault: &EncryptedStore, capable| {
+            let features = if capable {
+                vec![super::super::edit_backfill::SECRET_EDIT_CAPABILITY.into()]
+            } else {
+                Vec::new()
+            };
+            vault
+                .record_sync_peer_features(vec![(PEER.into(), STREAM.into(), features)], || true)
+                .unwrap();
+        };
+        let legacy = snapshot(&store, &key, true).unwrap();
+        let before: Value = serde_json::from_slice(legacy.plaintext()).unwrap();
+        assert!(before["items"][0]["value"] == value);
+        deliver(&store, &key, &legacy);
+        let matches = || {
+            store
+                .sync_outgoing_matches_delivered(&target(&key), OWN, &key.key_id(), true)
+                .unwrap()
+        };
+        assert_eq!(matches(), Some(true));
+
+        declare(&store, true);
+        declare(&copy, true);
+        assert_eq!(matches(), Some(false));
+        store
+            .fenced_write(|tx| {
+                tx.execute_batch(
+                    "CREATE TRIGGER stop_lineage BEFORE UPDATE OF lineage ON agent_secrets BEGIN
+                 SELECT RAISE(ABORT, 'fixture stops lineage write');
+             END;",
+                )
+            })
+            .unwrap();
+        assert!(store
+            .prepare_sync_write(&target(&key), OWN, &key.key_id(), true, false)
+            .is_err());
+        store
+            .fenced_write(|tx| {
+                let blob: Vec<u8> = tx.query_row(
+                    "SELECT envelope FROM sync_owned_items WHERE item_id = ?1",
+                    [ITEM],
+                    |r| r.get(0),
+                )?;
+                let (_, decoded) = live::open_owned_value(
+                    &store.key,
+                    ITEM,
+                    &ItemName::of(tx, name)?,
+                    VERSION,
+                    &blob,
+                )
+                .unwrap();
+                assert!(matches!(decoded, live::SyncValue::Secret(_, _, None)));
+                tx.execute_batch("DROP TRIGGER stop_lineage")
+            })
+            .unwrap();
+
+        let enriched = snapshot(&store, &key, true).unwrap();
+        let another = snapshot(&copy, &copy_key, true).unwrap();
+        let expected = format!("{ITEM}@{VERSION}");
+        for write in [&enriched, &another] {
+            let list: Value = serde_json::from_slice(write.plaintext()).unwrap();
+            let item = &list["items"][0];
+            assert_eq!(item["version"], VERSION);
+            assert_eq!(item["value"]["lineage"], expected);
+            assert_eq!(item["value"]["rule_ids"], json!([null]));
+        }
+        assert_eq!(
+            store
+                .with_raw_conn(|conn| conn.query_row(
+                    "SELECT lineage FROM agent_secrets WHERE name = 'legacy'",
+                    [],
+                    |r| r.get::<_, String>(0)
+                ))
+                .unwrap(),
+            expected
+        );
+
+        declare(&store, false);
+        assert_eq!(matches(), Some(true));
+        assert!(snapshot(&store, &key, true).is_none());
+        declare(&store, true);
+        let retry = snapshot(&store, &key, true).unwrap();
+        assert!(retry.plaintext() == enriched.plaintext());
+        deliver(&store, &key, &retry);
+        assert_eq!(matches(), Some(true));
+        assert!(snapshot(&store, &key, true).is_none());
     }
 
     #[test]

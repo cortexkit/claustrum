@@ -66,7 +66,7 @@ pub(in crate::store) fn elsewhere_from_snapshot(
             .iter()
             .find(|candidate| candidate.id == backing)
             .or(candidates.first());
-        let Some(SyncValue::Secret(scope, _)) = served.map(|candidate| &candidate.value) else {
+        let Some(SyncValue::Secret(scope, ..)) = served.map(|candidate| &candidate.value) else {
             continue;
         };
         let scope = scope.clone();

@@ -335,17 +335,24 @@ async fn saved_secret_lists_only_project_remote_coverage_for_the_same_item() {
     input.rows[0].subject.destination.as_mut().unwrap().r#use = json!({"location":"header:X-Api-Key","rules":[
         {"host":"a.test","path_prefix":"/reports"},{"host":"b.test","path_prefix":"/reports"},{"host":"c.test","path_prefix":"/reports"}]});
     let copy = keep_copy(&guard, &store, input, 1).await;
-    let listed = |id| {
+    let listed = |items| {
         let report = GrantStateReport {
-            sync: Some(json!({"items":[{"item_id":id,"version":1,"in_use":true}]})),
+            sync: Some(json!({"items":items})),
             ..report(ReportedGrantState::Live, PAGE_NOW)
         };
         let reply = page(&store, &reports(&[(OTHER, &copy, report)]));
         reply["other_computers"][0]["secrets"][0]["fleet_grants"][0].clone()
     };
-    assert!(listed(other_id).get("covers").is_none());
+    let item = |id, in_use| json!({"item_id":id,"version":1,"in_use":in_use});
+    let matching = listed(vec![item(shared_id, true)]);
+    for items in [
+        vec![item(other_id, true)],
+        vec![item(shared_id, false), item(other_id, true)],
+    ] {
+        assert!(listed(items).get("covers").is_none());
+    }
     assert_eq!(
-        listed(shared_id)["covers"],
+        matching["covers"],
         json!({
             "rules":[{"host":"a.test","path_prefix":"/reports"}],
             "unconfirmed":{"rules":[{"host":"b.test","path_prefix":"/reports"}]}
@@ -391,7 +398,7 @@ async fn saved_secret_lists_only_project_remote_coverage_for_the_same_item() {
     crate::test_support::secret_page::record_secret_edit_sample(
         "flow-remote-coverage.json",
         json!({
-            "method":"secret.list", "flow_grant":grant, "legacy_agent_grant":listed(shared_id),
+            "method":"secret.list", "flow_grant":grant, "legacy_agent_grant":matching,
         }),
     );
 }

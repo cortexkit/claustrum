@@ -550,6 +550,22 @@ fn phone_deposit_rebuilds_aad_and_checks_current_member_before_replay() {
     );
     let result = run(&store, Some("pair-A"), &PhoneOperation::Deposit(d.clone())).unwrap();
     assert_eq!(result["status"], "stored");
+    let lineage = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT lineage FROM agent_secrets WHERE incarnation=?1",
+                [result["incarnation"].as_str().unwrap()],
+                |row| row.get::<_, Option<String>>(0),
+            )
+        })
+        .unwrap();
+    assert!(
+        lineage
+            .as_deref()
+            .is_some_and(crate::federation::is_lower_hex_16_bytes),
+        "a website deposit needs a lineage even without sync"
+    );
     assert_eq!(
         run(&store, Some("pair-A"), &PhoneOperation::Deposit(d.clone())).unwrap(),
         json!({"status":"already_stored"})
@@ -886,11 +902,26 @@ fn phone_list_sweeps_only_after_current_registration() {
     let incarnation = result["incarnation"].as_str().unwrap();
     store.fenced_write(|tx| {
         for (id,duration,expiry) in [("expired","hour",1000),("live","hour",1001),("permanent","permanent",0)] {
-            tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256) VALUES (?1,'token',?2,'prefrontal-core','head','h','scope',?3,?4,0,'hash')",rusqlite::params![id,incarnation,duration,expiry])?;
+            tx.execute(
+                "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,
+                 scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,covered)
+                 VALUES (?1,'token',?2,'prefrontal-core','head','h','scope',?3,?4,0,'hash',
+                 (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=?2))",
+                rusqlite::params![id, incarnation, duration, expiry],
+            )?;
         }
         Ok(())
     }).unwrap();
     let before = snapshot(&store);
+    // At the projection's wall clock, both timed permissions have expired. A refused
+    // edit leaves those rows in the store but doesn't count them as permissions kept.
+    let projected = store
+        .secret_edit_listed_row("token", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(projected["grants"].as_array().unwrap().len(), 3);
+    assert_eq!(projected["edit_keeps"]["permissions"], 1);
+    assert_eq!(snapshot(&store), before);
     assert_eq!(
         run(&store, None, &PhoneOperation::List),
         Err(SecretError::PhoneNotRegistered)

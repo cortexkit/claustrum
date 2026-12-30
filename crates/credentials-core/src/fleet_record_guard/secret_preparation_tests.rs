@@ -137,6 +137,39 @@ pub(super) fn assert_preparation_state(
         .unwrap();
 }
 
+#[test]
+fn flow_install_status_ends_a_pending_preparation_when_its_key_is_quarantined() {
+    let (_dir, _, store) = secret_rig();
+    seed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let call = flow_call();
+    let prepared = guard
+        .prepare_secret_permission(&store, 1, SecretPreparation::FlowSecret(&call))
+        .unwrap();
+    let status = || {
+        let flow = &call.flow;
+        store
+            .flow_install_status(&flow.install_id, flow.version, &flow.code_hash, || 2)
+            .unwrap()
+    };
+    assert_eq!(status()["items"][0]["state"], "pending");
+
+    // A failed read can quarantine the key without cancelling a preparation for it.
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE agent_secrets SET state='corrupt' WHERE name=?1",
+                [&call.name],
+            )?;
+            assert!(tx.test_preparation_active(&prepared.record_id)?);
+            Ok(())
+        })
+        .unwrap();
+    let ended = status();
+    assert_eq!(ended["items"][0]["record_id"], prepared.record_id);
+    assert_eq!(ended["items"][0]["state"], "ended");
+}
+
 #[tokio::test]
 async fn flow_preparation_survives_restart_replaces_only_its_binding_and_can_be_cancelled() {
     let (dir, descriptor, store) = secret_rig();

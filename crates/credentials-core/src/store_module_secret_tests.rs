@@ -623,6 +623,47 @@ fn module_secret_archive_preserves_high_version_and_renames_rollback_when_audit_
 }
 
 #[test]
+fn module_secret_legacy_archive_name_cannot_be_deleted_by_the_module_or_put_back() {
+    use crate::admin_approval::ApprovalGuard;
+
+    let (_root, store) = rig("module-legacy-archive-name", 209);
+    let owner = owner("callosum");
+    let name = "identity.before-1";
+    put(&store, owner.as_str(), "identity");
+    // Older vaults let modules use this name for ordinary settings, before it meant
+    // a saved identity. The restore writer can still populate an unprotected row.
+    store
+        .module_secret_write(|tx| {
+            store.insert_prepared_module_secret_tx(
+                tx,
+                &owner,
+                name,
+                b"ordinary setting",
+                AuditCtx::admin(AuditOp::ModuleSecretCreate),
+            )
+        })
+        .unwrap();
+    assert!(!store.get_module_secret(&owner, name).unwrap().protected);
+    let before = snapshot(&store);
+
+    assert_eq!(
+        store.delete_module_secret(&owner, name, Some(1)),
+        Err(ModuleSecretError::Protected)
+    );
+    assert_eq!(snapshot(&store), before);
+    assert!(matches!(
+        store.put_back_module_secret_approved(
+            &owner,
+            name,
+            AuditCtx::admin(AuditOp::ModuleSecretPutBack),
+            ApprovalGuard::EXEMPT,
+        ),
+        Err(StoreOpError::ModuleSecret(ModuleSecretError::Protected))
+    ));
+    assert_eq!(snapshot(&store), before);
+}
+
+#[test]
 fn module_secret_set_aside_refuses_when_the_last_slot_fills_after_preview() {
     let (_root, store) = rig("module-archive-capacity-race", 209);
     let module = owner("callosum");

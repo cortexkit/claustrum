@@ -2661,15 +2661,14 @@ fn help_verb(verb: &str) -> String {
              51 if it is shorter). Nobody can recover it for you: make a recovery key as\n\
              well, with ck auth recovery-key create.\n\
              \n\
-             If you lost the password of an unscoped vault that never held anything,\n\
-             start again with --replace-empty. The old vault and its key move to\n\
-             a folder named\n\
+             If you lost the password of a vault that never held anything, start again with\n\
+             --replace-empty. The old vault and its key move to a folder named\n\
              <vault folder>.aside-<date> beside it, and a new vault takes its place. A\n\
              vault that holds something stays as it is (exit 53): use ck auth recover.\n\
              \n\
-             A vault prepared by Keep both is scoped. It uses its own key slots and\n\
-             refuses --key-path and CK_MASTER_KEY_PATH. On a scoped vault,\n\
-             --replace-empty exits 54 without moving the vault or its key.\n\
+             A vault that Keep both set up keeps its key under a name of its own. It\n\
+             refuses --key-path and CK_MASTER_KEY_PATH, and --replace-empty exits 54\n\
+             without moving the vault or its key.\n\
              \n\
              A folder that came back from a backup already has its key: use\n\
              ck auth recover, not this command."

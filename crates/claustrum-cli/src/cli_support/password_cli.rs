@@ -46,8 +46,8 @@ pub(super) const KEY_PASSWORD_HELP: &str = "ck auth key password [--password-std
     Set or change the vault's password. A vault that keeps its key another way\n\
     moves to a password: the key is sealed, checked, and then deleted from its\n\
     old place. Stop the vault first for a move (ck module stop claustrum).\n\
-    A scoped vault (Keep both) can change its password if it already uses one,\n\
-    but this command cannot move its key from another source.\n\
+    A vault that Keep both set up can change its password if it already uses\n\
+    one, but this command cannot move its key from another source.\n\
     Changing a password works while the vault runs, and leaves it open.\n\
     Exit 51: the new password has fewer than 12 characters. Exit 52: the current\n\
     password is wrong. In both cases nothing was changed. Only on Linux.";

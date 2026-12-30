@@ -1437,6 +1437,14 @@ mod phone_value_deposits {
 
 mod phone_website_edits {
     use super::*;
+    use base64::{engine::general_purpose, Engine as _};
+    use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
+    use std::{
+        future::{poll_fn, Future},
+        pin::Pin,
+        task::Poll,
+    };
+    use tokio::sync::{mpsc, oneshot};
 
     const EDIT_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     const NOOP_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -1508,7 +1516,6 @@ mod phone_website_edits {
                 json!({"host":"x.test","location":"authorization_bearer"}),
             ),
             ("items", json!([])),
-            ("material_b64url", json!("not-a-value")),
             ("v", json!(1)),
             ("enrollment_token", json!("not-a-token")),
         ] {
@@ -1537,6 +1544,94 @@ mod phone_website_edits {
         );
         assert!(requests(&rig).is_empty());
         assert_eq!(audit_len(&rig.store), before);
+    }
+
+    #[tokio::test]
+    async fn a_phone_website_edit_cannot_replace_the_saved_value() {
+        let rig = rig(189);
+        let incarnation = secret(&rig.store, SECRET);
+        let before = audit_len(&rig.store);
+        let replacement = SecretMaterial::ApiKey(b"synthetic-replacement-value".to_vec().into());
+        let mut request = body(&incarnation);
+        request["material_b64url"] = json!(
+            general_purpose::URL_SAFE_NO_PAD.encode(deposit_plaintext(&replacement).expose())
+        );
+
+        let reply = call(&rig, SECRET_EDIT, request).await;
+        assert_eq!(
+            code(&reply),
+            "invalid_params",
+            "a website edit must not accept a replacement value"
+        );
+        assert!(
+            requests(&rig).is_empty(),
+            "the phone must not be asked to approve a replacement"
+        );
+        assert_eq!(audit_len(&rig.store), before, "no edit may be written");
+    }
+
+    #[tokio::test]
+    async fn a_phone_can_edit_with_the_reviewed_versions_in_either_order() {
+        use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
+
+        let rig = rig(194);
+        let material = SecretMaterial::ApiKey(KEY_CANARY.to_vec().into());
+        let material = general_purpose::STANDARD.encode(deposit_plaintext(&material).expose());
+        // Two computers have the same key and scope; there is no conflict to resolve.
+        for (writer, item) in [("a", "1"), ("b", "2")] {
+            let writer = writer.repeat(32);
+            let list = json!({
+                "kind":"list", "generation":"1", "notes":[],
+                "items":[{"item_id":item.repeat(32), "owner":writer,
+                    "name":{"domain":"secret","id":SECRET}, "version":1,"created_at_ms":1_700_000_000_000i64,
+                    "value":{"kind":"agent_api_key","scope":{"host":"x.test","path_prefix":"","location":"authorization_bearer"},
+                        "material":material}}],
+                "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}
+            });
+            let context = SyncReadContext {
+                fingerprint: &writer,
+                writer_box: &writer,
+                stream_key: "fixture",
+                own_box: "cccccccccccccccccccccccccccccccc",
+                generation: 1,
+            };
+            assert_eq!(
+                rig.store
+                    .apply_verified_sync_list(&context, &serde_json::to_vec(&list).unwrap())
+                    .unwrap(),
+                SyncApplyOutcome::Applied
+            );
+        }
+        let row = rig
+            .store
+            .secret_edit_listed_row(SECRET, None)
+            .unwrap()
+            .unwrap();
+        let incarnation = row["incarnation"].as_str().unwrap();
+        let mut request = body(incarnation);
+        request["revision"] = row["revision"].clone();
+        let mut items = rig.store.sync_items_for("secret", SECRET).unwrap().unwrap();
+        assert_eq!(items.len(), 2);
+        items.sort_unstable_by(|a, b| b.item_id.cmp(&a.item_id));
+        request["items"] = json!(items);
+
+        let edited = call(&rig, SECRET_EDIT, request.clone()).await;
+        assert_eq!(
+            edited["status"], "edited",
+            "sending the reviewed versions out of item ID order must not block an edit: {edited}"
+        );
+        request["items"].as_array_mut().unwrap().reverse();
+        let retry = call(&rig, SECRET_EDIT, request).await;
+        assert_eq!(
+            retry["status"], "already_edited",
+            "reordering the same versions must not change the edit receipt: {retry}"
+        );
+        assert_eq!(retry["revision"], edited["revision"]);
+        assert_eq!(
+            requests(&rig).len(),
+            1,
+            "retrying must not ask the phone to approve the same edit again"
+        );
     }
 
     #[tokio::test]
@@ -1586,6 +1681,165 @@ mod phone_website_edits {
                 .unwrap()
                 .unwrap()["revision"],
             1
+        );
+    }
+
+    async fn wait_for_edit_prompt(
+        request: Pin<&mut impl Future<Output = Option<Value>>>,
+        prompts: &mut mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    ) -> oneshot::Sender<()> {
+        tokio::select! {
+            answer = prompts.recv() => answer.expect("confirmation provider must stay attached"),
+            reply = request => panic!("the edit replied before asking the phone: {reply:?}"),
+        }
+    }
+
+    fn revision(rig: &Rig) -> u64 {
+        rig.store
+            .secret_edit_listed_row(SECRET, None)
+            .unwrap()
+            .unwrap()["revision"]
+            .as_u64()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_phone_edit_refuses_a_port_if_a_reader_loses_support_during_confirmation() {
+        use crate::tests::federation_fixture_support::SharedCallosumStandIn;
+        use credentials_core::agent_secret::PORT_RULE_CAPABILITY;
+
+        let rig = rig_with(195, None, |_, _| None);
+        let incarnation = secret(&rig.store, SECRET);
+        let before = audit_len(&rig.store);
+        let supervisor = SharedCallosumStandIn::start(rig.db.parent().unwrap()).await;
+        let supports_ports =
+            |module| json!({"module_id":module,"capabilities":{"provides":[PORT_RULE_CAPABILITY]}});
+        supervisor.set_catalog_modules(vec![supports_ports("cingulate"), supports_ports("aft")]);
+        assert!(rig
+            .admin
+            .home()
+            .attach_outbound(federation::OutboundClient::for_daemon(
+                supervisor.connection_file(),
+                "claustrum",
+                Some("phone-website-edit")
+            )));
+        let (confirm, mut prompts) = StandIn::hold(&rig.admin);
+        let mut edit = body(&incarnation);
+        edit["scope"] = json!({"rules":[{"host":"x.test","port":8443}]});
+        let phone = phone();
+        let mut request = std::pin::pin!(call_as(&rig, &phone, Ok(roster()), SECRET_EDIT, edit));
+        let yes = wait_for_edit_prompt(request.as_mut(), &mut prompts).await;
+        assert!(confirm.requests.lock().unwrap()[0]
+            .summary
+            .contains("x.test:8443"));
+        assert_eq!(
+            supervisor.catalog_reads(),
+            1,
+            "the port was supported when reviewed"
+        );
+
+        supervisor.set_catalog_modules(vec![supports_ports("cingulate")]);
+        yes.send(()).unwrap();
+        let reply = request.await.expect("the phone's route is still open");
+        assert_eq!(
+            code(&reply),
+            "secret_port_unsupported",
+            "an approval cannot save a port the tools can no longer read"
+        );
+        assert_eq!(supervisor.catalog_reads(), 2);
+        assert_eq!(revision(&rig), 1, "the old websites must stay in place");
+        assert_eq!(audit_len(&rig.store), before);
+    }
+
+    #[derive(PartialEq, Eq)]
+    enum RouteClose {
+        BeforeWrite,
+        AfterWrite,
+    }
+
+    fn confirmed_edit_with_route_close(close: RouteClose) -> (Option<Value>, u64, usize) {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let rig = rig_with(195, None, |_, _| None);
+                let incarnation = secret(&rig.store, SECRET);
+                let before = audit_len(&rig.store);
+                let mut writes = rig.store.subscribe_writes();
+                let (_confirm, mut prompts) = StandIn::hold(&rig.admin);
+                let phone = phone();
+                let mut request = std::pin::pin!(call_as(
+                    &rig,
+                    &phone,
+                    Ok(roster()),
+                    SECRET_EDIT,
+                    body(&incarnation)
+                ));
+                let yes = wait_for_edit_prompt(request.as_mut(), &mut prompts).await;
+
+                // Queue the write behind the only blocking worker. The phone's answer
+                // can be handled while the route is live, but the edit cannot finish yet.
+                let (started, ready) = oneshot::channel();
+                let (release, blocked) = oneshot::channel::<()>();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    started.send(()).unwrap();
+                    let _ = blocked.blocking_recv();
+                });
+                ready.await.unwrap();
+                yes.send(()).unwrap();
+                poll_fn(|cx| {
+                    assert!(
+                        request.as_mut().poll(cx).is_pending(),
+                        "the confirmed write is still queued"
+                    );
+                    Poll::Ready(())
+                })
+                .await;
+
+                let close_route = || rig.epochs.lock().unwrap().remove(&CHANNEL);
+                if close == RouteClose::BeforeWrite {
+                    assert_eq!(close_route(), Some(EPOCH));
+                }
+                release.send(()).unwrap();
+                blocker.await.unwrap();
+                if close == RouteClose::AfterWrite {
+                    // Leave the reply future unpolled until the store's commit signal.
+                    tokio::time::timeout(std::time::Duration::from_secs(5), writes.changed())
+                        .await
+                        .expect("the approved edit must commit")
+                        .unwrap();
+                    assert_eq!(close_route(), Some(EPOCH));
+                }
+                let reply = request.await;
+                (reply, revision(&rig), audit_len(&rig.store) - before)
+            })
+    }
+
+    #[test]
+    fn a_phone_route_closed_after_yes_cannot_write_the_queued_edit() {
+        let (reply, revision, audits) = confirmed_edit_with_route_close(RouteClose::BeforeWrite);
+        assert_eq!(
+            revision, 1,
+            "a yes from the closed route must not change the key's websites"
+        );
+        assert_eq!(audits, 0, "there was no authorized edit to record");
+        assert_eq!(reply, None, "no reply belongs on the closed route");
+    }
+
+    #[test]
+    fn a_successful_phone_edit_does_not_reply_on_a_route_closed_after_commit() {
+        let (reply, revision, audits) = confirmed_edit_with_route_close(RouteClose::AfterWrite);
+        assert_eq!(
+            revision, 2,
+            "the approved websites were saved before the route closed"
+        );
+        assert_eq!(audits, 1, "the successful edit was recorded once");
+        assert_eq!(
+            reply, None,
+            "a committed edit must not send a success reply on a closed route"
         );
     }
 

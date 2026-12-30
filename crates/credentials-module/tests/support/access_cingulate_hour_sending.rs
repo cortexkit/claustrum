@@ -117,13 +117,13 @@ impl Sending {
             },
         };
         let sqlite = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
-        Arc::new(
-            EncryptedStore::open(
-                sqlite,
-                MasterKey::from_bytes([crate::operator_op_tests::SEED; MASTER_KEY_LEN]),
-            )
-            .unwrap(),
+        let store = EncryptedStore::open(
+            sqlite,
+            MasterKey::from_bytes([crate::operator_op_tests::SEED; MASTER_KEY_LEN]),
         )
+        .unwrap();
+        store.fleet_records_caught_up(MIGRATION_FLEET, 0).unwrap();
+        Arc::new(store)
     }
 
     fn restart(&mut self) {

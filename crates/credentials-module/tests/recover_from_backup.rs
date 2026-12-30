@@ -202,7 +202,10 @@ mod success {
         recovery::{self, derive_engram_key, RecoveryChange, RecoveryChangeActor, RecoveryKey},
         resolver::{self, KeySlot, KeySource},
         secret::Secret,
-        store::EncryptedStore,
+        store::{
+            fleet_guard_state::{GuardBook, StandingHold},
+            EncryptedStore,
+        },
         MasterKey,
     };
     use serde_json::{json, Value};
@@ -721,6 +724,10 @@ mod success {
     }
 
     fn recover(input: Input, already_recovered: bool) {
+        restore(input, already_recovered, false);
+    }
+
+    fn restore(input: Input, already_recovered: bool, test_fleet_state: bool) {
         let temp = common::tmp_root("backup-restore");
         let root = temp.canonicalize().unwrap().join("private");
         create_private_directory_exclusive(&root).unwrap();
@@ -733,6 +740,7 @@ mod success {
         let master = MasterKey::generate().unwrap();
         let key = RecoveryKey::new([42; 32]);
         let snapshot = snapshot(&root, &master, &key);
+        let old_question = test_fleet_state.then(|| seed_backup_fleet(&snapshot.db, &master));
         let wrap_name = snapshot.wrap_name().to_owned();
         let jwt_path = root.join("account.jwt");
         let jwt = account_file(&jwt_path);
@@ -906,6 +914,126 @@ mod success {
         assert!(status
             .lines()
             .any(|line| line == format!("recovery key id {}", recovery::recovery_key_id(&key))));
+        if let Some(old_question) = old_question {
+            assert_recovered_fleet(&data_dir.join("store.db"), &master, &old_question);
+        }
+    }
+
+    const FLEET: &str = "00000000000000000000000000000002";
+    const HELD: &str = "backup-hold";
+
+    fn fleet_store(path: &Path, master: &MasterKey) -> EncryptedStore {
+        let sqlite = cortexkit_store::open_sqlite(&StorageDescriptor {
+            module_id: MODULE_ID.into(),
+            storage_namespace: STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: path.to_str().unwrap().into(),
+            },
+        })
+        .unwrap();
+        EncryptedStore::open(sqlite, MasterKey::from_bytes(*master.as_bytes())).unwrap()
+    }
+
+    fn fleet_book(store: &EncryptedStore, hold: Option<&str>) {
+        let book = GuardBook::decode(
+            &json!({"box_id":COMPUTER,"fleet_id":FLEET,"hold":hold,"membership":"M",
+                "devices":[],"computers":[]}),
+            COMPUTER,
+        )
+        .unwrap();
+        store
+            .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
+            .unwrap();
+        store
+            .fleet_guard_rechecked(store.fleet_guard_book_epoch().unwrap())
+            .unwrap();
+    }
+
+    fn shared_allowed(path: &Path, store: &EncryptedStore) -> bool {
+        let mut conn = rusqlite::Connection::open(path).unwrap();
+        let tx = conn.transaction().unwrap();
+        store.shared_fleet_allowed_in(&tx, FLEET).unwrap()
+    }
+
+    fn seed_backup_fleet(path: &Path, master: &MasterKey) -> String {
+        let store = fleet_store(path, master);
+        store.fleet_name_current(FLEET).unwrap();
+        store.start_fleet_guard().unwrap();
+        fleet_book(&store, None);
+        let old = store.fleet_guard_catch_up_request().unwrap().unwrap();
+        store
+            .record_fleet_caught_up(Some(FLEET), 1, Some(&old))
+            .unwrap();
+        assert!(shared_allowed(path, &store));
+        fleet_book(&store, Some(HELD));
+
+        // Model a return that the vault has already verified and retained. The command
+        // must preserve the stored bytes; signature verification isn't part of restore.
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute(
+                "INSERT INTO fleet_retained_signed_returns (fleet_id, record_id, record_digest, container_hash, container)
+                 VALUES (?1, 'kept', 'digest', 'hash', X'0102')",
+                [FLEET],
+            )
+            .unwrap();
+        old
+    }
+
+    fn assert_recovered_fleet(path: &Path, master: &MasterKey, old_question: &str) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        assert_eq!(
+            StandingHold::read(&conn).unwrap(),
+            Some(StandingHold {
+                id: HELD.into(),
+                fleet: Some(FLEET.into())
+            }),
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT container FROM fleet_retained_signed_returns WHERE record_id = 'kept'",
+                [],
+                |row| row.get::<_, Vec<u8>>(0)
+            )
+            .unwrap(),
+            vec![1, 2],
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT invalidation_cause FROM fleet_paused_fleets WHERE fleet_id = ?1",
+                [FLEET],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+            "recovery",
+        );
+        drop(conn);
+
+        let store = fleet_store(path, master);
+        store.start_fleet_guard().unwrap();
+        fleet_book(&store, Some(HELD));
+        assert!(!shared_allowed(path, &store));
+        assert_eq!(store.fleet_guard_catch_up_request().unwrap(), None);
+
+        fleet_book(&store, None);
+        let retired = store.fleet_guard_catch_up_request().unwrap().unwrap();
+        assert_ne!(retired, old_question);
+        store
+            .record_fleet_caught_up(Some(FLEET), 2, Some(old_question))
+            .unwrap();
+        assert!(!shared_allowed(path, &store));
+        let fresh = store.fleet_guard_catch_up_request().unwrap().unwrap();
+        assert_ne!(fresh, retired);
+        store
+            .record_fleet_caught_up(Some(FLEET), 3, Some(&fresh))
+            .unwrap();
+        assert!(shared_allowed(path, &store));
+    }
+
+    #[test]
+    fn backup_recovery_keeps_hold_and_returns_but_requires_a_fresh_catch_up() {
+        restore(Input::PasskeyFile, false, true);
     }
 
     #[cfg(unix)]

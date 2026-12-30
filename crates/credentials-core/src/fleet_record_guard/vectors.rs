@@ -216,7 +216,7 @@ fn action_id(name: &str) -> &str {
 async fn replay_published_effective_sets(vectors: &Value) {
     for case in vectors["effective"].as_array().unwrap() {
         let (_dir, _, store) = rig();
-        fleet(&store, FLEET);
+        ready_fleet(&store, FLEET);
         app(&store, "demo", "20418", Some(AGENT));
         let guard = FleetRecordGuard::new(MACHINE.into());
         let reports = Reports::default();

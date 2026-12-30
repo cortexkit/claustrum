@@ -25,18 +25,22 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 
 #[path = "../../../credentials-module/tests/fixtures/fleet_deny_sign_producer.rs"]
 mod deny_producer;
+#[path = "inventory_tests.rs"]
+mod inventory_tests;
 #[path = "../../../credentials-module/tests/fixtures/fleet_revoke_producer.rs"]
 mod producer;
 #[path = "../../../credentials-module/tests/fixtures/permissions_secret_fleet_producer.rs"]
 mod secret_producer;
 #[path = "shown_tests.rs"]
 mod shown_tests;
+#[path = "watch_key_book_tests.rs"]
+mod watch_key_book_tests;
 
 const MACHINE: &str = "0000000000000000000000000000000a";
 const PEER: &str = "0000000000000000000000000000000b";
-const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-fn callosum_unavailable() -> crate::federation::OutboundError {
+pub(super) fn callosum_unavailable() -> crate::federation::OutboundError {
     crate::federation::OutboundError::Unavailable("no reply".into())
 }
 
@@ -85,6 +89,10 @@ impl RevokeRig {
         install_bot(&store, &db);
         let phone = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
         let devices = json!({"devices":[phone_row(&db, 1, &phone)]});
+        surface.fleet_carrier.set_test_book(
+            &surface,
+            &fixture_watch_book(&surface, &devices, &json!({"peers":[]})),
+        );
         let (out, calls) = mpsc::unbounded_channel();
         let attempts = AtomicUsize::new(0);
         assert!(surface
@@ -552,7 +560,7 @@ async fn every_way_to_remove_a_secret_grant_reaches_connected_devices_without_a_
     }
 }
 
-fn fingerprint(bytes: &[u8]) -> String {
+pub(super) fn fingerprint(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()
@@ -560,7 +568,7 @@ fn fingerprint(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn revoke(index: u64, issuer: &str) -> (RecordKey, Value) {
+pub(super) fn revoke(index: u64, issuer: &str) -> (RecordKey, Value) {
     let id = format!("{index:032x}");
     let record = json!({"cancels":[{"grant_id":"11".repeat(16)}], "computers":"fleet",
         "fleet_id":FLEET, "id":id, "issued_at_ms":100, "issuer":issuer, "kind":"fleet-revoke/v1"});
@@ -584,6 +592,62 @@ async fn deliver(surface: &Arc<ReadSurface>, params: &Value) {
     assert_eq!(
         GuardOp::Deliver.run(surface, None, params).await.unwrap(),
         Some(json!({}))
+    );
+}
+
+#[tokio::test]
+async fn signed_returns_only_give_a_transient_wire_refusal_while_unverified() {
+    let (surface, _, store, db, _root) = scoped_rig_with_db(236);
+    let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let id = "1c".repeat(16);
+    let grant_id = "2e".repeat(16);
+    let phone = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let (raw, bytes) =
+        fixtures::device_revoke_for_computer(id.clone(), FLEET, grant_id.clone(), 2, PEER, &phone);
+    conn.execute(
+        "INSERT INTO fleet_local_revoke_intents
+            (fleet_id, machine_id, record_id, record_digest, record, grant_id, issued_at_ms,
+             state, computers, refused) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 2, 'refused', json_array(?2), 1)",
+        rusqlite::params![FLEET, PEER, id, fingerprint(&raw), raw, grant_id],
+    ).unwrap();
+    let device = phone.verifying_key().to_encoded_point(false);
+    let fingerprint = fingerprint(device.as_bytes());
+    let mut bad: Value = serde_json::from_slice(&bytes).unwrap();
+    bad["signature"] = json!(URL_SAFE_NO_PAD.encode([0; 64]));
+    let bad = serde_json::to_vec(&bad).unwrap();
+    let mut book = json!({"box_id": MACHINE, "fleet_id": FLEET, "hold": "hold",
+                          "membership": "members", "devices": [], "computers": []});
+    surface.fleet_carrier.set_test_book(&surface, &book);
+    assert_eq!(
+        GuardOp::Deliver
+            .run(&surface, None, &params(&bytes))
+            .await
+            .unwrap(),
+        Some(json!({"error":{"code":"record_unsettled","class":"transient"}}))
+    );
+
+    book["devices"] = json!([{"fingerprint": fingerprint, "registered_at_ms": 1,
+                              "public_key_b64url": URL_SAFE_NO_PAD.encode(device.as_bytes())}]);
+    surface.fleet_carrier.set_test_book(&surface, &book);
+    deliver(&surface, &params(&bad)).await;
+    assert!(store
+        .with_fleet_record_transaction(|tx| Ok(tx.unresolved_own_removal_count(FLEET)? == 1))
+        .unwrap());
+    deliver(&surface, &params(&bytes)).await;
+    assert_eq!(
+        store
+            .with_fleet_record_transaction(|tx| tx.unresolved_own_removal_count(FLEET))
+            .unwrap(),
+        0
+    );
+    book["hold"] = Value::Null;
+    surface.fleet_carrier.set_test_book(&surface, &book);
+    deliver(&surface, &params(&bytes)).await;
+    assert_eq!(
+        GuardOp::Held.run(&surface, None, &json!({})).await.unwrap(),
+        Some(json!({"containers_b64url":[]}))
     );
 }
 
@@ -648,7 +712,9 @@ fn phone_row(path: &Path, fingerprint_id: u8, key: &SigningKey) -> Value {
          VALUES (?1, 'fixture-pairing', zeroblob(32), ?2, 1)",
         rusqlite::params![device, bytes],
     ).unwrap();
-    phone_observation(&device, bytes)
+    let mut row = phone_observation(&device, bytes);
+    row["approval_public_key_b64url"] = json!(URL_SAFE_NO_PAD.encode(bytes));
+    row
 }
 
 fn peer_snapshot(pair: &Ed25519KeyPair) -> Value {
@@ -662,6 +728,39 @@ fn peer_snapshot(pair: &Ed25519KeyPair) -> Value {
         "key_record":{"keys":{"fleet_record_ed25519":{"version":"1","pub":hex}}}}]})
 }
 
+pub(crate) fn fixture_watch_book(surface: &ReadSurface, devices: &Value, peers: &Value) -> Value {
+    let devices = devices["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some(json!({"fingerprint": row.get("approval_key_fingerprint")?,
+            "public_key_b64url": row.get("approval_public_key_b64url")?,
+            "registered_at_ms": row.get("fleet_since_ms")?}))
+        })
+        .collect::<Vec<_>>();
+    let computers = peers["peers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let encoded = row
+                .pointer("/key_record/keys/fleet_record_ed25519/pub")?
+                .as_str()?;
+            let public = (0..encoded.len())
+                .step_by(2)
+                .map(|pos| u8::from_str_radix(&encoded[pos..pos + 2], 16))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            Some(json!({"box_id": row.get("machine_id")?, "paired": true,
+            "public_keys_b64url": [URL_SAFE_NO_PAD.encode(public)]}))
+        })
+        .collect::<Vec<_>>();
+    json!({"box_id": surface.fleet_record_guard().unwrap().machine_id(),
+        "fleet_id": surface.store().fleet_current_id().unwrap(), "membership": "test",
+        "devices": devices, "computers": computers})
+}
+
 struct CarrierStub {
     devices: Arc<Mutex<Value>>,
     peers: Arc<Mutex<Value>>,
@@ -671,6 +770,11 @@ struct CarrierStub {
 
 impl CarrierStub {
     fn attach(surface: &Arc<ReadSurface>, devices: Value, peers: Value, fail_first: bool) -> Self {
+        if !surface.store().fleet_current_id().unwrap().is_empty() {
+            surface
+                .fleet_carrier
+                .set_test_book(surface, &fixture_watch_book(surface, &devices, &peers));
+        }
         let (send, reports) = mpsc::unbounded_channel();
         let (device_read, device_reads) = mpsc::unbounded_channel();
         let devices = Arc::new(Mutex::new(devices));
@@ -689,6 +793,7 @@ impl CarrierStub {
                         reply
                     }
                     keybook::PEERS => reply_peers.lock().unwrap().clone(),
+                    lifecycle::RESYNC => json!({}),
                     REPORT => {
                         // Report tasks can still finish as the test closes its receiver.
                         let _ = send.send(call.request["params"].clone());
@@ -709,6 +814,17 @@ impl CarrierStub {
             reports,
             device_reads,
         }
+    }
+
+    fn install_book(&self, surface: &ReadSurface) {
+        surface.fleet_carrier.set_test_book(
+            surface,
+            &fixture_watch_book(
+                surface,
+                &self.devices.lock().unwrap(),
+                &self.peers.lock().unwrap(),
+            ),
+        );
     }
 
     async fn report(&mut self, key: &RecordKey, seq: u64, state: &str, reason: Option<&str>) {
@@ -740,7 +856,7 @@ fn carrier_timer(
     (quiescent, crate::AbortOnDrop(task))
 }
 
-fn ready_surface(surface: Arc<ReadSurface>) -> Arc<ReadSurface> {
+pub(super) fn ready_surface(surface: Arc<ReadSurface>) -> Arc<ReadSurface> {
     Arc::new(
         Arc::try_unwrap(surface)
             .ok()
@@ -1056,6 +1172,11 @@ async fn fleet_desktop_key_changes_reevaluate_held_records_and_commit_with_audit
     let register = |public: &[u8]| json!({"public_key_b64url":URL_SAFE_NO_PAD.encode(public)});
     let registered = wrap_result(json!({"state":"registered"}));
     let none = wrap_result(json!({"state":"none"}));
+    let watch = |devices: Value| {
+        surface.fleet_carrier.set_test_book(&surface,
+        &json!({"box_id": MACHINE, "fleet_id": FLEET, "membership": "fixture", "devices": devices, "computers": []}))
+    };
+    watch(json!([]));
 
     let (one, params) = hold(1, &first, &first_fp);
     GuardOp::Deliver.run(&surface, None, &params).await.unwrap();
@@ -1063,6 +1184,19 @@ async fn fleet_desktop_key_changes_reevaluate_held_records_and_commit_with_audit
     assert_eq!(
         ask(DESKTOP_REGISTER, register(&first_public)).await,
         registered
+    );
+    assert_eq!(answer(&one).reason.as_deref(), Some("signer_unknown"));
+    watch(json!([{"fingerprint": first_fp, "registered_at_ms": 10,
+        "public_key_b64url": URL_SAFE_NO_PAD.encode(&first_public)}]));
+    assert!(
+        surface
+            .fleet_carrier
+            .recheck(
+                &surface,
+                None,
+                credentials_core::fleet_record_guard::Recheck::Retry
+            )
+            .await
     );
     assert_eq!(answer(&one).state, ResultState::Applied);
 
@@ -1092,15 +1226,14 @@ async fn fleet_desktop_key_changes_reevaluate_held_records_and_commit_with_audit
         ask(DESKTOP_REGISTER, register(&second_public)).await,
         registered
     );
-    assert_eq!(answer(&two).state, ResultState::Applied);
+    assert_eq!(answer(&two).reason.as_deref(), Some("signer_unknown"));
+    watch(json!([{"fingerprint": second_fp, "registered_at_ms": 20,
+        "public_key_b64url": URL_SAFE_NO_PAD.encode(&second_public)}]));
 
     peers_available.store(false, Ordering::Relaxed);
     let (three, params) = hold(3, &second, &second_fp);
     GuardOp::Deliver.run(&surface, None, &params).await.unwrap();
-    assert_eq!(
-        answer(&three).reason.as_deref(),
-        Some("keybook_unavailable")
-    );
+    assert_eq!(answer(&three).state, ResultState::Applied);
     peers_available.store(true, Ordering::Relaxed);
     assert_eq!(ask(DESKTOP_REMOVE, json!({})).await, none);
     assert_eq!(answer(&three).state, ResultState::Applied);
@@ -2363,14 +2496,14 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
         future::{poll_fn, Future},
         task::Poll,
     };
-    use tokio::sync::oneshot;
 
     let (surface, _, store, db, _root) = scoped_rig_with_db(236);
     let surface = ready_surface(surface);
     store.fleet_name_current(FLEET).unwrap();
     let conn = rusqlite::Connection::open(db).unwrap();
     conn.execute(
-        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)
+         ON CONFLICT(fleet_id) DO UPDATE SET paused = 1",
         [FLEET],
     )
     .unwrap();
@@ -2393,29 +2526,16 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
     assert!(paused());
     assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), None);
     assert!(!writes.has_changed().unwrap());
-
-    let (started, reading) = oneshot::channel();
-    let (release, stalled) = oneshot::channel();
-    let wait = std::sync::Mutex::new(Some((started, stalled)));
-    assert!(surface
-        .fleet_carrier
-        .stub
-        .set(Arc::new(move |call| {
-            match call.request["method"].as_str().unwrap() {
-                keybook::DEVICES => {
-                    let (started, stalled) = wait.lock().unwrap().take().unwrap();
-                    Box::pin(async move {
-                        started.send(()).unwrap();
-                        stalled.await.unwrap();
-                        Ok(json!({"devices":[]}))
-                    })
-                }
-                keybook::PEERS => Box::pin(std::future::ready(Ok(json!({"peers":[]})))),
-                REPORT => Box::pin(std::future::ready(Ok(json!({"queued":true})))),
-                _ => panic!("unexpected method"),
-            }
-        }))
-        .is_ok());
+    let question = store.test_fleet_catch_up_question(FLEET).unwrap();
+    surface.fleet_carrier.set_test_book(
+        &surface,
+        &json!({"box_id": MACHINE,
+        "fleet_id":FLEET,"membership":"test","devices":[],"computers":[]}),
+    );
+    store
+        .fleet_guard_rechecked(store.fleet_guard_book_epoch().unwrap())
+        .unwrap();
+    let serial = surface.fleet_carrier.serial.lock().await;
 
     let (key, params) = revoke(1, "claustrum");
     let delivery_ticket = surface.fleet_carrier.ticket();
@@ -2449,8 +2569,7 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
                 .unwrap();
         })
     };
-    reading.await.unwrap();
-    let through = json!({"through":u64::MAX,"fleet_id":FLEET});
+    let through = json!({"through":u64::MAX,"fleet_id":FLEET,"request":question});
     let caught_up = Admission::Guard(GuardOp::CaughtUp).serve(
         &writer,
         header,
@@ -2465,7 +2584,7 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
     assert!(store.fleet_held_record(&key).unwrap().is_none());
     assert!(paused());
     assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), None);
-    release.send(()).unwrap();
+    drop(serial);
     deliver.await.unwrap();
     let held = store.fleet_held_record(&key).unwrap().unwrap();
     caught_up.await.unwrap();
@@ -2506,21 +2625,16 @@ async fn fleet_guard_retries_failed_callosum_reports_with_fresh_reads_and_new_se
             Box::pin(std::future::ready(reply.ok_or_else(callosum_unavailable)))
         }))
         .is_ok());
+    surface.fleet_carrier.set_test_book(
+        &surface,
+        &fixture_watch_book(&surface, &json!({"devices":[]}), &json!({"peers":[]})),
+    );
     let (key, params) = revoke(1, "claustrum");
     assert_eq!(
         GuardOp::Deliver.run(&surface, None, &params).await.unwrap(),
         Some(json!({}))
     );
-    let first_report = async {
-        let (one, two) = (
-            received.recv().await.unwrap(),
-            received.recv().await.unwrap(),
-        );
-        assert_eq!(one.request, json!({"method":keybook::DEVICES,"params":{}}));
-        assert_eq!(two.request, json!({"method":keybook::PEERS,"params":{}}));
-        received.recv().await.unwrap().request
-    }
-    .await;
+    let first_report = received.recv().await.unwrap().request;
     let expected = |seq| {
         json!({"method":REPORT,"params":{
         "record_id":key.id,"record_digest":key.digest,"state":"waiting","reason":"signer_unknown","seq":seq}})
@@ -2566,12 +2680,10 @@ fn commit_secret_switch(path: &Path) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_switched_vault_asks_for_a_caught_up_notice_until_one_arrives() {
+async fn a_switched_vault_does_not_send_uncorrelated_resync_without_a_watch_book() {
     let (surface, _, store, db, _root) = scoped_rig_with_db(236);
     let surface = ready_surface(surface);
     store.fleet_name_current(FLEET).unwrap();
-    // A notice from before the switch must not count as the one the switch waits for.
-    store.record_fleet_caught_up(Some(FLEET), 6).unwrap();
     let (calls, mut received) = mpsc::unbounded_channel::<Value>();
     assert!(surface
         .fleet_carrier
@@ -2590,32 +2702,13 @@ async fn a_switched_vault_asks_for_a_caught_up_notice_until_one_arrives() {
         .is_ok());
     let (writes, _timer) = carrier_timer(&surface, Duration::from_secs(5));
     let quiet = Duration::from_secs(3600);
-    assert!(
-        tokio::time::timeout(quiet, received.recv()).await.is_err(),
-        "a vault that has not switched asks for nothing"
-    );
-
     commit_secret_switch(&db);
     writes.send(()).unwrap();
-    let started = tokio::time::Instant::now();
-    for waited in [Duration::ZERO, super::lifecycle::RESYNC_INTERVAL] {
-        // Bounded, so that a vault that never asks fails here instead of hanging the test.
-        let asked = tokio::time::timeout(quiet, received.recv())
-            .await
-            .expect("a switched vault asks for the notice it waits for");
-        assert_eq!(
-            asked.unwrap(),
-            json!({"method":"callosum.fleet_resync","params":{}})
-        );
-        assert_eq!(started.elapsed(), waited);
-    }
-
-    assert!(store.record_fleet_caught_up(Some(FLEET), 6).unwrap());
-    writes.send(()).unwrap();
     assert!(
         tokio::time::timeout(quiet, received.recv()).await.is_err(),
-        "the notice ends the requests"
+        "no catch-up can be asked before a watch book names the fleet"
     );
+    assert_eq!(store.secret_catch_up_status().unwrap().as_str(), "pending");
 }
 
 /// An earlier version deleted a saved key and left its permission. After the update that ends,
@@ -2645,7 +2738,8 @@ async fn the_permission_of_a_key_deleted_earlier_ends_once_the_records_are_here(
     secret_page::accept_secret_grant(&store, FLEET, grant, 1, &format!("{:032x}", 2));
     let conn = rusqlite::Connection::open(db).unwrap();
     conn.execute(
-        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)
+         ON CONFLICT(fleet_id) DO UPDATE SET paused = 1",
         [FLEET],
     )
     .unwrap();
@@ -2672,7 +2766,7 @@ async fn the_permission_of_a_key_deleted_earlier_ends_once_the_records_are_here(
     );
     assert_eq!((listed(), queued()), (1, 0));
 
-    store.record_fleet_caught_up(Some(FLEET), 7).unwrap();
+    store.test_answer_fleet_catch_up(FLEET, 7).unwrap();
     writes.send(()).unwrap();
     tokio::time::timeout(quiet, store.local_fleet_revoke_ready())
         .await
@@ -2926,6 +3020,7 @@ async fn fleet_guard_carrier_timer_applies_the_pinned_hour_at_start_or_key_retry
                         .as_array_mut()
                         .unwrap()
                         .push(second_phone);
+                    stub.install_book(&surface);
                     tokio::time::advance(Duration::from_secs(2)).await;
                 }
                 stub.report(&recorded.key, seq + 1, "applied", None).await;
@@ -2998,6 +3093,7 @@ async fn fleet_guard_carrier_timer_reports_expiry_and_judges_the_window_by_the_a
                 .as_array_mut()
                 .unwrap()
                 .push(second_phone);
+            stub.install_book(&surface);
             clock.store(121, Ordering::SeqCst);
             tokio::time::advance(Duration::from_millis(11)).await;
             stub.report(&held[0], 5, "applied", None).await;
@@ -3086,7 +3182,7 @@ async fn fleet_guard_carrier_retry_reports_the_new_answer_not_the_failed_one() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn fleet_guard_waiting_revoke_uses_new_peer_read_on_retry_and_on_restart() {
+async fn fleet_guard_waiting_revoke_uses_new_watch_book_on_retry_and_on_restart() {
     use credentials_core::fleet_record_guard::Recheck;
 
     for restart in [false, true] {
@@ -3134,6 +3230,7 @@ async fn fleet_guard_waiting_revoke_uses_new_peer_read_on_retry_and_on_restart()
             );
         } else {
             *stub.peers.lock().unwrap() = peer_snapshot(&pair);
+            stub.install_book(&surface);
             let (_writes, _timer) = carrier_timer(&surface, Duration::from_secs(5));
             stub.report(&key, 2, "applied", None).await;
             assert_eq!(
@@ -3361,6 +3458,7 @@ impl HeldKeybook {
                         let _ = report.send(call.request["params"].clone());
                         Box::pin(ready(Ok(json!({"queued":true}))))
                     }
+                    lifecycle::RESYNC => Box::pin(ready(Ok(json!({})))),
                     _ => panic!("unexpected method"),
                 },
             );
@@ -3377,7 +3475,7 @@ impl HeldKeybook {
     }
 }
 
-async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
+pub(super) async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) {
     std::future::poll_fn(|cx| {
         assert!(future.as_mut().poll(cx).is_pending());
         std::task::Poll::Ready(())
@@ -3385,10 +3483,702 @@ async fn poll_pending<F: std::future::Future>(mut future: std::pin::Pin<&mut F>)
     .await;
 }
 
+type ResyncReply = tokio::sync::oneshot::Sender<Result<Value, crate::federation::OutboundError>>;
+
+struct ResyncRig {
+    surface: Arc<ReadSurface>,
+    admin: Arc<crate::admin_surface::AdminSurface>,
+    db: std::path::PathBuf,
+    watch: mpsc::Sender<crate::federation::outbound::SubscriptionEvent>,
+    calls: mpsc::UnboundedReceiver<(Value, ResyncReply)>,
+    _carrier: crate::AbortOnDrop,
+    _root: credentials_core::test_support::TestTempDir,
+}
+
+impl ResyncRig {
+    const RETRY: Duration = Duration::from_secs(60);
+
+    async fn new(fleet: Option<&str>) -> Self {
+        let (surface, admin, store, db, root) = scoped_rig_with_db(246);
+        let surface = ready_surface(surface);
+        if let Some(fleet) = fleet {
+            store.fleet_name_current(fleet).unwrap();
+        }
+        Self::start(surface, admin, db, root).await
+    }
+
+    async fn start(
+        surface: Arc<ReadSurface>,
+        admin: Arc<crate::admin_surface::AdminSurface>,
+        db: std::path::PathBuf,
+        root: credentials_core::test_support::TestTempDir,
+    ) -> Self {
+        surface.refresh_health();
+        let (observed, calls) = mpsc::unbounded_channel();
+        let stub: lifecycle::Stub =
+            Arc::new(move |call| match call.request["method"].as_str().unwrap() {
+                keybook::DEVICES => Box::pin(ready(Ok(json!({"devices":[]})))),
+                keybook::PEERS => Box::pin(ready(Ok(json!({"peers":[]})))),
+                REPORT => Box::pin(ready(Ok(json!({"queued":true})))),
+                lifecycle::REVOKE_SIGN => {
+                    let (reply, result) = tokio::sync::oneshot::channel();
+                    observed.send((call.request, reply)).unwrap();
+                    Box::pin(
+                        async move { result.await.unwrap_or_else(|_| Err(callosum_unavailable())) },
+                    )
+                }
+                lifecycle::RESYNC => {
+                    let (reply, result) = tokio::sync::oneshot::channel();
+                    observed.send((call.request, reply)).unwrap();
+                    Box::pin(
+                        async move { result.await.unwrap_or_else(|_| Err(callosum_unavailable())) },
+                    )
+                }
+                method => panic!("unexpected carrier method: {method}"),
+            });
+        assert!(surface.fleet_carrier.stub.set(stub).is_ok());
+        let watch = surface.fleet_carrier.test_watch();
+        let run = Carrier::start(&surface, None, Self::RETRY).await.unwrap();
+        let carrier = crate::AbortOnDrop(tokio::spawn(run));
+        assert!(surface.fleet_carrier.first_attempt_ended().await);
+        Self {
+            surface,
+            admin,
+            db,
+            watch,
+            calls,
+            _carrier: carrier,
+            _root: root,
+        }
+    }
+
+    fn raw(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(&self.db).unwrap()
+    }
+
+    fn allowed(&self) -> bool {
+        let mut conn = self.raw();
+        let tx = conn.transaction().unwrap();
+        self.surface
+            .store()
+            .shared_fleet_allowed_in(&tx, FLEET)
+            .unwrap()
+    }
+
+    async fn event(&self, event: crate::federation::outbound::SubscriptionEvent) {
+        self.watch.send(event).await.unwrap();
+    }
+
+    async fn end_watch(&self, event: crate::federation::outbound::SubscriptionEvent) {
+        self.event(event).await;
+        self.surface.fleet_carrier.watch_ended.notified().await;
+    }
+
+    async fn resync_reply(
+        &self,
+        reply: ResyncReply,
+        value: Result<Value, crate::federation::OutboundError>,
+    ) {
+        reply.send(value).unwrap();
+        self.surface
+            .fleet_carrier
+            .resync_reply_processed
+            .notified()
+            .await;
+    }
+
+    async fn check_update_notice(&self, expected: bool) {
+        use crate::admin_surface::{AdminAdmission, AdminDispatch};
+        use credentials_core::admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V1};
+
+        let advice = "Permissions shared between your computers are paused, because Connected \
+            Devices on this computer is too old. Update it with `ck upgrade`.";
+        let health =
+            serde_json::to_value(crate::health_check::probe_report(&self.surface)).unwrap();
+        let detail = health["detail"].as_str().unwrap_or_default();
+        assert_eq!(detail.matches(advice).count(), usize::from(expected));
+        let causes = health["causes"].as_array().into_iter().flatten();
+        assert_eq!(
+            causes
+                .filter(|cause| cause["code"] == "connected_devices_update_needed")
+                .count(),
+            usize::from(expected)
+        );
+        if expected {
+            assert_eq!(health["status"], "degraded");
+        }
+
+        let result = self
+            .admin
+            .dispatch(
+                AdminOpBody::Status {
+                    v: ADMIN_OP_SCHEMA_V1,
+                },
+                "test",
+                AdminAdmission::Exempt(None),
+            )
+            .await;
+        let AdminDispatch::Local(Ok(result)) = result else {
+            panic!("admin.status did not succeed");
+        };
+        assert_eq!(
+            result.get("connected_devices").and_then(Value::as_str),
+            expected.then_some("update_needed")
+        );
+    }
+
+    async fn send_book(&self, book: Value) {
+        self.event(crate::federation::outbound::SubscriptionEvent::Data(book))
+            .await;
+    }
+
+    async fn book(&self, book: Value) {
+        self.send_book(book).await;
+        tokio::time::timeout(
+            Self::RETRY * 2,
+            self.surface.fleet_carrier.book_processed.notified(),
+        )
+        .await
+        .expect("watch did not process book");
+    }
+
+    async fn retrying_book(&self) {
+        tokio::time::timeout(
+            Self::RETRY,
+            self.surface.fleet_carrier.book_retrying.notified(),
+        )
+        .await
+        .expect("watch did not retry its failed book");
+    }
+
+    async fn call(&mut self, hold: Option<&str>) -> (String, ResyncReply) {
+        let (wire, reply) = tokio::time::timeout(Self::RETRY * 2, self.calls.recv())
+            .await
+            .expect("carrier did not send fleet_resync")
+            .unwrap();
+        let id = wire["params"]["request"].as_str().unwrap().to_owned();
+        assert!(is_lower_hex_16_bytes(&id));
+        let params = match hold {
+            Some(hold) => json!({"request": id, "hold": hold}),
+            None => json!({"request": id}),
+        };
+        assert_eq!(
+            wire,
+            json!({"method": "callosum.fleet_resync", "params": params})
+        );
+        (id, reply)
+    }
+
+    async fn quiet(&mut self) {
+        tokio::task::yield_now().await;
+        assert!(self.calls.try_recv().is_err(), "unexpected fleet_resync");
+    }
+
+    async fn cut(&self, request: Option<&str>, through: u64) {
+        let mut cut = json!({"fleet_id": FLEET, "through": through});
+        if let Some(id) = request {
+            cut["request"] = json!(id);
+        }
+        assert_eq!(
+            GuardOp::CaughtUp
+                .run(&self.surface, None, &cut)
+                .await
+                .unwrap(),
+            Some(json!({}))
+        );
+    }
+}
+
+pub(super) fn resync_book(fleet: Option<Value>, token: &str, hold: Option<&str>) -> Value {
+    let mut book = json!({"box_id": MACHINE, "membership": token, "hold": hold,
+        "devices": [], "computers": []});
+    if let Some(fleet) = fleet {
+        book["fleet_id"] = fleet;
+    }
+    book
+}
+
 #[tokio::test(start_paused = true)]
-async fn fleet_guard_start_reads_the_keybook_on_a_healthy_vault_until_one_read_succeeds() {
-    let (surface, _, _, _, _root) = scoped_rig_with_db(241);
+async fn fleet_guard_resync_replays_the_six_frozen_hold_books() {
+    // The fleet-guard 0.3.12 fixture includes read RPCs from other guards. Feed their
+    // book bodies into the watch in the same order as the fixture.
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../../credentials-module/tests/fixtures/callosum_recovery_hold_book_v1.json"
+    ))
+    .unwrap();
+    let cases = vectors["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 6);
+    let mut rig = ResyncRig::new(None).await;
+    for (index, case) in cases.iter().enumerate() {
+        rig.book(case["reply"].clone()).await;
+        if index == 1 {
+            let (_, reply) = rig.call(case["reply"]["hold"].as_str()).await;
+            reply.send(Ok(json!({}))).unwrap();
+        }
+        rig.quiet().await;
+    }
+    assert!(rig
+        .surface
+        .store()
+        .fleet_guard_hold_ack()
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_waits_for_a_named_hold_and_tracks_fleet_changes() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let current = Some(json!(FLEET));
+    rig.book(resync_book(None, "M", Some("hold"))).await;
+    assert!(!rig.allowed());
+    assert!(rig
+        .surface
+        .store()
+        .fleet_guard_hold_ack()
+        .unwrap()
+        .is_none());
+    rig.quiet().await;
+
+    let held = resync_book(current.clone(), "N", Some("hold"));
+    rig.book(held.clone()).await;
+    let (ack, reply) = rig.call(Some("hold")).await;
+    rig.cut(None, 1).await;
+    assert!(!rig.allowed());
+    rig.resync_reply(reply, Err(callosum_unavailable())).await;
+    let mut key_update = held.clone();
+    key_update["computers"] = json!([{"box_id": PEER}]);
+    rig.book(key_update).await;
+    let (retried, reply) = rig.call(Some("hold")).await;
+    assert_eq!(retried, ack);
+    rig.resync_reply(reply, Err(revoke_refusal("fed_not_ready")))
+        .await;
+    let (retried, reply) = rig.call(Some("hold")).await;
+    assert_eq!(retried, ack);
+    rig.resync_reply(reply, Err(revoke_refusal("fed_bad_request")))
+        .await;
+    rig.check_update_notice(true).await;
+    let (retried, reply) = rig.call(Some("hold")).await;
+    assert_eq!(retried, ack);
+    rig.resync_reply(reply, Ok(json!({}))).await;
+    rig.check_update_notice(false).await;
+    tokio::time::advance(ResyncRig::RETRY).await;
+    rig.quiet().await;
+    rig.event(crate::federation::outbound::SubscriptionEvent::End)
+        .await;
+    rig.book(held).await;
+    let (reopened, reply) = rig.call(Some("hold")).await;
+    assert_ne!(reopened, ack);
+    reply.send(Ok(json!({}))).unwrap();
+
+    // Neither a null nor a foreign book authorizes a catch-up for this vault.
+    rig.book(resync_book(Some(Value::Null), "N", None)).await;
+    rig.quiet().await;
+    rig.book(resync_book(
+        Some(json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+        "N",
+        None,
+    ))
+    .await;
+    rig.quiet().await;
+    rig.book(resync_book(current, "N", None)).await;
+    let (question, _reply) = rig.call(None).await;
+    assert_ne!(question, ack);
+    assert!(!rig.allowed());
+    rig.cut(Some(&question), 3).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_retires_questions_without_chasing_late_answers() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let book = resync_book(Some(json!(FLEET)), "M", None);
+    rig.book(book.clone()).await;
+    let (first, _reply) = rig.call(None).await;
+    rig.cut(None, 1).await;
+    let (second, _reply) = rig.call(None).await;
+    assert_ne!(second, first);
+    rig.cut(Some(&first), 2).await;
+    rig.quiet().await;
+    assert!(!rig.allowed());
+
+    rig.event(crate::federation::outbound::SubscriptionEvent::End)
+        .await;
+    rig.book(book.clone()).await;
+    let (third, _reply) = rig.call(None).await;
+    assert_ne!(third, second);
+    rig.cut(Some(&second), 3).await;
+    rig.quiet().await;
+    assert!(!rig.allowed());
+    rig.book(resync_book(
+        Some(json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+        "N",
+        None,
+    ))
+    .await;
+    rig.quiet().await;
+    rig.book(book).await;
+    let (fourth, _reply) = rig.call(None).await;
+    assert_ne!(fourth, third);
+    rig.cut(Some(&third), 4).await;
+    rig.quiet().await;
+    assert!(!rig.allowed());
+    rig.cut(Some(&fourth), 5).await;
+    assert!(rig.allowed());
+    assert_eq!(
+        rig.surface.store().fleet_last_caught_up(FLEET).unwrap(),
+        Some(5)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_does_not_fall_back_when_the_named_request_is_refused() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let book = resync_book(Some(json!(FLEET)), "M", None);
+    rig.book(book.clone()).await;
+    let (first, reply) = rig.call(None).await;
+    rig.resync_reply(reply, Err(revoke_refusal("fed_not_ready")))
+        .await;
+    rig.check_update_notice(false).await;
+    let (retry, reply) = rig.call(None).await;
+    assert_eq!(retry, first);
+    rig.resync_reply(reply, Err(revoke_refusal("fed_bad_request")))
+        .await;
+    rig.check_update_notice(true).await;
+    rig.cut(Some(&first), 1).await;
+    rig.cut(None, 2).await;
+    rig.quiet().await;
+    assert!(!rig.allowed());
+    assert_eq!(
+        rig.surface.store().fleet_last_caught_up(FLEET).unwrap(),
+        None
+    );
+
+    let (replacement, reply) = rig.call(None).await;
+    assert_ne!(replacement, first);
+    rig.resync_reply(reply, Err(revoke_refusal("fed_bad_request")))
+        .await;
+    // Neither a new book by itself nor ordinary loss proves support for request.
+    rig.end_watch(crate::federation::outbound::SubscriptionEvent::End)
+        .await;
+    rig.book(book).await;
+    let (second, reply) = rig.call(None).await;
+    assert_ne!(second, replacement);
+    rig.check_update_notice(true).await;
+    rig.resync_reply(reply, Ok(json!({}))).await;
+    rig.check_update_notice(false).await;
+    assert!(!rig.allowed());
+    rig.cut(Some(&second), 3).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_watch_refusal_pauses_shared_use_but_loss_and_tokenless_books_are_not_update_notices(
+) {
+    use crate::federation::outbound::SubscriptionEvent;
+    let refused = |code: &str| SubscriptionEvent::Error {
+        code: code.into(),
+        message: String::new(),
+        detail: None,
+    };
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    rig.end_watch(refused("unknown_method")).await;
+    assert!(!rig.allowed());
+    rig.check_update_notice(true).await;
+    rig.quiet().await;
+
+    let book = json!({"box_id": MACHINE, "fleet_id": FLEET, "devices": [], "computers": []});
+    rig.book(book.clone()).await;
+    let (request, reply) = rig.call(None).await;
+    rig.resync_reply(reply, Ok(json!({}))).await;
+    rig.check_update_notice(false).await;
+    assert!(!rig.allowed(), "first tokenless book requires a catch-up");
+    rig.cut(Some(&request), 1).await;
+    assert!(rig.allowed());
+
+    rig.end_watch(SubscriptionEvent::End).await;
+    assert!(rig.allowed(), "ordinary loss preserves the startup gate");
+    rig.end_watch(refused("fed_not_ready")).await;
+    assert!(
+        !rig.allowed(),
+        "an explicit refusal closes the gate even after catch-up"
+    );
+    rig.check_update_notice(false).await;
+    rig.book(book.clone()).await;
+    assert!(rig.allowed());
+
+    rig.end_watch(refused("fed_bad_request")).await;
+    assert!(!rig.allowed());
+    rig.check_update_notice(true).await;
+    rig.cut(None, 2).await;
+    assert_eq!(rig.surface.store().fleet_current_id().unwrap(), FLEET);
+    assert!(
+        rig.surface
+            .fleet_carrier
+            .recheck(
+                &rig.surface,
+                None,
+                credentials_core::fleet_record_guard::Recheck::Retry
+            )
+            .await
+    );
+    rig.book(json!({"box_id": MACHINE, "devices": [], "computers": []}))
+        .await;
+    assert!(
+        !rig.allowed(),
+        "a book without fleet_id cannot reopen the startup gate"
+    );
+    rig.quiet().await;
+
+    use credentials_core::store::{GrantOperation, SelectorKind};
+    let store = rig.surface.store();
+    let id = "apikey:computer-only";
+    let record = VaultRecord::new_static(CredentialKind::ApiKey, "test", b"local".to_vec(), None);
+    store.create(id, &record).unwrap();
+    store
+        .create_read_grant_audited(
+            "reserved",
+            "prefrontal-core",
+            SelectorKind::Exact,
+            id,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    rig.admin.record_bind(
+        41,
+        Principal::Reserved {
+            module_id: "prefrontal-core".into(),
+        },
+    );
+    let get = || {
+        routed_reply(
+            &rig.surface,
+            &rig.admin,
+            41,
+            "credential.get_scoped",
+            json!({"credential_id": id}),
+        )
+    };
+    let (frame, body) = get().await;
+    assert_eq!(frame, FrameType::Response);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["result"]["payload"],
+        json!(b"local")
+    );
+    store
+        .revoke_read_grant_audited(
+            "reserved",
+            "prefrontal-core",
+            SelectorKind::Exact,
+            id,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantRevoke),
+        )
+        .unwrap();
+    let (_, body) = get().await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["result"]["error"]["code"],
+        "not_found"
+    );
+
+    rig.book(book).await;
+    assert!(rig.allowed());
+    rig.check_update_notice(false).await;
+    rig.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_retries_the_same_question_after_delivery_goes_quiet() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    rig.book(resync_book(Some(json!(FLEET)), "M", None)).await;
+    let (first, reply) = rig.call(None).await;
+    reply.send(Ok(json!({}))).unwrap();
+    let since_ask = Duration::from_secs(40);
+    tokio::time::advance(since_ask).await;
+    let (_, removal) = revoke(1, "claustrum");
+    deliver(&rig.surface, &removal).await;
+    tokio::time::advance(since_ask).await;
+    rig.quiet().await;
+    let (retry, _reply) = rig.call(None).await;
+    assert_eq!(retry, first);
+    rig.cut(Some(&first), 7).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_counts_the_deferred_answer_after_the_removal_recheck() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let book = resync_book(Some(json!(FLEET)), "N", None);
+    rig.book(book.clone()).await;
+    let (request, reply) = rig.call(None).await;
+    reply.send(Ok(json!({}))).unwrap();
+    rig.book(json!({"box_id": MACHINE})).await;
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let (key, bytes) = fixtures::signed_peer_revoke(
+        format!("{:032x}", 1),
+        FLEET,
+        PEER,
+        format!("{:032x}", 2),
+        now_ms(),
+        &signer,
+    );
+    deliver(&rig.surface, &params(&bytes)).await;
+    rig.cut(Some(&request), 8).await;
+    let store = rig.surface.store();
+    assert!(!rig.allowed());
+    assert_eq!(
+        store.fleet_held_record(&key).unwrap().unwrap().answer.state,
+        ResultState::Waiting
+    );
+    let mut key_update = fixture_watch_book(
+        &rig.surface,
+        &json!({"devices":[]}),
+        &peer_snapshot(&signer),
+    );
+    key_update["membership"] = book["membership"].clone();
+    rig.book(key_update).await;
+    assert_eq!(
+        store.fleet_held_record(&key).unwrap().unwrap().answer.state,
+        ResultState::Applied
+    );
+    assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), Some(8));
+    assert!(rig.allowed());
+    rig.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_fences_a_failed_hold_write_and_orders_the_queued_release() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let current = Some(json!(FLEET));
+    rig.book(resync_book(current.clone(), "M", None)).await;
+    let (old, _reply) = rig.call(None).await;
+    rig.cut(Some(&old), 1).await;
+    assert!(rig.allowed());
+
+    let conn = rig.raw();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_hold_write BEFORE UPDATE OF hold ON fleet_guard_state
+         BEGIN SELECT RAISE(FAIL, 'test hold write failure'); END;",
+    )
+    .unwrap();
+    rig.send_book(resync_book(current.clone(), "N", Some("unwritten")))
+        .await;
+    rig.retrying_book().await;
+    rig.send_book(resync_book(current, "P", None)).await;
+    assert!(!rig.allowed());
+    rig.cut(Some(&old), 2).await;
+    rig.quiet().await;
+    let has_hold: bool = conn
+        .query_row("SELECT hold IS NOT NULL FROM fleet_guard_state", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(!has_hold, "an uncommitted hold is fenced in memory");
+    conn.execute_batch("DROP TRIGGER fail_hold_write").unwrap();
+    let (release, _reply) = rig.call(None).await;
+    assert_ne!(release, old);
+    assert!(!rig.allowed());
+    rig.cut(Some(&release), 3).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_fences_a_failed_membership_write_before_a_delayed_answer() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let current = Some(json!(FLEET));
+    rig.book(resync_book(current.clone(), "M", None)).await;
+    let (old, _reply) = rig.call(None).await;
+    let conn = rig.raw();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_mark_number BEFORE UPDATE OF mark_number ON fleet_guard_state
+         BEGIN SELECT RAISE(FAIL, 'test membership write failure'); END;",
+    )
+    .unwrap();
+    rig.send_book(resync_book(current, "N", None)).await;
+    rig.retrying_book().await;
+    rig.cut(Some(&old), 1).await;
+    assert!(!rig.allowed());
+    assert_eq!(
+        rig.surface.store().fleet_last_caught_up(FLEET).unwrap(),
+        None
+    );
+    rig.quiet().await;
+    conn.execute_batch("DROP TRIGGER fail_mark_number").unwrap();
+    let (new, _reply) = rig.call(None).await;
+    assert_ne!(new, old);
+    rig.cut(Some(&old), 2).await;
+    assert!(!rig.allowed());
+    rig.cut(Some(&new), 3).await;
+    assert!(rig.allowed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_resync_does_not_ack_a_hold_until_its_mark_is_visible() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let current = Some(json!(FLEET));
+    rig.book(resync_book(current.clone(), "M", None)).await;
+    let (old, _reply) = rig.call(None).await;
+    rig.cut(Some(&old), 1).await;
+    assert!(rig.allowed());
+
+    let file = rig.db.with_file_name("fleet-guard.mark");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    rig.send_book(resync_book(current, "N", Some("unpublished")))
+        .await;
+    rig.retrying_book().await;
+    rig.quiet().await;
+    assert!(!rig.allowed());
+    let (hold, number): (String, Vec<u8>) = rig
+        .raw()
+        .query_row("SELECT hold, mark_number FROM fleet_guard_state", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(hold, "unpublished");
+    // Publishing the mark must be retried, not turning the writer's successful commit
+    // into an acknowledgment. A local write can still complete while publication fails.
+    let local = VaultRecord::new_static(CredentialKind::ApiKey, "local", b"fixture".to_vec(), None);
+    rig.surface.store().create("apikey:local", &local).unwrap();
+    std::fs::remove_dir(&file).unwrap();
+    let (_, reply) = rig.call(Some("unpublished")).await;
+    let mark = std::fs::read(&file).unwrap();
+    assert_eq!(&mark[..number.len()], &number);
+    assert!(!file.with_file_name(".fleet-guard.mark.pending").exists());
+    assert!(!rig.allowed());
+    reply.send(Ok(json!({}))).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_startup_wait_accepts_before_five_seconds_and_refuses_at_the_bound() {
+    for finish_early in [true, false] {
+        let (surface, _, _, _, _root) = scoped_rig_with_db(243);
+        let surface = ready_surface(surface);
+        let run = Carrier::start(&surface, None, Duration::from_secs(60))
+            .await
+            .unwrap();
+        let mut wait = std::pin::pin!(surface.fleet_carrier.first_attempt_ended());
+        poll_pending(wait.as_mut()).await;
+        tokio::time::advance(Duration::from_millis(4_999)).await;
+        poll_pending(wait.as_mut()).await;
+        if finish_early {
+            drop(run);
+            assert!(wait.await);
+        } else {
+            tokio::time::advance(Duration::from_millis(1)).await;
+            assert!(!wait.await);
+            drop(run);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_guard_open_watch_without_a_book_does_not_hold_serial() {
+    use crate::federation::outbound::SubscriptionEvent;
+    let (surface, _, store, _, _root) = scoped_rig_with_db(241);
     let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    let watch = surface.fleet_carrier.test_watch();
     let mut keybook = HeldKeybook::attach(&surface);
     let retry = Duration::from_secs(60);
     let run = Carrier::start(&surface, None, retry).await.unwrap();
@@ -3397,18 +4187,44 @@ async fn fleet_guard_start_reads_the_keybook_on_a_healthy_vault_until_one_read_s
         "the main loop is not running yet, so nothing may ask for the KeyBook"
     );
     let _task = crate::AbortOnDrop(tokio::spawn(run));
-
     keybook.read().await.send(None).unwrap();
-    let failed_at = tokio::time::Instant::now();
-    let second = keybook.read().await;
-    let waited = failed_at.elapsed();
-    assert!(waited >= retry && waited < retry * 2, "{waited:?}");
-    second.send(Some(json!({"devices":[]}))).unwrap();
-    assert!(
-        tokio::time::timeout(retry * 5, keybook.reads.recv())
-            .await
-            .is_err(),
-        "a healthy vault needs only one successful read"
+    assert!(surface.fleet_carrier.first_attempt_ended().await);
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let (key, bytes) = fixtures::signed_peer_revoke(
+        format!("{:032x}", 1),
+        FLEET,
+        PEER,
+        format!("{:032x}", 2),
+        now_ms(),
+        &pair,
+    );
+    tokio::time::timeout(Duration::from_secs(1), deliver(&surface, &params(&bytes)))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .fleet_held_record(&key)
+            .unwrap()
+            .unwrap()
+            .answer
+            .reason
+            .as_deref(),
+        Some("keybook_unavailable")
+    );
+    let book = fixture_watch_book(&surface, &json!({"devices":[]}), &peer_snapshot(&pair));
+    watch.send(SubscriptionEvent::Data(book)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(report) = keybook.reports.recv().await {
+            if report["state"] == "applied" {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        store.fleet_held_record(&key).unwrap().unwrap().answer.state,
+        ResultState::Applied
     );
 }
 
@@ -3449,6 +4265,7 @@ async fn fleet_guard_start_resolves_restored_keys_only_from_a_successful_read() 
     let restored = ["unreconciled", "unreconciled"].map(str::to_owned);
 
     let mut keybook = HeldKeybook::attach(&surface);
+    let watch = surface.fleet_carrier.test_watch();
     let run = Carrier::start(&surface, None, Duration::from_secs(60))
         .await
         .unwrap();
@@ -3471,15 +4288,14 @@ async fn fleet_guard_start_resolves_restored_keys_only_from_a_successful_read() 
         "a delivery waits for the first attempt instead of overtaking it"
     );
     first.send(None).unwrap();
-    let ((), ()) = tokio::join!(delivery, async {
-        keybook.read().await.send(None).unwrap();
-    });
+    delivery.await;
     let answer = || store.fleet_held_record(&grant).unwrap().unwrap().answer;
     assert_eq!(answer().reason.as_deref(), Some("keybook_unavailable"));
     assert_eq!(states(), restored);
 
     // Storing the delivery wakes the carrier, which still owes a successful read.
-    let reply = Some(json!({"devices":[kept_row]}));
+    let devices = json!({"devices":[kept_row]});
+    let reply = Some(devices.clone());
     keybook.read().await.send(reply.clone()).unwrap();
     // The changed keys wake it once more, so the result above is committed by now.
     keybook.read().await.send(reply).unwrap();
@@ -3489,6 +4305,22 @@ async fn fleet_guard_start_resolves_restored_keys_only_from_a_successful_read() 
         .unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[&fingerprints[1]].removed_at_ms, 70);
+    assert_eq!(answer().reason.as_deref(), Some("keybook_unavailable"));
+    watch
+        .send(crate::federation::outbound::SubscriptionEvent::Data(
+            fixture_watch_book(&surface, &devices, &json!({"peers":[]})),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(report) = keybook.reports.recv().await {
+            if report["state"] == "applied" {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(answer().state, ResultState::Applied);
 }
 
@@ -3517,6 +4349,7 @@ async fn fleet_guard_start_hands_reports_over_before_the_read_and_refreshes_them
 
     let surface = open_carrier(seed, &db);
     let mut keybook = HeldKeybook::attach(&surface);
+    let watch = surface.fleet_carrier.test_watch();
     let applied = |seq: u64| json!({"record_id":key.id,"record_digest":key.digest,"state":"applied","seq":seq});
     let run = Carrier::start(&surface, None, Duration::from_secs(60))
         .await
@@ -3526,13 +4359,58 @@ async fn fleet_guard_start_hands_reports_over_before_the_read_and_refreshes_them
     assert!(keybook.reads.try_recv().is_err());
     let _task = crate::AbortOnDrop(tokio::spawn(run));
     keybook.read().await.send(None).unwrap();
-    let second = keybook.read().await;
     assert!(
         keybook.reports.try_recv().is_err(),
         "a failed read must not send the unchanged results again"
     );
-    second.send(Some(devices)).unwrap();
+    watch
+        .send(crate::federation::outbound::SubscriptionEvent::Data(
+            fixture_watch_book(&surface, &devices, &json!({"peers":[]})),
+        ))
+        .await
+        .unwrap();
     assert_eq!(keybook.reports.recv().await.unwrap(), applied(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_key_watch_reopens_after_a_second_and_backs_off_while_it_keeps_ending() {
+    use crate::federation::outbound::SubscriptionEvent;
+    let (surface, _, store, _db, _root) = scoped_rig_with_db(247);
+    let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    let devices = json!({"devices":[]});
+    let _stub = CarrierStub::attach(&surface, devices.clone(), json!({"peers":[]}), false);
+    let watch = surface.fleet_carrier.test_watch();
+    let book =
+        || SubscriptionEvent::Data(fixture_watch_book(&surface, &devices, &json!({"peers":[]})));
+    let until = |readable: bool| {
+        let store = &store;
+        async move {
+            while store.fleet_guard_book_epoch().is_some() != readable {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            tokio::time::Instant::now()
+        }
+    };
+    let run = Carrier::start(&surface, None, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let _task = crate::AbortOnDrop(tokio::spawn(run));
+    watch.send(book()).await.unwrap();
+    until(true).await;
+
+    for (ends, least, most) in [(1, 0, 2), (8, 120, 200), (1, 0, 2)] {
+        for _ in 0..ends {
+            watch.send(SubscriptionEvent::End).await.unwrap();
+        }
+        let lost = until(false).await;
+        watch.send(book()).await.unwrap();
+        let waited = until(true).await - lost;
+        assert!(
+            (Duration::from_secs(least)..=Duration::from_secs(most)).contains(&waited),
+            "{ends} ends: {waited:?}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -3625,9 +4503,15 @@ async fn a_notice_of_the_removal_counts_at_once_and_a_failed_read_keeps_it() {
     let surface = ready_surface(surface);
     let mut keybook = HeldKeybook::attach(&surface);
     let retry = Duration::from_secs(60);
-    let run = Carrier::start(&surface, None, retry).await.unwrap();
-    let _task = crate::AbortOnDrop(tokio::spawn(run));
-    keybook.read().await.send(Some(own_devices(false))).unwrap();
+    store.start_fleet_guard().unwrap();
+    let writes = surface.subscribe_writes();
+    let _task = crate::AbortOnDrop(tokio::spawn(Carrier::run(
+        Arc::clone(&surface),
+        None,
+        retry,
+        writes,
+        now_ms(),
+    )));
     let quiet = retry * 5;
     assert!(tokio::time::timeout(quiet, keybook.reads.recv())
         .await

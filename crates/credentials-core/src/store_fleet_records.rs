@@ -39,9 +39,10 @@ pub(crate) mod join;
 #[path = "store_fleet_record_keys.rs"]
 mod keys;
 #[path = "store_fleet_left_out.rs"]
-mod left_out;
+pub(super) mod left_out;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
+pub(super) use local_revokes::{has_unresolved_own_removal, OWN_REMOVAL_UNRESOLVED};
 pub(super) use local_revokes::{more_grants, Intent};
 #[path = "store_fleet_off_target.rs"]
 mod off_target;
@@ -49,6 +50,8 @@ mod off_target;
 pub(super) mod pending_shown;
 #[path = "store_fleet_recovered_grants.rs"]
 mod recovered_grants;
+#[path = "store_fleet_recovery_inventory.rs"]
+pub mod recovery_inventory;
 #[path = "store_secret_catch_up.rs"]
 mod secret_catch_up;
 #[path = "store_secret_grant_states.rs"]
@@ -63,6 +66,8 @@ pub(crate) mod secrets;
 pub(super) mod shown;
 #[path = "store_fleet_record_suppression.rs"]
 mod suppression;
+#[path = "store_fleet_waiting.rs"]
+mod waiting;
 pub(crate) use grants::TIMED_START_GRACE_MS;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub use join::{
@@ -194,7 +199,19 @@ pub(super) fn pause_adopted_fleet(
                  AND p.record_digest = i.record_digest AND p.record = i.record)))"
     };
     tx.execute(update, [previous_fleet])?;
-    pause_fleet(tx, new_fleet)
+    if super::read_schema_version(tx)? < super::FLEET_GUARD_STATE_SCHEMA_VERSION {
+        return pause_fleet(tx, new_fleet);
+    }
+    tx.execute(
+        "UPDATE fleet_local_revoke_intents SET refused = 1
+         WHERE fleet_id = ?1 AND state = 'refused' AND refused = 0",
+        [previous_fleet],
+    )?;
+    super::fleet_guard_state::invalidate_for_guard_pause(
+        tx,
+        new_fleet,
+        super::fleet_guard_state::PauseCause::MissingCatchUp,
+    )
 }
 
 impl FleetRecordTransaction<'_, '_> {
@@ -219,7 +236,17 @@ impl EncryptedStore {
         clock: impl FnOnce() -> u64,
         f: impl FnOnce(&FleetRecordTransaction<'_, '_>, u64) -> rusqlite::Result<T>,
     ) -> Result<T, StoreOpError> {
-        self.fenced_write_with_change_count(
+        let value = self.fleet_record_commit_at(clock, f)?;
+        self.publish_fleet_guard_mark_best_effort();
+        Ok(value)
+    }
+
+    pub(crate) fn fleet_record_commit_at<T>(
+        &self,
+        clock: impl FnOnce() -> u64,
+        f: impl FnOnce(&FleetRecordTransaction<'_, '_>, u64) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreOpError> {
+        self.commit_fenced_write(
             |tx| {
                 let before = tx.total_changes();
                 let tx = FleetRecordTransaction::for_read(tx, self);
@@ -313,7 +340,7 @@ impl EncryptedStore {
 const HELD_SELECT: &str = "SELECT record_id, record_digest, kind, fleet_id, deliver_until_ms, \
                            phase, answer, reported_answer, reported_fleet_id FROM fleet_held_records";
 
-fn encode<T: Serialize>(value: &T) -> rusqlite::Result<String> {
+pub(super) fn encode<T: Serialize>(value: &T) -> rusqlite::Result<String> {
     serde_json::to_string(value)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
 }
@@ -472,11 +499,7 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     pub(crate) fn fleet_is_paused(&self, fleet: &str) -> rusqlite::Result<bool> {
-        self.tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM fleet_paused_fleets WHERE fleet_id = ?1 AND paused = 1)",
-            [fleet],
-            |row| row.get(0),
-        )
+        Ok(!self.vault().shared_fleet_allowed_in(self.tx, fleet)?)
     }
 
     pub(crate) fn local_removals(&self, fleet: &str) -> rusqlite::Result<Vec<(String, String)>> {

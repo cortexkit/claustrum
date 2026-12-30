@@ -418,27 +418,31 @@ impl Subscription {
                     }
                     let snapshot = snapshot(snapshots, move || match inventory {
                         Inventory::Scoped { caller, params } => surface.watch_scoped_with_expiry(&caller, &params)
-                            .map(|(view, keys, expiry)| (json!({"view":view, "keys":keys}), expiry)),
+                            .map(|(view, keys, expiry)| (json!({"view":view, "keys":keys}), expiry, false)),
                         Inventory::Connectors(_) => crate::connectors::list(surface.store(), surface.watches.charge_basis_now()).and_then(|(reply, expiry)| {
-                            reply["version"].as_str().map(|version| (json!({"version":version}), expiry)).ok_or(ReadError::StoreError)
+                            reply["version"].as_str().map(|version| (json!({"version":version}), expiry, false)).ok_or(ReadError::StoreError)
                         }),
                         Inventory::BotGrants => crate::manifest::bot_grants_snapshot(&surface).map(|view| {
-                            (json!({"mode": view.mode, "generation": view.generation}), view.next_expiry_ms)
+                            (json!({"mode": view.mode, "generation": view.generation}), view.next_expiry_ms, view.shared_paused)
                         }),
                     }).await;
                     match snapshot {
-                        Ok((values, expiry)) => {
+                        Ok((values, expiry, shared_paused)) => {
                             retry_backoff.reset();
                             next_expiry_ms = expiry;
-                            if last.as_ref() != Some(&values) {
+                            // Bot bindings stay listed through a pause, but watchers still
+                            // need a wake to revisit use. Neither the wire shape nor the
+                            // inventory generation changes solely because of readiness.
+                            let next = (values, shared_paused);
+                            if last.as_ref() != Some(&next) {
                                 seq += 1;
-                                let mut notice = values.clone();
+                                let mut notice = next.0.clone();
                                 notice["kind"] = json!("changed");
                                 notice["epoch"] = json!(process_epoch());
                                 notice["seq"] = json!(seq);
                                 let body = serde_json::to_vec(&notice).map_err(ModuleError::Json)?;
                                 emit(&writer, header, FrameType::StreamData, body).await?;
-                                last = Some(values);
+                                last = Some(next);
                             }
                             Ok(true)
                         }

@@ -377,7 +377,7 @@ fn grant_revocation_migration_pins_columns_and_queue_uniqueness() {
                     "fleet_local_revoke_intents",
                     "record_id grant_id row_key fleet_id machine_id issued_at_ms state record
                      record_digest kind computers accepted_record_digest refusal_cause
-                     action_id more_grants",
+                      action_id more_grants refused latest_offer_result signed_container_hash",
                 ),
             ] {
                 let mut query =

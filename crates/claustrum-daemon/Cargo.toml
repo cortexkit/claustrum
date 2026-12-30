@@ -8,6 +8,8 @@ description = "The Credential Vault's daemon. The program `ck-claustrum` in `cre
 
 [features]
 default = []
+# Advertise record-hold/v1 in the manifest; recovery behavior is always enabled.
+record-hold = []
 # Opens `test_access` to the integration tests in `credentials-module`. Never enabled in
 # a release build.
 test-support = ["credentials-core/test-support", "claustrum-outbound/test-support"]

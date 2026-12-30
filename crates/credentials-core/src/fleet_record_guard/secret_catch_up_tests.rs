@@ -46,7 +46,9 @@ async fn forwarded_secret_holds_settle_after_first_current_fleet_receipt_even_ac
         assert_no_effect(&store, record);
     }
 
-    assert!(!store.record_fleet_caught_up(Some(FLEET), u64::MAX).unwrap());
+    assert!(!store
+        .record_fleet_caught_up(Some(FLEET), u64::MAX, None)
+        .unwrap());
     let store = restart(store, &descriptor);
     let guard = FleetRecordGuard::new(MACHINE.into());
     assert_eq!(
@@ -58,7 +60,7 @@ async fn forwarded_secret_holds_settle_after_first_current_fleet_receipt_even_ac
 
     commit_switch(&store, 5);
     assert!(!store
-        .record_fleet_caught_up(Some(FLEET_B), u64::MAX)
+        .record_fleet_caught_up(Some(FLEET_B), u64::MAX, None)
         .unwrap());
     let store = restart(store, &descriptor);
     let guard = FleetRecordGuard::new(MACHINE.into());
@@ -78,10 +80,10 @@ async fn forwarded_secret_holds_settle_after_first_current_fleet_receipt_even_ac
     assert!(!guard.recheck_work(&store, 6).unwrap().retry);
 
     // The carrier can stop after recording the receipt and before handing it to the guard.
-    assert!(store.record_fleet_caught_up(Some(FLEET), 1).unwrap());
+    assert!(store.test_answer_fleet_catch_up(FLEET, 1).unwrap());
     let store = restart(store, &descriptor);
     let guard = FleetRecordGuard::new(MACHINE.into());
-    assert!(!store.record_fleet_caught_up(Some(FLEET), 2).unwrap());
+    assert!(!store.record_fleet_caught_up(Some(FLEET), 2, None).unwrap());
     let (watermark, accepted_receipt) = store
         .with_raw_conn(|conn| {
             conn.query_row(

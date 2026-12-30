@@ -710,7 +710,7 @@ impl AdminSurface {
         params: &serde_json::Value,
         fresh_card: bool,
         card: credentials_core::store::OwnCardLifetime,
-    ) -> Result<crate::secret_use::UseAnswer, crate::secret_use::NeedsCardLifetime> {
+    ) -> Result<crate::secret_use::AgentUseAnswer, crate::secret_use::NeedsCardLifetime> {
         crate::secret_use::serve_agent_use(
             self.engine.store(),
             self.fleet_machine.as_deref(),
@@ -2562,6 +2562,9 @@ impl AdminSurface {
                 value["fleet_recovery_key_id"] = serde_json::json!(id);
                 value["fleet_recovery_key_conflict"] = serde_json::json!(conflict);
                 value["fleet_recovery_key_known"] = serde_json::json!(known);
+                if self.engine.store().connected_devices_update_needed() {
+                    value["connected_devices"] = serde_json::json!("update_needed");
+                }
             }
             if value
                 .get("declared_grants_incomplete")
@@ -5025,6 +5028,7 @@ mod tests {
             "INSERT INTO fleet_grant_rows (grant_id, row_key, holder, subject, resource, actions) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![grant_id, row_key, json!(row.holder).to_string(), json!(row.subject).to_string(), json!(row.resource).to_string(), json!(actions).to_string()],
         ).unwrap();
+        r.store.fleet_records_caught_up(&fleet_id, 0).unwrap();
 
         r.admin.record_bind(77, Principal::Direct);
         let body = r#"{"op":"permissions.list","v":1}"#;

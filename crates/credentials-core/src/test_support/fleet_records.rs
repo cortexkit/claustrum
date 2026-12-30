@@ -240,11 +240,41 @@ pub fn device_revoke(
     issued_at_ms: u64,
     key: &SigningKey,
 ) -> Vec<u8> {
+    device_revoke_in_scope(id, fleet, grant_id, issued_at_ms, Computers::Fleet, key).1
+}
+
+/// Canonical record and signed container for a test intent that targets one computer.
+pub fn device_revoke_for_computer(
+    id: String,
+    fleet: &str,
+    grant_id: String,
+    issued_at_ms: u64,
+    computer: &str,
+    key: &SigningKey,
+) -> (Vec<u8>, Vec<u8>) {
+    device_revoke_in_scope(
+        id,
+        fleet,
+        grant_id,
+        issued_at_ms,
+        Computers::Listed(vec![computer.into()]),
+        key,
+    )
+}
+
+fn device_revoke_in_scope(
+    id: String,
+    fleet: &str,
+    grant_id: String,
+    issued_at_ms: u64,
+    computers: Computers,
+    key: &SigningKey,
+) -> (Vec<u8>, Vec<u8>) {
     let record = Record::Revoke(records::Revoke {
         id,
         fleet_id: fleet.into(),
         issuer: "claustrum".into(),
-        computers: Computers::Fleet,
+        computers,
         issued_at_ms,
         cancels: vec![Cancel::Grant {
             grant_id,
@@ -255,7 +285,10 @@ pub fn device_revoke(
     let signer = Signer::Device {
         fingerprint: records::fingerprint(key.verifying_key().to_encoded_point(false).as_bytes()),
     };
-    signed(&record, None, &signer, key)
+    (
+        record.canonical_bytes().unwrap(),
+        signed(&record, None, &signer, key),
+    )
 }
 
 pub fn signed_peer_revoke(

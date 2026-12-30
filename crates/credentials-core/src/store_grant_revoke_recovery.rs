@@ -94,6 +94,7 @@ impl EncryptedStore {
 pub(in crate::store) fn validate_reviewed_submission(
     tx: &Transaction<'_>,
     record_id: &str,
+    replay: bool,
 ) -> rusqlite::Result<bool> {
     let mut stmt = tx.prepare(&format!(
         "SELECT {APPLICATION} FROM grant_revoke_applications a WHERE a.intent_record_id = ?1"
@@ -109,7 +110,7 @@ pub(in crate::store) fn validate_reviewed_submission(
     }
     match evidence {
         None => Err(invalid_stored_value()),
-        Some(evidence) => Ok(matches!(evidence, Evidence::Pending)),
+        Some(evidence) => Ok(replay || matches!(evidence, Evidence::Pending)),
     }
 }
 

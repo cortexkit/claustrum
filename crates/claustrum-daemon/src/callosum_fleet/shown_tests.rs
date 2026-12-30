@@ -665,6 +665,18 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
 
     let studio = RouteRig::on_machine(PEER);
     secret_page::switched(&studio.store, FLEET, true);
+    for surface in [&studio.surface, &journey.vault.surface] {
+        surface.fleet_carrier.set_test_book(
+            surface,
+            &fixture_watch_book(surface, &json!({"devices":[]}), &roster),
+        );
+        if let Some(request) = surface.store().test_fleet_catch_up_question(FLEET) {
+            surface
+                .store()
+                .record_fleet_caught_up(Some(FLEET), 1, Some(&request))
+                .unwrap();
+        }
+    }
     configure_approval_issuer(&studio, STUDIO);
     assert!(studio.admin.home().attach_outbound(journey.client.clone()));
     studio.bind_desktop().await;
@@ -735,10 +747,7 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
             .as_str()
             .unwrap()
             .to_owned();
-        // The next pass may have begun and repeated a request, but never with another record.
-        if let Some(first) = submitted.insert(id, record.clone()) {
-            assert_eq!(first, record);
-        }
+        assert!(submitted.insert(id, record).is_none(), "one offer per request");
     }
     assert_eq!(submitted.len(), offers.len());
     assert_key_released(&use_key().await);
@@ -837,6 +846,18 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
         .fleet_shown_groups(Some(MACHINE), now_ms())
         .unwrap()
         .is_empty());
+    reopened.fleet_carrier.set_test_book(
+        &reopened,
+        &fixture_watch_book(&reopened, &json!({"devices":[]}), &roster),
+    );
+    let request = reopened
+        .store()
+        .test_fleet_catch_up_question(FLEET)
+        .unwrap();
+    reopened
+        .store()
+        .record_fleet_caught_up(Some(FLEET), 1, Some(&request))
+        .unwrap();
     journey.stand.answer(
         TARGET_MODULE,
         STATUS,
@@ -867,7 +888,19 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
     }
     let denied = use_key().await;
     assert_eq!(denied["result"]["status"], "approval_required", "{denied}");
+    assert!(denied["result"]["request_id"].is_string());
     assert!(denied["result"].get("key_b64url").is_none());
+    for (_, bytes) in offers {
+        assert_eq!(
+            guard_reply(&reopened, &restarted, GUARD_CHANNEL, SHOWN, params(bytes)).await,
+            wrap_result(json!({}))
+        );
+    }
+    assert!(!reopened
+        .store()
+        .fleet_shown_groups(Some(MACHINE), now_ms())
+        .unwrap()
+        .is_empty());
     journey.restore_status();
     for probe in reopened.store().fleet_shown_revoke_probes().unwrap() {
         let revoke = probe.revoke.unwrap();
@@ -880,6 +913,7 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
         .answer(TARGET_MODULE, keybook::PEERS, Reply::Ok(studio_roster()));
     let mut confirmed_page =
         guard_reply(&reopened, &restarted, PHONE_CHANNEL, LIST, json!({})).await;
+    assert_eq!(confirmed_page["result"]["mode"], "fleet");
     assert!(
         confirmed_page["result"].get("shown_grants").is_none(),
         "{confirmed_page}"
@@ -920,6 +954,13 @@ async fn promotion_after_pairing(journey: &ShownJourney) -> Value {
     journey
         .stand
         .answer(TARGET_MODULE, keybook::DEVICES, Reply::Ok(roster.clone()));
+    let mut watch_devices = roster.clone();
+    watch_devices["devices"][0]["approval_public_key_b64url"] =
+        json!(URL_SAFE_NO_PAD.encode(public.as_bytes()));
+    journey.vault.surface.fleet_carrier.set_test_book(
+        &journey.vault.surface,
+        &fixture_watch_book(&journey.vault.surface, &watch_devices, &studio_roster()),
+    );
     assert_eq!(
         journey
             .vault
@@ -1377,7 +1418,7 @@ async fn fleet_guard_shown_keeps_volatile_candidates_without_other_work() {
     let (_, pending) = secret_offer(FLEET, PEER, "000000000000000000000000000000bb");
     offer(&pending).await;
     store.record_removal_from_account(true).unwrap();
-    assert!(store.record_fleet_caught_up(Some(FLEET), 22).unwrap());
+    assert!(store.test_answer_fleet_catch_up(FLEET, 22).unwrap());
     let (_, removed) = secret_offer(FLEET, PEER, "000000000000000000000000000000cc");
     offer(&removed).await;
     assert!(store
@@ -1408,6 +1449,10 @@ async fn fleet_guard_shown_keeps_volatile_candidates_without_other_work() {
 
     drop((surface, admin, store));
     let restarted = open_carrier(seed, &db);
+    assert!(restarted
+        .store()
+        .test_fleet_catch_up_question(FLEET)
+        .is_none());
     let groups = || {
         restarted
             .store()
@@ -1473,30 +1518,34 @@ async fn fleet_guard_shown_and_delivery_follow_ticket_order_before_verification(
         wrap_result(json!({}))
     );
 
-    let observed = Arc::clone(&store);
-    let devices = json!({"devices":[phone_row(&db, 1, &offer_signer())]});
-    assert!(surface
-        .fleet_carrier
-        .stub
-        .set(Arc::new(move |call| {
-            let reply = match call.request["method"].as_str().unwrap() {
-                keybook::DEVICES => {
-                    assert!(observed
-                        .fleet_shown_groups(Some(MACHINE), now_ms())
-                        .unwrap()
-                        .is_empty());
-                    devices.clone()
-                }
-                keybook::PEERS => json!({"peers":[]}),
-                _ => panic!("an off-target delivery should only read the keybook"),
-            };
-            Box::pin(ready(Ok(reply)))
-        }))
-        .is_ok());
     delivery.await.unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&replies.try_recv().unwrap().body).unwrap(),
         wrap_result(json!({}))
+    );
+    assert!(store
+        .fleet_secret_inert_listing()
+        .unwrap()
+        .copies
+        .is_empty());
+    assert!(store
+        .fleet_shown_groups(Some(MACHINE), now_ms())
+        .unwrap()
+        .is_empty());
+    let devices = json!({"devices":[phone_row(&db, 1, &offer_signer())]});
+    surface.fleet_carrier.set_test_book(
+        &surface,
+        &fixture_watch_book(&surface, &devices, &json!({"peers":[]})),
+    );
+    assert!(
+        surface
+            .fleet_carrier
+            .recheck(
+                &surface,
+                None,
+                credentials_core::fleet_record_guard::Recheck::Retry
+            )
+            .await
     );
     let copies = store.fleet_secret_inert_listing().unwrap().copies;
     assert_eq!(copies.len(), 1);

@@ -48,9 +48,9 @@ pub fn switched(store: &EncryptedStore, fleet: &str, caught_up: bool) {
             )?;
             tx.test_execute(
                 "INSERT INTO secret_switch_runs (run_id, role, inventory_baseline, committed_at_ms,
-                     catch_up_after_receipt_id, caught_up_receipt_id)
-                 VALUES ('switch', 'single', x'00', 1, 0, ?1)",
-                [caught_up.then_some(1)],
+                     catch_up_after_receipt_id)
+                 VALUES ('switch', 'single', x'00', 1, 0)",
+                [],
             )?;
             tx.test_execute(
                 "UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1",
@@ -58,6 +58,9 @@ pub fn switched(store: &EncryptedStore, fleet: &str, caught_up: bool) {
             )
         })
         .unwrap();
+    if caught_up {
+        assert!(store.test_answer_fleet_catch_up(fleet, 0).unwrap());
+    }
 }
 
 /// Store an active agent secret. Its envelope is a placeholder: the Secrets page lists

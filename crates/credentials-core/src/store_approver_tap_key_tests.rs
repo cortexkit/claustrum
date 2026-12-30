@@ -440,9 +440,13 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
     // Later migrations add these empty tables.
     for table in [
         "agent_secret_rules",
+        "fleet_guard_question",
+        "fleet_guard_state",
         "fleet_pending_shown_revokes",
         "fleet_record_arrivals",
+        "fleet_retained_signed_returns",
         "fleet_secret_covered",
+        "fleet_waiting_containers",
         "login_moves",
         "replacement_ledger",
         "replacement_sign_in_fence",

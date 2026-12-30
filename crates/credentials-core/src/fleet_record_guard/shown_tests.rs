@@ -202,6 +202,7 @@ fn shown_agent_login_and_flow_are_projected_without_creating_a_grant() {
     drop(store);
     let sqlite = open_ready_sqlite(&descriptor).unwrap();
     let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([61; 32])).unwrap();
+    assert!(store.test_fleet_catch_up_question(FLEET).is_none());
     assert!(store
         .fleet_shown_groups(Some(MACHINE), 20)
         .unwrap()
@@ -352,7 +353,7 @@ fn shown_offer_survives_switch_catch_up_and_account_gates_without_a_resend() {
     second.grant_id = "00000000000000000000000000000011".into();
     let (_, bytes) = device_grant(second, FLEET, 10, 11, &signer);
     record_shown(&store, Some(MACHINE), &bytes, 20).unwrap();
-    assert!(store.record_fleet_caught_up(Some(FLEET), 22).unwrap());
+    assert!(store.test_answer_fleet_catch_up(FLEET, 22).unwrap());
     assert!(store
         .fleet_shown_groups(Some(MACHINE), 22)
         .unwrap()

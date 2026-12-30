@@ -149,7 +149,10 @@ async fn a_removal_by_a_left_out_computer_keeps_the_fleet_paused() {
                 .unwrap();
             assert_eq!(reply.reason, expected.reason);
         }
-        assert!(!store.record_fleet_caught_up(Some(FLEET), 7).unwrap());
+        let old_question = store.test_fleet_catch_up_question(FLEET).unwrap();
+        assert!(!store
+            .record_fleet_caught_up(Some(FLEET), 7, Some(&old_question))
+            .unwrap());
         assert!(paused(&store));
         let store = restart(store, &descriptor);
         let recheck = |now: u64, book: FleetKeyBook| {
@@ -165,6 +168,15 @@ async fn a_removal_by_a_left_out_computer_keeps_the_fleet_paused() {
             .reconcile(&store, &guard)
             .unwrap();
         recheck(21, still_left_out).await.unwrap();
+        let first = store.test_fleet_catch_up_question(FLEET).unwrap();
+        assert!(!store
+            .record_fleet_caught_up(Some(FLEET), 7, Some(&old_question))
+            .unwrap());
+        let current = store.fleet_guard_catch_up_request().unwrap().unwrap();
+        assert_ne!(first, current, "a name from before restart is unknown");
+        assert!(!store
+            .record_fleet_caught_up(Some(FLEET), 7, Some(&current))
+            .unwrap());
         assert!(paused(&store));
         assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), None);
 
@@ -172,6 +184,9 @@ async fn a_removal_by_a_left_out_computer_keeps_the_fleet_paused() {
             .reconcile(&store, &guard)
             .unwrap();
         recheck(22, now_known).await.unwrap();
+        store
+            .fleet_guard_rechecked(store.fleet_guard_book_epoch().unwrap())
+            .unwrap();
         assert!(!paused(&store), "the notice that was kept back counts now");
         assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), Some(7));
         assert_eq!(

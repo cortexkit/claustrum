@@ -3,12 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::lifecycle::Callosum;
 use crate::federation::decode_removed_from_account;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+#[cfg(test)]
+use credentials_core::fleet_record_guard::{FleetKeyBook, FleetRecordGuard};
 use credentials_core::{
     agent_secret::{
         validate_approval_key, P256_APPROVAL_PUBLIC_KEY_BYTES, RSA_APPROVAL_PUBLIC_KEY_BYTES,
     },
     federation::{is_lower_hex_16_bytes, is_lower_hex_sha256},
-    fleet_record_guard::{FleetKeyBook, FleetRecordGuard, KeyBookSnapshot},
+    fleet_record_guard::KeyBookSnapshot,
     store::fleet_records::{
         DeviceObservation, DeviceSnapshot, LeftOut, LocalDeviceObservation, PeerKey,
     },
@@ -20,17 +22,13 @@ use serde_json::Value;
 
 pub(super) const DEVICES: &str = "callosum.paired_devices_read";
 pub(super) const PEERS: &str = "callosum.peer_keys_read";
+pub(super) const WATCH: &str = "callosum.fleet_keybook_watch";
 
-pub(super) async fn read(
-    callosum: &Callosum,
-    guard: &FleetRecordGuard,
-    store: &EncryptedStore,
-) -> Option<FleetKeyBook> {
-    read_snapshot(callosum)
-        .await?
-        .reconcile(store, guard)
-        .inspect_err(|_| tracing::warn!(target: "ck_claustrum::callosum_fleet::keybook", "fleet KeyBook reconciliation failed"))
-        .ok()
+pub(super) async fn reconcile_bookkeeping(callosum: &Callosum, store: &EncryptedStore) {
+    if let Some(snapshot) = read_snapshot(callosum).await {
+        let _ = snapshot.reconcile_bookkeeping(store)
+            .inspect_err(|_| tracing::warn!(target: "ck_claustrum::callosum_fleet::keybook", "fleet KeyBook reconciliation failed"));
+    }
 }
 
 pub(super) async fn read_snapshot(callosum: &Callosum) -> Option<KeyBookSnapshot> {

@@ -97,6 +97,18 @@ impl Dispatch {
         }
     }
 
+    /// The report decisions committed, but cannot leave the vault before the
+    /// mark is published. Retry by planning again against the current rows.
+    pub fn defer_unpublished(&mut self, mut batch: Batch) {
+        for report in &batch.reports {
+            if let Some((_, failed)) = batch.outstanding.get_mut(&report.key) {
+                *failed = true;
+            }
+        }
+        self.seq = batch.seq;
+        self.outstanding = batch.outstanding;
+    }
+
     pub fn complete(&mut self, key: &RecordKey, seq: u64, delivered: bool) {
         if let Some((latest, failed)) = self.outstanding.get_mut(key) {
             if *latest == seq {

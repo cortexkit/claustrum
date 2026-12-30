@@ -113,7 +113,7 @@ fn recovery_resolves_each_intent_state_and_replays_immutable_confirmations() {
         let (id, digest, bytes) = start(&store, label, &grant);
         if label == "accepted" {
             store
-                .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Accepted)
+                .finish_local_fleet_revoke_fixture(&id, LocalRevokeSubmission::Accepted)
                 .unwrap();
             assert_eq!(
                 state(&store, &id),
@@ -121,7 +121,7 @@ fn recovery_resolves_each_intent_state_and_replays_immutable_confirmations() {
             );
         } else if matches!(label, "refused" | "verified-after-refusal") {
             store
-                .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Refused)
+                .finish_local_fleet_revoke_fixture(&id, LocalRevokeSubmission::Refused)
                 .unwrap();
             assert_eq!(
                 state(&store, &id),
@@ -140,7 +140,7 @@ fn recovery_resolves_each_intent_state_and_replays_immutable_confirmations() {
                 .with_fleet_record_transaction(|tx| tx.complete_local_revoke(&id, &bytes))
                 .unwrap();
             store
-                .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Refused)
+                .finish_local_fleet_revoke_fixture(&id, LocalRevokeSubmission::Refused)
                 .unwrap();
             let (expected_state, expected_cause) = if label == "signed" {
                 ("signed", None)
@@ -247,7 +247,7 @@ fn recovery_rejects_a_valid_sibling_intent_substituted_for_its_reference() {
     let (first, _, _) = start(&store, "first", GRANT);
     let (sibling, _, _) = start(&store, "second", SIBLING);
     store
-        .finish_local_fleet_revoke(&sibling, LocalRevokeSubmission::Accepted)
+        .finish_local_fleet_revoke_fixture(&sibling, LocalRevokeSubmission::Accepted)
         .unwrap();
     sql(
         &store,
@@ -350,7 +350,7 @@ fn fleet_adoption_and_machine_change_keep_first_cause_and_digest_bound_proof() {
         .unwrap();
     for id in [accepted.as_str(), local] {
         store
-            .finish_local_fleet_revoke(id, LocalRevokeSubmission::Accepted)
+            .finish_local_fleet_revoke_fixture(id, LocalRevokeSubmission::Accepted)
             .unwrap();
     }
     store.with_raw_conn(|db| {
@@ -374,26 +374,33 @@ fn fleet_adoption_and_machine_change_keep_first_cause_and_digest_bound_proof() {
     );
     assert_eq!(state(&store, local), ("refused".into(), None, None));
     assert_eq!(state(&store, &off_target), ("unsent".into(), None, None));
-    let all_columns = || {
+    let columns_and_offer_result = || {
         store
             .with_raw_conn(|db| {
                 db.query_row(
                     "SELECT rowid, * FROM fleet_local_revoke_intents WHERE record_id = ?1",
                     [&unsent],
                     |row| {
-                        (0..row.as_ref().column_count())
+                        let latest = row.as_ref().column_index("latest_offer_result")?;
+                        let columns = (0..row.as_ref().column_count())
+                            .filter(|&index| index != latest)
                             .map(|index| row.get::<_, rusqlite::types::Value>(index))
-                            .collect::<rusqlite::Result<Vec<_>>>()
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        Ok((columns, row.get::<_, Option<String>>(latest)?))
                     },
                 )
             })
             .unwrap()
     };
-    let refused = all_columns();
+    let (refused, previous_result) = columns_and_offer_result();
+    assert_eq!(previous_result, None);
     store
-        .finish_local_fleet_revoke(&unsent, LocalRevokeSubmission::Accepted)
+        .finish_local_fleet_revoke_fixture(&unsent, LocalRevokeSubmission::Accepted)
         .unwrap();
-    assert_eq!(all_columns(), refused);
+    assert_eq!(
+        columns_and_offer_result(),
+        (refused, Some("accepted".into()))
+    );
 
     store.prepare_local_fleet_revokes(OTHER_MACHINE).unwrap();
     assert_eq!(

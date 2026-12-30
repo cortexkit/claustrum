@@ -73,7 +73,6 @@ async fn start(f: &Fixture) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(
         automatic::start(&f.rig.surface, &f.rig.admin)
             .await
-            .expect("the store can clear unfinished runs")
             .expect("this computer has a machine id"),
     ))
 }
@@ -395,7 +394,7 @@ async fn the_vault_waits_until_every_app_shows_its_new_cards() {
     // On a vault that has moved the task ends without asking anybody.
     let asked = f.requests(APP_FEATURES).len();
     let task = automatic::start(&f.rig.surface, &f.rig.admin).await;
-    wait_for_signal(task.unwrap().unwrap()).await;
+    wait_for_signal(task.unwrap()).await;
     assert_eq!(f.requests(APP_FEATURES).len(), asked);
 }
 
@@ -605,7 +604,6 @@ async fn the_task_waits_for_an_open_request_to_end_and_clears_what_a_crash_left(
     assert!(
         automatic::start(&unidentified.rig.surface, &unidentified.rig.admin)
             .await
-            .unwrap()
             .is_none()
     );
 }

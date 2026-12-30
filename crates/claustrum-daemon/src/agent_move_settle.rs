@@ -220,16 +220,13 @@ async fn by_residence(agents: &impl AgentsAndProjects, open: &OpenMove) -> Verdi
 }
 
 /// The moves that are open in the store now. Call it before the first request is served.
-pub(super) async fn open_moves(
-    store: &Arc<EncryptedStore>,
-) -> Result<Vec<OpenMove>, crate::ModuleError> {
+pub(super) async fn open_moves(store: &Arc<EncryptedStore>) -> Vec<OpenMove> {
     let store = Arc::clone(store);
     match tokio::task::spawn_blocking(move || store.open_agent_moves()).await {
-        Ok(Ok(open)) => Ok(open),
-        Ok(Err(error)) if error.is_damaged() => Err(crate::ModuleError::DamagedStore),
+        Ok(Ok(open)) => open,
         _ => {
             tracing::warn!(target: "claustrum", "could not read the open moves of GitHub Apps; trying again at the next start");
-            Ok(Vec::new())
+            Vec::new()
         }
     }
 }

@@ -238,7 +238,7 @@ impl Vault {
             .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
             .map(|path| fs::read_to_string(path).unwrap().matches(detail).count())
             .sum();
-        assert_eq!(count, 1, "heal must log its advice once per startup");
+        assert_eq!(count, 1, "expected one startup log line: {detail}");
     }
 }
 
@@ -518,6 +518,50 @@ fn database_files(dir: &std::path::Path) -> Vec<Option<Vec<u8>>> {
             Err(error) => panic!("cannot read {name}: {error}"),
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_still_serves_a_key_when_the_open_moves_read_finds_damage() {
+    let vault = Vault::new("damaged-open-moves", false, |_, _| {});
+    let path = vault.config.data_dir.join("store.db");
+    let conn = vault.connection();
+    // An empty primary-key index could satisfy the open-moves query without
+    // reading the table at all. Give it a move whose details it has to read.
+    conn.execute(
+        "INSERT INTO agent_moves (cut_id, side, step, refs, operations)
+         VALUES ('housekeeping-fixture', 'source', 'prepared', '[]', '{}')",
+        [],
+    )
+    .unwrap();
+    let page: i64 = conn
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE name = 'agent_moves'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let size: i64 = conn
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .unwrap();
+    assert!(
+        page > 1,
+        "the fixture must not damage the database schema page"
+    );
+    drop(conn);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[usize::try_from((page - 1) * size).unwrap()] = 0;
+    fs::write(&path, bytes).unwrap();
+
+    let store = vault.store();
+    assert!(store.open_agent_moves().unwrap_err().is_damaged());
+    drop(store);
+
+    let mut daemon = vault.start().await;
+    vault.assert_serves(&mut daemon).await;
+    daemon.stop().await;
+    vault.assert_logged_once(
+        "could not read the open moves of GitHub Apps; trying again at the next start",
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -9,7 +9,7 @@ use std::{
 use credentials_core::{
     login_sharing::{self, Input},
     settings::{self, SafetySettings},
-    EncryptedStore, StoreOpError,
+    EncryptedStore,
 };
 use subc_config::{ApplyKind, FieldChange, Layer, RecordedValue};
 use subc_protocol::{config::*, Frame, FrameType};
@@ -25,7 +25,6 @@ use crate::{
 const ASK_AGAIN: Duration = Duration::from_secs(30);
 
 type ReplySlot = Option<(u64, oneshot::Sender<Frame>)>;
-type InitialDelivery = oneshot::Receiver<Result<(), ModuleError>>;
 
 pub struct Gate {
     writer: mpsc::Sender<Frame>,
@@ -39,7 +38,7 @@ impl Gate {
         store: Arc<EncryptedStore>,
         path: std::path::PathBuf,
         writer: mpsc::Sender<Frame>,
-    ) -> (Self, InitialDelivery, tokio::task::JoinHandle<()>) {
+    ) -> (Self, oneshot::Receiver<()>, tokio::task::JoinHandle<()>) {
         let gate = Self {
             writer,
             reply: Arc::new(Mutex::new(None)),
@@ -55,7 +54,6 @@ impl Gate {
             corr: 1,
             report: None,
             has_view: false,
-            checking_boot: true,
             timed_out: false,
             warned: HashSet::new(),
         };
@@ -64,17 +62,10 @@ impl Gate {
                 ConfigDeclareRequest::new(settings::schema(), path.to_string_lossy(), vec![]);
             // A refused declaration still consumes this connection's one declaration.
             match delivery.call(&declaration, CONFIG_DECLARE_OP).await {
-                Ok(_) => {
-                    if let Err(error) = delivery.refresh(true).await {
-                        drop(delivery);
-                        let _ = ready.send(Err(error));
-                        return;
-                    }
-                }
+                Ok(_) => delivery.refresh(true).await,
                 Err(code) => delivery.warn(&code),
             }
-            delivery.checking_boot = false;
-            let _ = ready.send(Ok(()));
+            let _ = ready.send(());
             let mut startup = delivery.timed_out;
             loop {
                 let changed = delivery.changed.notified();
@@ -84,7 +75,7 @@ impl Gate {
                     changed.await;
                 }
                 delivery.timed_out = false;
-                let _ = delivery.refresh(startup).await;
+                delivery.refresh(startup).await;
                 startup &= delivery.timed_out;
             }
         });
@@ -257,31 +248,12 @@ struct Delivery {
     corr: u64,
     report: Option<ConfigAppliedRequest>,
     has_view: bool,
-    checking_boot: bool,
     /// The service didn't answer the last question in time. That is no refusal.
     timed_out: bool,
     warned: HashSet<&'static str>,
 }
 
-enum ApplyFailure {
-    Refusal(Vec<String>),
-    Damage,
-}
-
-impl From<Vec<String>> for ApplyFailure {
-    fn from(reasons: Vec<String>) -> Self {
-        Self::Refusal(reasons)
-    }
-}
-
 impl Delivery {
-    fn store_failure(&self, error: StoreOpError, reason: &str) -> ApplyFailure {
-        if self.checking_boot && error.is_damaged() {
-            ApplyFailure::Damage
-        } else {
-            vec![reason.into()].into()
-        }
-    }
     fn warn(&mut self, code: &str) {
         warn_once(&mut self.warned, code);
     }
@@ -352,14 +324,14 @@ impl Delivery {
         }
     }
 
-    async fn apply(&mut self, view: &ConfigView, startup: bool) -> Result<(), ApplyFailure> {
+    async fn apply(&mut self, view: &ConfigView, startup: bool) -> Result<(), Vec<String>> {
         if view.project_id.is_some()
             || !matches!(
                 view.status,
                 ConfigStatus::Active | ConfigStatus::Pending | ConfigStatus::Unstamped
             )
         {
-            return Err(vec!["invalid config view".into()].into());
+            return Err(vec!["invalid config view".into()]);
         }
         let input =
             settings_input(&view.layers).map_err(|_| vec!["invalid config layers".into()])?;
@@ -373,13 +345,11 @@ impl Delivery {
                     && view.status == ConfigStatus::Unstamped
                     && view.attempt.is_none()
                     && login_sharing::resolve(&input.user).value().is_none()
+                    && self.poll.apply_input(input.user).await.is_err()
                 {
-                    self.poll
-                        .apply_input(input.user)
-                        .await
-                        .map_err(|error| self.store_failure(error, "config apply failed"))?;
+                    return Err(vec!["config apply failed".into()]);
                 }
-                return Err(vec![format!("invalid value at {}", refusal.path)].into());
+                return Err(vec![format!("invalid value at {}", refusal.path)]);
             }
         };
         let secrets_sync = tuple.effective[settings::SECRETS_SYNC]
@@ -394,11 +364,11 @@ impl Delivery {
         let lowerings = tokio::task::spawn_blocking(move || store.record_safety_raises(wanted))
             .await
             .map_err(|_| store_failure())?
-            .map_err(|error| self.store_failure(error, "config store write failed"))?;
+            .map_err(|_| store_failure())?;
         match self.poll.apply_input(input.user).await {
             Ok(true) => {}
-            Ok(false) => return Err(vec!["invalid value at /login_sharing".into()].into()),
-            Err(error) => return Err(self.store_failure(error, "config apply failed")),
+            Ok(false) => return Err(vec!["invalid value at /login_sharing".into()]),
+            Err(_) => return Err(vec!["config apply failed".into()]),
         }
         // A committed raise survives rejection, a lost report and restart. A later
         // approved view, including the Active recovery view, can lower it here.
@@ -408,14 +378,14 @@ impl Delivery {
         })
         .await
         .map_err(|_| store_failure())?
-        .map_err(|error| self.store_failure(error, "config store write failed"))?;
+        .map_err(|_| store_failure())?;
         self.has_view = true;
         Ok(())
     }
 
-    async fn refresh(&mut self, startup: bool) -> Result<(), ModuleError> {
+    async fn refresh(&mut self, startup: bool) {
         if !self.report().await {
-            return Ok(());
+            return;
         }
         let reply = match self
             .call(&ConfigGetRequest::new(), CONFIG_GET_OP)
@@ -426,12 +396,12 @@ impl Delivery {
             Ok(reply) => reply,
             Err(code) => {
                 self.warn(&code);
-                return Ok(());
+                return;
             }
         };
         let Some(view) = reply.pending.as_ref().or(reply.active.as_ref()) else {
             self.warn("invalid_reply");
-            return Ok(());
+            return;
         };
         if view.project_id.is_some()
             || reply
@@ -440,42 +410,30 @@ impl Delivery {
                 .is_some_and(|v| v.project_id.is_some())
         {
             self.warn("invalid_reply");
-            return Ok(());
+            return;
         }
         // Establish the approved recovery view before trying a first pending delivery.
         if !self.has_view && reply.pending.is_some() {
             if let Some(active) = &reply.active {
-                match active.status {
-                    ConfigStatus::Active => match self.apply(active, startup).await {
-                        Ok(()) => {}
-                        Err(ApplyFailure::Damage) => return Err(ModuleError::DamagedStore),
-                        Err(ApplyFailure::Refusal(_)) => {
-                            self.warn("invalid_recovery");
-                            return Ok(());
-                        }
-                    },
-                    _ => {
-                        self.warn("invalid_recovery");
-                        return Ok(());
-                    }
+                if active.status != ConfigStatus::Active
+                    || self.apply(active, startup).await.is_err()
+                {
+                    self.warn("invalid_recovery");
+                    return;
                 }
             }
         }
         let pending = reply.pending.is_some();
         if pending && (view.status != ConfigStatus::Pending || view.attempt.is_none()) {
             self.warn("invalid_reply");
-            return Ok(());
+            return;
         }
         // While a declaration awaits approval, the daemon can assign a catch-up
         // attempt for the already approved active view on this connection.
         let attempt = view.attempt.filter(|_| {
             pending || (reply.declaration_pending.is_some() && view.status == ConfigStatus::Active)
         });
-        let outcome = match self.apply(view, startup).await {
-            Ok(()) => Ok(()),
-            Err(ApplyFailure::Refusal(reasons)) => Err(reasons),
-            Err(ApplyFailure::Damage) => return Err(ModuleError::DamagedStore),
-        };
+        let outcome = self.apply(view, startup).await;
         if let Some(attempt) = attempt {
             let (result, reasons) = match outcome {
                 Ok(()) => (ConfigApplyResult::Ack, vec![]),
@@ -496,7 +454,6 @@ impl Delivery {
         } else if outcome.is_err() {
             self.warn("value_invalid");
         }
-        Ok(())
     }
 }
 

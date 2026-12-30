@@ -964,38 +964,33 @@ where
     // supervisor start it again in a loop, and a clean exit would leave it stopped.
     let data_dir = storage_data_dir(&ack)?.1;
     init_fleet_log(&config.module_id, &data_dir);
-    let mut deferred = std::collections::VecDeque::new();
-    let closed = startup_frames::closed(&data_dir).await;
-    let result = if let Err(error) = closed {
-        Err(error)
-    } else {
-        if let Ok(Some((closed, opened))) = closed {
-            let mut locked = startup_frames::LockedFrames {
-                ingress: &mut ingress,
-                control: &daemon_control,
-                egress: &egress,
-                closed,
-            };
-            if !locked.serve_until(opened).await? {
-                return Ok(());
-            }
-            tracing::info!(target: "claustrum", "the vault is unlocked and starts");
+    if let Some((closed, opened)) = startup_frames::closed(&data_dir).await {
+        let mut locked = startup_frames::LockedFrames {
+            ingress: &mut ingress,
+            control: &daemon_control,
+            egress: &egress,
+            closed,
+        };
+        if !locked.serve_until(opened).await? {
+            return Ok(());
         }
-        serve_open_vault(
-            config,
-            &ack,
-            config_path,
-            start_hub,
-            started_at,
-            startup_frames::Connection {
-                ingress: &mut ingress,
-                deferred: &mut deferred,
-                control: &daemon_control,
-                egress: &egress,
-            },
-        )
-        .await
-    };
+        tracing::info!(target: "claustrum", "the vault is unlocked and starts");
+    }
+    let mut deferred = std::collections::VecDeque::new();
+    let result = serve_open_vault(
+        config,
+        &ack,
+        config_path,
+        start_hub,
+        started_at,
+        startup_frames::Connection {
+            ingress: &mut ingress,
+            deferred: &mut deferred,
+            control: &daemon_control,
+            egress: &egress,
+        },
+    )
+    .await;
     match result {
         Err(ModuleError::DamagedStore) => {
             startup_frames::serve_damaged(&mut ingress, &daemon_control, &egress, deferred).await
@@ -1031,7 +1026,7 @@ where
     let surface = Arc::new(surface);
     let admin = Arc::new(admin);
     // Read before any request is served, so a move that begins from now on isn't in the list.
-    let open_moves = agent_move_settle::open_moves(surface.store()).await?;
+    let open_moves = agent_move_settle::open_moves(surface.store()).await;
     if ack.subc_ops.iter().any(|op| op == "operator.confirm") {
         admin.attach_desktop_confirmation(Arc::new(daemon_control.clone()));
     }
@@ -1066,10 +1061,8 @@ where
             admin: &admin,
             routes: &routes,
         };
-        match startup.serve_until(&mut ready).await? {
-            None => return Ok(()),
-            Some(Ok(result)) => result?,
-            Some(Err(_)) => {}
+        if startup.serve_until(&mut ready).await?.is_none() {
+            return Ok(());
         }
         (Some(gate), guard)
     } else {
@@ -1091,10 +1084,10 @@ where
         routes: &routes,
     };
     let settled = new_vault_mode::settle(surface.store());
-    let Some(settled) = startup.serve_until(settled).await? else {
+    if startup.serve_until(settled).await?.is_none() {
         return Ok(());
-    };
-    startup_frames::stop_config_on_damage(settled, &mut login_sharing_guard).await?;
+    }
+    let mut org_learner_guard = AbortOnDrop(tokio::spawn(org_learner.run()));
     // The outbound client: this vault's own connection to subc for calls it makes as a
     // consumer (callosum's pairing and key lookups, a peer vault, insula). Built once,
     // with either a fresh self-connection claim from this registration, or the legacy
@@ -1111,6 +1104,8 @@ where
             config.launch_nonce.as_deref(),
         ),
     };
+    let (_stop_grant_revokes, mut grant_revoke_task) =
+        startup_frames::start_grant_revokes(&surface, &outbound, &config.connection_file_path);
     // The home side asks callosum about pairings and keys, the remote reader fetches
     // tokens from other members' vaults, and the usage relay sends insula batches.
     // Clones share one connection and one binding cache.
@@ -1119,21 +1114,31 @@ where
     surface.remote().attach_outbound(outbound.clone());
     // Never await an outbound call here: on the registration channel its claim reply
     // arrives through the main loop below.
-    let fleet_carrier = callosum_fleet::Carrier::start(
+    let fleet_carrier = match callosum_fleet::Carrier::start(
         &surface,
         Some(outbound.clone()),
         callosum_fleet::RETRY_INTERVAL,
     )
     .await
-    .map_err(startup_frames::fleet_recheck_error);
-    let fleet_carrier =
-        startup_frames::stop_config_on_damage(fleet_carrier, &mut login_sharing_guard).await?;
-    let automatic_switch = automatic_secret_switch::start(&surface, &admin).await;
-    let automatic_switch =
-        startup_frames::stop_config_on_damage(automatic_switch, &mut login_sharing_guard).await?;
-    let _org_learner_guard = AbortOnDrop(tokio::spawn(org_learner.run()));
-    let _stop_grant_revokes =
-        startup_frames::start_grant_revokes(&surface, &outbound, &config.connection_file_path);
+    .map_err(startup_frames::fleet_recheck_error)
+    {
+        Err(ModuleError::DamagedStore) => {
+            // Stop the workers. Store work already running can briefly keep the lease.
+            let workers = [
+                &mut login_sharing_guard.0,
+                &mut org_learner_guard.0,
+                &mut grant_revoke_task,
+            ];
+            for worker in &workers {
+                worker.abort();
+            }
+            for worker in workers {
+                let _ = worker.await;
+            }
+            return Err(ModuleError::DamagedStore);
+        }
+        result => result?,
+    };
     let _fleet_guard = AbortOnDrop(tokio::spawn(fleet_carrier));
     let _fleet_revokes = AbortOnDrop(tokio::spawn(callosum_fleet::Carrier::run_revokes(
         Arc::clone(&surface),
@@ -1145,7 +1150,9 @@ where
         Some(outbound.clone()),
         callosum_fleet::RETRY_INTERVAL,
     )));
-    let _automatic_secret_switch = automatic_switch.map(|task| AbortOnDrop(tokio::spawn(task)));
+    let _automatic_secret_switch = automatic_secret_switch::start(&surface, &admin)
+        .await
+        .map(|task| AbortOnDrop(tokio::spawn(task)));
     // The start doesn't wait for this: the first time, it opens many records. If it fails,
     // the next start tries again.
     let dates = Arc::clone(surface.store());
@@ -1516,8 +1523,6 @@ async fn build_surface(
     let heal_detail = store
         .heal_recovery(data_dir, RecoveryChangeActor::Vault)
         .err()
-        .map(startup_frames::recovery_heal_error)
-        .transpose()?
         .inspect(|error| {
             let detail = error.health_detail();
             tracing::warn!(target: "claustrum.recovery", "{detail}");
@@ -1526,7 +1531,7 @@ async fn build_surface(
     store
         .ensure_secret_deposit_key()
         .map_err(|e| startup_frames::store_op_error("bootstrap deposit key", e))?;
-    access_switches::turn_on_unset(&store)?;
+    access_switches::turn_on_unset(&store);
     store
         .ensure_cortexkit_github_record()
         .map_err(|e| startup_frames::store_op_error("bootstrap CortexKit GitHub credential", e))?;
@@ -1585,17 +1590,15 @@ async fn build_surface(
         }
         _ => ModuleError::Message(format!("boot reconciliation: {e}")),
     })?;
-    startup_frames::record_reconciliation_reasons(&engine, &outcomes)?;
+    startup_frames::record_reconciliation_reasons(&engine, &outcomes);
 
     // The admin surface shares the engine (same store + per-credential single-flight
     // locks), so a route-driven admin write and a refresh for one credential are
     // serialized by the same lock.
-    let surface =
-        ReadSurface::new_for_startup(Arc::clone(&engine), FetchLimiter::new(Caps::default()))
-            .map_err(|e| startup_frames::store_op_error("initial vault health", e))?
-            .with_fleet_record_machine(ack.machine_id.as_deref())
-            .with_refresh_adapter_names(adapter_names)
-            .with_recovery_health_details(heal_detail, no_recovery_key);
+    let surface = ReadSurface::new(Arc::clone(&engine), FetchLimiter::new(Caps::default()))
+        .with_fleet_record_machine(ack.machine_id.as_deref())
+        .with_refresh_adapter_names(adapter_names)
+        .with_recovery_health_details(heal_detail, no_recovery_key);
     surface.note_earlier_recovery_key(&resolver_config.data_dir);
     // Before any request is served: a vault from another computer still has that computer's
     // sudo passwords, and they must not answer here.
@@ -6122,7 +6125,7 @@ mod tests {
         // daemon's recording deleted, which is exactly what it did before this was
         // extracted.
         let outcomes = engine.reconcile().await.expect("reconcile");
-        startup_frames::record_reconciliation_reasons(&engine, &outcomes).unwrap();
+        startup_frames::record_reconciliation_reasons(&engine, &outcomes);
 
         let events = store.recent_auth_events(10).expect("read events");
         assert_eq!(events.len(), 1, "the reconciliation must leave a row");

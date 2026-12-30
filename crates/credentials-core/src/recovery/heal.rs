@@ -3,7 +3,7 @@ use super::{
     write_wrap_file, RecoveryChangeActor, RecoveryFileKind, RecoveryKey, RecoveryRowError,
     WrapOpenError, WrapRead,
 };
-use crate::{store::EncryptedStore, MasterKey};
+use crate::{store::EncryptedStore, usable::open_store_read_only, MasterKey};
 use claustrum_model::key::KeyId;
 use rusqlite::Connection;
 use std::{fmt, io, path::Path};
@@ -15,7 +15,6 @@ pub enum RecoveryHealError {
     UnopenableConfirmed,
     /// An inconclusive read or a failed store or file operation.
     Io,
-    DatabaseDamaged,
 }
 
 impl RecoveryHealError {
@@ -31,7 +30,7 @@ impl RecoveryHealError {
                 "recovery maintenance failed: stop the vault module and \
                 run ck auth recovery-key create --replace"
             }
-            Self::Io | Self::DatabaseDamaged => {
+            Self::Io => {
                 "recovery maintenance failed: fix space or permissions on recovery/ and \
                 restart the vault module"
             }
@@ -66,11 +65,8 @@ pub(crate) fn heal_recovery_with_files(
     actor: RecoveryChangeActor,
     files: &[RecoveryFileKind],
 ) -> Result<(), RecoveryHealError> {
-    let conn = Connection::open_with_flags(
-        data_dir.join("store.db"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|error| classify_row_error(error.into(), RecoveryHealError::Io))?;
+    let conn =
+        open_store_read_only(&data_dir.join("store.db")).map_err(|_| RecoveryHealError::Io)?;
     // A failed pending stage can leave a published wrap that only the pending
     // key opens. The confirmed stage must not overwrite that wrap.
     heal_pending(data_dir, store, master_key, actor, files, &conn)?;
@@ -126,14 +122,13 @@ fn heal_pending(
     } else {
         store
             .discard_pending_recovery_key()
-            .map_err(|error| classify_row_error(error, RecoveryHealError::Io))
+            .map_err(|_| RecoveryHealError::Io)
     }
 }
 
 fn classify_row_error(error: RecoveryRowError, unreadable: RecoveryHealError) -> RecoveryHealError {
     match error {
         RecoveryRowError::Unreadable => unreadable,
-        RecoveryRowError::Store(error) if error.is_damaged() => RecoveryHealError::DatabaseDamaged,
         _ => RecoveryHealError::Io,
     }
 }

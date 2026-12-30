@@ -2718,12 +2718,13 @@ program, update the program. Do not copy an older database over your current one
 | `store.corrupt_rows` | Some credential records are quarantined. Replace a signing key with `ck auth mint-signing-key --id <id> --replace`, put a new API key with `ck auth put --replace`, or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
 | `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. Keep the vault stopped when restoring a known-good copy; see [Restore the vault](#restore-the-vault) if the copy needs its master key recovered. |
 
-If the vault finds a damaged database when it starts, it stays listed but refuses every
+If database damage keeps the vault from starting, it stays listed but refuses every
 request. Its health says it can't open the database. The vault doesn't repair or replace the
 file. Run `ck doctor` before you change anything. Stop the vault and put back a good copy
 from a disk backup. If that copy needs its master key recovered, use `ck auth recover` with
 its recovery key. Recovery opens a good copy; it doesn't repair damaged data. Start the
-vault again to open the restored copy.
+vault again to open the restored copy. If the vault was already waiting for its key,
+it keeps checking and can notice a restored copy without a restart.
 
 ### Verify the audit chain
 

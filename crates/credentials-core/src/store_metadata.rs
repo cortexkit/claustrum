@@ -9,20 +9,6 @@ impl EncryptedStore {
     }
 
     pub(crate) fn health_snapshot_at(&self, now: i64) -> crate::health::VaultHealth {
-        self.read_health_snapshot(now, false)
-            .unwrap_or_else(|_| crate::health::VaultHealth::unreadable())
-    }
-
-    /// Keep SQLite damage distinct from an unavailable health snapshot during startup.
-    pub fn health_snapshot_for_startup(&self) -> Result<crate::health::VaultHealth, StoreOpError> {
-        self.read_health_snapshot(now_ms(), true)
-    }
-
-    fn read_health_snapshot(
-        &self,
-        now: i64,
-        starting: bool,
-    ) -> Result<crate::health::VaultHealth, StoreOpError> {
         use crate::health::{
             HealthAccumulator, VaultHealth, MAX_LISTED_ID_BYTES, MAX_REFRESH_INTENT_AGE_MS,
         };
@@ -35,18 +21,18 @@ impl EncryptedStore {
             // Intent diagnostics are optional. Keep state counts even if the intent
             // table cannot be read, as the credential table may still be serviceable. The
             // number of intents then stays unknown.
-            if let Some((open, overdue)) = optional_health_read(starting, tx.query_row(
+            if let Ok((open, overdue)) = tx.query_row(
                 "SELECT COUNT(*), COUNT(CASE WHEN started_at_ms < ?1 THEN 1 END) FROM refresh_intent",
                 [cutoff], |row| Ok((super::get_sql_uint(row, 0)?, super::get_sql_uint(row, 1)?)),
-            ))? {
+            ) {
                 summary.health.open_intents = Some(open);
                 summary.health.overdue_intents = overdue;
                 if overdue > 0 {
-                    optional_health_read(starting, sample_overdue_intents(&tx, cutoff, &mut summary))?;
+                    let _ = sample_overdue_intents(&tx, cutoff, &mut summary);
                 }
             }
             // Optional too: an older store has no table of failing renewals.
-            if let Some(failing) = optional_health_read(starting, super::refresh::failing_renewals_from_conn(&tx))? {
+            if let Ok(failing) = super::refresh::failing_renewals_from_conn(&tx) {
                 summary.add_failing_renewals(&failing);
                 for id in summary.health.failing_renewal_ids.clone() {
                     let whose: Option<String> = tx.query_row(
@@ -88,33 +74,16 @@ impl EncryptedStore {
             }
             Ok(summary.finish(self.is_fenced_out()))
         });
-        let mut health = match snapshot {
-            Ok(health) => health,
-            Err(error) if starting && error.is_damaged() => return Err(error.into()),
-            Err(_) => return Ok(VaultHealth::unreadable()),
+        let Ok(mut health) = snapshot else {
+            return VaultHealth::unreadable();
         };
         // If the audit tip can't be read, leave its sequence and MAC unset rather
         // than reporting an older value an outside checker would trust.
-        match self.audit_tip() {
-            Ok(Some((seq, entry_mac))) => {
-                health.audit_seq = Some(seq);
-                health.audit_tip_mac = Some(entry_mac);
-            }
-            Err(error) if starting && error.is_damaged() => return Err(error),
-            _ => {}
+        if let Ok(Some((seq, entry_mac))) = self.audit_tip() {
+            health.audit_seq = Some(seq);
+            health.audit_tip_mac = Some(entry_mac);
         }
-        Ok(health)
-    }
-}
-
-fn optional_health_read<T>(
-    starting: bool,
-    result: rusqlite::Result<T>,
-) -> rusqlite::Result<Option<T>> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if starting && sqlite_error_is_damaged(&error) => Err(error),
-        Err(_) => Ok(None),
+        health
     }
 }
 

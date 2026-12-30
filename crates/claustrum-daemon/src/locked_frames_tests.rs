@@ -670,6 +670,35 @@ async fn a_vault_without_its_key_says_what_to_do_and_opens_when_the_key_is_back(
     tokio::time::sleep(Duration::from_secs(120)).await;
     assert_eq!(vault.health().await, closed_health);
     assert_eq!(vault.files(), files);
+
+    // A restore may leave the database unreadable while the vault already waits
+    // for a key. The reason changes, but the same wait and routes stay open.
+    let path = vault.dir.join("store.db");
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, [b'x'; 4096]).unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let damaged = vault.health().await;
+    let advice = credentials_core::store::STORE_DAMAGE_ADVICE;
+    assert_eq!(damaged["status"], "failing");
+    assert_eq!(damaged["summary"], advice);
+    assert_eq!(damaged["metrics"], json!({"damaged": "store_damaged"}));
+    let (_, refused) = vault
+        .ask(5, 1, 13, json!({"method": "operator.op", "params": {}}))
+        .await;
+    assert_eq!(
+        refused["result"]["error"],
+        json!({
+            "code": "vault_locked", "class": "transient", "message": advice,
+        })
+    );
+
+    std::fs::write(&path, good).unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(vault.health().await, closed_health);
+    let (_, refused) = vault
+        .ask(5, 1, 14, json!({"method": "operator.op", "params": {}}))
+        .await;
+    assert_eq!(refused["result"]["error"]["message"], sentence);
     let lease = cortexkit_store::acquire_store_lease(&vault.descriptor).expect("a free lease");
 
     // Neither another vault's key nor half a key opens it.
@@ -746,12 +775,12 @@ async fn a_closed_vault_follows_its_record_to_another_place_of_the_key() {
 #[tokio::test]
 async fn a_vault_that_was_never_set_up_does_not_wait_for_a_key() {
     let (_root, dir) = folder("never-set-up");
-    assert!(super::closed(&dir).await.unwrap().is_none());
+    assert!(super::closed(&dir).await.is_none());
     let key_file = dir.with_file_name("absent.key");
     // A setup that stopped before it wrote the key. `password` stands for a sealed key file
     // that was never written either.
     for source in [format!("file:{}", key_file.display()), "password".into()] {
         std::fs::write(dir.join("key-source"), format!("version:1\n{source}\n")).unwrap();
-        assert!(super::closed(&dir).await.unwrap().is_none(), "{source}");
+        assert!(super::closed(&dir).await.is_none(), "{source}");
     }
 }

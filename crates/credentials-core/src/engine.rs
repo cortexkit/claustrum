@@ -1562,7 +1562,11 @@ impl RefreshEngine {
                         Err(StoreOpError::CasMismatch) => Ok(Reconciliation::OrphanCleared {
                             credential_id: id.to_owned(),
                         }),
-                        Err(error @ (StoreOpError::NeedsReauth | StoreOpError::Store(_))) => {
+                        Err(
+                            error @ (StoreOpError::NeedsReauth
+                            | StoreOpError::Store(_)
+                            | StoreOpError::DatabaseDamaged(_)),
+                        ) => {
                             // The replacement decision may have changed during the probe.
                             let outcome = store.reconcile_startup_intent(
                                 &intent,

@@ -11,7 +11,6 @@ use std::{
 };
 
 use cortexkit_store::StoreError;
-use credentials_core::recovery::RecoveryHealError;
 use credentials_core::resolver::{
     self, ClosedState, ClosedVault, Custody, KeySource, MasterKeyError, ResolverConfig, StartLook,
 };
@@ -144,16 +143,6 @@ pub(crate) fn key_error(error: MasterKeyError) -> ModuleError {
     }
 }
 
-pub(crate) fn recovery_heal_error(
-    error: RecoveryHealError,
-) -> Result<RecoveryHealError, ModuleError> {
-    if error == RecoveryHealError::DatabaseDamaged {
-        Err(ModuleError::DamagedStore)
-    } else {
-        Ok(error)
-    }
-}
-
 pub(crate) fn fleet_bootstrap_error(error: StoreError) -> ModuleError {
     if error.is_damaged() {
         ModuleError::DamagedStore
@@ -170,25 +159,16 @@ pub(crate) fn fleet_recheck_error(error: StoreOpError) -> ModuleError {
     }
 }
 
-pub(crate) async fn stop_config_on_damage<T>(
-    result: Result<T, ModuleError>,
-    config: &mut crate::AbortOnDrop,
-) -> Result<T, ModuleError> {
-    if matches!(result, Err(ModuleError::DamagedStore)) {
-        // Join the config task so it drops its store reference before we answer as damaged.
-        config.0.abort();
-        let _ = (&mut config.0).await;
-    }
-    result
-}
-
 /// Keep retrying the local bus independently of hub setup and route admission.
 /// Dropping the sender on loop exit cancels the worker.
 pub(crate) fn start_grant_revokes(
     surface: &ReadSurface,
     outbound: &federation::OutboundClient,
     connection_path: &Path,
-) -> tokio::sync::oneshot::Sender<()> {
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
     let (stop, revoke_stop) = tokio::sync::oneshot::channel();
     let connection_path = connection_path.to_owned();
     let catalog_client = outbound.clone();
@@ -197,7 +177,7 @@ pub(crate) fn start_grant_revokes(
         .map(|guard| guard.machine_id().to_owned());
     let grant_revokes =
         crate::grant_revoke_consumer::Consumer::new(Arc::clone(surface.store()), Arc::default());
-    tokio::spawn(grant_revokes.run(
+    let task = tokio::spawn(grant_revokes.run(
         async move || {
             catalog_client
                 .control_request(&json!({"op":"catalog.list"}), federation::HOME_OP_DEADLINE)
@@ -208,41 +188,34 @@ pub(crate) fn start_grant_revokes(
         move || machine.clone(),
         revoke_stop,
     ));
-    stop
+    (stop, task)
 }
 
-/// These rows explain why a reconciled login needs re-authentication. An ordinary
-/// failure to record the explanation does not undo the reconciliation or stop the vault.
+/// These rows explain why a reconciled login needs re-authentication. They are
+/// best-effort: a failure to record a reason does not stop the vault.
 pub(crate) fn record_reconciliation_reasons(
     engine: &credentials_core::engine::RefreshEngine,
     outcomes: &[credentials_core::engine::Reconciliation],
-) -> Result<(), ModuleError> {
+) {
     for outcome in outcomes {
         if let credentials_core::engine::Reconciliation::NeedsReauth {
             credential_id,
             reason,
         } = outcome
         {
-            if engine
-                .store()
-                .record_auth_event(
-                    credential_id,
-                    credentials_core::store::AuthObservation {
-                        kind: crate::AuthEventKind::ReconcileNeedsReauth.as_str(),
-                        provider_status: None,
-                        detail: Some(reason.as_str()),
-                        reporter_source: None,
-                        principal: None,
-                    },
-                    None,
-                )
-                .is_err_and(|error| error.is_damaged())
-            {
-                return Err(ModuleError::DamagedStore);
-            }
+            let _ = engine.store().record_auth_event(
+                credential_id,
+                credentials_core::store::AuthObservation {
+                    kind: crate::AuthEventKind::ReconcileNeedsReauth.as_str(),
+                    provider_status: None,
+                    detail: Some(reason.as_str()),
+                    reporter_source: None,
+                    principal: None,
+                },
+                None,
+            );
         }
     }
-    Ok(())
 }
 
 /// Select the recorded backend using the same custody and file-override rules as `ck auth`.
@@ -263,20 +236,19 @@ pub(crate) fn resolver_config_from_args(
 /// Otherwise why the vault is closed, and a wait that ends when the vault can get its key.
 pub(crate) async fn closed(
     data_dir: &Path,
-) -> Result<Option<(Closed, impl Future<Output = ()> + Send + 'static)>, ModuleError> {
-    let Ok(key_path) = crate::key_path_from_args(std::env::args_os().skip(1)) else {
-        return Ok(None);
-    };
+) -> Option<(Closed, impl Future<Output = ()> + Send + 'static)> {
+    let key_path = crate::key_path_from_args(std::env::args_os().skip(1)).ok()?;
     let data_dir = data_dir.to_owned();
     let data_home = crate::copied::effective_data_home();
     let look = {
         let data_dir = data_dir.clone();
         move || Custody::read(&data_dir, &data_home).look_before_start(key_path.as_deref())
     };
-    let (vault, error) = match tokio::task::spawn_blocking(look.clone()).await {
-        Ok(Ok(StartLook::Closed(vault, error))) => (vault, error),
-        Ok(Err(MasterKeyError::StoreDamaged(_))) => return Err(ModuleError::DamagedStore),
-        _ => return Ok(None),
+    let Ok(Ok(StartLook::Closed(vault, error))) = tokio::task::spawn_blocking(look.clone()).await
+    else {
+        // The look just decides whether to wait for a key. The writer start decides
+        // whether it can open the vault, using its own storage descriptor and key lookup.
+        return None;
     };
     // The precise error is for the log only: it can name the key's id.
     if vault.state == ClosedState::PasswordNeeded {
@@ -284,33 +256,31 @@ pub(crate) async fn closed(
     } else {
         tracing::warn!(target: "claustrum", ?error, "the vault is closed and waits for its key");
     }
+    let mut delay = pause(&vault);
     let (reason, closed) = watch::channel(ClosedReason::Locked(vault));
     let opened = async move {
         loop {
-            let pause = match &*reason.borrow() {
-                ClosedReason::Locked(vault) => pause(vault),
-                ClosedReason::Damaged => unreachable!("damage ends the key checks"),
-            };
-            tokio::time::sleep(pause).await;
+            tokio::time::sleep(delay).await;
             let (look, data_dir) = (look.clone(), data_dir.clone());
             // `ck auth recover` puts the key back before it has finished, and a start needs
             // the lease that it still holds then. So the lease is asked about last.
             let look = move || (look(), resolver::store_in_use(&data_dir));
-            // An error is no answer: somebody may be bringing the key back right now.
+            // A restore may be under way. Report damage if SQLite sees it, but keep
+            // waiting for a usable key and store instead of giving up on the restore.
             match tokio::task::spawn_blocking(look).await {
                 Ok((Ok(StartLook::KeyFound), false)) => return,
                 Ok((Ok(StartLook::Closed(vault, _)), _)) => {
+                    delay = pause(&vault);
                     reason.send_replace(ClosedReason::Locked(vault));
                 }
                 Ok((Err(MasterKeyError::StoreDamaged(_)), _)) => {
                     reason.send_replace(ClosedReason::Damaged);
-                    std::future::pending::<()>().await;
                 }
                 _ => {}
             }
         }
     };
-    Ok(Some((closed, opened)))
+    Some((closed, opened))
 }
 
 /// The frame loop of a vault that cannot open: it answers everything and keeps
@@ -507,8 +477,8 @@ pub(crate) async fn serve_damaged(
     Ok(())
 }
 
-/// Unlike waiting for a key, database damage cannot clear while this process runs.
-/// A failing report describes that loss; it still answers the supervisor's probe.
+/// A damaged store won't serve credentials. A failing report describes that loss;
+/// it still answers the supervisor's probe. The loop decides whether a key wait continues.
 fn damaged_health() -> HealthAnswer {
     crate::health_check::answer(
         HealthReport {

@@ -47,7 +47,7 @@ impl ProgramRefusal {
         }
     }
 
-    pub(crate) fn from_code(code: &str) -> Option<Self> {
+    pub fn from_code(code: &str) -> Option<Self> {
         Some(match code {
             "missing" => Self::Missing,
             "unreadable" => Self::Unreadable,

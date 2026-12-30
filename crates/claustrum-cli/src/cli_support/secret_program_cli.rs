@@ -115,19 +115,64 @@ fn route_reply(outcome: RouteCommit, confirm: bool) -> Result<Option<Value>, Cli
         RouteCommit::LocalFailure(message) => Err(CliError::LocalFailure(message)),
         RouteCommit::Indeterminate(message) => Err(CliError::RouteIndeterminate(message)),
         RouteCommit::Refused(message) => {
-            let too_long = message == "limit_exceeded/permanent: reason=question_too_long";
+            let next = next_step(&message, confirm);
             let error = CliError::route_refused(message);
-            Err(if too_long {
-                error.with_hint(if confirm {
-                    "Remove this program, then add it using a shorter path.".into()
-                } else {
-                    "Add the program using a shorter path.".into()
-                })
-            } else {
-                error
+            Err(match next {
+                Some(next) => error.with_hint(next.into()),
+                None => error,
             })
         }
     }
+}
+
+/// What a refusal means for the person, and what to do about it. The reasons for a file come
+/// from the rule that the vault shares with Code Tools.
+fn next_step(refusal: &str, confirm: bool) -> Option<&'static str> {
+    Some(match refusal {
+        "limit_exceeded/permanent: reason=question_too_long" if confirm => {
+            "Remove this program, then add it using a shorter path."
+        }
+        "limit_exceeded/permanent: reason=question_too_long" => {
+            "Add the program using a shorter path."
+        }
+        "limit_exceeded/permanent: reason=too_many_programs" => {
+            "This password has the most programs it can have. Remove one of them first."
+        }
+        "program_changed/permanent" => {
+            "The file has changed since you saw it. Check it, then run the command again."
+        }
+        "program_value_unusable/permanent" => {
+            "Only a password of one line can go to a program. Give this one a new value with `ck auth secret edit`."
+        }
+        _ => match refusal.strip_prefix("program_refused/permanent: reason=")? {
+            "missing" => "There is no file at this path.",
+            "not_absolute" => "Give the full path of the program.",
+            "not_a_file" => "This isn't a file. Give the path of the program itself.",
+            "not_executable" => "This file can't be run as a program. Give the path of the program itself.",
+            "script" => {
+                "This is a script, so another program runs it and would get the password. Choose the program that needs the password."
+            }
+            "not_a_program" => "This file isn't a program for this kind of computer.",
+            "raises_rights" => {
+                "This program runs with more rights than you have. A saved password can't go to it."
+            }
+            "shell" | "interpreter" => {
+                "This program runs any commands it gets, so they could read the password. Choose the program that needs the password."
+            }
+            "runs_programs" => {
+                "This program starts other programs, and they could read the password. Choose the program that needs the password."
+            }
+            "passes_input_on" => {
+                "This program passes on what it reads, so it would give the password away. Choose the program that needs the password."
+            }
+            "unreadable" => "The vault can't read this file. Check who may read it, then try again.",
+            "too_large" => "This file is too large for the vault to check.",
+            "path_unsafe" => {
+                "The path of this file has characters that can't be shown safely. Use a file with an ordinary path."
+            }
+            _ => return None,
+        },
+    })
 }
 
 fn offline_page(global: &GlobalArgs, machine: Option<&str>) -> Result<Value, CliError> {
@@ -425,5 +470,56 @@ fn secret_program_terminal_refusals_keep_exit_codes_and_name_shorter_paths() {
         let reply = "limit_exceeded/permanent: reason=question_too_long";
         let error = route_reply(RouteCommit::Refused(reply.into()), confirm).unwrap_err();
         assert_eq!(error.to_string().lines().last(), Some(hint));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn every_refused_program_gets_a_sentence_for_the_person() {
+    use credentials_core::program_place_reading::ProgramRefusal;
+
+    let mut sentences = std::collections::BTreeSet::new();
+    for reason in [
+        "missing",
+        "unreadable",
+        "too_large",
+        "path_unsafe",
+        "not_absolute",
+        "not_a_file",
+        "not_executable",
+        "script",
+        "not_a_program",
+        "raises_rights",
+        "shell",
+        "interpreter",
+        "runs_programs",
+        "passes_input_on",
+    ] {
+        // The names are the vault's own, so a renamed reason fails here.
+        assert_eq!(
+            ProgramRefusal::from_code(reason).map(ProgramRefusal::code),
+            Some(reason)
+        );
+        let reply = format!("program_refused/permanent: reason={reason}");
+        let error = route_reply(RouteCommit::Refused(reply.clone()), false).unwrap_err();
+        let shown = error.to_string();
+        assert!(!shown.lines().last().unwrap().contains(&reply), "{reason}");
+        sentences.insert(shown.lines().last().unwrap().to_owned());
+    }
+    // Only a shell and an interpreter share theirs.
+    assert_eq!(sentences.len(), 13);
+
+    for reply in [
+        "program_changed/permanent",
+        "program_value_unusable/permanent",
+        "limit_exceeded/permanent: reason=too_many_programs",
+    ] {
+        assert!(next_step(reply, false).is_some(), "{reply}");
+    }
+    for unknown in [
+        "program_refused/permanent: reason=later",
+        "row_changed/permanent",
+    ] {
+        assert!(next_step(unknown, false).is_none(), "{unknown}");
     }
 }

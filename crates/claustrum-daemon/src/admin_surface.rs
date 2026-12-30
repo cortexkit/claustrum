@@ -1733,11 +1733,7 @@ impl AdminSurface {
         }
         let actor = route.actor();
         let store = self.engine.store();
-        let owner = |name, incarnation| SecretProgramPlaceOwner {
-            machine_id: self.fleet_machine.as_deref(),
-            name,
-            incarnation,
-        };
+        let owner = |name, incarnation| self.secret_program_owner(name, incarnation);
         let (owner, target, selection) = match &op {
             Check { path, .. } => {
                 return Ok(store.check_secret_program(path).await?.check_body(path))
@@ -1819,6 +1815,18 @@ impl AdminSurface {
             }
         };
         Ok(serde_json::json!({"program":place.body()}))
+    }
+
+    pub(crate) fn secret_program_owner<'a>(
+        &'a self,
+        name: &'a str,
+        incarnation: &'a str,
+    ) -> SecretProgramPlaceOwner<'a> {
+        SecretProgramPlaceOwner {
+            machine_id: self.fleet_machine.as_deref(),
+            name,
+            incarnation,
+        }
     }
 
     /// The question before a key is sent to another computer, with that computer's name.

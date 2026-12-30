@@ -40,8 +40,18 @@ pub(crate) fn while_live<T>(
     epoch: u32,
     action: impl FnOnce() -> T,
 ) -> Option<T> {
+    let _guard = live_epoch(epochs, channel, epoch)?;
+    Some(action())
+}
+
+/// Hold only over a synchronous hand-off or an already-started write transaction.
+pub(crate) fn live_epoch(
+    epochs: &RouteEpochMap,
+    channel: u16,
+    epoch: u32,
+) -> Option<std::sync::MutexGuard<'_, HashMap<u16, u32>>> {
     let epochs = epochs.lock().unwrap_or_else(|p| p.into_inner());
-    (epochs.get(&channel) == Some(&epoch)).then(action)
+    (epochs.get(&channel) == Some(&epoch)).then_some(epochs)
 }
 
 /// Authority captured from the daemon-stamped bind, never from request params.
@@ -343,7 +353,7 @@ pub(crate) fn is_program_place_op(params: &Value) -> bool {
         .is_some_and(AdminSecretProgramOp::recognizes)
 }
 
-fn decode_bounded<T: serde::de::DeserializeOwned>(params: Value) -> Option<T> {
+pub(crate) fn decode_bounded<T: serde::de::DeserializeOwned>(params: Value) -> Option<T> {
     // The route envelope has decoded params as JSON, but not as an operation.
     // Limit the body before interpreting any of its fields as typed data.
     if serde_json::to_vec(&params).ok()?.len() > MAX_OP_BODY_LEN {

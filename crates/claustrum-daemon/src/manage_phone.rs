@@ -35,6 +35,10 @@ use credentials_core::admin_widening::WideningEffects;
 use credentials_core::agent_secret::SecretError;
 use credentials_core::charge_basis::ChargeBasis;
 use credentials_core::federation::{ApproverClass, MEMBER_ID_PREFIX};
+use credentials_core::store::secret_program_places::{
+    AdminSecretProgramOp, ProgramPlaceOperationError, ProgramPlaceSelection,
+    ProgramPlaceUpdatePlan, ProgramPlaceUpdateTarget,
+};
 use credentials_core::store::{
     EncryptedStore, GrantOperation, KeepHereReach, ManageTarget, ReadGrant, SelectorKind,
     StoreOpError, SyncOff, SyncResolve, SyncResolveCandidate,
@@ -49,7 +53,8 @@ use crate::admin_surface::{AdminAdmission, AdminApplyError, AdminDispatch, Admin
 use crate::connectors::RowWords;
 use crate::federation::{self, ingress::PhoneCaller, Lookup};
 use crate::operator_admission::{
-    apply_refusal, decode_op, refusal, store_refusal, while_live, RouteEpochMap,
+    apply_refusal, decode_bounded, decode_op, live_epoch, refusal, store_refusal, while_live,
+    RouteEpochMap,
 };
 
 pub(crate) const LOGOUT: &str = "manage.logout";
@@ -62,16 +67,18 @@ pub(crate) const REVOKE_GRANT: &str = "manage.revoke_grant";
 pub(crate) const SYNC_RESOLVE: &str = "manage.sync_resolve";
 pub(crate) const SET_THIS_COMPUTER_ONLY: &str = "manage.set_this_computer_only";
 pub(crate) const SECRET_SET_THIS_COMPUTER_ONLY: &str = "manage.secret_set_this_computer_only";
+pub(crate) const SECRET_PROGRAM_CONFIRM: &str = "manage.secret_program_confirm";
+pub(crate) const SECRET_PROGRAM_REMOVE: &str = "manage.secret_program_remove";
 
 /// Declared by a vault that serves [`SET_THIS_COMPUTER_ONLY`] and
 /// [`SECRET_SET_THIS_COMPUTER_ONLY`].
 pub(crate) const THIS_COMPUTER_ONLY_CAPABILITY: &str = "manage-this-computer-only/v1";
 
-/// Declared by a vault that serves every `manage.*` operation to a paired desktop app, too,
-/// and names the permission holders on that app's `connectors.list` rows.
+/// Declared by a vault that serves paired desktop changes and names the permission holders
+/// on that app's `connectors.list` rows. Program place changes are phone-only.
 pub(crate) const DESKTOP_CAPABILITY: &str = "manage-desktop/v1";
 
-pub(crate) const OPS: [&str; 10] = [
+pub(crate) const OPS: [&str; 12] = [
     LOGOUT,
     REMOVE,
     REACTIVATE,
@@ -82,6 +89,8 @@ pub(crate) const OPS: [&str; 10] = [
     SYNC_RESOLVE,
     SET_THIS_COMPUTER_ONLY,
     SECRET_SET_THIS_COMPUTER_ONLY,
+    SECRET_PROGRAM_CONFIRM,
+    SECRET_PROGRAM_REMOVE,
 ];
 
 /// Whether `method` is one of the paired devices' change operations. Every route that is
@@ -90,8 +99,12 @@ pub(crate) fn is_op(method: &str) -> bool {
     OPS.contains(&method)
 }
 
+fn is_program_change(method: &str) -> bool {
+    matches!(method, SECRET_PROGRAM_CONFIRM | SECRET_PROGRAM_REMOVE)
+}
+
 /// The titles the phone and desktop show when a person chooses a device's operations.
-pub(crate) const TITLES: [(&str, &str); 10] = [
+pub(crate) const TITLES: [(&str, &str); 12] = [
     (LOGOUT, "Sign out of a service"),
     (REMOVE, "Remove a sign-in or key"),
     (REACTIVATE, "Turn a sign-in back on"),
@@ -105,6 +118,8 @@ pub(crate) const TITLES: [(&str, &str); 10] = [
         SECRET_SET_THIS_COMPUTER_ONLY,
         "Keep a secret on one computer",
     ),
+    (SECRET_PROGRAM_CONFIRM, "Confirm a changed program"),
+    (SECRET_PROGRAM_REMOVE, "Remove a program place"),
 ];
 
 /// Add the `manage.*` mutations to the module's declared operations.
@@ -151,6 +166,14 @@ pub(crate) fn with_operations(
         (
             SECRET_SET_THIS_COMPUTER_ONLY,
             "Keep a Fonso's secret on this computer only or share it again, after the device confirms.",
+        ),
+        (
+            SECRET_PROGRAM_CONFIRM,
+            "Confirm a changed program on this computer from a paired phone.",
+        ),
+        (
+            SECRET_PROGRAM_REMOVE,
+            "Remove a program place on this computer after you confirm on the paired phone.",
         ),
     ];
     operations.extend(described.map(|(name, description)| ManagementOperation {
@@ -269,7 +292,7 @@ async fn admit(
     params: &Value,
     (lookup, deadline): (impl Future<Output = RosterReply>, tokio::time::Instant),
 ) -> Result<(Change, Roster), Value> {
-    if !is_op(method) {
+    if !is_op(method) || (is_program_change(method) && phone.class != ApproverClass::Phone) {
         return Err(not_found());
     }
     let reply = tokio::time::timeout_at(deadline, lookup)
@@ -312,6 +335,7 @@ enum ChangeKind {
         items: Option<Vec<SyncResolveCandidate>>,
     },
     Mark(MarkChange),
+    Program(AdminSecretProgramOp),
     Grant(String),
     Resolve {
         op: AdminOpBody,
@@ -354,7 +378,12 @@ enum NeedsSync {
 impl NeedsSync {
     fn of(method: &str) -> Self {
         match method {
-            LOGOUT | REACTIVATE | CLEAR_CONDITION | REVOKE_GRANT => Self::Never,
+            LOGOUT
+            | REACTIVATE
+            | CLEAR_CONDITION
+            | REVOKE_GRANT
+            | SECRET_PROGRAM_CONFIRM
+            | SECRET_PROGRAM_REMOVE => Self::Never,
             REMOVE | SET_PLAN | SET_CHARGE_BASIS => Self::ForSynced,
             SET_THIS_COMPUTER_ONLY | SECRET_SET_THIS_COMPUTER_ONLY => Self::ToShare,
             // The choice between versions of a synced key.
@@ -443,6 +472,17 @@ impl Change {
         let only = |keys: &[&str]| object.keys().all(|key| keys.contains(&key.as_str()));
         let text = |key: &str| object.get(key)?.as_str().map(str::to_owned);
         let kind = match method {
+            SECRET_PROGRAM_CONFIRM | SECRET_PROGRAM_REMOVE => {
+                let mut body = object.clone();
+                let counterpart = if method == SECRET_PROGRAM_CONFIRM {
+                    "admin.secret_program_confirm"
+                } else {
+                    "admin.secret_program_remove"
+                };
+                body.insert("op".into(), json!(counterpart));
+                body.insert("v".into(), json!(1));
+                ChangeKind::Program(decode_bounded(Value::Object(body))?)
+            }
             REVOKE_GRANT => {
                 if !only(&["grant_id"]) {
                     return None;
@@ -564,6 +604,17 @@ impl Change {
         let store = std::sync::Arc::clone(admin.manage_store());
         let actor = format!("operator_device:{}", phone.device().route_id());
         match self.kind {
+            ChangeKind::Program(op) => {
+                Box::pin(run_program_change(
+                    admin,
+                    route,
+                    (self.method, &actor),
+                    op,
+                    names,
+                    roster,
+                ))
+                .await
+            }
             ChangeKind::Grant(ref id) => {
                 let check = {
                     let (store, id) = (std::sync::Arc::clone(&store), id.clone());
@@ -823,6 +874,149 @@ impl Change {
         }
         apply(admin, route, op, actor, effects, Some(incarnation)).await
     }
+}
+
+async fn run_program_change(
+    admin: &AdminSurface,
+    route: &Route<'_>,
+    (method, actor): (&'static str, &str),
+    op: AdminSecretProgramOp,
+    names: impl Future<Output = ComputerNames>,
+    roster: &Roster,
+) -> Option<Value> {
+    route.live().then_some(())?;
+    let store = admin.manage_store();
+    let enter_route = || live_epoch(route.epochs, route.channel, route.epoch);
+    let result = match op {
+        AdminSecretProgramOp::Confirm {
+            name,
+            incarnation,
+            place_id,
+            file,
+            sha256,
+            ..
+        } => {
+            let owner = admin.secret_program_owner(&name, &incarnation);
+            match store
+                .prepare_secret_program_update(
+                    owner,
+                    ProgramPlaceUpdateTarget::Confirm {
+                        place_id: &place_id,
+                    },
+                    ProgramPlaceSelection {
+                        file: &file,
+                        sha256: &sha256,
+                    },
+                )
+                .await
+            {
+                Ok(ProgramPlaceUpdatePlan::Unchanged(place)) => Ok(json!({"program":place.body()})),
+                Ok(ProgramPlaceUpdatePlan::Change(change)) => {
+                    let names = names.await;
+                    let summary = program_change_summary(
+                        change.name(),
+                        change.path(),
+                        Some(change.file()),
+                        names.this_computer(roster),
+                    );
+                    if let Err(refused) =
+                        confirm_program_change(admin, route, method, summary).await
+                    {
+                        return refused;
+                    }
+                    store
+                        .finish_secret_program_update_guarded(
+                            change,
+                            actor,
+                            crate::secret_phone::approval_clock(),
+                            enter_route,
+                        )
+                        .await
+                        .map(|place| json!({"program":place.body()}))
+                }
+                Err(error) => Err(error),
+            }
+        }
+        AdminSecretProgramOp::Remove {
+            name,
+            incarnation,
+            place_id,
+            ..
+        } => {
+            let owner = admin.secret_program_owner(&name, &incarnation);
+            match store.prepare_secret_program_removal(owner, &place_id) {
+                Ok(None) => Ok(json!({"removed":false})),
+                Ok(Some(place)) => {
+                    let names = names.await;
+                    let summary = program_change_summary(
+                        &name,
+                        &place.path,
+                        None,
+                        names.this_computer(roster),
+                    );
+                    if let Err(refused) =
+                        confirm_program_change(admin, route, method, summary).await
+                    {
+                        return refused;
+                    }
+                    store
+                        .remove_secret_program_guarded(owner, &place_id, actor, false, enter_route)
+                        .map(|removed| json!({"removed":removed}))
+                }
+                Err(error) => Err(error),
+            }
+        }
+        _ => return Some(not_found()),
+    };
+    route.live().then_some(())?;
+    Some(result.unwrap_or_else(|error| error.body()))
+}
+
+async fn confirm_program_change(
+    admin: &AdminSurface,
+    route: &Route<'_>,
+    method: &'static str,
+    summary: Result<String, ProgramPlaceOperationError>,
+) -> Result<(), Option<Value>> {
+    if !route.live() {
+        return Err(None);
+    }
+    let summary = summary.map_err(|error| Some(error.body()))?;
+    confirm(admin, route, method, summary).await
+}
+
+/// A program's chosen path and the key's name must remain recognizable in the question.
+/// Unlike the other manage summaries, only the computer name can be shortened.
+fn program_change_summary(
+    name: &str,
+    path: &str,
+    file: Option<&str>,
+    computer: Option<&str>,
+) -> Result<String, ProgramPlaceOperationError> {
+    let sentence = match file {
+        Some(file) => {
+            let sentence = Sentence::default().words("Let the changed ").words(path);
+            if file == path {
+                sentence
+            } else {
+                sentence.words(" (").words(file).words(")")
+            }
+        }
+        None => Sentence::default().words("Stop letting ").words(path),
+    };
+    let mut sentence = sentence
+        .words(" use ")
+        .words(name)
+        .words(" ")
+        .on(computer)
+        .words("?");
+    if sentence.chars() > MAX_MANAGE_SUMMARY_CHARS {
+        sentence.cut(Fill::Computer, COMPUTER_SHORT_CHARS);
+    }
+    if sentence.chars() > MAX_MANAGE_SUMMARY_CHARS {
+        return Err(ProgramPlaceOperationError::QuestionTooLong);
+    }
+    Ok(sentence.fit())
 }
 
 impl MarkChange {

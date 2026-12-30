@@ -84,6 +84,15 @@ fn rig_with(
     reply: Option<Result<Value, &'static str>>,
     hook: impl FnOnce(Arc<EncryptedStore>, Arc<RouteEpochMap>) -> Option<Hook>,
 ) -> Rig {
+    rig_with_machine(seed, reply, hook, None)
+}
+
+fn rig_with_machine(
+    seed: u8,
+    reply: Option<Result<Value, &'static str>>,
+    hook: impl FnOnce(Arc<EncryptedStore>, Arc<RouteEpochMap>) -> Option<Hook>,
+    machine: Option<&str>,
+) -> Rig {
     let (surface, store, db_path, root) = crate::tests::tmp_surface_with_store(seed);
     let engine = Arc::new(RefreshEngine::new(
         Arc::clone(&store),
@@ -92,12 +101,10 @@ fn rig_with(
     ));
     let key = MasterKey::from_bytes([seed; MASTER_KEY_LEN]);
     let vault_id = credentials_core::vault_id_for(db_path.parent().unwrap()).unwrap();
-    let admin = Arc::new(AdminSurface::new(
-        engine,
-        AdminMacKey::derive(&key),
-        vault_id,
-        key.key_id(),
-    ));
+    let admin = Arc::new(
+        AdminSurface::new(engine, AdminMacKey::derive(&key), vault_id, key.key_id())
+            .with_fleet_machine(machine),
+    );
     store
         .set_federation_member_mapping_audited(true, AuditCtx::admin(AuditOp::FederationGateSet))
         .unwrap();
@@ -436,12 +443,19 @@ fn the_operation_names_are_declared_mutations_with_titles() {
             "manage.sync_resolve",
             "manage.set_this_computer_only",
             "manage.secret_set_this_computer_only",
+            "manage.secret_program_confirm",
+            "manage.secret_program_remove",
         ]
     );
     for op in OPS {
         assert!(is_op(op));
     }
-    for other in ["manage.secret_revoke_grant", "admin.remove", "manage."] {
+    for other in [
+        "manage.secret_revoke_grant",
+        "manage.secret_program_add",
+        "admin.remove",
+        "manage.",
+    ] {
         assert!(!is_op(other), "{other}");
     }
     assert_eq!(TITLES.map(|(name, _)| name), OPS);
@@ -1008,6 +1022,427 @@ async fn a_route_rebound_during_a_confirmed_prompt_changes_nothing_and_sends_not
         assert_eq!(reply, None, "{method}");
         assert_eq!(audit_len(&rig.store), before, "{method}");
         assert_eq!(requests(&rig).len(), 1, "{method}");
+    }
+}
+
+#[test]
+fn phone_program_places_keep_paths_whole_and_only_shorten_the_computer_name() {
+    let path = format!("/{}", "p".repeat(131));
+    let names =
+        decode_computer_names(&json!({"self":{"name":format!("Work\n{}", "X".repeat(90))}}));
+    let computer = names.this_computer(&Roster(None));
+    assert_eq!(
+        program_change_summary("deploy-key", &path, None, computer).unwrap(),
+        format!(
+            "Stop letting {path} use deploy-key on Work {}…?",
+            "X".repeat(26)
+        )
+    );
+    assert_eq!(
+        program_change_summary("deploy-key", "/backup-tool", Some("/backup-v2"), None).unwrap(),
+        "Let the changed /backup-tool (/backup-v2) use deploy-key on the computer it was sent to?"
+    );
+    assert_eq!(
+        program_change_summary("deploy-key", &path, Some(&path), computer)
+            .unwrap()
+            .chars()
+            .count(),
+        MAX_MANAGE_SUMMARY_CHARS
+    );
+    let too_long = format!("{path}x");
+    assert_eq!(
+        program_change_summary("deploy-key", &too_long, Some(&too_long), computer),
+        Err(ProgramPlaceOperationError::QuestionTooLong)
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod phone_program_places {
+    use super::*;
+    use crate::secret_phone::{self, PhoneAnswer};
+    use credentials_core::store::secret_program_places::{
+        SecretProgramPlace, SecretProgramPlaceOwner,
+    };
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+    };
+
+    const MACHINE: &str = "fixture-program-machine";
+    #[cfg(target_os = "linux")]
+    const HEADER: &[u8] = b"\x7fELF synthetic program ";
+    #[cfg(target_os = "macos")]
+    const HEADER: &[u8] = b"\xcf\xfa\xed\xfe synthetic program ";
+
+    fn write_program(file: &Path, revision: u8) {
+        fs::write(file, [HEADER, &[revision]].concat()).unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    struct Fixture {
+        incarnation: String,
+        place: SecretProgramPlace,
+        file: PathBuf,
+    }
+
+    impl Fixture {
+        fn owner(&self) -> SecretProgramPlaceOwner<'_> {
+            SecretProgramPlaceOwner {
+                machine_id: Some(MACHINE),
+                name: SECRET,
+                incarnation: &self.incarnation,
+            }
+        }
+
+        fn remove(&self) -> Value {
+            json!({"name":SECRET,"incarnation":self.incarnation,"place_id":self.place.place_id})
+        }
+
+        async fn confirm(&self, store: &EncryptedStore) -> Value {
+            let found = store.check_secret_program(&self.place.path).await.unwrap();
+            let mut request = self.remove();
+            request["file"] = json!(found.file);
+            request["sha256"] = json!(found.sha256);
+            request
+        }
+
+        fn check_unchanged(&self, rig: &Rig) {
+            let places = rig.store.list_secret_program_places(self.owner()).unwrap();
+            assert_eq!(places.len(), 1);
+            assert_eq!(places[0].confirmation_id, self.place.confirmation_id);
+            assert_eq!(places[0].confirmed, self.place.confirmed);
+        }
+    }
+
+    async fn fixture(rig: &Rig) -> Fixture {
+        rig.store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        let incarnation = secret(&rig.store, SECRET);
+        let owner = rig.admin.secret_program_owner(SECRET, &incarnation);
+        let file = rig
+            .db
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap()
+            .join("backup-tool");
+        write_program(&file, b'A');
+        let chosen = file.to_str().unwrap();
+        let confirmed = rig.store.check_secret_program(chosen).await.unwrap();
+        let place = rig
+            .store
+            .add_secret_program_place(owner, chosen, &confirmed, 1)
+            .unwrap()
+            .place;
+        write_program(&file, b'B');
+        Fixture {
+            incarnation,
+            place,
+            file,
+        }
+    }
+
+    async fn phone_list(rig: &Rig) -> Value {
+        let answer = secret_phone::serve_with_lookup_and_page(
+            Arc::clone(&rig.store),
+            PHONE,
+            Some("production"),
+            secret_phone::LIST_OP,
+            &json!({}),
+            tokio::time::Instant::now() + secret_phone::PHONE_OP_DEADLINE,
+            async { Some(roster()) },
+            Some(Box::new(|| Box::pin(rig.admin.secret_page()))),
+        )
+        .await;
+        let PhoneAnswer::Reply(reply) = answer else {
+            panic!("expected a phone list")
+        };
+        reply
+    }
+
+    #[tokio::test]
+    async fn confirms_the_file_shown_in_the_phone_list_and_retries_without_asking() {
+        let rig = rig_with_machine(173, Some(Ok(confirmed())), |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        rig.store.record_secrets_sync(false).unwrap();
+        let sender = credentials_core::kem::generate_key().unwrap();
+        let (deposit, _) = credentials_core::kem::public_half(&sender).unwrap();
+        let signer = p256::ecdsa::SigningKey::from_bytes((&[7; 32]).into()).unwrap();
+        let register = json!({
+            "deposit_pub": hex(&deposit),
+            "approval_pub": hex(signer.verifying_key().to_encoded_point(false).as_bytes()),
+        });
+        assert!(matches!(
+            secret_phone::serve_with_lookup(
+                Arc::clone(&rig.store),
+                PHONE,
+                Some("production"),
+                "secret.phone_keys_register",
+                &register,
+                tokio::time::Instant::now() + secret_phone::PHONE_OP_DEADLINE,
+                async { Some(roster()) },
+            ).await,
+            PhoneAnswer::Reply(reply) if reply == json!({"status":"stored"})
+        ));
+        let ticket = rig
+            .store
+            .begin_secret_program_reading(fixture.owner(), &fixture.place.place_id)
+            .unwrap();
+        let observed = ticket.read(false).await.unwrap();
+        rig.store
+            .complete_secret_program_reading(ticket, &observed)
+            .unwrap();
+        let page = phone_list(&rig).await;
+        let listed = &page["secrets"][0]["programs"][0];
+        assert_eq!(listed["state"], "changed", "{page}");
+        let mut confirm = fixture.remove();
+        confirm["file"] = listed["found"]["file"].clone();
+        confirm["sha256"] = listed["found"]["sha256"].clone();
+        let before = audit_len(&rig.store);
+        let reply = call(&rig, SECRET_PROGRAM_CONFIRM, confirm.clone()).await;
+        assert_eq!(reply["program"]["state"], "ok", "{reply}");
+        assert_eq!(reply["program"]["file"], confirm["file"]);
+        assert_eq!(reply["program"]["sha256"], confirm["sha256"]);
+        assert_eq!(
+            call(&rig, SECRET_PROGRAM_CONFIRM, confirm.clone()).await,
+            reply
+        );
+        confirm["incarnation"] = json!("0".repeat(32));
+        assert_eq!(
+            code(&call(&rig, SECRET_PROGRAM_CONFIRM, confirm).await),
+            "row_changed"
+        );
+        let confirmations = requests(&rig);
+        assert_eq!(confirmations.len(), 1);
+        assert_one_phone_request(&confirmations[0], SECRET_PROGRAM_CONFIRM);
+        assert_eq!(
+            confirmations[0]["summary"],
+            format!(
+                "Let the changed {} use deploy-key on Work MacBook?",
+                fixture.place.path
+            )
+        );
+        assert_audit(&rig, before, "secret_program_confirm");
+    }
+
+    #[tokio::test]
+    async fn removal_requires_a_yes_and_a_lost_reply_does_not_prompt_or_audit_again() {
+        let rig = rig_with_machine(
+            174,
+            Some(Ok(refused(
+                error_codes::OPERATOR_DECLINED,
+                json!({"reason":"person"}),
+            ))),
+            |_, _| None,
+            Some(MACHINE),
+        );
+        let fixture = fixture(&rig).await;
+        rig.store.record_secrets_sync(false).unwrap();
+        rig.store
+            .set_secret_local_programs_audited(
+                false,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        let remove = fixture.remove();
+        let before = audit_len(&rig.store);
+        assert_eq!(
+            code(&call(&rig, SECRET_PROGRAM_REMOVE, remove.clone()).await),
+            "approval_declined"
+        );
+        fixture.check_unchanged(&rig);
+        assert_eq!(audit_len(&rig.store), before);
+        set_reply(&rig, Ok(confirmed()));
+        assert_eq!(
+            call(&rig, SECRET_PROGRAM_REMOVE, remove.clone()).await,
+            json!({"removed":true})
+        );
+        assert_eq!(
+            call(&rig, SECRET_PROGRAM_REMOVE, remove.clone()).await,
+            json!({"removed":false})
+        );
+        let mut stale = remove;
+        stale["incarnation"] = json!("0".repeat(32));
+        assert_eq!(
+            code(&call(&rig, SECRET_PROGRAM_REMOVE, stale).await),
+            "row_changed"
+        );
+        let confirmations = requests(&rig);
+        assert_eq!(confirmations.len(), 2);
+        for request in confirmations {
+            assert_one_phone_request(&request, SECRET_PROGRAM_REMOVE);
+            assert_eq!(
+                request["summary"],
+                format!(
+                    "Stop letting {} use deploy-key on Work MacBook?",
+                    fixture.place.path
+                )
+            );
+        }
+        assert_audit(&rig, before, "secret_program_remove");
+    }
+
+    #[tokio::test]
+    async fn refuses_when_the_program_changes_again_before_or_during_the_question() {
+        let path = Arc::new(Mutex::new(None::<PathBuf>));
+        let rig = rig_with_machine(
+            175,
+            Some(Ok(confirmed())),
+            |_, _| {
+                let path = Arc::clone(&path);
+                Some(Box::new(move || {
+                    write_program(path.lock().unwrap().as_deref().unwrap(), b'D')
+                }))
+            },
+            Some(MACHINE),
+        );
+        let fixture = fixture(&rig).await;
+        *path.lock().unwrap() = Some(fixture.file.clone());
+        let shown = fixture.confirm(&rig.store).await;
+        let before = audit_len(&rig.store);
+        write_program(&fixture.file, b'C');
+        assert_eq!(
+            code(&call(&rig, SECRET_PROGRAM_CONFIRM, shown).await),
+            "program_changed"
+        );
+        assert!(requests(&rig).is_empty());
+        let shown_again = fixture.confirm(&rig.store).await;
+        assert_eq!(
+            code(&call(&rig, SECRET_PROGRAM_CONFIRM, shown_again).await),
+            "program_changed"
+        );
+        assert_eq!(requests(&rig).len(), 1);
+        assert_eq!(audit_len(&rig.store), before);
+        fixture.check_unchanged(&rig);
+    }
+
+    #[tokio::test]
+    async fn neither_operation_applies_or_replies_after_the_route_is_rebound() {
+        for method in [SECRET_PROGRAM_CONFIRM, SECRET_PROGRAM_REMOVE] {
+            let rig = rig_with_machine(
+                176,
+                Some(Ok(confirmed())),
+                |_, epochs| {
+                    Some(Box::new(move || {
+                        epochs.lock().unwrap().insert(CHANNEL, EPOCH + 1);
+                    }))
+                },
+                Some(MACHINE),
+            );
+            let fixture = fixture(&rig).await;
+            let request = if method == SECRET_PROGRAM_CONFIRM {
+                fixture.confirm(&rig.store).await
+            } else {
+                fixture.remove()
+            };
+            let before = audit_len(&rig.store);
+            assert_eq!(
+                call_as(&rig, &phone(), Ok(roster()), method, request).await,
+                None
+            );
+            assert_eq!(requests(&rig).len(), 1);
+            assert_eq!(audit_len(&rig.store), before);
+            fixture.check_unchanged(&rig);
+        }
+    }
+
+    #[tokio::test]
+    async fn requires_a_paired_production_phone_and_rejects_non_counterpart_fields() {
+        let rig = rig_with_machine(177, Some(Ok(confirmed())), |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        let before = audit_len(&rig.store);
+        for (method, body) in [
+            (SECRET_PROGRAM_REMOVE, fixture.remove()),
+            (SECRET_PROGRAM_CONFIRM, fixture.confirm(&rig.store).await),
+        ] {
+            let mut caller = phone();
+            caller.peer_build = None;
+            let reply = call_as(&rig, &caller, Ok(roster()), method, body.clone())
+                .await
+                .unwrap();
+            assert_eq!(code(&reply), "phone_not_attested");
+            let reply = call_as(
+                &rig,
+                &phone(),
+                Ok(json!({"devices":[]})),
+                method,
+                body.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code(&reply), "phone_not_registered");
+            caller.class = ApproverClass::App;
+            let reply = call_as(&rig, &caller, Ok(roster()), method, body.clone())
+                .await
+                .unwrap();
+            assert_eq!(code(&reply), "not_found");
+            for (field, extra) in [
+                ("v", json!(1)),
+                ("op", json!(method)),
+                ("items", json!([])),
+                ("enrollment_token", json!("not-a-token")),
+            ] {
+                let mut invalid = body.clone();
+                invalid[field] = extra;
+                assert_eq!(
+                    code(&call(&rig, method, invalid).await),
+                    "invalid_params",
+                    "{method}: {field}"
+                );
+            }
+        }
+        assert_eq!(
+            code(&call(&rig, "manage.secret_program_add", fixture.remove()).await),
+            "not_found"
+        );
+        assert!(requests(&rig).is_empty());
+        assert_eq!(audit_len(&rig.store), before);
+        fixture.check_unchanged(&rig);
+    }
+
+    #[tokio::test]
+    async fn a_vault_served_elsewhere_refuses_phone_removal_like_the_list() {
+        let rig = rig_with_machine(178, Some(Ok(confirmed())), |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        rig.store
+            .set_federation_self_member_audited(
+                &this_computer(),
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        // Model a local place left in a store whose secret home is now elsewhere. The
+        // ordinary home setter intentionally refuses to move a vault with saved keys.
+        rusqlite::Connection::open(&rig.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO settings(name,value,updated_at_ms) VALUES('secrets.home_member',?1,0)",
+                [HOME],
+            )
+            .unwrap();
+        let before = audit_len(&rig.store);
+        let expected = json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":HOME}});
+        assert_eq!(phone_list(&rig).await, expected);
+        assert_eq!(
+            call(&rig, SECRET_PROGRAM_REMOVE, fixture.remove()).await,
+            expected
+        );
+        assert!(requests(&rig).is_empty());
+        assert_eq!(audit_len(&rig.store), before);
+        fixture.check_unchanged(&rig);
+    }
+
+    fn assert_audit(rig: &Rig, before: usize, op: &str) {
+        let entries = rig.store.read_audit(None).unwrap();
+        assert_eq!(entries.len(), before + 1);
+        let entry = entries.iter().max_by_key(|entry| entry.seq).unwrap();
+        assert_eq!(entry.op, op);
+        assert_eq!(entry.actor, format!("operator_device:fed-phone:{PHONE}"));
+        assert_eq!(entry.credential_id.as_deref(), Some("secret|deploy-key"));
     }
 }
 

@@ -5697,6 +5697,8 @@ mod tests {
                 "manage.secret_set_this_computer_only",
                 "Keep a secret on one computer",
             ),
+            ("manage.secret_program_confirm", "Confirm a changed program"),
+            ("manage.secret_program_remove", "Remove a program place"),
         ]
         .into_iter()
         .map(|(name, title)| (name.to_owned(), title.to_owned()))

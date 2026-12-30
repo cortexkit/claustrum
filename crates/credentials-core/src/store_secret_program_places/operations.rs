@@ -330,6 +330,20 @@ impl EncryptedStore {
         clock: impl FnOnce() -> i64,
         route_is_live: impl FnOnce() -> bool,
     ) -> PlaceResult<SecretProgramPlace> {
+        self.finish_secret_program_update_guarded(change, actor, clock, || {
+            route_is_live().then_some(())
+        })
+        .await
+    }
+
+    /// Acquire the route guard after the file read and keep it through commit.
+    pub async fn finish_secret_program_update_guarded<G>(
+        &self,
+        change: ProgramPlaceUpdate<'_>,
+        actor: &str,
+        clock: impl FnOnce() -> i64,
+        enter_route: impl FnOnce() -> Option<G>,
+    ) -> PlaceResult<SecretProgramPlace> {
         use SecretProgramPlaceError as E;
         let owner = change.owner;
         self.store
@@ -350,8 +364,10 @@ impl EncryptedStore {
             return Err(E::ProgramChanged.into());
         }
 
+        let mut route_guard = None;
         self.fenced_write_or_rollback(|tx| {
-            if !route_is_live() {
+            route_guard = enter_route();
+            if route_guard.is_none() {
                 return Ok(Err(Error::RouteClosed));
             }
             if let Err(error) = change_gates(tx) {
@@ -394,6 +410,29 @@ impl EncryptedStore {
         .map_err(|_| E::Store)?
     }
 
+    /// Find a local place to show in a removal question. A missing place is a no-op
+    /// only after checking the secret's incarnation and that this vault serves it.
+    pub fn prepare_secret_program_removal(
+        &self,
+        owner: SecretProgramPlaceOwner<'_>,
+        place_id: &str,
+    ) -> PlaceResult<Option<SecretProgramPlace>> {
+        use SecretProgramPlaceError as E;
+        if !valid_owner(owner) || !is_lower_hex_16_bytes(place_id) {
+            return Err(E::InvalidParams.into());
+        }
+        self.store
+            .with_conn(|conn| {
+                if let Err(error) = home(conn) {
+                    return Ok(Err(error));
+                }
+                Ok(scoped_places(conn, owner)?
+                    .map(|(_, places)| places.into_iter().find(|place| place.place_id == place_id))
+                    .map_err(Error::from))
+            })
+            .map_err(|_| E::Store)?
+    }
+
     /// Terminal cleanup may remove a local place even when another vault serves the secrets.
     pub fn remove_secret_program_audited(
         &self,
@@ -403,12 +442,28 @@ impl EncryptedStore {
         allow_elsewhere: bool,
         route_is_live: impl FnOnce() -> bool,
     ) -> PlaceResult<bool> {
+        self.remove_secret_program_guarded(owner, place_id, actor, allow_elsewhere, || {
+            route_is_live().then_some(())
+        })
+    }
+
+    /// Check that the route is live inside the write transaction and keep it live until commit.
+    pub fn remove_secret_program_guarded<G>(
+        &self,
+        owner: SecretProgramPlaceOwner<'_>,
+        place_id: &str,
+        actor: &str,
+        allow_elsewhere: bool,
+        enter_route: impl FnOnce() -> Option<G>,
+    ) -> PlaceResult<bool> {
         use SecretProgramPlaceError as E;
         if !valid_owner(owner) || !is_lower_hex_16_bytes(place_id) {
             return Err(E::InvalidParams.into());
         }
+        let mut route_guard = None;
         self.fenced_write_or_rollback(|tx| {
-            if !route_is_live() {
+            route_guard = enter_route();
+            if route_guard.is_none() {
                 return Ok(Err(Error::RouteClosed));
             }
             if !allow_elsewhere {

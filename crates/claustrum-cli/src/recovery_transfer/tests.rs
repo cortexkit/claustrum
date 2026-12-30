@@ -7,7 +7,9 @@ use std::{
 use tokio::time::Instant;
 
 const BOOT: &str = "00000000000000000000000000000000";
+const RESTARTED_BOOT: &str = "33333333333333333333333333333333";
 const KEY: &str = "11111111111111111111111111111111";
+const OTHER_KEY: &str = "44444444444444444444444444444444";
 const REQUEST: &str = "22222222222222222222222222222222";
 const FROM: &str = "fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER: &str = "fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -361,6 +363,22 @@ async fn transfer_join_uses_its_own_sender_and_never_walks() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn transfer_joins_a_running_attempt_only_for_the_expected_key() {
+    for (running_key, from, name) in [(KEY, OTHER, "Travel"), (OTHER_KEY, FROM, "Studio")] {
+        let mut running = attempt(OTHER, "waiting", None);
+        running["recovery_key_id"] = json!(running_key);
+        let script = Script::new(
+            summary(vec![offer(FROM)], None, false, Some(running)),
+            [(from, Step::now(started(from, "waiting")))],
+        );
+        let Ok(Success::Receipt(receipt)) = transfer(&script, Some(KEY), false).await else {
+            panic!("expected a receipt for the selected key, running key {running_key}");
+        };
+        assert_eq!(receipt_json(&receipt)["from"]["name"], name);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn transfer_open_questions_and_failed_timing_reads_do_not_shorten_the_start_wait() {
     let script = Script::new(
         summary(vec![offer(FROM)], None, false, None),
@@ -373,11 +391,7 @@ async fn transfer_open_questions_and_failed_timing_reads_do_not_shorten_the_star
         Step::now(handoff(BOOT, true, None)),
         Step::after(0, Reply::Frame("vault_locked/transient")),
         Step::now(json!({"error":{"code":"request_unknown","class":"permanent"}})),
-        Step::now(handoff(
-            "33333333333333333333333333333333",
-            false,
-            Some(11_000),
-        )),
+        Step::now(handoff(RESTARTED_BOOT, false, Some(11_000))),
         Step::now(handoff(BOOT, false, Some(20_000))),
     ]);
     let before = Instant::now();
@@ -451,24 +465,50 @@ async fn transfer_handoff_deadline_expires_across_both_routes_even_with_reads_op
 
 #[tokio::test(start_paused = true)]
 async fn transfer_waits_for_a_lost_start_question_but_timing_cannot_supply_a_request_id() {
-    let script = Script::new(
-        summary(vec![offer(FROM)], None, false, None),
-        [(FROM, Step::after(2, Reply::Lost))],
-    );
-    script.timing([
-        Step::now(handoff(BOOT, true, None)),
-        Step::now(handoff(BOOT, true, None)),
-        Step::now(
-            json!({"boot_id": BOOT, "question": false, "handoff_age_ms": 0, "request_id": REQUEST}),
-        ),
-    ]);
-    let before = Instant::now();
-    assert_eq!(
-        read_error(transfer(&script, None, false).await),
-        ("recovery_transfer_unconfirmed".into(), None)
-    );
-    assert_eq!(before.elapsed().as_secs(), 3);
-    assert!(script.timing.borrow().is_empty());
+    for delay in [0, 2] {
+        let script = Script::new(
+            summary(vec![offer(FROM), offer(OTHER)], None, false, None),
+            [(FROM, Step::after(delay, Reply::Lost))],
+        );
+        script.timing([
+            Step::now(handoff(BOOT, true, None)),
+            Step::now(handoff(BOOT, true, None)),
+            Step::now(
+                json!({"boot_id": BOOT, "question": false, "handoff_age_ms": 0, "request_id": REQUEST}),
+            ),
+        ]);
+        let before = Instant::now();
+        assert_eq!(
+            read_error(transfer(&script, None, false).await),
+            ("recovery_transfer_unconfirmed".into(), None),
+            "lost reply after {delay}s"
+        );
+        assert_eq!(script.sent_ids.borrow().len(), 1);
+        assert!(
+            script.timing.borrow().is_empty(),
+            "expected status reads with the original start ID after losing the reply at {delay}s"
+        );
+        assert_eq!(before.elapsed().as_secs(), 3);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn transfer_does_not_follow_start_timing_from_a_restarted_vault() {
+    for (boot, unread) in [(BOOT, 0), (RESTARTED_BOOT, 1)] {
+        let script = Script::new(
+            summary(vec![offer(FROM)], None, false, None),
+            [(FROM, Step::after(0, Reply::Lost))],
+        );
+        script.timing([
+            Step::now(handoff(boot, true, None)),
+            Step::now(handoff(BOOT, false, Some(0))),
+        ]);
+        assert_eq!(
+            read_error(transfer(&script, None, false).await),
+            ("recovery_transfer_unconfirmed".into(), None)
+        );
+        assert_eq!(script.timing.borrow().len(), unread, "timing from {boot}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -509,10 +549,7 @@ async fn transfer_checks_request_status_until_a_receipt_or_decision_and_ignores_
     let read = |boot, attempt| Step::now(json!({"boot_id": boot, "transfer": attempt}));
     script.attempts([
         Step::after(0, Reply::Frame("vault_locked/transient")),
-        read(
-            "33333333333333333333333333333333",
-            attempt(FROM, "waiting", None),
-        ),
+        read(RESTARTED_BOOT, attempt(FROM, "waiting", None)),
         read(BOOT, attempt(OTHER, "waiting", None)),
         read(BOOT, attempt(FROM, "requesting", None)),
         read(BOOT, attempt(FROM, "waiting", Some("cancel_unconfirmed"))),

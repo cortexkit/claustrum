@@ -79,8 +79,10 @@ fn read_answer(body: &[u8]) -> Option<Answer> {
     }
     let Reply { result } = serde_json::from_slice(body).ok()?;
     if result["error"]["code"] == "vault_locked" {
-        let causes = cortexkit_causes::Causes::new(vec![crate::causes::fact("vault_locked")])
-            .expect("fixed vault cause");
+        let causes = cortexkit_causes::Causes::new(vec![crate::causes::fact(
+            crate::causes::code!("vault_locked"),
+        )])
+        .expect("fixed vault cause");
         return Some(Answer::refused("vault_locked", "The vault is locked.").with_causes(&causes));
     }
     serde_json::from_value::<Answer>(result)

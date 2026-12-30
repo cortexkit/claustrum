@@ -9,6 +9,9 @@ use crate::agent_secret::{SecretError, SecretFlowApproval};
 use crate::store::fleet_records::PendingLocalRevoke;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
+#[path = "own_removal_state_tests.rs"]
+mod own_removal_state_tests;
+
 const OTHER_INC: &str = "00000000000000000000000000000002";
 pub(super) const INSTALL: &str = "install-one";
 

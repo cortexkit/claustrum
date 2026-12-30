@@ -74,7 +74,8 @@ def workspace_store_format():
 
 
 def release_manifest_body():
-    return {'requires_core': workspace_core_version(), 'stores': {'store.db': workspace_store_format()}}
+    return {'requires_core': workspace_core_version(), 'stores': {'store.db': workspace_store_format()},
+            'restore': {'how': 'running', 'copies': True}}
 
 
 def artifact_pattern_matches(pattern, name):

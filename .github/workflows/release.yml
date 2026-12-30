@@ -305,7 +305,8 @@ jobs:
           REQUIRES_CORE: ${{ steps.core.outputs.requires_core }}
           STORE_FORMAT: ${{ steps.core.outputs.store_format }}
         run: |
-          printf '{"requires_core":"%s","stores":{"store.db":%s}}\n' \
+          # `ck restore` calls the vault's program while the vault goes on running.
+          printf '{"requires_core":"%s","stores":{"store.db":%s},"restore":{"how":"running","copies":true}}\n' \
             "$REQUIRES_CORE" "$STORE_FORMAT" > release-manifest.json
 
       # Before any draft exists. The rehearsal must be of the very commit checked above:

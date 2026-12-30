@@ -14,36 +14,65 @@ pub(in crate::store) fn change(
     scope: Option<&SecretScope>,
     now: i64,
 ) -> rusqlite::Result<()> {
+    reconcile(store, tx, incarnation, scope, None, now).map(|_| ())
+}
+
+/// A received rule keeps its local identity only when both the text and the
+/// sync identity stayed. Local edits match by text and mint their own sync IDs.
+pub(in crate::store) fn reconcile(
+    store: &EncryptedStore,
+    tx: &Transaction<'_>,
+    incarnation: &str,
+    scope: Option<&SecretScope>,
+    incoming: Option<&[Option<String>]>,
+    now: i64,
+) -> rusqlite::Result<bool> {
     let old = {
-        let mut stmt =
-            tx.prepare("SELECT rule, local_id FROM agent_secret_rules WHERE incarnation=?1")?;
-        let rows = stmt.query_map([incarnation], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        rows.collect::<rusqlite::Result<BTreeMap<String, String>>>()?
+        let mut stmt = tx.prepare(
+            "SELECT rule, local_id, sync_id FROM agent_secret_rules WHERE incarnation=?1",
+        )?;
+        let rows = stmt.query_map([incarnation], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+        rows.collect::<rusqlite::Result<BTreeMap<String, (String, Option<String>)>>>()?
     };
-    let wanted: BTreeSet<_> = scope
-        .map(canonical_rules)
-        .transpose()?
-        .unwrap_or_default()
+    let wanted = scope.map(canonical_rules).transpose()?.unwrap_or_default();
+    let wanted: BTreeMap<_, _> = wanted
         .into_iter()
+        .enumerate()
+        .map(|(index, rule)| (rule, incoming.and_then(|ids| ids[index].as_deref())))
         .collect();
+    let stays = |rule: &str, old: &Option<String>| {
+        wanted
+            .get(rule)
+            .is_some_and(|id| incoming.is_none() || *id == old.as_deref())
+    };
     let removed: BTreeSet<_> = old
         .iter()
-        .filter(|(rule, _)| !wanted.contains(*rule))
-        .map(|(_, id)| id.clone())
+        .filter(|(rule, (_, id))| !stays(rule, id))
+        .map(|(_, (local, _))| local.clone())
         .collect();
+    let mut changed = !removed.is_empty();
     if !removed.is_empty() {
         reduce_reviews(store, tx, incarnation, scope, &removed, now)?;
         for id in removed {
             tx.execute("DELETE FROM agent_secret_rules WHERE local_id=?1", [id])?;
         }
     }
-    for rule in wanted.iter().filter(|rule| !old.contains_key(*rule)) {
+    for (rule, sync_id) in &wanted {
+        if old.get(rule).is_some_and(|(_, id)| stays(rule, id)) {
+            continue;
+        }
+        let sync_id = if incoming.is_some() {
+            sync_id.map(str::to_owned)
+        } else {
+            Some(mint_rule_id()?)
+        };
         tx.execute(
             "INSERT INTO agent_secret_rules (incarnation, local_id, rule, sync_id) VALUES (?1, ?2, ?3, ?4)",
-            params![incarnation, mint_rule_id()?, rule, mint_rule_id()?],
+            params![incarnation, mint_rule_id()?, rule, sync_id],
         )?;
+        changed = true;
     }
-    Ok(())
+    Ok(changed)
 }
 
 pub(in crate::store) fn reduce_reviews(

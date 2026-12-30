@@ -1518,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_secret_members_on_an_equal_winner_do_not_replace_the_rows_identities() {
+    fn sync_secret_members_on_an_equal_winner_with_another_lineage_end_old_permissions() {
         let (_root, store) = rig("sync-secret-equal-identities", 65);
         let mut original = secret(B, 1, "", b"same");
         original["value"]["lineage"] = json!(B);
@@ -1564,13 +1564,21 @@ mod tests {
             SyncApplyOutcome::Applied
         );
         assert_eq!(text(&store, "SELECT item_id FROM sync_name_backing"), X);
-        assert_eq!(metadata(), initial);
+        let current = metadata();
+        assert_ne!(current.0, initial.0);
+        assert_eq!(current.1, A);
+        assert_ne!(current.2, initial.2);
+        assert_ne!(current.2, X);
+        assert_eq!(current.3, X);
         assert_eq!(
-            text(
-                &store,
-                "SELECT covered FROM secret_grants WHERE grant_id = 'grant'"
-            ),
-            json!([initial.2]).to_string()
+            store
+                .with_raw_conn(|conn| conn.query_row(
+                    "SELECT count(*) FROM secret_grants WHERE grant_id = 'grant'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                ))
+                .unwrap(),
+            0
         );
     }
 

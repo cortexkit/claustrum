@@ -1,7 +1,7 @@
 //! Lineage and rule identities that travel with a synced website secret.
 
 use super::{
-    apply::{Domain, Item},
+    apply::{Domain, Item, ItemName},
     live, *,
 };
 use crate::{agent_secret::SecretScope, federation::is_lower_hex_16_bytes};
@@ -9,7 +9,7 @@ use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-fn schema_ready(conn: &Connection) -> rusqlite::Result<bool> {
+pub(super) fn schema_ready(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(read_schema_version(conn)? >= SECRET_EDIT_SCHEMA_VERSION)
 }
 
@@ -78,7 +78,7 @@ impl SecretMembers {
         })
     }
 
-    fn insert_into(self, value: &mut Value) {
+    pub(super) fn insert_into(self, value: &mut Value) {
         value["lineage"] = self.lineage.into();
         value["rule_ids"] = self.rule_ids.into();
     }
@@ -112,6 +112,39 @@ impl SecretMembers {
         }
         Ok(Some(members))
     }
+
+    /// Choosing or handing over an unproven row must not publish the identity
+    /// of rules that may have been removed while this vault was not watching.
+    pub(super) fn renew_for_ownership(
+        conn: &Connection,
+        name: &ItemName,
+        value: &live::SyncValue,
+    ) -> rusqlite::Result<Option<Self>> {
+        let live::SyncValue::Secret(scope, _, _) = value else {
+            return Ok(None);
+        };
+        let Some(count) = rule_count(scope) else {
+            return Ok(None);
+        };
+        if !unproven(conn, name)? {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            lineage: mint_sync_id()?,
+            rule_ids: vec![None; count],
+        }))
+    }
+}
+
+pub(super) fn unproven(conn: &Connection, name: &ItemName) -> rusqlite::Result<bool> {
+    if name.domain != Domain::Secret || !schema_ready(conn)? {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name=?1 AND unproven=1)",
+        [&name.id],
+        |r| r.get(0),
+    )
 }
 
 /// A new website row gets a lineage even if sync is off or its name is local only.
@@ -140,16 +173,7 @@ pub(super) fn install(
     if rule_count(scope).is_none() || !schema_ready(tx)? {
         return Ok(());
     }
-    tx.execute(
-        "UPDATE agent_secrets SET held_item = ?2, held_version = ?3, lineage = ?4
-         WHERE incarnation = ?1",
-        params![
-            incarnation,
-            item_id,
-            sql_i64(version)?,
-            members.map(|m| &m.lineage)
-        ],
-    )?;
+    hold(tx, incarnation, item_id, version, members)?;
     if let Some(members) = members {
         for (rule, sync_id) in super::super::secret_edit_init::canonical_rules(scope)?
             .into_iter()
@@ -161,6 +185,27 @@ pub(super) fn install(
             )?;
         }
     }
+    Ok(())
+}
+
+pub(super) fn hold(
+    tx: &Transaction<'_>,
+    incarnation: &str,
+    item_id: &str,
+    version: u64,
+    members: Option<&SecretMembers>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE agent_secrets SET held_item = ?2, held_version = ?3, lineage = ?4, unproven = 0
+         WHERE incarnation = ?1 AND (held_item IS NOT ?2 OR held_version IS NOT ?3
+            OR lineage IS NOT ?4 OR unproven != 0)",
+        params![
+            incarnation,
+            item_id,
+            sql_i64(version)?,
+            members.map(|m| &m.lineage)
+        ],
+    )?;
     Ok(())
 }
 

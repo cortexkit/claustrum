@@ -13,25 +13,83 @@ pub(super) struct Source<'a> {
     pub(super) version: u64,
 }
 
+#[derive(Clone, Copy)]
+enum Adoption {
+    HandOver,
+    Recovery,
+}
+
 /// Publish a readable row as a new item of this vault. Returns false if the row can't
 /// be read or doesn't take part in sync; it is then left alone.
-pub(super) fn adopt_row_tx(
+fn adopt_row_tx(
     tx: &Transaction<'_>,
     key: &MasterKey,
-    name: SyncName<'_>,
+    name: &ItemName,
     source: &Source<'_>,
+    adoption: Adoption,
 ) -> rusqlite::Result<bool> {
     let sync_local::RowValue::Eligible {
         bytes,
         created_at_ms,
-    } = sync_local::row_value(tx, key, name)?
+    } = sync_local::row_value(tx, key, name.as_name())?
     else {
         return Ok(false);
     };
-    let id = insert_owned_item_tx(tx, key, name, created_at_ms, None, &bytes)?;
-    set_source_tx(tx, &id, source)?;
-    associate_backing_tx(tx, name, &id)?;
+    adopt_item_tx(tx, key, name, source, adoption, bytes, created_at_ms)?;
     Ok(true)
+}
+
+fn adopt_item_tx(
+    tx: &Transaction<'_>,
+    key: &MasterKey,
+    name: &ItemName,
+    source: &Source<'_>,
+    adoption: Adoption,
+    bytes: Zeroizing<Vec<u8>>,
+    created_at_ms: i64,
+) -> rusqlite::Result<()> {
+    let unproven = secret_members::unproven(tx, name)?;
+    let bytes = if unproven {
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|_| rusqlite_err("could not read adopted secret value"))?;
+        match adoption {
+            Adoption::HandOver => {
+                let decoded = live::decode_value(name, &value);
+                let members =
+                    secret_members::SecretMembers::renew_for_ownership(tx, name, &decoded)?
+                        .ok_or_else(|| rusqlite_err("could not renew adopted secret identity"))?;
+                members.insert_into(&mut value);
+            }
+            Adoption::Recovery => {
+                let fields = value
+                    .as_object_mut()
+                    .ok_or_else(|| rusqlite_err("invalid adopted secret value"))?;
+                fields.remove("lineage");
+                fields.remove("rule_ids");
+            }
+        }
+        Zeroizing::new(
+            serde_json::to_vec(&value)
+                .map_err(|_| rusqlite_err("could not encode adopted secret value"))?,
+        )
+    } else {
+        bytes
+    };
+    let id = insert_owned_item_tx(tx, key, name.as_name(), created_at_ms, None, &bytes)?;
+    set_source_tx(tx, &id, source)?;
+    associate_backing_tx(tx, name.as_name(), &id)?;
+    if unproven && matches!(adoption, Adoption::Recovery) {
+        tx.execute(
+            "UPDATE agent_secret_rules SET sync_id=NULL WHERE incarnation=(
+                     SELECT incarnation FROM agent_secrets WHERE name=?1)",
+            [&name.id],
+        )?;
+        tx.execute(
+            "UPDATE agent_secrets SET lineage=NULL, held_item=?2, held_version=1 WHERE name=?1",
+            params![name.id, id],
+        )?;
+    }
+    Ok(())
 }
 
 fn set_source_tx(tx: &Transaction<'_>, id: &str, source: &Source<'_>) -> rusqlite::Result<()> {
@@ -92,7 +150,9 @@ pub(super) fn adopt_unreadable_rows_tx(
             item_id: &item_id,
             version,
         };
-        if !continued.contains(&item_id) && adopt_row_tx(tx, key, name.as_name(), &source)? {
+        if !continued.contains(&item_id)
+            && adopt_row_tx(tx, key, &name, &source, Adoption::HandOver)?
+        {
             handover::note(tx, &owner, &item_id, version, true, now)?;
         }
     }
@@ -143,7 +203,7 @@ pub(super) fn settle_released_rows_tx(
                 item_id: &item_id,
                 version,
             };
-            adopt_row_tx(tx, key, name.as_name(), &source)?;
+            adopt_row_tx(tx, key, &name, &source, Adoption::Recovery)?;
         }
     }
     Ok(())
@@ -259,13 +319,30 @@ impl EncryptedStore {
                 |r| r.get::<_, bool>(0),
             )?;
             if let Some((bytes, _)) = item.open(&self.key) {
-                let new =
-                    insert_owned_item_tx(tx, &self.key, name, item.created_at_ms, None, &bytes)?;
-                set_source_tx(tx, &new, &source)?;
                 if backs {
-                    associate_backing_tx(tx, name, &new)?;
+                    adopt_item_tx(
+                        tx,
+                        &self.key,
+                        &item.name,
+                        &source,
+                        Adoption::Recovery,
+                        bytes,
+                        item.created_at_ms,
+                    )?;
+                } else {
+                    let new = insert_owned_item_tx(
+                        tx,
+                        &self.key,
+                        name,
+                        item.created_at_ms,
+                        None,
+                        &bytes,
+                    )?;
+                    set_source_tx(tx, &new, &source)?;
                 }
-            } else if backs && !adopt_row_tx(tx, &self.key, name, &source)? {
+            } else if backs
+                && !adopt_row_tx(tx, &self.key, &item.name, &source, Adoption::Recovery)?
+            {
                 // Neither copy can be read. Without a backing item sync leaves the row.
                 tx.execute(
                     "DELETE FROM sync_name_backing WHERE domain = ?1 AND name = ?2",
@@ -286,7 +363,7 @@ impl EncryptedStore {
                 item_id: &item_id,
                 version,
             };
-            adopt_row_tx(tx, &self.key, name.as_name(), &source)?;
+            adopt_row_tx(tx, &self.key, &name, &source, Adoption::Recovery)?;
         }
         tx.execute_batch(
             "DELETE FROM sync_held_rows;

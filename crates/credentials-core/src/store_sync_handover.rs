@@ -248,8 +248,16 @@ fn take_over_tx<'a>(
             .get(name)
             .is_some_and(|equal| equal.iter().any(|local| local.equal_group(&value)))
         {
+            let renewed = super::secret_members::SecretMembers::renew_for_ownership(
+                tx, name, &value,
+            )?
+            .map(|members| {
+                let mut value = item.value.clone();
+                members.insert_into(&mut value);
+                value
+            });
             let bytes = Zeroizing::new(
-                serde_json::to_vec(&item.value)
+                serde_json::to_vec(renewed.as_ref().unwrap_or(&item.value))
                     .map_err(|_| rusqlite_err("sync hand-over value encoding failed"))?,
             );
             let id =

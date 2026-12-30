@@ -1,4 +1,4 @@
-//! Desktop and phone confirmation for edits. Store checks run before and after the prompt.
+//! Confirmation for saved-secret edits. Store checks run before and after the prompt.
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -12,9 +12,12 @@ use serde_json::{json, Value};
 use subc_protocol::{session::OperatorConfirmRequest, EnvelopeHeader};
 use tokio::sync::watch;
 
-use super::AdminSurface;
+use super::{
+    approval_unavailable, preparation_refusal, AdminBinds, AdminOutcome, AdminPreparationFailure,
+    AdminSurface, Principal, ROUTE_ADMIN_ACTOR,
+};
 use crate::{
-    desktop_confirm::require_confirmation,
+    desktop_confirm::{confirm_admin, require_confirmation},
     federation::{self, ingress::PhoneCaller, Lookup},
     manage_phone::{self, Route, SECRET_EDIT},
     operator_admission::{
@@ -24,7 +27,7 @@ use crate::{
     secret_phone::{self, DEPOSIT_OP, PHONE_OP_DEADLINE},
 };
 
-const OP: &str = "admin.secret_edit";
+pub(super) const OP: &str = "admin.secret_edit";
 const SUMMARY_LIMIT: usize = 200;
 
 #[derive(Clone)]
@@ -43,9 +46,48 @@ impl EditRoute {
                 .is_some_and(|cancelled| *cancelled.borrow())
         }) == Some(true)
     }
+}
+
+#[derive(Clone)]
+enum LocalEditRoute {
+    Desktop(EditRoute),
+    Terminal {
+        binds: Arc<AdminBinds>,
+        channel: u16,
+        epoch: u32,
+        cancelled: Option<watch::Receiver<bool>>,
+    },
+}
+
+impl LocalEditRoute {
+    fn live(&self) -> bool {
+        match self {
+            Self::Desktop(route) => route.live(),
+            Self::Terminal {
+                binds,
+                channel,
+                epoch,
+                cancelled,
+            } => {
+                !cancelled.as_ref().is_some_and(|signal| *signal.borrow())
+                    && binds.lock().get(channel).is_some_and(|bind| {
+                        bind.epoch == *epoch && matches!(bind.principal, Principal::Direct)
+                    })
+            }
+        }
+    }
 
     fn admit(&self) -> Result<(), StoreOpError> {
         self.live().then_some(()).ok_or(StoreOpError::ApprovalStale)
+    }
+
+    fn lock_bind_changes(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        // Take this before the store transaction, in the same order as other approved
+        // admin writes. The direct bind cannot be replaced between admission and commit.
+        match self {
+            Self::Terminal { binds, .. } => Some(binds.lock_changes()),
+            Self::Desktop(_) => None,
+        }
     }
 }
 
@@ -219,71 +261,125 @@ impl AdminSurface {
         caller: &'static str,
         header: EnvelopeHeader,
         epochs: &Arc<RouteEpochMap>,
-        mut pending: Option<Pending>,
+        pending: Option<Pending>,
     ) -> Option<Value> {
-        let route = EditRoute {
+        let route = LocalEditRoute::Desktop(EditRoute {
             header,
             epochs: Arc::clone(epochs),
             cancelled: pending.as_ref().map(Pending::cancellation),
+        });
+        match self
+            .edit_secret_on_local_route(edit, caller, route, pending, |summary| {
+                let request = OperatorConfirmRequest::new(summary, header.channel, header.epoch);
+                require_confirmation(self.desktop_confirmation(), request, OP)
+            })
+            .await
+        {
+            Ok(reply) => reply,
+            Err(refusal) => Some(refusal),
+        }
+    }
+
+    pub(super) async fn edit_secret_from_terminal(
+        &self,
+        edit: SecretEditArgs,
+        channel: u16,
+        epoch: u32,
+        pending: Option<Pending>,
+    ) -> AdminOutcome {
+        let cancelled = pending.as_ref().map(Pending::cancellation);
+        let route = LocalEditRoute::Terminal {
+            binds: Arc::clone(&self.binds),
+            channel,
+            epoch,
+            cancelled: cancelled.clone(),
         };
+        match self
+            .edit_secret_on_local_route(edit, ROUTE_ADMIN_ACTOR, route, pending, |summary| {
+                let request = OperatorConfirmRequest::new(summary, channel, epoch);
+                confirm_admin(self.desktop_confirmation(), request)
+            })
+            .await
+        {
+            Ok(Some(reply)) => AdminOutcome::Ok(reply),
+            Ok(None) if cancelled.as_ref().is_some_and(|signal| *signal.borrow()) => {
+                approval_unavailable("caller_cancelled")
+            }
+            Ok(None) => approval_unavailable("route_closed"),
+            Err(error) => preparation_refusal(AdminPreparationFailure::Confirmation(error), false),
+        }
+    }
+
+    async fn edit_secret_on_local_route<E, F: Future<Output = Result<(), E>>>(
+        &self,
+        edit: SecretEditArgs,
+        caller: &'static str,
+        route: LocalEditRoute,
+        mut pending: Option<Pending>,
+        ask: impl FnOnce(String) -> F,
+    ) -> Result<Option<Value>, E> {
         let edit = Arc::new(edit);
-        let checked = self.review_desktop_edit(&edit, caller, &route).await;
+        let checked = self.review_local_edit(&edit, caller, &route).await;
         let checked = if needs_port_refresh(&checked) {
             crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
-            self.review_desktop_edit(&edit, caller, &route).await
+            self.review_local_edit(&edit, caller, &route).await
         } else {
             checked
         };
         let review = match checked {
-            Ok(SecretEditOutcome::Complete(done)) => return route.live().then(|| success(done)),
+            Ok(SecretEditOutcome::Complete(done)) => {
+                return Ok(route.live().then(|| success(done)))
+            }
             Ok(SecretEditOutcome::Confirm(review)) => review,
-            Err(error) => return self.edit_refusal(error, || route.live()).await,
+            Err(error) => return Ok(self.edit_refusal(error, || route.live()).await),
         };
         let Some(summary) = edit_summary(&review) else {
-            return route.live().then(|| refusal("limit_exceeded", "permanent"));
+            return Ok(route.live().then(|| refusal("limit_exceeded", "permanent")));
         };
         if !route.live() {
-            return None;
+            return Ok(None);
         }
-        let request = OperatorConfirmRequest::new(summary, header.channel, header.epoch);
-        let ask = require_confirmation(self.desktop_confirmation(), request, OP);
+        let ask = ask(summary);
         let answer = match &mut pending {
             Some(pending) => tokio::select! {
                 biased;
-                () = pending.cancelled() => return None,
+                () = pending.cancelled() => return Ok(None),
                 answer = ask => answer,
             },
             None => ask.await,
         };
-        if let Err(refusal) = answer {
-            return route.live().then_some(refusal);
+        if !route.live() {
+            return Ok(None);
         }
+        answer?;
         if adds_port_rule(&review) {
             crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
         }
         let store = Arc::clone(self.engine.store());
         let admitted = route.clone();
         let result = tokio::task::spawn_blocking(move || {
+            let _bind = admitted.lock_bind_changes();
             store.commit_secret_edit(&edit.edit(), caller, &review, &|_| admitted.admit())
         })
         .await
         .unwrap_or_else(|_| Err(edit_task_error()));
-        match result {
+        Ok(match result {
             Ok(done) => route.live().then(|| success(done)),
             Err(error) => self.edit_refusal(error, || route.live()).await,
-        }
+        })
     }
 
-    async fn review_desktop_edit(
+    async fn review_local_edit(
         &self,
         edit: &Arc<SecretEditArgs>,
         caller: &'static str,
-        route: &EditRoute,
+        route: &LocalEditRoute,
     ) -> Result<SecretEditOutcome, SecretEditError> {
         let store = Arc::clone(self.engine.store());
         let edit = Arc::clone(edit);
         let route = route.clone();
         tokio::task::spawn_blocking(move || {
+            let _bind = route.lock_bind_changes();
             store.review_secret_edit(&edit.edit(), caller, &|_| route.admit())
         })
         .await

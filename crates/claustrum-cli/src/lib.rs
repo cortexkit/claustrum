@@ -1148,6 +1148,11 @@ fn is_repeatable_value_flag(command: &str, subcommand: &str, flag: &str) -> bool
             | ("login", _, "--provider-id" | "--scope")
             | ("ssh-key", "allow", "--target")
             | ("secret", "put", "--rule" | "--origin" | "--target")
+            | (
+                "secret",
+                "edit",
+                "--add-host" | "--remove-host" | "--add-origin" | "--remove-origin"
+            )
             | ("secret", "switch", "--confirm-reader")
     )
 }
@@ -1390,7 +1395,7 @@ fn scan_verb_args(
                 | "ssh-key deny" | "secret home set" => !positional,
                 // Let the secret parser check these operands without echoing any
                 // text the operator may have pasted in place of secret input.
-                "secret put" | "secret delete" => true,
+                "secret put" | "secret delete" | "secret edit" => true,
                 "secret program list"
                 | "secret program add"
                 | "secret program confirm"
@@ -1398,6 +1403,14 @@ fn scan_verb_args(
                 _ => false,
             };
             if wants_child || arg.starts_with("--") || !allows_operand {
+                if path == "secret edit" {
+                    let message = if arg.starts_with("--new-value=") {
+                        "--new-value takes no argument; enter the value at the prompt"
+                    } else {
+                        "unexpected argument; see `ck auth secret edit --help`"
+                    };
+                    return Err(CliError::Usage(message.into()));
+                }
                 // Report unknown options by name, but never echo misplaced recovery words.
                 if (matches!(command.as_str(), "recovery-key" | "recover" | "sync")
                     && !arg.starts_with('-'))

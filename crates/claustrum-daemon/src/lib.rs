@@ -4442,6 +4442,9 @@ mod tests {
     mod module_secret_tests {
         include!("module_secret_tests.rs");
     }
+    mod restore_step_tests {
+        include!("restore_step_tests.rs");
+    }
     mod log_policy_tests {
         include!("log_policy_tests.rs");
     }

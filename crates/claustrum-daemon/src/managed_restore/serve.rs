@@ -197,9 +197,12 @@ pub(crate) async fn serve(
     if !admitted {
         return send_route_result(writer, header, uniform_not_found()).await;
     }
-    let (Ok(params), Some(descriptor)) = (Params::deserialize(params), descriptor) else {
+    let Ok(params) = Params::deserialize(params) else {
         let refusal = json!({"error":{"code":"invalid_params","class":"permanent"}});
         return send_route_result(writer, header, wrap_result(refusal)).await;
+    };
+    let Some(descriptor) = descriptor else {
+        return send_answer(writer, header, Refusal::unverified_run().into_answer()).await;
     };
     let accounts = Arc::clone(surface);
     let account = blocking_task(move || accounts.verified_local_account()).await?;
@@ -225,6 +228,14 @@ pub(crate) async fn serve(
         },
     )
     .await?;
+    send_answer(writer, header, answer).await
+}
+
+async fn send_answer(
+    writer: &mpsc::Sender<Frame>,
+    header: EnvelopeHeader,
+    answer: Answer,
+) -> Result<(), ModuleError> {
     let body = serde_json::to_value(answer).map_err(ModuleError::Json)?;
     send_route_result(writer, header, wrap_result(body)).await
 }

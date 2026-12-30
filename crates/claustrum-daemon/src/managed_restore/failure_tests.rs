@@ -173,7 +173,7 @@ fn unverified_fresh_reply_refuses_after_copy_and_before_apply() {
                     &call,
                     &reply,
                     true,
-                    Some(PlaceInputs::new(&binding, &mut || {
+                    Some(PlaceInputs::new(Some(&binding), &mut || {
                         record_restore_event(RestoreEvent::Callback);
                         bytes.take()
                     })),
@@ -249,7 +249,7 @@ fn assert_changed_binding(
             Some(&bytes),
             Some(&fixture.scratch),
             fixture.recovery_key(),
-            Some(PlaceInputs::new(binding, &mut || {
+            Some(PlaceInputs::new(Some(binding), &mut || {
                 panic!("a mismatched check must not reach revalidation")
             })),
         )
@@ -714,7 +714,7 @@ fn place(
             call,
             reply,
             true,
-            Some(PlaceInputs::new(binding, &mut || {
+            Some(PlaceInputs::new(Some(binding), &mut || {
                 record_restore_event(RestoreEvent::Callback);
                 Some(encode(reply))
             })),

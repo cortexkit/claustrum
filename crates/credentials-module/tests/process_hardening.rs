@@ -132,6 +132,7 @@ fn claustrum_daemon_body(source: &str) -> &str {
             "Some((verb, rest)) if verb == \"doctor\" => doctor::run(rest),",
             "Some((verb, rest)) if verb == \"copied\" => copied::run(rest),",
             "Some((verb, rest)) if verb == \"restore-key\" => restore_key_command::run(rest),",
+            "Some((verb, rest)) if verb == \"restore\" => restore_command::run(rest),",
             "_ => std::process::Termination::report(daemon_main(args)),",
             "}",
         ],

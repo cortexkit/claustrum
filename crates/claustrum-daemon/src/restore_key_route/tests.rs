@@ -941,3 +941,72 @@ fn restore_key_rejects_duplicate_selectors_and_malformed_service_success() {
         "recovery_unavailable"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_vaults_own_step_gets_the_key_only_for_the_confirmed_run_of_the_picked_backup() {
+    let mut rig = Rig::new();
+    let step = |rig: &Rig, account: &str, reply: Option<&Value>| {
+        let body = reply.map(|reply| serde_json::to_vec(reply).unwrap());
+        material_for_step(
+            rig.handler.routes.restore_keys(),
+            account,
+            RUN,
+            body.as_deref(),
+        )
+        .map(|material| material.map(|held| (*held.key.expose(), held.manifest_id)))
+    };
+    let running = run_reply(ACCOUNT, BACKUP, RunState::Running, Some(2));
+    // Nothing was entered, or only a candidate that Backup and Restore hasn't tried yet.
+    assert_eq!(step(&rig, ACCOUNT, Some(&running)), Ok(None));
+    let entry = rig.start();
+    let trying = rig.tries.recv().await.unwrap();
+    assert_eq!(step(&rig, ACCOUNT, Some(&running)), Ok(None));
+    drop(trying);
+    entry.await.unwrap();
+
+    rig.accepted().await;
+    assert_eq!(
+        code(
+            &rig.fetch(json!({"purpose":PURPOSE,"backup":backup(BACKUP)}))
+                .await
+        ),
+        "served"
+    );
+    for refused in [
+        None,
+        Some(run_reply(ACCOUNT, BACKUP, RunState::Expired, Some(2))),
+        Some(run_reply(ACCOUNT, BACKUP, RunState::Running, None)),
+        Some(run_reply(OTHER_ACCOUNT, BACKUP, RunState::Running, Some(2))),
+    ] {
+        assert_eq!(step(&rig, ACCOUNT, refused.as_ref()), Ok(None));
+    }
+    let other_backup = run_reply(ACCOUNT, "not-picked", RunState::Running, Some(2));
+    assert_eq!(step(&rig, ACCOUNT, Some(&other_backup)), Err(()));
+
+    let held = Ok(Some(([0x42; 32], BACKUP.to_owned())));
+    assert_eq!(step(&rig, ACCOUNT, Some(&running)), held);
+    // From here on the key belongs to this run: it no longer opens the list of backups, and
+    // it doesn't end with the half hour for choosing one.
+    assert_eq!(
+        code(&rig.fetch(json!({"purpose":PURPOSE})).await),
+        "plan_changed"
+    );
+    rig.set_run(Some(running.clone()));
+    tokio::time::advance(state::PREVIEW_TIME).await;
+    assert_eq!(step(&rig, ACCOUNT, Some(&running)), held);
+    // Another account on this computer drops it.
+    assert_eq!(
+        step(
+            &rig,
+            OTHER_ACCOUNT,
+            Some(&run_reply(
+                OTHER_ACCOUNT,
+                BACKUP,
+                RunState::Running,
+                Some(2)
+            ))
+        ),
+        Ok(None)
+    );
+    assert_eq!(step(&rig, ACCOUNT, Some(&running)), Ok(None));
+}

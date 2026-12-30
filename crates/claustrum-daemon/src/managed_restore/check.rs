@@ -55,6 +55,10 @@ impl CheckedBinding {
         }
     }
 
+    pub(super) fn is_for(&self, run: &str) -> bool {
+        self.run == run
+    }
+
     pub(super) fn require_match(&self, plan: &AdmittedPlan<'_>) -> Result<(), Refusal> {
         let step = plan.step();
         let approved = step.plan();
@@ -163,7 +167,12 @@ fn execute(
         if let Some(place) = place {
             // Core can still commit if the run expires after this callback. Checking later
             // would require a service query inside core's source transaction.
-            place.revalidate(call, destination, selection)?;
+            place.revalidate(
+                &CheckedBinding::from_check(&plan),
+                call,
+                destination,
+                selection,
+            )?;
             #[cfg(test)]
             super::test_support::record_restore_event(super::test_support::RestoreEvent::Apply);
             let report = source.restore(destination, key, plan.context(), RestoreMode::Apply)?;

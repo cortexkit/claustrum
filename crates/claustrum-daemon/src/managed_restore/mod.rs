@@ -7,9 +7,12 @@ mod place;
 mod plan;
 mod refusal;
 mod scratch;
+mod serve;
 mod step;
 mod working_source;
 
+pub(crate) use call::{ManagedCall, WrongCall};
+pub(crate) use serve::{serve, Material, Params, Steps, STEP};
 pub(crate) use step::decode_run_reply;
 
 #[cfg(test)]

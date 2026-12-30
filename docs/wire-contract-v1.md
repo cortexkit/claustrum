@@ -3356,7 +3356,32 @@ The upstream account-service exchanges are pinned separately in
 
 #### Managed restore into a running vault
 
-Managed restore is disabled. A confirmed restore into a running vault can use a
+`ck restore` calls the vault's program while the vault runs, with
+`SUBC_CONNECTION_FILE` naming the service (`"restore": {"how": "running", "copies": true}`):
+
+```
+ck-claustrum restore --here --json                          always "nothing": a restore deletes nothing here
+ck-claustrum restore <folder> --check --run <run> --json    says what would come back
+ck-claustrum restore <folder> --run <run> --json            brings it back
+```
+
+The answers and exit codes are those of the restore contract in `cortexkit-restore`. Any
+other form, such as `--undo`, `--replace` or a call without `--run`, exits with 2: what
+came back stays when the rest of a restore is taken back. If the vault doesn't answer,
+the refusal is `run_unknown`, and `vault_locked` while it can't open its store.
+
+The program only passes the call on, as `recovery.restore_step`, a `Mutate` operation on
+an unscoped, direct local route. Anyone else gets `not_found`. The closed input is
+`{"run":"<run>","folder":"<prepared folder>","check":<boolean>}`, and the `result` is the
+contract's answer object. The call authorizes nothing. The vault asks the service for
+`restore.run` on its own connection, takes the plan, the step's folders and its registered
+storage from there, and asks again right before it writes. It needs the entered recovery
+key (see [below](#entering-and-using-a-recovery-key-for-restore)) and binds it to the run;
+without it the answer is `needs_recovery_key`. A finished run answers without the key. The
+working copy of the backed-up store lies in the step's empty `undo` folder and is deleted
+before the answer.
+
+A confirmed restore into a running vault can use a
 backup from this computer or from another computer. For `this_computer: true`,
 the prepared folder must identify the destination's machine; any `lost` entry is
 not used to identify the source. For `this_computer: false`, the source machine

@@ -51,7 +51,7 @@ fn place_revalidates_the_verified_copy_and_check_and_first_replays_skip_callback
             &check_call,
             &check_reply,
             true,
-            Some(PlaceInputs::new(&binding, &mut unexpected_callback)),
+            Some(PlaceInputs::new(Some(&binding), &mut unexpected_callback)),
         )
     });
     assert_eq!(events, [RestoreEvent::CopyVerified]);
@@ -66,7 +66,7 @@ fn place_revalidates_the_verified_copy_and_check_and_first_replays_skip_callback
             &call,
             &reply,
             true,
-            Some(PlaceInputs::new(&binding, &mut || {
+            Some(PlaceInputs::new(Some(&binding), &mut || {
                 record_restore_event(RestoreEvent::Callback);
                 assert_eq!(destination_state(&db), baseline);
                 assert!(!writes.has_changed().unwrap());
@@ -91,13 +91,13 @@ fn place_revalidates_the_verified_copy_and_check_and_first_replays_skip_callback
             &call,
             &reply,
             false,
-            Some(PlaceInputs::new(&binding, &mut unexpected_callback)),
+            Some(PlaceInputs::new(Some(&binding), &mut unexpected_callback)),
         );
         let checked_again = fixture.run_with_place(
             &check_call,
             &check_reply,
             false,
-            Some(PlaceInputs::new(&binding, &mut unexpected_callback)),
+            Some(PlaceInputs::new(Some(&binding), &mut unexpected_callback)),
         );
         (placed_again, checked_again)
     });
@@ -134,7 +134,7 @@ fn place_refuses_a_changed_plan_or_prefix_map_even_when_the_callback_would_agree
                 &call,
                 &reply,
                 true,
-                Some(PlaceInputs::new(&binding, &mut || {
+                Some(PlaceInputs::new(Some(&binding), &mut || {
                     record_restore_event(RestoreEvent::Callback);
                     bytes.take()
                 })),
@@ -210,7 +210,7 @@ fn unusable_callback_replies_and_verified_changes_never_reach_apply() {
                 &call,
                 &reply,
                 true,
-                Some(PlaceInputs::new(&binding, &mut || {
+                Some(PlaceInputs::new(Some(&binding), &mut || {
                     record_restore_event(RestoreEvent::Callback);
                     bytes.take()
                 })),
@@ -243,7 +243,7 @@ fn a_run_expiring_during_preparation_is_refused_after_copy_verification() {
                 &call,
                 &reply,
                 true,
-                Some(PlaceInputs::new(&binding, &mut || {
+                Some(PlaceInputs::new(Some(&binding), &mut || {
                     record_restore_event(RestoreEvent::Callback);
                     let mut fresh = fixture.reply(Phase::Place, &fixture.live);
                     if expired.get() {
@@ -278,7 +278,7 @@ fn place_replays_a_receipt_committed_in_the_callback_without_a_second_write() {
             &call,
             &reply,
             true,
-            Some(PlaceInputs::new(&binding, &mut || {
+            Some(PlaceInputs::new(Some(&binding), &mut || {
                 record_restore_event(RestoreEvent::Callback);
                 assert!(committed.is_none());
                 assert_eq!(destination_state(&db), before);
@@ -317,7 +317,7 @@ fn cleanup_failure_keeps_a_place_refusal_and_a_committed_place_answer() {
                 &call,
                 &reply,
                 true,
-                Some(PlaceInputs::new(&binding, &mut || {
+                Some(PlaceInputs::new(Some(&binding), &mut || {
                     record_restore_event(RestoreEvent::Callback);
                     fresh.as_ref().map(encoded)
                 })),

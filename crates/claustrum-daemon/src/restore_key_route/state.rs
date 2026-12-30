@@ -8,6 +8,8 @@ use credentials_core::{
 use serde::Serialize;
 use tokio::{sync::watch, time::Instant};
 
+use crate::managed_restore::Steps;
+
 use super::{Backup, Fetch, Refusal, RunStatus, TRY_TIME};
 
 pub(super) const PREVIEW_TIME: Duration = Duration::from_secs(30 * 60);
@@ -16,6 +18,7 @@ pub(super) const PREVIEW_TIME: Duration = Duration::from_secs(30 * 60);
 pub(crate) struct State {
     slot: Mutex<Slot>,
     pub(super) handoff: tokio::sync::Mutex<()>,
+    steps: Steps,
 }
 
 #[derive(Default)]
@@ -163,6 +166,26 @@ impl State {
         let mut slot = self.lock();
         slot.closed = true;
         slot.entry = None;
+    }
+
+    pub(crate) fn steps(&self) -> &Steps {
+        &self.steps
+    }
+
+    /// The entered key for the vault's own step of a running restore. Like a release to
+    /// Backup and Restore, it binds the key to this run and its backup.
+    pub(super) fn key_for_step(
+        &self,
+        account: &str,
+        active: &Binding,
+    ) -> Result<RecoveryKey, Refusal> {
+        let mut slot = self.lock();
+        let key = slot.key(Some(account))?;
+        key.admit_fetch(&Fetch::Run(active.run.clone()), Some(active))?;
+        if let Phase::Accepted { binding, .. } = &mut key.phase {
+            *binding = Some(active.clone());
+        }
+        Ok(RecoveryKey::new(*key.key.expose()))
     }
 
     pub(super) fn begin(&self, source: (u16, u32)) -> Option<Ticket> {

@@ -4,7 +4,7 @@ use cortexkit_restore::call::{Call, CallError, CallKind, EXIT_WRONG_CALL};
 use cortexkit_restore::run::Phase;
 
 /// A locally valid managed call. This does not establish that the service knows the run.
-pub(super) struct ManagedCall<'a> {
+pub(crate) struct ManagedCall<'a> {
     phase: Phase,
     folder: &'a Path,
     run: &'a str,
@@ -53,7 +53,7 @@ impl<'a> TryFrom<&'a Call> for ManagedCall<'a> {
 
 /// A local syntax error, with no restore answer to write to stdout.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum WrongCall {
+pub(crate) enum WrongCall {
     MissingRun,
     Unsupported,
 }

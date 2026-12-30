@@ -122,6 +122,7 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 mod recovery_transfer;
+mod restore_command;
 mod restore_key_command;
 mod restore_key_route;
 use recovery_transfer::{local as transfer_local, peer as transfer_peer};
@@ -273,7 +274,8 @@ const DAEMON_HELP: &str = "usage: ck-claustrum --subc <connection-file>\n\n\
     \x20 --manifest               print the module manifest as JSON and exit\n\
     \x20 --causes                 print the list of causes as JSON and exit\n\
     \x20 --help, -h               show this usage and exit\n\n\
-    usage: ck-claustrum restore-key --stdin";
+    usage: ck-claustrum restore-key --stdin\n\
+    \x20      ck-claustrum restore <folder> [--check] --run <id> --json";
 
 /// The version of the package that ships the program, given to [`main`]. This library's
 /// own version is never shown to anyone.
@@ -296,6 +298,7 @@ pub fn main(version: &'static str) -> std::process::ExitCode {
         Some((verb, rest)) if verb == "doctor" => doctor::run(rest),
         Some((verb, rest)) if verb == "copied" => copied::run(rest),
         Some((verb, rest)) if verb == "restore-key" => restore_key_command::run(rest),
+        Some((verb, rest)) if verb == "restore" => restore_command::run(rest),
         _ => std::process::Termination::report(daemon_main(args)),
     }
 }
@@ -1642,6 +1645,7 @@ async fn build_surface(
         admin_key_id,
     )
     .with_login_data_dir(resolver_config.data_dir)
+    .with_storage(descriptor)
     .with_fleet_machine(surface.fleet_record_guard().map(|guard| guard.machine_id()));
     surface.set_fleet_recovery(admin.fleet_recovery());
     Ok((surface, admin, login_sharing, (org_learner, plan_reader)))
@@ -2355,6 +2359,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_status_route::STATUS
                 | recovery_status_route::DISCARD
                 | restore_key_route::ENTER
+                | managed_restore::STEP
                 | federation::sync_resolve::OP
                 | approver_key::SIGN
                 | approver_key::TRANSFER_ALLOW
@@ -2483,6 +2488,24 @@ async fn dispatch_request(
             &caller,
             &request.params,
             decoded.strict_body.as_deref().unwrap_or_default(),
+        )
+        .await;
+    }
+    if let Some(request) = decoded
+        .body
+        .as_ref()
+        .ok()
+        .filter(|request| request.method == managed_restore::STEP)
+    {
+        return managed_restore::serve(
+            header,
+            writer,
+            routes,
+            surface,
+            admin.home().outbound(),
+            admin.storage(),
+            admin.admits_restore_entry(header.channel, header.epoch),
+            &request.params,
         )
         .await;
     }
@@ -4864,6 +4887,7 @@ mod tests {
             push_keys::SENDER_KEY_RETIRE,
             restore_key_route::ENTER,
             restore_key_route::FETCH,
+            managed_restore::STEP,
         ]) {
             let matches = operations
                 .iter()
@@ -5134,6 +5158,7 @@ mod tests {
                 "recovery.restore_key_enter",
                 "Check recovery words for restore",
             ),
+            ("recovery.restore_step", "Bring back items from a backup"),
             (
                 "recovery.passkey_prepare",
                 "Prepare a passkey recovery file",

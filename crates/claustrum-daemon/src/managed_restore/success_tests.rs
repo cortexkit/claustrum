@@ -912,7 +912,12 @@ fn place_run(
     binding: &CheckedBinding,
     callback: &mut dyn FnMut() -> Option<Vec<u8>>,
 ) -> Outcome {
-    fixture.run_with_place(call, reply, true, Some(PlaceInputs::new(binding, callback)))
+    fixture.run_with_place(
+        call,
+        reply,
+        true,
+        Some(PlaceInputs::new(Some(binding), callback)),
+    )
 }
 
 fn assert_success(

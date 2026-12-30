@@ -758,6 +758,54 @@ fn restore_key_helper_requires_a_connection_and_does_not_open_a_store() {
     home.assert_empty(&args);
 }
 
+#[test]
+fn restore_program_answers_without_opening_a_store() {
+    let home = Home::new();
+    for args in [
+        &["restore"][..],
+        &["restore", "/prepared", "--check"][..],
+        &["restore", "/prepared", "--run", "r", "--replace"][..],
+        &["restore", "--undo", "/undo", "--run", "r"][..],
+        &["restore", "--here", "--since", "1"][..],
+    ] {
+        let out = home.run(DAEMON, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("prepared"));
+        home.assert_empty(args);
+    }
+    for (args, code, result, reason) in [
+        (
+            &["restore", "--here", "--json"][..],
+            0,
+            "nothing",
+            "nothing",
+        ),
+        (
+            &["restore", "/prepared", "--check", "--run", "r", "--json"][..],
+            1,
+            "refused",
+            "run_unknown",
+        ),
+        (
+            &["restore", "/prepared", "--run", "r", "--json"][..],
+            1,
+            "refused",
+            "run_unknown",
+        ),
+    ] {
+        let out = home.run(DAEMON, args);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        assert!(out.stderr.is_empty());
+        let line: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (&line["result"], &line["code"]),
+            (&result.into(), &reason.into())
+        );
+        home.assert_empty(args);
+    }
+}
+
 #[tokio::test]
 async fn restore_key_helper_passes_the_pipe_to_the_live_vault_as_direct() {
     use std::{net::Ipv4Addr, process::Stdio, time::Duration};

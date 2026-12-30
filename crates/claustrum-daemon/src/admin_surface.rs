@@ -512,6 +512,8 @@ pub struct AdminSurface {
     github_app_approvals: github_app_approval::AppApprovals,
     phone_requests: OnceLock<Arc<dyn PhoneRecoveryAdmin>>,
     login_data_dir: Option<std::path::PathBuf>,
+    /// The storage that the service registered, which a restore step has to name.
+    storage: Option<cortexkit_store::StorageDescriptor>,
     fleet_recovery: Arc<crate::federation::hub_recovery_key::FleetRecovery>,
     /// The sync writer's latest view of each outgoing stream, which the secrets switch's
     /// preflight reads.
@@ -925,6 +927,7 @@ impl AdminSurface {
             github_app_approvals: Default::default(),
             phone_requests: OnceLock::new(),
             login_data_dir: None,
+            storage: None,
             fleet_recovery: Arc::default(),
             sync_outgoing: Arc::default(),
             fleet_machine: None,
@@ -1392,6 +1395,17 @@ impl AdminSurface {
     pub(crate) fn with_login_data_dir(mut self, data_dir: std::path::PathBuf) -> Self {
         self.login_data_dir = Some(data_dir);
         self
+    }
+
+    #[allow(dead_code)] // Only the daemon is registered with the service.
+    pub(crate) fn with_storage(mut self, storage: cortexkit_store::StorageDescriptor) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    #[allow(dead_code)] // Only the daemon is registered with the service.
+    pub(crate) fn storage(&self) -> Option<&cortexkit_store::StorageDescriptor> {
+        self.storage.as_ref()
     }
 
     #[allow(dead_code)] // Only the daemon knows its computer's id.

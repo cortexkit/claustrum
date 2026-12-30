@@ -18,9 +18,10 @@ use subc_protocol::{EnvelopeHeader, Frame, Principal};
 use tokio::{sync::mpsc, time::Instant};
 
 use crate::{
-    account_token_mint::CandidateError, blocking_task, federation::RouteCaller, module_secret,
-    operator_admission, recovery_route::PURPOSE, route_result_frame, send_route_result,
-    uniform_not_found, wrap_result, ModuleError, ReadSurface, RouteEpochs,
+    account_token_mint::CandidateError, blocking_task, federation::RouteCaller,
+    managed_restore::Material, module_secret, operator_admission, recovery_route::PURPOSE,
+    route_result_frame, send_route_result, uniform_not_found, wrap_result, ModuleError,
+    ReadSurface, RouteEpochs,
 };
 
 pub(crate) use self::state::State;
@@ -403,6 +404,36 @@ impl Services for Live {
             Err(OutboundError::Refused { .. }) => RunStatus::Inactive,
             Err(_) => RunStatus::Unavailable,
         }
+    }
+}
+
+/// The entered key for a step of the restore that `reply` describes. `Ok(None)` when no key
+/// was entered or the run doesn't allow one, `Err` when it was entered for another backup.
+pub(crate) fn material_for_step(
+    state: &State,
+    account: &str,
+    run: &str,
+    reply: Option<&[u8]>,
+) -> Result<Option<Material>, ()> {
+    let Some(RunStatus::Active {
+        account: planned,
+        binding,
+    }) = reply.map(|body| run_status(run, body))
+    else {
+        return Ok(None);
+    };
+    if planned != account {
+        return Ok(None);
+    }
+    match state.key_for_step(account, &binding) {
+        Ok(key) => Ok(Some(Material {
+            key,
+            device: binding.backup.device,
+            manifest_id: binding.backup.manifest_id,
+            commit_hash: binding.backup.commit_hash,
+        })),
+        Err(Refusal::NeedsKey) => Ok(None),
+        Err(_) => Err(()),
     }
 }
 

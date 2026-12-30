@@ -125,6 +125,7 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         "recovery.restore_key_enter",
         "Check recovery words for restore",
     ),
+    ("recovery.restore_step", "Bring back items from a backup"),
     (
         recovery_passkey_route::PREPARE,
         "Prepare a passkey recovery file",

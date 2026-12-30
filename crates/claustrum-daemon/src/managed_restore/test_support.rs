@@ -135,7 +135,7 @@ pub(super) fn scratch_removal_fails() -> bool {
 }
 
 pub(super) struct TestDestination {
-    store: EncryptedStore,
+    store: std::sync::Arc<EncryptedStore>,
     descriptor: StorageDescriptor,
     root: TestTempDir,
 }
@@ -157,7 +157,7 @@ impl TestDestination {
         };
         let sqlite = open_ready_sqlite(&descriptor).unwrap();
         EncryptedStore::migrate(&sqlite).unwrap();
-        let store = EncryptedStore::open(sqlite, key).unwrap();
+        let store = EncryptedStore::open(sqlite, key).unwrap().into();
         Self {
             store,
             descriptor,
@@ -167,6 +167,14 @@ impl TestDestination {
 
     pub(super) fn destination(&self) -> Destination<'_> {
         Destination::new(&self.store, &self.descriptor, MACHINE, ACCOUNT)
+    }
+
+    pub(super) fn share_store(&self) -> std::sync::Arc<EncryptedStore> {
+        std::sync::Arc::clone(&self.store)
+    }
+
+    pub(super) fn descriptor(&self) -> &StorageDescriptor {
+        &self.descriptor
     }
 
     pub(super) fn root(&self) -> &Path {

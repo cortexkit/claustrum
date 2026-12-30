@@ -481,17 +481,28 @@ fn program_input_gates(store: &EncryptedStore, platform_supported: bool) -> Resu
     local_enabled(store)
 }
 
+/// Whether a person can be asked about a program that wants a saved key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProgramInputReadiness {
+    Ready,
+    /// Approvals takes the card, but no app it knows can show it. An app needs an update, or
+    /// has to be opened.
+    NoAppCanShow,
+    /// Approvals didn't answer, doesn't take the card, or its answer can't be read.
+    Unavailable,
+}
+
 pub(crate) async fn serve_program_input(
     store: &Arc<EncryptedStore>,
     machine: Option<&str>,
     principal: Option<&Principal>,
     params: &Value,
     clock: impl Fn() -> i64 + Send + Sync + 'static,
-    readiness: impl std::future::Future<Output = bool>,
+    readiness: impl std::future::Future<Output = ProgramInputReadiness>,
 ) -> Result<UseAnswer, ModuleError> {
     let clock = Arc::new(clock);
     let mut readiness = Some(readiness);
-    let mut ready_to_file = true;
+    let mut ready = ProgramInputReadiness::Ready;
     let mut waited_for_book = false;
     loop {
         let prep_store = Arc::clone(store);
@@ -581,7 +592,7 @@ pub(crate) async fn serve_program_input(
             }
         };
         if let Some(readiness) = request_id.is_none().then(|| readiness.take()).flatten() {
-            ready_to_file = readiness.await;
+            ready = readiness.await;
         }
         let filing_store = Arc::clone(store);
         let clock = Arc::clone(&clock);
@@ -594,7 +605,7 @@ pub(crate) async fn serve_program_input(
                     target: &target,
                     inspection: &inspection,
                     expected_request: request_id.as_deref(),
-                    ready_to_file,
+                    ready_to_file: ready == ProgramInputReadiness::Ready,
                 },
                 || clock(),
             )
@@ -603,6 +614,13 @@ pub(crate) async fn serve_program_input(
         match outcome {
             Ok(ProgramInputFilingOutcome::Retry) => continue,
             Ok(ProgramInputFilingOutcome::Reply(reply)) => return Ok(UseAnswer::Reply(reply)),
+            Ok(ProgramInputFilingOutcome::NotReady) => {
+                let mut reply = OpenCard::approval_required(None);
+                if ready == ProgramInputReadiness::NoAppCanShow {
+                    reply["reason"] = "no_app_can_show".into();
+                }
+                return Ok(UseAnswer::Reply(reply));
+            }
             Ok(ProgramInputFilingOutcome::FleetCard(card)) => {
                 return Ok(UseAnswer::Reply(OpenCard::approval_required(Some(&card))));
             }

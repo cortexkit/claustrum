@@ -7,6 +7,7 @@ use super::{
 use crate::{
     secret_call_route::browser_reads_sign_in,
     secret_switch_preflight::CARD_FEATURES,
+    secret_use::ProgramInputReadiness,
     supervisor_catalog::{declares, module_id, modules, provides},
 };
 use serde_json::{json, Value};
@@ -28,16 +29,34 @@ const PROGRAM_INPUT_FEATURES: [&str; 3] = [
 /// THRESHOLD: how long a card waits to learn if Approvals and the apps can show its choices.
 const APP_FEATURES_WAIT_LIMIT: Duration = Duration::from_secs(3);
 
-fn can_show_program_input(apps: &Value, catalog: &Value) -> bool {
-    apps.get("error").is_none()
-        && catalog.get("error").is_none()
-        && declares(catalog, "cingulate", &[PROGRAM_INPUT_CAPABILITY])
-        && apps["apps"].as_array().is_some_and(|apps| {
-            apps.iter().any(|app| {
-                app["kind"].as_str().is_some_and(|kind| !kind.is_empty())
-                    && app["lacks"].as_array().is_some_and(Vec::is_empty)
-            })
-        })
+fn program_input_readiness(apps: &Value, catalog: &Value) -> ProgramInputReadiness {
+    use ProgramInputReadiness::{NoAppCanShow, Ready, Unavailable};
+    if apps.get("error").is_some()
+        || catalog.get("error").is_some()
+        || !declares(catalog, "cingulate", &[PROGRAM_INPUT_CAPABILITY])
+    {
+        return Unavailable;
+    }
+    let Some(apps) = apps["apps"].as_array() else {
+        return Unavailable;
+    };
+    let mut all_read = true;
+    for app in apps {
+        match (app["kind"].as_str(), app["lacks"].as_array()) {
+            (Some(kind), Some(lacks)) if !kind.is_empty() => {
+                if lacks.is_empty() {
+                    return Ready;
+                }
+            }
+            _ => all_read = false,
+        }
+    }
+    // An app that can't be read might be the one that shows the card.
+    if all_read {
+        NoAppCanShow
+    } else {
+        Unavailable
+    }
 }
 
 /// Whether a card may also cover signing in: the installed Approvals takes it, and the
@@ -87,7 +106,7 @@ impl Cingulate<'_> {
 
     /// A single app must show and answer the whole card. Use one budget for the
     /// two independent reads, and don't reuse a previous affirmative answer.
-    pub(crate) async fn program_input_ready(&self) -> bool {
+    pub(crate) async fn program_input_readiness(&self) -> ProgramInputReadiness {
         let catalog = json!({"op":"catalog.list"});
         let both = async {
             tokio::join!(
@@ -99,8 +118,10 @@ impl Cingulate<'_> {
                 self.0.control_request(&catalog, APP_FEATURES_WAIT_LIMIT)
             )
         };
-        matches!(tokio::time::timeout(APP_FEATURES_WAIT_LIMIT, both).await,
-            Ok((Ok(apps), Ok(catalog))) if can_show_program_input(&apps, &catalog))
+        match tokio::time::timeout(APP_FEATURES_WAIT_LIMIT, both).await {
+            Ok((Ok(apps), Ok(catalog))) => program_input_readiness(&apps, &catalog),
+            Ok(_) | Err(_) => ProgramInputReadiness::Unavailable,
+        }
     }
 
     /// Whether every app with which the person answers cards can show that a yes also covers
@@ -375,7 +396,8 @@ pub(super) async fn run_pass(
         };
         let (initial, program_ready) = tokio::join!(initial, async {
             candidates.iter().any(|card| card.program_input)
-                && Box::pin(cingulate.program_input_ready()).await
+                && Box::pin(cingulate.program_input_readiness()).await
+                    == ProgramInputReadiness::Ready
         });
         let mut filed_in_pass = false;
         for card in candidates {

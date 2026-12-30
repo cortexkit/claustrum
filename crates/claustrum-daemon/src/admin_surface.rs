@@ -727,10 +727,10 @@ impl AdminSurface {
             async {
                 if let Some(outbound) = self.home.outbound() {
                     crate::access_cingulate::Cingulate::new(outbound)
-                        .program_input_ready()
+                        .program_input_readiness()
                         .await
                 } else {
-                    false
+                    crate::secret_use::ProgramInputReadiness::Unavailable
                 }
             },
         )

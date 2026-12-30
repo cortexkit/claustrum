@@ -167,7 +167,7 @@ impl Run {
             Some(&principal),
             call,
             move || now,
-            cingulate.program_input_ready(),
+            cingulate.program_input_readiness(),
         )
         .await
         .unwrap();
@@ -395,24 +395,48 @@ async fn program_input_files_only_when_one_app_and_approvals_support_it_in_both_
         let now = 1_000;
         let run = Run::new(fleet, now).await;
         run.ready();
-        let unfiled = json!({"status":"approval_required"});
+        let recorded: Value =
+            serde_json::from_str(include_str!("../fixtures/program-input-v1/unfiled.json"))
+                .unwrap();
+        let unavailable = &recorded["approvals_unavailable"];
+        let no_app = &recorded["no_app_can_show"];
         let f = &run.fixture;
-        for reply in [
-            apps(&[]),
-            apps(&[
-                ("phone", &["secret-program-input"]),
-                ("desktop", &["secret-use-envelope"]),
-            ]),
-            Reply::Ok(json!({"apps":[{"lacks":null}]})),
-            Reply::RouteRefusal("consent_unavailable".into()),
+        for (reply, unfiled) in [
+            (apps(&[]), no_app),
+            (
+                apps(&[
+                    ("phone", &["secret-program-input"]),
+                    ("desktop", &["secret-use-envelope"]),
+                ]),
+                no_app,
+            ),
+            // One app can't, and what the other one can do is unreadable.
+            (
+                Reply::Ok(json!({"apps":[
+                    {"kind":"phone","lacks":["secret-program-input"]}, {"kind":"desktop","lacks":null},
+                ]})),
+                unavailable,
+            ),
+            (
+                Reply::Ok(json!({"apps":[{"kind":"","lacks":[]}]})),
+                unavailable,
+            ),
+            (Reply::Ok(json!({"apps":null})), unavailable),
+            (
+                Reply::RouteRefusal("consent_unavailable".into()),
+                unavailable,
+            ),
         ] {
             f.answer(APP_FEATURES, reply);
-            assert_eq!(run.ask(&run.call, now).await, unfiled);
+            assert_eq!(run.ask(&run.call, now).await, *unfiled);
         }
-        run.ready();
+        // An older Approvals can't take the card, whatever the apps can show.
         f.stand
             .set_catalog_modules(fleet_agent_catalog(&["secret-use-envelope/v1"]));
-        assert_eq!(run.ask(&run.call, now).await, unfiled);
+        for reply in [apps(&[]), apps(&[("desktop", &[])])] {
+            f.answer(APP_FEATURES, reply);
+            assert_eq!(run.ask(&run.call, now).await, *unavailable);
+        }
         for table in [
             "secret_program_open_starts",
             "secret_filed_requests",

@@ -931,9 +931,11 @@ async fn program_input_ask(
     call: Value,
 ) -> Value {
     body(
-        serve_program_input(store, machine, Some(aft), &call, || 1000, async { false })
-            .await
-            .unwrap(),
+        serve_program_input(store, machine, Some(aft), &call, || 1000, async {
+            ProgramInputReadiness::Unavailable
+        })
+        .await
+        .unwrap(),
     )
 }
 
@@ -1684,7 +1686,7 @@ async fn program_input_can_retry_the_same_approval_request_after_a_store_error()
     let ask = || async {
         body(
             serve_program_input(&store, Some(MACHINE), Some(&aft), &call, || 1000, async {
-                true
+                ProgramInputReadiness::Ready
             })
             .await
             .unwrap(),

@@ -19,6 +19,10 @@ also return the file and applicable platform, home, setup, switch, value and
 store refusals above. CLI exits and existing carrier refusals are described in
 the [wire contract](../../../../../docs/wire-contract-v1.md#program-input).
 
+[`unfiled.json`](unfiled.json) has the two answers for a start that filed no question. The
+one with `reason` comes from Credential Vault 0.12.0 on: Approvals answered, and no app that
+it knows can show the question. Older vaults send the one without `reason` in both cases.
+
 - [List with every state and a program-only key](../../../../credentials-core/tests/fixtures/program-place-list-v1.json)
 - [Add and confirm questions](../program-place-questions.json) and
   [phone confirm and remove questions](phone-questions.json)

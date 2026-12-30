@@ -35,6 +35,8 @@ pub struct ProgramInputFiling<'a> {
 
 pub enum ProgramInputFilingOutcome {
     Reply(Value),
+    /// Nothing was filed, because `ready_to_file` was false.
+    NotReady,
     FleetCard(OpenCard),
     Retry,
     StartUsed,
@@ -182,7 +184,7 @@ impl EncryptedStore {
         let fleet = permission_mode_is_fleet(tx)?;
         let unready = !ready_to_file && expected_request.is_none();
         if unready && !fleet {
-            return Ok(Ok(Outcome::Reply(OpenCard::approval_required(None))));
+            return Ok(Ok(Outcome::NotReady));
         }
         if !matches!(
             serving_home_role_conn(tx),
@@ -206,7 +208,7 @@ impl EncryptedStore {
             return Ok(Ok(Outcome::Paused(pause)));
         }
         if unready {
-            return Ok(Ok(Outcome::Reply(OpenCard::approval_required(None))));
+            return Ok(Ok(Outcome::NotReady));
         }
         let call_digest = target.call_digest(&key.name);
         let start = check_start(tx, scope, &target.start_id, call_digest, now)?;

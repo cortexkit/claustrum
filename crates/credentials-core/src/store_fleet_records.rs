@@ -48,6 +48,8 @@ pub(super) use local_revokes::{more_grants, Intent};
 mod off_target;
 #[path = "store_fleet_recovered_grants.rs"]
 mod recovered_grants;
+#[path = "store_fleet_recovery_inventory.rs"]
+pub mod recovery_inventory;
 #[path = "store_secret_catch_up.rs"]
 mod secret_catch_up;
 #[path = "store_secret_grant_states.rs"]

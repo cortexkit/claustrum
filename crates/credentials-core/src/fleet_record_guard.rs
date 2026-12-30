@@ -99,6 +99,27 @@ pub use shown::{record_shown, RecordShownError};
 /// Maximum unpadded base64url size of a container the guard can decode.
 pub const MAX_CONTAINER_B64URL: usize = (MAX_CONTAINER_BYTES * 4).div_ceil(3);
 
+/// Read the identity and scope of stored evidence without verifying it again.
+pub(crate) fn recovery_evidence(
+    bytes: &[u8],
+    computer: &str,
+) -> Option<(crate::store::fleet_records::RecordHeader, bool)> {
+    let delivery = delivery::Delivery::decode(bytes).ok()?;
+    let (issuer, scope) = match &delivery.record {
+        records::Record::Grant(grant) => (&grant.issuer, &grant.computers),
+        records::Record::Revoke(revoke) => (&revoke.issuer, &revoke.computers),
+        _ => return None,
+    };
+    if issuer != "claustrum" {
+        return None;
+    }
+    let addressed = match scope {
+        records::Computers::Listed(ids) => ids.iter().any(|id| id == computer),
+        _ => true,
+    };
+    Some((delivery.header, addressed))
+}
+
 #[cfg(test)]
 mod tests;
 

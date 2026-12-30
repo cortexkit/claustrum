@@ -2265,6 +2265,7 @@ mod fleet_guard_mark;
 pub mod fleet_guard_state;
 #[path = "store_fleet_records.rs"]
 pub mod fleet_records;
+pub use fleet_records::recovery_inventory as fleet_recovery_inventory;
 #[path = "store_grant_revoke.rs"]
 pub mod grant_revoke;
 pub use bot_grants_view::{BotGrantBinding, BotGrantsSnapshot};

@@ -34,6 +34,8 @@ enum Entry {
 enum Slot {
     Empty,
     Occupied(Entry),
+    /// Only the key service on Linux can be there without being usable.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Unusable(MasterKeyError),
 }
 

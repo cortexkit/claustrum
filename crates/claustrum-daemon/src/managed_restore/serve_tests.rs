@@ -161,9 +161,14 @@ async fn a_place_of_another_plan_than_the_checked_one_is_refused() {
     let plan = place.plan.as_mut().unwrap();
     plan.secrets.clear();
     place.plan_sha256 = Some(plan.canonical_digest().unwrap());
-    let answer = rig.step(Phase::Place, true, vec![Some(place)]).await;
-    assert_eq!(answer.code, "plan_changed");
-    assert!(!rig.restored());
+    // A refusal doesn't make the vault forget what it checked, so asking again doesn't help.
+    for _ in 0..2 {
+        let answer = rig
+            .step(Phase::Place, true, vec![Some(place.clone())])
+            .await;
+        assert_eq!(answer.code, "plan_changed");
+        assert!(!rig.restored());
+    }
     // The check still counts for the plan that it was made for.
     let answer = rig
         .step(Phase::Place, true, vec![Some(rig.reply(Phase::Place))])

@@ -484,6 +484,8 @@ struct Egress {
     route: mpsc::Sender<Frame>,
 }
 
+type InventoryBinds = std::collections::HashMap<u16, (u32, u128)>;
+
 /// Module-side route map: channel → binding epoch (wire v2, spec §3.3 layer 2).
 ///
 /// The daemon's relay validation alone is insufficient (forwarding is not atomic
@@ -507,6 +509,7 @@ struct RouteEpochs(
     #[cfg(test)] recovery_create_route::ConfirmHooks,
     #[cfg(test)] recovery_import_route::ImportHooks,
     #[cfg(test)] recovery_file_route::FileHooks,
+    std::sync::Mutex<InventoryBinds>,
     read_surface::confirmed_account_token::Requests,
     agent_move::MoveBinds,
     Arc<Semaphore>,
@@ -528,6 +531,7 @@ impl Default for RouteEpochs {
             #[cfg(test)]
             Default::default(),
             #[cfg(test)]
+            Default::default(),
             Default::default(),
             Default::default(),
             Default::default(),
@@ -586,8 +590,14 @@ impl RouteEpochs {
         &self.4
     }
 
+    #[cfg(test)]
     fn install(&self, channel: u16, epoch: u32) {
+        self.install_binding(channel, epoch, None);
+    }
+
+    fn install_binding(&self, channel: u16, epoch: u32, inventory_nonce: Option<u128>) {
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        self.replace_inventory_bind(channel, epoch, inventory_nonce);
         if let Some(previous) = map
             .insert(channel, epoch)
             .filter(|previous| *previous != epoch)
@@ -654,6 +664,7 @@ impl RouteEpochs {
     fn remove(&self, channel: u16) {
         self.move_binds().remove(channel);
         let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        self.inventory_binds().remove(&channel);
         if let Some(epoch) = map.remove(&channel) {
             self.3.close((channel, epoch));
             self.confirmed_tokens().close(channel, epoch);
@@ -666,6 +677,7 @@ impl RouteEpochs {
 
     fn close_login_routes(&self) {
         let map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        self.inventory_binds().clear();
         self.3.begin_shutdown();
         for (&channel, &epoch) in map.iter() {
             self.3.close((channel, epoch));
@@ -1938,13 +1950,7 @@ async fn handle_frame(
             // who that bind speaks for and its declared grants before spawning so a later
             // route reuse cannot lend new authority to an already-accepted request.
             let caller = admin.route_caller(request.header.channel);
-            if request
-                .body
-                .as_ref()
-                .is_ok_and(|r| callosum_fleet::ordered(&caller, &r.method))
-            {
-                request.fleet_ticket = Some(surface.fleet_carrier.ticket());
-            }
+            callosum_fleet::capture(&mut request, &caller, &surface, routes);
             let secret_carrier = secret_carrier(&request, &admin, &caller);
             // Register subscriptions before reading the next ingress frame, so a
             // following CANCEL or route close cannot race ahead of registration.
@@ -2087,6 +2093,7 @@ async fn handle_control_request(
             // `fed-` harness marks a call forwarded from another computer, which the bind
             // registry then serves with no principal (see `AdminSurface::principal`).
             let principal = principal.unwrap_or(subc_protocol::Principal::Unverified);
+            let inventory_nonce = callosum_fleet::inventory_bind_nonce(&principal, &identity.harness, scope.as_ref())?;
             callosum_route_up = matches!(&principal, subc_protocol::Principal::Reserved { module_id }
                 if module_id == "callosum" && !identity.harness.starts_with("fed-"));
             let peer = serde_json::from_slice::<serde_json::Value>(&frame.body).and_then(|mut body| {
@@ -2137,7 +2144,7 @@ async fn handle_control_request(
             .await?;
             // The committed declaration and the captured bind state must be in
             // place before ingress can accept any frames for the new epoch.
-            routes.install(route_channel, epoch);
+            routes.install_binding(route_channel, epoch, inventory_nonce);
             serde_json::to_vec(&ModuleControlResponse::RouteBindAck {})
         }
         ModuleControlRequest::HealthCheck {} => serde_json::to_vec(&health_check::probe_report(surface)),
@@ -2175,6 +2182,7 @@ struct RouteRequest {
     body: Result<ReadRequest, serde_json::Error>,
     bus_hub_tls_body: Option<Box<[u8]>>,
     fleet_ticket: Option<callosum_fleet::Ticket>,
+    inventory_registration: Option<u128>,
     confirmed_token: Option<read_surface::confirmed_account_token::Pending>,
 }
 
@@ -2205,6 +2213,7 @@ impl RouteRequest {
             body,
             bus_hub_tls_body,
             fleet_ticket: None,
+            inventory_registration: None,
             confirmed_token: None,
         }
     }
@@ -2324,7 +2333,7 @@ fn secret_carrier(
 /// surface, federation ops answer the uniform `not_found` regardless of grants.
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_request(
-    decoded: RouteRequest,
+    mut decoded: RouteRequest,
     writer: &mpsc::Sender<Frame>,
     surface: &Arc<ReadSurface>,
     admin: &Arc<admin_surface::AdminSurface>,
@@ -2345,7 +2354,7 @@ async fn dispatch_request(
         return approver_key::serve(op, decoded, writer, surface, admin, bind, routes).await;
     }
     let method = decoded.body.as_ref().ok();
-    if let Some(body) = decoded.bus_hub_tls_body {
+    if let Some(body) = decoded.bus_hub_tls_body.take() {
         return Box::pin(bus_hub_tls::serve(
             writer,
             header,
@@ -2365,34 +2374,20 @@ async fn dispatch_request(
     {
         return send_route_result(writer, header, uniform_not_found()).await;
     }
-    if let Some(request) = method {
-        if let Some(op) = callosum_fleet::DesktopKeyOp::parse(&request.method) {
-            if !matches!(secret_carrier, SecretCarrier::Desktop(_)) {
-                return send_route_result(writer, header, uniform_not_found()).await;
-            }
-            return op
-                .serve(
-                    writer,
-                    header,
-                    surface,
-                    admin.home().outbound(),
-                    &request.params,
-                )
-                .await;
-        }
-        if let Some(admission) = callosum_fleet::admission(&caller, &request.method) {
-            return admission
-                .serve(
-                    writer,
-                    header,
-                    surface,
-                    &request.params,
-                    admin.home().outbound(),
-                    decoded.fleet_ticket,
-                )
-                .await;
-        }
+    if let Some(reply) = callosum_fleet::dispatch(
+        &mut decoded,
+        writer,
+        surface,
+        admin.home().outbound(),
+        &caller,
+        &secret_carrier,
+        routes,
+    )
+    .await
+    {
+        return reply;
     }
+    let method = decoded.body.as_ref().ok();
     if let Some(request) = method.filter(|request| request.method == desktop_confirm::BATCH_OP) {
         if !matches!(secret_carrier, SecretCarrier::Desktop(_))
             || !matches!(caller, federation::RouteCaller::Principal(_))

@@ -96,8 +96,40 @@ impl EncryptedStore {
         registration: u128,
         now_ms: u64,
     ) -> Result<RecoveryInventoryPage, RecoveryInventoryError> {
+        self.read_recovery_inventory::<MAX_ENTRIES>(
+            computer,
+            fleet,
+            hold,
+            continuation,
+            registration,
+            now_ms,
+        )
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn fleet_recovery_inventory_one_entry_for_test(
+        &self,
+        computer: &str,
+        fleet: &str,
+        hold: &str,
+        continuation: Option<RecoveryInventoryContinuation<'_>>,
+        registration: u128,
+        now_ms: u64,
+    ) -> Result<RecoveryInventoryPage, RecoveryInventoryError> {
+        self.read_recovery_inventory::<1>(computer, fleet, hold, continuation, registration, now_ms)
+    }
+
+    fn read_recovery_inventory<const ENTRY_LIMIT: usize>(
+        &self,
+        computer: &str,
+        fleet: &str,
+        hold: &str,
+        continuation: Option<RecoveryInventoryContinuation<'_>>,
+        registration: u128,
+        now_ms: u64,
+    ) -> Result<RecoveryInventoryPage, RecoveryInventoryError> {
         self.with_fleet_record_read(|snapshot| {
-            read_inventory(
+            read_inventory::<ENTRY_LIMIT>(
                 snapshot,
                 computer,
                 fleet,
@@ -111,7 +143,7 @@ impl EncryptedStore {
     }
 }
 
-fn read_inventory(
+fn read_inventory<const ENTRY_LIMIT: usize>(
     tx: &FleetRecordTransaction<'_, '_>,
     computer: &str,
     fleet: &str,
@@ -149,7 +181,7 @@ fn read_inventory(
         digest.update(b"C");
         hash_field(&mut digest, hash.as_bytes());
         hash_field(&mut digest, bytes);
-        page.offer(bytes);
+        page.offer::<ENTRY_LIMIT>(bytes);
     })?;
     let snapshot = format!("{:x}", digest.finalize());
 
@@ -385,11 +417,11 @@ impl Page {
         })
     }
 
-    fn offer(&mut self, bytes: &[u8]) {
+    fn offer<const ENTRY_LIMIT: usize>(&mut self, bytes: &[u8]) {
         let index = self.seen;
         self.seen += 1;
         let page = &mut self.reply.containers_b64url;
-        if index != self.offset + page.len() as u64 || page.len() == MAX_ENTRIES {
+        if index != self.offset + page.len() as u64 || page.len() == ENTRY_LIMIT {
             return;
         }
         // Base64url has no JSON escapes. Only the quotes and optional comma add bytes.

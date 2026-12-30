@@ -538,7 +538,7 @@ fn a_return_and_a_new_revocation_cannot_mix_snapshot_bytes_and_counts() {
                     assert!(StandingHold::read(tx.tx)?.is_some());
                     read_started.wait();
                     write_started.wait();
-                    read_inventory(tx, COMPUTER, FLEET, HOLD, None, 1, 10)
+                    read_inventory::<MAX_ENTRIES>(tx, COMPUTER, FLEET, HOLD, None, 1, 10)
                 })
                 .unwrap()
                 .unwrap();
@@ -730,7 +730,7 @@ fn wrapped_byte_limit_does_not_skip_the_first_removal_that_did_not_fit() {
     let mut expected = Vec::new();
     for index in 0..40u8 {
         let bytes = vec![index; cortexkit_fleet_records::MAX_CONTAINER_BYTES];
-        first.offer(&bytes);
+        first.offer::<MAX_ENTRIES>(&bytes);
         expected.push(URL_SAFE_NO_PAD.encode(bytes));
     }
     // A small removal would fit in the space left by the first one that did not fit.
@@ -748,7 +748,7 @@ fn wrapped_byte_limit_does_not_skip_the_first_removal_that_did_not_fit() {
     assert_eq!(offset as usize, first.containers_b64url.len());
     second = Page::new(offset, 12345).unwrap();
     for bytes in &expected {
-        second.offer(&URL_SAFE_NO_PAD.decode(bytes).unwrap());
+        second.offer::<MAX_ENTRIES>(&URL_SAFE_NO_PAD.decode(bytes).unwrap());
     }
     let second = second.finish(EMPTY_SNAPSHOT.to_owned(), 1).unwrap();
     assert!(second.next_cursor.is_none());

@@ -1,8 +1,11 @@
 //! The trusted sender boundary for secret release. Scope authority comes only from ScopeStamp.
+use crate::{blocking_task, ModuleError};
 use base64::Engine as _;
 use credentials_core::store::{
     secret_program_places::ProgramPlaceOperationError,
-    secret_program_use::{ProgramInputTarget, ProgramStart},
+    secret_program_use::{
+        ProgramInputError, ProgramInputKey, ProgramInputRead, ProgramInputTarget, ProgramStart,
+    },
 };
 use credentials_core::{
     agent_secret::*,
@@ -295,14 +298,14 @@ struct ProgramInputParams {
     target: ProgramInputTarget,
 }
 
-fn serve_program_input(
+fn preflight_program_input(
     store: &EncryptedStore,
     machine: Option<&str>,
     principal: Option<&Principal>,
     params: &Value,
     platform_supported: bool,
     clock: impl Fn() -> i64,
-) -> Result<UseAnswer, Refused> {
+) -> Result<(ProgramInputTarget, ProgramInputKey), Refused> {
     if !aft(principal) {
         return Err(UseAnswer::Reply(SecretError::NotFound.body()).into());
     }
@@ -359,15 +362,65 @@ fn serve_program_input(
     match store.preflight_program_start(&name, machine, &scope, &target, clock()) {
         Err(SecretError::NotFound) => Err(Refused::not_found(UseRefusalReason::UnknownName)),
         Err(error) => Err(UseAnswer::Reply(error.body()).into()),
-        Ok(ProgramStart::Used) => Err(UseAnswer::Reply(serde_json::json!({"error": {
+        Ok((ProgramStart::Used, _)) => Err(UseAnswer::Reply(serde_json::json!({"error": {
             "code": "start_used", "class": "permanent"
         }}))
         .into()),
-        // Until this vault can file the reviewed card, there is nothing to store or release.
-        Ok(ProgramStart::Unknown | ProgramStart::Matching { .. }) => {
-            Ok(UseAnswer::Reply(OpenCard::approval_required(None)))
-        }
+        Ok((ProgramStart::Unknown | ProgramStart::Matching { .. }, key)) => Ok((target, key)),
     }
+}
+
+pub(crate) async fn serve_program_input(
+    store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
+    principal: Option<&Principal>,
+    params: &Value,
+    clock: impl Fn() -> i64 + Send + 'static,
+) -> Result<UseAnswer, ModuleError> {
+    let preflight_store = Arc::clone(store);
+    let machine = machine.map(str::to_owned);
+    let principal = principal.cloned();
+    let params = params.clone();
+    let prepared = blocking_task(move || {
+        preflight_program_input(
+            &preflight_store,
+            machine.as_deref(),
+            principal.as_ref(),
+            &params,
+            cfg!(any(target_os = "linux", target_os = "macos")),
+            clock,
+        )
+    })
+    .await?;
+    let (target, key) = match prepared {
+        Ok(prepared) => prepared,
+        Err(refused) => return Ok(refused.explained()),
+    };
+    let answer = match store
+        .check_program_input_file(key, &target, ProgramInputRead::First)
+        .await
+    {
+        // File checks don't create an approval request or authorize giving out the key.
+        Ok(_) => OpenCard::approval_required(None),
+        Err(ProgramInputError::Stale) => serde_json::json!({"error": {
+            "code": "program_stale", "class": "transient"
+        }}),
+        Err(ProgramInputError::NotListed) => serde_json::json!({"error": {
+            "code": "program_not_listed", "class": "permanent"
+        }}),
+        Err(ProgramInputError::Changed) => serde_json::json!({"error": {
+            "code": "program_changed", "class": "permanent"
+        }}),
+        Err(ProgramInputError::Refused(reason)) => {
+            ProgramPlaceOperationError::Refused(reason).body()
+        }
+        Err(ProgramInputError::ValueUnusable) => ProgramPlaceOperationError::ValueUnusable.body(),
+        Err(ProgramInputError::Key(SecretError::NotFound)) => {
+            return Ok(Refused::not_found(UseRefusalReason::UnknownName).explained());
+        }
+        Err(ProgramInputError::Key(error)) => error.body(),
+    };
+    Ok(UseAnswer::Reply(answer))
 }
 
 fn local_body(error: SecretError) -> Value {
@@ -912,17 +965,6 @@ pub(crate) fn serve_agent_use(
     card: OwnCardLifetime,
     clock: impl Fn() -> i64,
 ) -> Result<UseAnswer, NeedsCardLifetime> {
-    if is_program_input(params) {
-        return Ok(serve_program_input(
-            store,
-            machine,
-            principal,
-            params,
-            cfg!(any(target_os = "linux", target_os = "macos")),
-            clock,
-        )
-        .unwrap_or_else(Refused::explained));
-    }
     let basal_flow = matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "basal")
         && is_flow_addressed(params);
     if (is_local_use(params) || (is_target_only(params) && !basal_flow)) && !aft(principal) {

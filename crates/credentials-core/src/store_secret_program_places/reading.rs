@@ -91,18 +91,7 @@ impl EncryptedStore {
             let Some(place) = places.into_iter().find(|place| place.place_id == place_id) else {
                 return Ok(Err(Refusal::NotFound));
             };
-            let sequence = tx.query_row(
-                "UPDATE secret_program_places SET reading_started = reading_started + 1
-                 WHERE place_id = ?1 RETURNING reading_started",
-                [place_id],
-                |row| row.get(0),
-            )?;
-            Ok(Ok(SecretProgramReadingTicket {
-                place,
-                machine_id: machine_id.to_owned(),
-                incarnation: owner.incarnation.to_owned(),
-                sequence,
-            }))
+            Ok(Ok(start_reading(tx, owner.incarnation, machine_id, place)?))
         })
         .map_err(|_| Refusal::Store)?
     }
@@ -117,6 +106,61 @@ impl EncryptedStore {
         self.epoch_fenced_transaction(|tx| store_reading(tx, &ticket, reading))
             .map_err(|_| Refusal::Store)?
     }
+
+    pub(crate) fn begin_program_request_readings(
+        &self,
+        owner: SecretProgramPlaceOwner<'_>,
+        bound_place_id: Option<&str>,
+    ) -> PlaceResult<Vec<SecretProgramReadingTicket>> {
+        self.epoch_fenced_transaction(|tx| {
+            let (machine_id, places) = match scoped_places(tx, owner)? {
+                Ok(scoped) => scoped,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+            let tickets = places
+                .into_iter()
+                .filter(|place| bound_place_id.is_none_or(|id| place.place_id == id))
+                .map(|place| start_reading(tx, owner.incarnation, machine_id, place))
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(Ok(tickets))
+        })
+        .map_err(|_| Refusal::Store)?
+    }
+
+    pub(crate) fn complete_program_request_readings(
+        &self,
+        updates: Vec<(SecretProgramReadingTicket, ProgramReading)>,
+    ) -> PlaceResult<()> {
+        self.epoch_fenced_transaction(|tx| {
+            for (ticket, reading) in &updates {
+                if let Err(refusal) = store_reading(tx, ticket, reading)? {
+                    return Ok(Err(refusal));
+                }
+            }
+            Ok(Ok(()))
+        })
+        .map_err(|_| Refusal::Store)?
+    }
+}
+
+fn start_reading(
+    tx: &Connection,
+    incarnation: &str,
+    machine_id: &str,
+    place: SecretProgramPlace,
+) -> rusqlite::Result<SecretProgramReadingTicket> {
+    let sequence = tx.query_row(
+        "UPDATE secret_program_places SET reading_started = reading_started + 1
+         WHERE place_id = ?1 RETURNING reading_started",
+        [&place.place_id],
+        |row| row.get(0),
+    )?;
+    Ok(SecretProgramReadingTicket {
+        place,
+        machine_id: machine_id.to_owned(),
+        incarnation: incarnation.to_owned(),
+        sequence,
+    })
 }
 
 pub(super) fn store_reading(

@@ -130,3 +130,41 @@ fn program_read_reports_non_executable_and_privilege_raising_modes() {
         );
     }
 }
+
+#[test]
+fn program_input_read_reports_stale_before_a_rule_refusal() {
+    let root = TestTempDir::new("program-request-race");
+    let file = fixture(&root, "entry", native_bytes())
+        .canonicalize()
+        .unwrap();
+    let shell = file.with_file_name("bash");
+    symlink(&file, &shell).unwrap();
+    let paths = RequestPaths {
+        program: file.to_str().unwrap().into(),
+        written: shell.to_str().unwrap().into(),
+        places: vec![(
+            shell.to_str().unwrap().into(),
+            file.to_str().unwrap().into(),
+        )],
+        cached: None,
+    };
+    let without_race = observe_request(&paths, || false);
+    assert_eq!(
+        without_race.written,
+        Err(RequestReadError::Refused(ProgramRefusal::Rule(
+            Refused::Shell
+        )))
+    );
+
+    let writer = fs::OpenOptions::new().write(true).open(&file).unwrap();
+    let probes = Cell::new(0);
+    let with_race = observe_request(&paths, || {
+        probes.set(probes.get() + 1);
+        if probes.get() == BEFORE_RECANONICALIZING {
+            writer.set_len(native_bytes().len() as u64 + 1).unwrap();
+        }
+        false
+    });
+    assert_eq!(with_race.written, Err(RequestReadError::Stale));
+    assert_eq!(with_race.places, vec![None]);
+}

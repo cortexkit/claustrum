@@ -126,6 +126,43 @@ pub(crate) enum ProgramReadSource<'a> {
     List,
 }
 
+pub(crate) struct RequestPaths {
+    pub program: String,
+    pub written: String,
+    /// Chosen paths and their confirmed resolved paths, in place-id order.
+    pub places: Vec<(String, String)>,
+    /// A successful observation of these same names on an open request.
+    pub cached: Option<ProgramReading>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RequestReadError {
+    Stale,
+    NotListed,
+    Refused(ProgramRefusal),
+}
+
+pub(crate) struct RequestReadings {
+    pub written: Result<ProgramReading, RequestReadError>,
+    /// Only paths actually observed get a reading; never copy the verdict for `written`.
+    pub places: Vec<Option<ProgramReading>>,
+}
+
+pub(crate) async fn read_request_paths(paths: RequestPaths) -> RequestReadings {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        unix::read_request_paths(paths).await
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (paths.program, paths.written, paths.places, paths.cached);
+        RequestReadings {
+            written: Err(RequestReadError::Refused(ProgramRefusal::Unreadable)),
+            places: Vec::new(),
+        }
+    }
+}
+
 pub(crate) async fn read_program_path(
     path: &str,
     source: ProgramReadSource<'_>,

@@ -721,6 +721,20 @@ impl AdminSurface {
             || chrono::Utc::now().timestamp_millis(),
         )
     }
+    pub(crate) async fn serve_secret_program_input(
+        &self,
+        principal: Option<&Principal>,
+        params: &serde_json::Value,
+    ) -> Result<crate::secret_use::UseAnswer, crate::ModuleError> {
+        crate::secret_use::serve_program_input(
+            self.engine.store(),
+            self.fleet_machine.as_deref(),
+            principal,
+            params,
+            || chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+    }
     pub fn serve_secret_ssh_sign(
         &self,
         principal: Option<&Principal>,

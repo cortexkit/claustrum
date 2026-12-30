@@ -641,6 +641,10 @@ fn local_use_closed_target_and_legacy_limit_framing_stay_distinct() {
 }
 
 fn put_basic(store: &EncryptedStore, name: &str) {
+    put_basic_bytes(store, name, b"token");
+}
+
+fn put_basic_bytes(store: &EncryptedStore, name: &str, value: &[u8]) {
     use credentials_core::audit::{AuditCtx, AuditOp};
     store
         .set_federation_self_member_audited(
@@ -668,7 +672,7 @@ fn put_basic(store: &EncryptedStore, name: &str) {
                 targets: None,
                 material_b64url: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
                     deposit_plaintext(&SecretMaterial::ApiKey(
-                        credentials_core::secret::Secret::new(b"token".to_vec()),
+                        credentials_core::secret::Secret::new(value.to_vec()),
                     ))
                     .expose(),
                 ),
@@ -874,6 +878,89 @@ fn program_input_params() -> Value {
     }})
 }
 
+// These fixtures exercise real file reads. Don't fill the shared worker slots
+// merely because the test runner starts the fixtures at the same time.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static PROGRAM_INPUT_FIXTURES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn program_input_ask(
+    store: &Arc<EncryptedStore>,
+    aft: &Principal,
+    machine: Option<&str>,
+    call: Value,
+) -> Value {
+    body(
+        serve_program_input(store, machine, Some(aft), &call, || 1000)
+            .await
+            .unwrap(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn program_input_bytes() -> &'static [u8] {
+    #[cfg(target_os = "linux")]
+    {
+        b"\x7fELF synthetic program"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        b"\xcf\xfa\xed\xfe synthetic program"
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn program_input_fixture(root: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let path = root.canonicalize().unwrap().join(name);
+    fs::write(&path, bytes).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn program_input_place(
+    store: &EncryptedStore,
+    db: &rusqlite::Connection,
+    name: &str,
+    chosen: &std::path::Path,
+    file: &std::path::Path,
+    bytes: &[u8],
+) -> (
+    credentials_core::store::secret_program_places::SecretProgramPlace,
+    String,
+) {
+    use credentials_core::store::secret_program_places::{
+        SecretProgramFile, SecretProgramPlaceOwner,
+    };
+    use sha2::{Digest, Sha256};
+    let incarnation: String = db
+        .query_row(
+            "SELECT incarnation FROM agent_secrets WHERE name=?1",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let place = store
+        .add_secret_program_place(
+            SecretProgramPlaceOwner {
+                name,
+                incarnation: &incarnation,
+                machine_id: Some(MACHINE),
+            },
+            chosen.to_str().unwrap(),
+            &SecretProgramFile {
+                file: file.to_str().unwrap().into(),
+                size: bytes.len() as u64,
+                sha256: format!("{:x}", Sha256::digest(bytes)),
+            },
+            1000,
+        )
+        .unwrap()
+        .place;
+    (place, incarnation)
+}
+
 #[test]
 fn program_input_checks_caller_shape_origin_platform_home_and_switch_in_order() {
     use credentials_core::audit::{AuditCtx, AuditOp};
@@ -881,10 +968,10 @@ fn program_input_checks_caller_shape_origin_platform_home_and_switch_in_order() 
     let aft = principal("aft");
     let invalid = json!({"transport":"invalid_params"});
     let run = |who: Option<&Principal>, p: &Value, supported| {
-        body(
-            serve_program_input(&store, None, who, p, supported, || 1000)
-                .unwrap_or_else(Refused::explained),
-        )
+        let Err(refused) = preflight_program_input(&store, None, who, p, supported, || 1000) else {
+            panic!("the call should have been refused before reading its file");
+        };
+        body(refused.explained())
     };
     let mut call = program_input_params();
     call["stamp"] = json!({});
@@ -965,9 +1052,10 @@ fn program_input_checks_caller_shape_origin_platform_home_and_switch_in_order() 
     );
 }
 
-#[test]
+#[tokio::test]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn program_input_checks_key_before_machine_and_never_stores_a_card() {
+async fn program_input_checks_key_before_machine_and_never_stores_a_card() {
+    let _fixture = PROGRAM_INPUT_FIXTURES.lock().await;
     for mode in ["forwarded", "fleet"] {
         let (root, store) = rig(&format!("program-input-no-card-{mode}"));
         put_basic(&store, "key");
@@ -983,37 +1071,45 @@ fn program_input_checks_key_before_machine_and_never_stores_a_card() {
         )
         .unwrap();
         let aft = principal("aft");
-        let ask = |machine, params: &Value| {
-            body(serve_on_machine(
-                &store,
-                machine,
-                Some(&aft),
-                params,
-                || 1000,
-            ))
-        };
+        let ask = |machine, params| program_input_ask(&store, &aft, machine, params);
         let mut call = program_input_params();
         for name in ["absent", "broken", "login"] {
             call["name"] = json!(name);
-            assert_eq!(ask(None, &call), not_found_because("unknown_name"));
+            assert_eq!(
+                ask(None, call.clone()).await,
+                not_found_because("unknown_name")
+            );
         }
         call["name"] = json!("key");
-        assert_eq!(ask(None, &call), SecretError::SecretSetupIncomplete.body());
+        assert_eq!(
+            ask(None, call.clone()).await,
+            SecretError::SecretSetupIncomplete.body()
+        );
+        let native = program_input_fixture(&root, "archive-tool", program_input_bytes());
+        let (place, _) =
+            program_input_place(&store, &db, "key", &native, &native, program_input_bytes());
+        call["target"]["program"] = json!(native);
+        call["target"]["written"] = json!(native);
+        call["target"]["sha256"] = json!(place.confirmed.sha256);
         let no_card = json!({"status":"approval_required"});
-        assert_eq!(ask(Some(MACHINE), &call), no_card);
-        assert_eq!(ask(Some(MACHINE), &call), no_card);
+        assert_eq!(ask(Some(MACHINE), call.clone()).await, no_card);
+        assert_eq!(ask(Some(MACHINE), call.clone()).await, no_card);
 
         let invalid = json!({"transport":"invalid_params"});
         let mut with_extra = call.clone();
         with_extra["target"]["command"] = json!("other command");
-        assert_eq!(ask(Some(MACHINE), &with_extra), invalid);
+        assert_eq!(ask(Some(MACHINE), with_extra).await, invalid);
         for field in [
             "program", "written", "sha256", "args", "workdir", "start_id", "purpose", "expects",
             "undoable",
         ] {
             let mut missing = call.clone();
             missing["target"].as_object_mut().unwrap().remove(field);
-            assert_eq!(ask(Some(MACHINE), &missing), invalid, "missing {field}");
+            assert_eq!(
+                ask(Some(MACHINE), missing).await,
+                invalid,
+                "missing {field}"
+            );
         }
         for (field, unsafe_member) in [
             ("program", json!("/tools/../archiver")),
@@ -1025,7 +1121,7 @@ fn program_input_checks_key_before_machine_and_never_stores_a_card() {
         ] {
             let mut bad = call.clone();
             bad["target"][field] = unsafe_member;
-            assert_eq!(ask(Some(MACHINE), &bad), invalid, "unsafe {field}");
+            assert_eq!(ask(Some(MACHINE), bad).await, invalid, "unsafe {field}");
         }
         for table in [
             "secret_pending_requests",
@@ -1043,6 +1139,259 @@ fn program_input_checks_key_before_machine_and_never_stores_a_card() {
                 "{table}"
             );
         }
+        let (scope, _) = asking(&stamp(ScopeKind::Head)).unwrap();
+        db.execute(
+            "INSERT INTO secret_program_spent_starts VALUES (?1,?2,?3,?4,?5,2000)",
+            rusqlite::params![
+                scope.owner,
+                scope.kind,
+                scope.scope_ref,
+                i64::try_from(scope.epoch).unwrap(),
+                call["target"]["start_id"].as_str().unwrap(),
+            ],
+        )
+        .unwrap();
+        std::fs::remove_file(native).unwrap();
+        assert_eq!(
+            ask(Some(MACHINE), call).await,
+            json!({"error":{"code":"start_used","class":"permanent"}})
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn program_input_resolves_before_reading_and_does_not_expose_unlisted_files() {
+    use std::{fs, os::unix::fs::symlink};
+    let _fixture = PROGRAM_INPUT_FIXTURES.lock().await;
+    let (root, store) = rig("program-input-resolve");
+    put_basic(&store, "key");
+    programs_on(&store);
+    let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    let aft = principal("aft");
+    let ask = |call| program_input_ask(&store, &aft, Some(MACHINE), call);
+    let accepted = program_input_fixture(&root, "archive-tool", program_input_bytes());
+    let oversized = program_input_fixture(&root, "oversized-tool", program_input_bytes());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&oversized)
+        .unwrap()
+        .set_len((1 << 30) + 1)
+        .unwrap();
+    let absent = accepted.with_file_name("absent");
+    let chosen = accepted.with_file_name("archive-link");
+    symlink(&accepted, &chosen).unwrap();
+    let (place, _) = program_input_place(
+        &store,
+        &db,
+        "key",
+        &chosen,
+        &accepted,
+        program_input_bytes(),
+    );
+    let call = |program: &std::path::Path, written: &std::path::Path| {
+        let mut call = program_input_params();
+        call["target"]["program"] = json!(program);
+        call["target"]["written"] = json!(written);
+        call["target"]["sha256"] = json!(place.confirmed.sha256);
+        call
+    };
+    let stale = json!({"error":{"code":"program_stale","class":"transient"}});
+    let not_listed = json!({"error":{"code":"program_not_listed","class":"permanent"}});
+    let refused =
+        |reason| json!({"error":{"code":"program_refused","class":"permanent","reason":reason}});
+
+    assert_eq!(ask(call(&accepted, &oversized)).await, stale);
+    assert_eq!(ask(call(&oversized, &oversized)).await, not_listed);
+    assert_eq!(ask(call(&absent, &absent)).await, not_listed);
+    assert_eq!(ask(call(&accepted, &absent)).await, refused("missing"));
+    let not_a_directory = accepted.join("unreachable");
+    assert_eq!(
+        ask(call(&accepted, &not_a_directory)).await,
+        refused("missing")
+    );
+    let looped = accepted.with_file_name("loop-link");
+    symlink(&looped, &looped).unwrap();
+    assert_eq!(ask(call(&accepted, &looped)).await, refused("unreadable"));
+
+    fs::remove_file(&accepted).unwrap();
+    assert_eq!(ask(call(&oversized, &chosen)).await, refused("unreadable"));
+    fs::remove_file(&chosen).unwrap();
+    assert_eq!(ask(call(&oversized, &chosen)).await, refused("missing"));
+    symlink(&oversized, &chosen).unwrap();
+    assert_eq!(ask(call(&oversized, &chosen)).await, refused("too_large"));
+    let other_tool = principal("cerebellum");
+    assert_eq!(
+        program_input_ask(
+            &store,
+            &other_tool,
+            Some(MACHINE),
+            call(&oversized, &chosen)
+        )
+        .await,
+        SecretError::NotFound.body()
+    );
+    assert_eq!(
+        program_input_ask(
+            &store,
+            &aft,
+            Some("another-machine"),
+            call(&oversized, &chosen)
+        )
+        .await,
+        not_listed
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn program_input_judges_written_and_places_separately_and_value_last() {
+    use credentials_core::store::secret_program_places::SecretProgramPlaceOwner;
+    use std::{fs, os::unix::fs::symlink};
+    let _fixture = PROGRAM_INPUT_FIXTURES.lock().await;
+    let (root, store) = rig("program-input-verdicts");
+    put_basic(&store, "key");
+    put_basic_bytes(&store, "multiline", b"token\nsecond");
+    programs_on(&store);
+    let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    let aft = principal("aft");
+    let ask = |call| program_input_ask(&store, &aft, Some(MACHINE), call);
+    let file = program_input_fixture(&root, "archive-tool", program_input_bytes());
+    let shell = file.with_file_name("bash");
+    symlink(&file, &shell).unwrap();
+    let (place, incarnation) =
+        program_input_place(&store, &db, "key", &shell, &file, program_input_bytes());
+    let owner = SecretProgramPlaceOwner {
+        name: "key",
+        incarnation: &incarnation,
+        machine_id: Some(MACHINE),
+    };
+    let mut call = program_input_params();
+    call["target"]["program"] = json!(file);
+    call["target"]["written"] = json!(file);
+    call["target"]["sha256"] = json!(place.confirmed.sha256);
+    let shell_refused =
+        json!({"error":{"code":"program_refused","class":"permanent","reason":"shell"}});
+    assert_eq!(ask(call.clone()).await, shell_refused);
+    program_input_place(&store, &db, "key", &file, &file, program_input_bytes());
+    assert_eq!(
+        ask(call.clone()).await,
+        json!({"status":"approval_required"})
+    );
+    let mut from_shell = call.clone();
+    from_shell["target"]["written"] = json!(shell);
+    assert_eq!(ask(from_shell).await, shell_refused);
+    let places = store.list_secret_program_places(owner).unwrap();
+    let good = places
+        .iter()
+        .find(|row| row.path == file.to_str().unwrap())
+        .unwrap();
+    let shell = places
+        .iter()
+        .find(|row| row.place_id == place.place_id)
+        .unwrap();
+    assert_eq!(good.last_reading.as_ref().unwrap().state.as_str(), "ok");
+    assert_eq!(
+        shell.last_reading.as_ref().unwrap().state.as_str(),
+        "refused"
+    );
+    assert_eq!(
+        ask(call.clone()).await,
+        json!({"status":"approval_required"})
+    );
+
+    program_input_place(
+        &store,
+        &db,
+        "multiline",
+        &file,
+        &file,
+        program_input_bytes(),
+    );
+    call["name"] = json!("multiline");
+    assert_eq!(
+        ask(call.clone()).await,
+        json!({"error":{"code":"program_value_unusable","class":"permanent"}})
+    );
+    call["target"]["sha256"] = json!("0".repeat(64));
+    assert_eq!(
+        ask(call.clone()).await,
+        json!({"error":{"code":"program_stale","class":"transient"}})
+    );
+    // Neither a wrong sent hash nor an unusable value can turn a list row red.
+    fs::write(&file, [program_input_bytes(), b"changed"].concat()).unwrap();
+    assert_eq!(
+        ask(call).await,
+        json!({"error":{"code":"program_changed","class":"permanent"}})
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn program_input_link_move_is_stale_then_changed_and_updates_the_list() {
+    use credentials_core::store::secret_program_places::SecretProgramPlaceOwner;
+    use std::{fs, os::unix::fs::symlink};
+    let _fixture = PROGRAM_INPUT_FIXTURES.lock().await;
+    let (root, store) = rig("program-input-retarget");
+    put_basic(&store, "key");
+    programs_on(&store);
+    let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    let aft = principal("aft");
+    let ask = |call| program_input_ask(&store, &aft, Some(MACHINE), call);
+    let mut bytes = program_input_bytes().to_vec();
+    bytes.resize(8192, b'x');
+    for keep_old in [true, false] {
+        let old = program_input_fixture(&root, &format!("old-{keep_old}"), &bytes);
+        // The confirmation includes the resolved path, not just the same bytes.
+        let new = program_input_fixture(&root, &format!("new-{keep_old}"), &bytes);
+        let chosen = old.with_file_name(format!("chosen-{keep_old}"));
+        symlink(&old, &chosen).unwrap();
+        let (place, incarnation) = program_input_place(&store, &db, "key", &chosen, &old, &bytes);
+        let owner = SecretProgramPlaceOwner {
+            name: "key",
+            incarnation: &incarnation,
+            machine_id: Some(MACHINE),
+        };
+        let list = || {
+            store
+                .list_secret_program_places(owner)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.place_id == place.place_id)
+                .unwrap()
+                .last_reading
+                .unwrap()
+        };
+        let mut call = program_input_params();
+        call["target"]["program"] = json!(old);
+        call["target"]["written"] = json!(chosen);
+        call["target"]["sha256"] = json!(place.confirmed.sha256);
+        assert_eq!(
+            ask(call.clone()).await,
+            json!({"status":"approval_required"})
+        );
+        assert_eq!(list().state.as_str(), "ok");
+
+        fs::remove_file(&chosen).unwrap();
+        symlink(&new, &chosen).unwrap();
+        if !keep_old {
+            fs::remove_file(&old).unwrap();
+        }
+        assert_eq!(
+            ask(call.clone()).await,
+            json!({"error":{"code":"program_stale","class":"transient"}})
+        );
+        call["target"]["program"] = json!(new);
+        assert_eq!(
+            ask(call).await,
+            json!({"error":{"code":"program_changed","class":"permanent"}})
+        );
+        let reading = list();
+        assert_eq!(reading.state.as_str(), "changed");
+        let found = reading.found().unwrap();
+        assert_eq!(found.file, new.to_str().unwrap());
+        assert_eq!(found.size, bytes.len() as u64);
+        assert_eq!(found.sha256, place.confirmed.sha256);
     }
 }
 

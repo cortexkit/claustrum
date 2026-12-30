@@ -1,12 +1,19 @@
 //! Request identity for one run. Preparing a use neither files a card nor releases a value.
 
+use super::secret_program_places::{
+    SecretProgramPlaceError, SecretProgramPlaceOwner, SecretProgramReadingTicket,
+};
 use super::{fleet_records, sql_i64, EncryptedStore};
 use crate::agent_secret::{self, AskingScope, SecretError, SecretMaterial};
 use crate::federation::is_lower_hex_16_bytes;
-use crate::program_place_reading::{unreadable_program_card_character, valid_program_path};
+use crate::program_place_reading::{
+    read_request_paths, unreadable_program_card_character, valid_program_path, ProgramReading,
+    ProgramRefusal, RequestPaths, RequestReadError, RequestReadings,
+};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 /// THRESHOLD: number of arguments that fit on a program card.
 const MAX_PROGRAM_INPUT_ARGS: usize = 64;
@@ -117,6 +124,57 @@ pub enum ProgramStart {
     Used,
 }
 
+/// A preflight snapshot; it contains no secret material.
+pub struct ProgramInputKey {
+    name: String,
+    machine: String,
+    incarnation: String,
+    value_usable: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProgramInputPlace {
+    pub place_id: String,
+    pub confirmation_id: String,
+}
+
+#[derive(Debug)]
+pub struct ProgramInputInspection {
+    pub place: ProgramInputPlace,
+    // Both the written path and the chosen place path passed the program rule.
+    // An unchanged repeat can reuse their verdict without reading the bytes.
+    written: String,
+    observation: ProgramReading,
+}
+
+pub enum ProgramInputRead<'a> {
+    First,
+    Repeat(&'a ProgramInputInspection),
+    Release(&'a ProgramInputPlace),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ProgramInputError {
+    Key(SecretError),
+    Stale,
+    NotListed,
+    Refused(ProgramRefusal),
+    Changed,
+    ValueUnusable,
+}
+
+impl From<SecretProgramPlaceError> for ProgramInputError {
+    fn from(error: SecretProgramPlaceError) -> Self {
+        Self::Key(match error {
+            SecretProgramPlaceError::NotFound
+            | SecretProgramPlaceError::WrongKind
+            | SecretProgramPlaceError::RowChanged => SecretError::NotFound,
+            SecretProgramPlaceError::SetupIncomplete => SecretError::SecretSetupIncomplete,
+            _ => SecretError::StoreError,
+        })
+    }
+}
+
 impl EncryptedStore {
     /// Check the named API key before exposing anything about a start or this computer's id.
     pub fn preflight_program_start(
@@ -126,7 +184,7 @@ impl EncryptedStore {
         asker: &AskingScope,
         target: &ProgramInputTarget,
         now_ms: i64,
-    ) -> Result<ProgramStart, SecretError> {
+    ) -> Result<(ProgramStart, ProgramInputKey), SecretError> {
         self.fenced_write(|tx| {
             let Some((incarnation, scope)) = fleet_records::secrets::secret_scope(tx, name)? else {
                 return Ok(Err(SecretError::NotFound));
@@ -139,25 +197,152 @@ impl EncryptedStore {
                 params![name, incarnation],
                 |row| row.get(0),
             )?;
-            if !matches!(
-                agent_secret::open(&self.key, &incarnation, name, &scope, &blob),
-                Ok(SecretMaterial::ApiKey(_))
-            ) {
+            let Ok(SecretMaterial::ApiKey(value)) =
+                agent_secret::open(&self.key, &incarnation, name, &scope, &blob)
+            else {
                 return Ok(Err(SecretError::NotFound));
-            }
-            if machine.is_none_or(str::is_empty) {
+            };
+            let Some(machine) = machine.filter(|id| !id.is_empty()) else {
                 return Ok(Err(SecretError::SecretSetupIncomplete));
-            }
-            Ok(Ok(check_start(
+            };
+            let start = check_start(
                 tx,
                 asker,
                 &target.start_id,
                 target.call_digest(name),
                 now_ms,
-            )?))
+            )?;
+            let key = ProgramInputKey {
+                name: name.into(),
+                machine: machine.into(),
+                incarnation,
+                value_usable: agent_secret::validate_program_input_key(value.expose()).is_ok(),
+            };
+            Ok(Ok((start, key)))
         })
         .map_err(|_| SecretError::StoreError)?
     }
+
+    /// Check only a locally admitted key. File I/O is outside the store write;
+    /// the cache is updated before returning even when the request is refused.
+    pub async fn check_program_input_file(
+        self: &Arc<Self>,
+        key: ProgramInputKey,
+        target: &ProgramInputTarget,
+        mode: ProgramInputRead<'_>,
+    ) -> Result<ProgramInputInspection, ProgramInputError> {
+        let (bound, cached) = match mode {
+            ProgramInputRead::First => (None, None),
+            ProgramInputRead::Repeat(previous) => (
+                Some(&previous.place),
+                (previous.written == target.written).then(|| previous.observation.clone()),
+            ),
+            ProgramInputRead::Release(place) => (Some(place), None),
+        };
+        let bound_id = bound.map(|place| place.place_id.clone());
+        let store = Arc::clone(self);
+        let (tickets, value_usable) = tokio::task::spawn_blocking(move || {
+            let owner = SecretProgramPlaceOwner {
+                machine_id: Some(&key.machine),
+                name: &key.name,
+                incarnation: &key.incarnation,
+            };
+            store
+                .begin_program_request_readings(owner, bound_id.as_deref())
+                .map(|tickets| (tickets, key.value_usable))
+        })
+        .await
+        .map_err(|_| ProgramInputError::Key(SecretError::StoreError))??;
+        let observations = read_request_paths(RequestPaths {
+            program: target.program.clone(),
+            written: target.written.clone(),
+            places: tickets
+                .iter()
+                .map(|ticket| {
+                    (
+                        ticket.place().path.clone(),
+                        ticket.place().confirmed.file.clone(),
+                    )
+                })
+                .collect(),
+            cached,
+        })
+        .await;
+        let result = select_program_input(target, bound, &tickets, &observations, value_usable);
+        let updates: Vec<_> = tickets
+            .into_iter()
+            .zip(observations.places)
+            .filter_map(|(ticket, reading)| Some((ticket, reading?)))
+            .collect();
+        if !updates.is_empty() {
+            let store = Arc::clone(self);
+            tokio::task::spawn_blocking(move || store.complete_program_request_readings(updates))
+                .await
+                .map_err(|_| ProgramInputError::Key(SecretError::StoreError))??;
+        }
+        result
+    }
+}
+
+fn select_program_input(
+    target: &ProgramInputTarget,
+    bound: Option<&ProgramInputPlace>,
+    tickets: &[SecretProgramReadingTicket],
+    observations: &RequestReadings,
+    value_usable: bool,
+) -> Result<ProgramInputInspection, ProgramInputError> {
+    use ProgramInputError as E;
+    let written = observations
+        .written
+        .as_ref()
+        .map_err(|error| match *error {
+            RequestReadError::Stale => E::Stale,
+            RequestReadError::NotListed => E::NotListed,
+            RequestReadError::Refused(reason) => E::Refused(reason),
+        })?;
+    let mut accepted = false;
+    let mut refusal = None;
+    // The store supplies tickets in place-id order, so the first confirmed
+    // candidate wins without a second selection from the same observation.
+    let place = tickets
+        .iter()
+        .zip(&observations.places)
+        .find_map(|(ticket, reading)| {
+            let reading = reading
+                .as_ref()
+                .filter(|r| r.file() == Some(&target.program))?;
+            if let Some(reason) = reading.refusal() {
+                refusal.get_or_insert(reason);
+                return None;
+            }
+            accepted = true;
+            let place = ticket.place();
+            (reading.file() == Some(&place.confirmed.file)
+                && reading
+                    .identity()
+                    .is_some_and(|id| id.size == place.confirmed.size)
+                && reading.sha256() == Some(&place.confirmed.sha256)
+                && bound.is_none_or(|bound| bound.confirmation_id == place.confirmation_id))
+            .then_some(place)
+        });
+    if !accepted {
+        return Err(E::Refused(refusal.unwrap_or(ProgramRefusal::Unreadable)));
+    }
+    let place = place.ok_or(E::Changed)?;
+    if written.sha256() != Some(&target.sha256) {
+        return Err(E::Stale);
+    }
+    if !value_usable {
+        return Err(E::ValueUnusable);
+    }
+    Ok(ProgramInputInspection {
+        place: ProgramInputPlace {
+            place_id: place.place_id.clone(),
+            confirmation_id: place.confirmation_id.clone(),
+        },
+        written: target.written.clone(),
+        observation: written.clone(),
+    })
 }
 
 fn check_start(
@@ -269,7 +454,7 @@ mod tests {
         Ok(())
     }
 
-    fn save_program_key(store: &EncryptedStore) {
+    fn save_program_key(store: &EncryptedStore) -> &'static str {
         let incarnation = "ed85172015ae4c53bef5c40dbfa859c9";
         let blob = agent_secret::seal(
             &store.key,
@@ -284,6 +469,122 @@ mod tests {
              VALUES ('key','agent_api_key',?1,'active','{\"rules\":[]}',1,?2,?3,0)",
             params![incarnation, store.key_id.to_hex(), blob],
         )).unwrap();
+        incarnation
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn program_input_selects_the_first_confirmed_place_and_keeps_a_bound_place() {
+        use super::super::secret_program_places::SecretProgramFile;
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+
+        let (root, store) = rig("program-input-bound", 95);
+        let store = Arc::new(store);
+        let owner = SecretProgramPlaceOwner {
+            name: "key",
+            incarnation: save_program_key(&store),
+            machine_id: Some("machine"),
+        };
+        let dir = root.canonicalize().unwrap();
+        let file = dir.join("tool");
+        #[cfg(target_os = "linux")]
+        let bytes = b"\x7fELF synthetic program";
+        #[cfg(target_os = "macos")]
+        let bytes = b"\xcf\xfa\xed\xfe synthetic program";
+        let other_bytes = [bytes.as_slice(), b"changed"].concat();
+        let facts = |data: &[u8]| SecretProgramFile {
+            file: file.to_str().unwrap().into(),
+            size: data.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(data)),
+        };
+        fs::write(&file, bytes).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        let [one, two] = ["alias-one", "alias-two"].map(|entry| {
+            let alias = dir.join(entry);
+            symlink(&file, &alias).unwrap();
+            store
+                .add_secret_program_place(owner, alias.to_str().unwrap(), &facts(bytes), 1000)
+                .unwrap()
+                .place
+        });
+        let (smaller, larger) = if one.place_id < two.place_id {
+            (one, two)
+        } else {
+            (two, one)
+        };
+        let mut target = target();
+        target.written = facts(bytes).file;
+        target.program.clone_from(&target.written);
+        target.sha256 = facts(bytes).sha256;
+        let key = || {
+            store
+                .preflight_program_start("key", owner.machine_id, &scope(), &target, 1000)
+                .unwrap()
+                .1
+        };
+
+        let first = store
+            .check_program_input_file(key(), &target, ProgramInputRead::First)
+            .await
+            .unwrap();
+        assert_eq!(first.place.place_id, smaller.place_id);
+        assert_eq!(first.place.confirmation_id, smaller.confirmation_id);
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::Repeat(&first))
+                .await
+                .unwrap()
+                .place,
+            first.place
+        );
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::Release(&first.place))
+                .await
+                .unwrap()
+                .place,
+            first.place
+        );
+
+        // Confirm the changed bytes in the bound place, then restore the original
+        // bytes. Only a new start may use the other place's still-valid confirmation.
+        fs::write(&file, &other_bytes).unwrap();
+        store
+            .confirm_secret_program_place(
+                owner,
+                &smaller.place_id,
+                &smaller.confirmation_id,
+                &facts(&other_bytes),
+                1000,
+            )
+            .unwrap();
+        fs::write(&file, bytes).unwrap();
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::First)
+                .await
+                .unwrap()
+                .place
+                .place_id,
+            larger.place_id
+        );
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::Repeat(&first))
+                .await
+                .unwrap_err(),
+            ProgramInputError::Changed
+        );
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::Release(&first.place))
+                .await
+                .unwrap_err(),
+            ProgramInputError::Changed
+        );
     }
 
     #[test]
@@ -432,18 +733,25 @@ mod tests {
             drop(store);
             let store = reopen(&root, 95);
             let machine = Some("machine");
-            let look =
-                |scope, now| store.preflight_program_start("key", machine, scope, &target, now);
+            let look = |scope, now| {
+                store
+                    .preflight_program_start("key", machine, scope, &target, now)
+                    .map(|(start, _)| start)
+            };
             let mut other_scope = scope.clone();
             other_scope.scope_ref = "h-2".into();
             assert_eq!(look(&other_scope, stop - 1), Ok(ProgramStart::Unknown));
             assert_eq!(
-                store.preflight_program_start("another-key", None, &scope, &target, stop - 1),
-                Err(SecretError::NotFound)
+                store
+                    .preflight_program_start("another-key", None, &scope, &target, stop - 1)
+                    .err(),
+                Some(SecretError::NotFound)
             );
             assert_eq!(
-                store.preflight_program_start("key", None, &scope, &target, stop - 1),
-                Err(SecretError::SecretSetupIncomplete)
+                store
+                    .preflight_program_start("key", None, &scope, &target, stop - 1)
+                    .err(),
+                Some(SecretError::SecretSetupIncomplete)
             );
             assert_eq!(look(&scope, stop - 1), Ok(ProgramStart::Used));
             assert_eq!(look(&scope, stop), Ok(ProgramStart::Unknown));

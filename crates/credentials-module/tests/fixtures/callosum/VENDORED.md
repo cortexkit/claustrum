@@ -19,6 +19,12 @@ the corresponding test pins. A preview is pinned by digest until its tag is publ
 | `paired-devices-v9/cases.json` | `test-vectors/paired-devices-v9/cases.json` | `paired-devices-vectors-v9.0` | `b096063a05c14e33655f7f45da75da0812f928c8` | `c5fa55def32d8396d3bbec83110cc3e867d5ddb7f62aa69c85755ce6df0a3adf` |
 | `paired-devices-v9/README.md` | `test-vectors/paired-devices-v9/README.md` | `paired-devices-vectors-v9.0` | `b096063a05c14e33655f7f45da75da0812f928c8` | `3dfa1bf8213c715cabbe10ede1eb0d1462cbde0dd9d0d1c3ff10c923352d7799` |
 | `paired-devices-v9/SHA256SUMS` | `test-vectors/paired-devices-v9/SHA256SUMS` | `paired-devices-vectors-v9.0` | `b096063a05c14e33655f7f45da75da0812f928c8` | `42183d3666be7626adcd8b4c10c922ecfece3768629ed8a1aa7a61611685b2c1` |
+| `paired-devices-v12/cases.json` | `test-vectors/paired-devices-v12/cases.json` | preview | — | `5e88cb9a1af730c2c40a94964c16e91d53cb0a5a665c1363b7442766088b289e` |
+| `paired-devices-v12/README.md` | `test-vectors/paired-devices-v12/README.md` | preview | — | `9d74bd13cb41de07787a693a6a90bf68962504dfb87f58c0831e9d90dc9b694a` |
+| `paired-devices-v12/SHA256SUMS` | `test-vectors/paired-devices-v12/SHA256SUMS` | preview | — | `f6c34edf9816f4488411cb993d5ce38b19fd38a906d011eda81d77df51f57afd` |
+| `key-book-removed-v3/cases.json` | `test-vectors/key-book-removed-v3/cases.json` | preview | — | `29517418a98e68eb7b57063f59a8a83285483af57a1d3d210c1d4fa1fbe11c61` |
+| `key-book-removed-v3/README.md` | `test-vectors/key-book-removed-v3/README.md` | preview | — | `0855f3623ba3d519b2bf3ac28ab295df398fec516fac8f7c4dbae5813253e90a` |
+| `key-book-removed-v3/SHA256SUMS` | `test-vectors/key-book-removed-v3/SHA256SUMS` | preview | — | `e7a769e51f99e4f6863f3b396312081f35b82bfdac07dbd32ec76215cf73424d` |
 | `peer-keys-v4/cases.json` | `test-vectors/peer-keys-v4/cases.json` | `peer-keys-vectors-v4.0` (preview) | — | `ca3deafe53ee84449c26f43c66c975020289765ec7bc9ae468d32d73f10c4b8b` |
 | `peer-keys-v4/README.md` | `test-vectors/peer-keys-v4/README.md` | `peer-keys-vectors-v4.0` (preview) | — | `7073768fd77230ec7f8a521b26ce2777b72e1097b6d612a1a66eea04c83f2137` |
 | `peer-keys-v4/SHA256SUMS` | `test-vectors/peer-keys-v4/SHA256SUMS` | `peer-keys-vectors-v4.0` (preview) | — | `9e919264c8798096ce5f41032af1e65725971a5d69332c03f45ffcbe59bd9a79` |

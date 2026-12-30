@@ -254,6 +254,41 @@ fn every_command_path_has_its_own_offline_help() {
     }
 }
 
+#[test]
+fn help_names_the_refusals_of_a_vault_with_its_own_key_name() {
+    let home = Home::new();
+    for (verb, move_flag) in [("bootstrap", "--replace-empty"), ("recover", "--set-aside")] {
+        let args = [verb, "--help"];
+        let output = home.run(AUTH, &args);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let page = String::from_utf8(output.stdout).unwrap();
+        let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(page.contains("vault that Keep both set up"), "{page}");
+        assert!(
+            page.contains("refuses --key-path and CK_MASTER_KEY_PATH"),
+            "{page}"
+        );
+        assert!(page.contains(&format!("{move_flag} exits 54")), "{page}");
+        if verb == "recover" {
+            assert!(page.contains("into such a vault is refused"), "{page}");
+            assert!(page.contains("another empty folder"), "{page}");
+        }
+        home.assert_empty(&args);
+    }
+    let args = ["key", "password", "--help"];
+    let output = home.run(AUTH, &args);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        page.contains("vault that Keep both set up")
+            && page.contains("cannot move its key from another source"),
+        "{page}"
+    );
+    home.assert_empty(&args);
+}
+
 /// A person revokes a permission but removes a thing such as a key.
 #[test]
 fn help_for_ending_a_permission_says_revoke() {

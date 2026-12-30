@@ -1543,7 +1543,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
          recover             recover a local vault (including piped words) or a backup\n\
          recovery-key        manage a recovery key or request a phone passkey file\n\
-       bootstrap           initialize a new vault (offline)\n\
+       bootstrap           set up a new vault, including after Keep both (offline)\n\
        unlock              open a vault with its password after a restart (Linux)\n\
        key                 show where the vault keeps its key, or set its password\n\
      \n\
@@ -2666,6 +2666,10 @@ fn help_verb(verb: &str) -> String {
              --replace-empty. The old vault and its key move to a folder named\n\
              <vault folder>.aside-<date> beside it, and a new vault takes its place. A\n\
              vault that holds something stays as it is (exit 53): use ck auth recover.\n\
+             \n\
+             A vault that Keep both set up keeps its key under a name of its own. It\n\
+             refuses --key-path and CK_MASTER_KEY_PATH, and --replace-empty exits 54\n\
+             without moving the vault or its key.\n\
              \n\
              A folder that came back from a backup already has its key: use\n\
              ck auth recover, not this command."

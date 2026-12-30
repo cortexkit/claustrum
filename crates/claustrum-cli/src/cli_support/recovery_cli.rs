@@ -308,8 +308,14 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             Stop the vault module before recovering. A vault that is closed\n\
             because its key or password is missing can stay running, and opens by itself.\n\
             Without --data-dir, this is the usual vault of this computer. If\n\
-            that vault opens with its own key, it is left as it is. With --data-dir, it\n\
-            is a vault that you restored to another folder.\n\n\
+            that vault opens with its own key, recovery may report already_recovered.\n\
+            Use --data-dir for a vault you restored to another folder.\n\n\
+            A vault that Keep both set up keeps its key under a name of its own. Use\n\
+            the recovery key there even if this computer still has the key but the\n\
+            restored folder lost key-source. Recovery keeps that name and refuses\n\
+            --key-path and CK_MASTER_KEY_PATH. --from-backup into such a vault is\n\
+            refused, even if its folder is missing. --set-aside exits 54 without\n\
+            moving it. For a backup under another master key, use another empty folder.\n\n\
             --from-backup can't finish yet: it needs a stopped vault, and Backup and\n\
             Restore needs a running one. A vault folder that you have, from a disk backup\n\
             or another computer, opens with ck auth recover --data-dir <folder>.\n\n\
@@ -923,7 +929,7 @@ pub(super) fn scoped_custody_error(error: RecoveryCustodyError) -> CliError {
     match error {
         RecoveryCustodyError::Unavailable => make_room::key_store_unavailable(None),
         RecoveryCustodyError::Occupied => RecoveryRefusal::KeyStoreOccupied.with_detail(
-            "a scoped key slot holds a different key; recover into another empty folder",
+            "this vault's place for its key holds a different key; recover into another empty folder",
         ),
         RecoveryCustodyError::CustodyChanged => CliError::MasterKey(
             credentials_core::resolver::MasterKeyError::KeySourceInvalid(

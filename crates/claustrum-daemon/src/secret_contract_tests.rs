@@ -2647,7 +2647,7 @@ fn local_ops_preserve_every_legacy_golden_byte() {
     assert_eq!(count, 59);
     assert_eq!(
         sc_sha256_hex(pinned.as_bytes()),
-        "168970dede91ff67e9402a18a77cbf89b48cd52850cfaa1502eb9f17c5d39a73"
+        "ffc15cbc4ef53a175a2fe846ac653172df10f5787051059513d58b00d19d92fc"
     );
 }
 

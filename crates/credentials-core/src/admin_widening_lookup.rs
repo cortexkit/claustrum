@@ -77,7 +77,8 @@ pub(super) fn unread_effects(op: &AdminOpBody) -> Draft {
         Classification::Conditional(_)
         | Classification::Reach(_)
         | Classification::EnrollReissue(_)
-        | Classification::ModuleSecretMove { .. } => {
+        | Classification::ModuleSecretMove { .. }
+        | Classification::ModuleSecretPutBack { .. } => {
             draft.incomplete = true;
         }
     }
@@ -122,6 +123,21 @@ pub(super) fn effects(
         Classification::ModuleSecretMove { from, to } => {
             let result = module_secret_move(conn, &mut draft, from, to);
             draft.lookup(result);
+        }
+        Classification::ModuleSecretPutBack { module, name } => {
+            let revision = (|| {
+                if read_schema_version(conn)? < MODULE_SECRET_SCHEMA_VERSION {
+                    return Ok(None);
+                }
+                super::super::module_secrets::module_secret_put_back_revision(conn, module, name)
+            })();
+            if let Some(revision) = draft.lookup(revision) {
+                draft.effects.insert(WideningEffect::ModuleSecretPutBack {
+                    module: module.to_owned(),
+                    name: name.to_owned(),
+                    revision,
+                });
+            }
         }
         Classification::Reach(change) => {
             reach(store, conn, &mut draft, change, live);

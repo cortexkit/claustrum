@@ -119,8 +119,8 @@ fn classify<'a>(
     module_id: Option<&str>,
     name: Option<&'a str>,
 ) -> Result<ModuleItemRow<'a>, RestoreItemReadError> {
-    // Connected Devices and Backup and Restore never import items, even if the
-    // old row was not protected and the caller approved its name prefix.
+    // Never import items owned by Connected Devices (including identities it set
+    // aside) or Backup and Restore, even with an approved prefix or no protection.
     if matches!(module_id, Some("callosum" | "engram")) {
         return Ok(skipped(RestoreReason::NotPortable));
     }

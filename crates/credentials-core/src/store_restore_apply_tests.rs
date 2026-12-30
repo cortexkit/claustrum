@@ -502,9 +502,24 @@ fn check_and_apply_leave_all_connected_devices_items_behind_and_receipt_only_app
     ] {
         put_module(&source, "callosum", name, false);
     }
+    let owner = ModuleSecretOwner::new("callosum").unwrap();
+    let checked = source
+        .check_module_secret_set_aside(&owner, "identity", Some(1))
+        .unwrap();
+    assert_eq!(
+        source
+            .set_aside_module_secret(&checked, || Some(()))
+            .unwrap()
+            .unwrap()
+            .set_aside
+            .as_deref(),
+        Some("identity.before-1")
+    );
+    put_module(&source, "callosum", "identity", true);
     put_module(&source, "engram", "backup.token", false);
     let copy = WorkingCopy::from_source(root.path(), source);
-    // The undelimited `identity` name cannot match; `identity.current` can.
+    // The `identity.` prefix matches the archive and the legacy `identity.current`,
+    // but neither may be restored, even when the source has a portable prefix.
     let prefixes = BTreeMap::from([
         (
             "callosum".into(),
@@ -525,7 +540,7 @@ fn check_and_apply_leave_all_connected_devices_items_behind_and_receipt_only_app
             RestoreOutcome::Skipped,
             Some(RestoreReason::NotPortable)
         ),
-        8
+        9
     );
     assert!(checked.summary.entries().is_empty());
     assert_eq!(copy.run(&dest, &requested, RestoreMode::Apply), Ok(checked));

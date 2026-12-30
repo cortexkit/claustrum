@@ -12347,10 +12347,11 @@ enrolled, handle, member, phone and refused callers all receive the same `not_fo
 body, even with malformed parameters. The owner comes only from the route, never a
 parameter. No grant can expose another module's items.
 
-All four operations use closed parameter objects. A name matches
+All five operations use closed parameter objects. A name matches
 `^[a-z0-9][a-z0-9._-]{0,63}$`. Values use canonical standard base64 with padding, no
 whitespace and canonical trailing bits, and decode to 1–65,536 bytes. An
-`expected_version`, when present, is an integer of at least 1. Unknown fields, wrong
+`expected_version` in put and delete, when present, is an integer of at least 1.
+Set-aside requires that member and also accepts `null`. Unknown fields, wrong
 types, bad names, invalid base64 and out-of-range values return
 `invalid_params`/`permanent` before any store access or write.
 
@@ -12360,9 +12361,10 @@ types, bad names, invalid base64 and out-of-range values return
 | `module_secret.get` | `{name}` | `{name, version, value, protected}` |
 | `module_secret.delete` | `{name, expected_version?}` | `{deleted: true}` |
 | `module_secret.list` | `{}` | `{items: [{name, version, protected, state, updated_at_ms}]}` |
+| `module_secret.set_aside` | `{name, expected_version: integer ≥ 1 or null}` (both fields required) | `{set_aside: name or null}` |
 
-These bodies appear inside `result`. Get and list are Query operations; put and delete
-are Mutate operations. Lists are sorted by name and contain no values; state is
+These bodies appear inside `result`. Get and list are Query operations; put, delete
+and set-aside are Mutate operations. Lists are sorted by name and contain no values; state is
 `active` or `corrupt`. A module can hold at most 64 items. Creates start at version 1;
 replacement increments the version and restores state to `active`.
 
@@ -12378,20 +12380,55 @@ Get returns `corrupt` for an already quarantined row without opening it. Key mis
 returns `vault_locked` without a write. Other open failures quarantine only the exact
 observed active row and return `corrupt`; failed quarantine returns `store_error`.
 
+### Set aside the Connected Devices identity
+
+Check `capabilities.provides` for `module-secret-set-aside/v1` before calling this
+operation. Only `callosum` can use it, and only for the name `identity`.
+
+1. The vault checks the module/name pair, then compares the expected version with
+   the present item, including a quarantined item. `null` matches only an absent
+   item. If the item is present and the module already holds 64 items, the vault
+   refuses so that a subsequent put can still create an identity. None of these
+   refusals asks for confirmation.
+2. The vault itself asks **Verify it's you** on this computer, at every safety
+   level and even when the item is absent: “Give this computer a new identity in
+   Connected Devices? Every pairing on it ends.” One answer is used only for
+   this call. When the route closes while the question is open, nothing changes
+   and no response is sent.
+3. After confirmation, the vault repeats the pair, version and count checks in
+   the same transaction as the rename, holding the writer lease and keeping
+   the route live through commit. A different item at the same version is also
+   a version conflict. A present item moves to
+   `identity.before-<n>`, using the smallest free positive number. It is protected
+   under the new name and retains its value, version and state. A quarantined
+   envelope is carried unchanged without opening it; the audit subject records
+   the names. The response names the archived item, or is `{set_aside: null}` if
+   only the audit row was written. No value is returned.
+
+`list` shows archived names normally. Module puts to these names are refused,
+including when the name is free, and the module cannot delete an archived item.
+The archived identities are computer bound, as is the current identity. The
+module can create its new `identity` with the ordinary `put` (`protected: true`).
+Only the operator can put an archived identity back.
+
+Producer recordings: [module-secret-set-aside-v1](../crates/credentials-module/tests/fixtures/module-secret-set-aside-v1/).
+
 ### Module-secret refusals
 
 Every refusal is a `Response` with `result.error.{code, class}`, never a classless
 transport `Error`. The fixture `module_secret_wire_contract.json` is generated from
 the daemon code and pins every success body and refusal. The refusal table is checked
-against `ModuleSecretError` in both directions.
+against `ModuleSecretError` and the two confirmation refusals in both directions.
 
 | code | class | meaning |
 |---|---|---|
 | `invalid_params` | `permanent` | Closed-object decoding or input validation failed; also an attempt to protect an existing item. |
 | `not_found` | `permanent` | Caller not admitted, or the caller's item is absent. |
-| `module_secret_protected` | `permanent` | A protected item cannot be replaced or deleted by its module. |
-| `module_secret_version_conflict` | `permanent` | Compare-and-replace/delete did not match, or compare-and-replace named an absent item. |
-| `module_secret_limit` | `permanent` | Creating another item would exceed 64 items. |
+| `module_secret_protected` | `permanent` | A protected item cannot be replaced or deleted by its module. An archive name is reserved, or set-aside did not name the allowed module/item pair. |
+| `module_secret_version_conflict` | `permanent` | Compare-and-replace, compare-and-delete or compare-and-set-aside did not match. |
+| `module_secret_limit` | `permanent` | Creating another item would exceed 64 items, or setting aside the present item would leave no room for a new one. |
+| `approval_declined` | `permanent` | The person declined set-aside. |
+| `approval_unavailable` | `transient` | The vault could not ask the person to verify their presence. |
 | `corrupt` | `permanent` | The stored item is quarantined or failed to open. |
 | `vault_locked` | `transient` | The master key cannot be resolved or does not match the envelope. |
 | `store_error` | `transient` | A store transaction, audit append or quarantine failed. |

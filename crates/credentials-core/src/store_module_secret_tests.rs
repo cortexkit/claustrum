@@ -565,6 +565,86 @@ fn module_secret_every_write_and_quarantine_is_epoch_fenced() {
 }
 
 #[test]
+fn module_secret_archive_preserves_high_version_and_renames_rollback_when_audit_fails() {
+    use crate::admin_approval::ApprovalGuard;
+
+    let (_root, store) = rig("module-archive-rollback", 209);
+    let owner = owner("callosum");
+    put(&store, "callosum", "identity");
+    let written = store
+        .put_module_secret(&owner, "identity", b"replaced identity", Some(1), None)
+        .unwrap();
+    assert_eq!(written.version, 2);
+    let checked = store
+        .check_module_secret_set_aside(&owner, "identity", Some(2))
+        .unwrap();
+    sql(
+        &store,
+        "CREATE TRIGGER refuse_set_aside BEFORE INSERT ON audit_log
+         WHEN NEW.op='module_secret_set_aside' BEGIN SELECT RAISE(ABORT, 'no audit'); END;",
+    );
+    let before = snapshot(&store);
+    assert!(matches!(
+        store.set_aside_module_secret(&checked, || Some(())),
+        Err(ModuleSecretError::Store)
+    ));
+    assert_eq!(snapshot(&store), before);
+    sql(&store, "DROP TRIGGER refuse_set_aside;");
+    store
+        .set_aside_module_secret(&checked, || Some(()))
+        .unwrap();
+    let archived = store
+        .get_module_secret(&owner, "identity.before-1")
+        .unwrap();
+    assert_eq!(archived.version, 2);
+    assert!(archived.protected);
+    assert!(archived.value.expose() == b"replaced identity");
+
+    store
+        .put_module_secret(&owner, "identity", b"current identity", None, Some(true))
+        .unwrap();
+    sql(
+        &store,
+        "CREATE TRIGGER refuse_put_back BEFORE INSERT ON audit_log
+         WHEN NEW.op='module_secret_put_back' BEGIN SELECT RAISE(ABORT, 'no audit'); END;",
+    );
+    let before = snapshot(&store);
+    assert!(matches!(
+        store.put_back_module_secret_approved(
+            &owner,
+            "identity.before-1",
+            AuditCtx::admin(AuditOp::ModuleSecretPutBack),
+            ApprovalGuard::EXEMPT
+        ),
+        Err(StoreOpError::ModuleSecret(ModuleSecretError::Store))
+    ));
+    assert_eq!(snapshot(&store), before);
+    assert_eq!(store.verify_audit_chain().unwrap(), None);
+}
+
+#[test]
+fn module_secret_move_into_archive_preserves_protection_and_refuses_unprotected_items() {
+    let (_root, store) = rig("module-move-archive", 210);
+    let (from, to) = (owner("other"), owner("callosum"));
+    let name = "identity.before-1";
+    let ctx = || AuditCtx::admin(AuditOp::ModuleSecretMove);
+    put(&store, from.as_str(), name);
+    let before = snapshot(&store);
+    assert_eq!(
+        store.move_module_secrets(&from, &to, ctx()),
+        Err(ModuleSecretError::Protected)
+    );
+    assert_eq!(snapshot(&store), before);
+    store.delete_module_secret(&from, name, None).unwrap();
+    store
+        .put_module_secret(&from, name, b"protected identity", None, Some(true))
+        .unwrap();
+    assert_eq!(store.move_module_secrets(&from, &to, ctx()), Ok(1));
+    let item = store.get_module_secret(&to, name).unwrap();
+    assert!(item.protected && item.value.expose() == b"protected identity");
+}
+
+#[test]
 fn module_secret_move_preserves_metadata_rebinds_and_audits_in_name_order() {
     let (_root, store) = rig("module-move", 209);
     let from = owner("old");

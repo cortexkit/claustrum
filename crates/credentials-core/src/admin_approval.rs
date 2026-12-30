@@ -60,6 +60,13 @@ impl<'a> ApprovalGuard<'a> {
         self.history
     }
 
+    pub(super) fn confirmed_effects(self) -> Option<&'a WideningEffects> {
+        match self.widening {
+            Some((_, ApprovalContext::Confirmed { effects, .. })) => Some(effects),
+            _ => None,
+        }
+    }
+
     pub(super) fn check(
         self,
         store: &EncryptedStore,

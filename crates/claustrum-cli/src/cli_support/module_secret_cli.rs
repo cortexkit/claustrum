@@ -13,6 +13,7 @@ pub(crate) fn value_flags(verb: &str) -> Option<&'static [&'static str]> {
         "list" => &["--module"],
         "delete" => &["--module", "--name", "--confirm"],
         "move" => &["--from", "--to"],
+        "put-back" => &["--module", "--name"],
         _ => return None,
     })
 }
@@ -66,6 +67,11 @@ fn parse(args: &[String]) -> Result<(AdminOpBody, Option<String>), CliError> {
             from: required("--from")?,
             to: required("--to")?,
         },
+        "put-back" => AdminOpBody::ModuleSecretPutBack {
+            v,
+            module: required("--module")?,
+            name: required("--name")?,
+        },
         _ => unreachable!("verb validated above"),
     };
     Ok((op, values.get("--confirm").cloned()))
@@ -109,6 +115,7 @@ pub fn cmd_module_secret(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         }
     }
     let list = matches!(op, AdminOpBody::ModuleSecretList { .. });
+    let put_back = matches!(op, AdminOpBody::ModuleSecretPutBack { .. });
     let result = commit_admin(global, op)?;
     if list {
         reportln!("MODULE\tNAME\tVERSION\tPROTECTED\tSTATE\tUPDATED")?;
@@ -125,6 +132,16 @@ pub fn cmd_module_secret(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 item["state"].as_str().unwrap_or(""),
                 item["updated_at_ms"]
             )?;
+        }
+    } else if put_back {
+        match result.get("set_aside") {
+            Some(serde_json::Value::String(name)) => {
+                println!(
+                    "put back Connected Devices identity; set aside current identity as {name}"
+                );
+            }
+            Some(serde_json::Value::Null) => println!("put back Connected Devices identity"),
+            _ => return Err(CliError::Io("invalid module-secret put-back reply".into())),
         }
     } else if let Some(moved) = result.get("moved") {
         println!("moved {moved} module secrets");
@@ -165,12 +182,23 @@ pub fn help_text(verb: Option<&str>) -> String {
             The source must be nonempty; the destination must be empty and different.\n\
             Corrupt or locked items refuse the whole move. Values are never printed."
         }
+        Some("put-back") => {
+            "ck auth module-secret put-back --module callosum --name identity.before-<n>\n\
+            \n\
+            \x20 --module callosum           owning module\n\
+            \x20 --name identity.before-<n>  protected identity to put back\n\
+            \n\
+            Put back a Connected Devices identity, setting aside the current one if any.\n\
+            Stop Connected Devices first and put its matching before-<date> folder back.\n\
+            Values are never printed."
+        }
         _ => {
             "ck auth module-secret <verb>\n\
             \n\
-            \x20 list    list module-secret metadata, optionally for one module\n\
-            \x20 delete  delete one item, including a protected item, with confirmation\n\
-            \x20 move    move all items to a new module id for a module rename\n\
+            \x20 list      list module-secret metadata, optionally for one module\n\
+            \x20 delete    delete one item, including a protected item, with confirmation\n\
+            \x20 move      move all items to a new module id for a module rename\n\
+            \x20 put-back  put back a Connected Devices identity that was set aside\n\
             \n\
             Run ck auth help module-secret <verb> for flags. Values are never printed."
         }
@@ -180,4 +208,32 @@ pub fn help_text(verb: Option<&str>) -> String {
         Module ids and names match [a-z0-9][a-z0-9._-]{{0,63}}.\n\
         Uses the authenticated admin plane online or the offline single-writer lease."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_secret_put_back_parses_as_the_signed_operator_body() {
+        let args = [
+            "put-back",
+            "--module",
+            "callosum",
+            "--name",
+            "identity.before-1",
+        ]
+        .map(str::to_owned);
+        let (op, confirm) = parse(&args).unwrap();
+        assert!(confirm.is_none());
+        assert_eq!(
+            serde_json::to_value(op).unwrap(),
+            serde_json::json!({
+                "v": ADMIN_OP_SCHEMA_V2,
+                "op":"admin.module_secret_put_back",
+                "module":"callosum",
+                "name":"identity.before-1",
+            })
+        );
+    }
 }

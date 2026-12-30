@@ -332,7 +332,12 @@ async fn pending_status_and_start_do_not_look_for_a_key_and_use_the_store_state(
             _ => {}
         }
         let expected = kept(&vault);
-        refused(start(&vault, None).await, start_error);
+        if state == "corrupt" {
+            // Damage doesn't end the vault: it stays reachable, says so and gives nothing out.
+            ok(start(&vault, Some(HealthStatus::Failing)).await);
+        } else {
+            refused(start(&vault, None).await, start_error);
+        }
         vault.selected_without_store(None);
         if let Some(message) = refusal {
             for args in [
@@ -477,9 +482,9 @@ async fn selected_uncertain_can_adopt_a_current_but_cannot_make_a_key() {
     vault.status(json!("system-credential"), true);
     vault.preflight("system-credential", true);
     ok(vault.cli(&["bootstrap"]));
-    let output = start(&vault, None).await;
-    assert!(!output.status.success());
+    let output = start(&vault, Some(HealthStatus::Failing)).await;
     assert!(!String::from_utf8_lossy(&output.stderr).contains("first vault setup"));
+    ok(output);
     assert!(kept(&vault) == installed);
     assert_eq!(fs::read(db).unwrap(), b"this is not SQLite");
 }

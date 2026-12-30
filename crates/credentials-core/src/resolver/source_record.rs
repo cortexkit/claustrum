@@ -1004,7 +1004,11 @@ mod tests {
             for platform in ["macos", "linux", "windows"] {
                 let error =
                     key_source_for_platform(&config.data_dir, None, None, platform).unwrap_err();
-                assert!(matches!(error, MasterKeyError::KeySourceInvalid(_)));
+                if state == "corrupt" {
+                    assert!(matches!(error, MasterKeyError::StoreDamaged(_)));
+                } else {
+                    assert!(matches!(error, MasterKeyError::KeySourceInvalid(_)));
+                }
                 let message = error.to_string();
                 assert!(
                     message.contains("cannot determine whether")

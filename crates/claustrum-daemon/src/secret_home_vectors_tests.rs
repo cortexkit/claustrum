@@ -960,19 +960,6 @@ mod secret_home_vectors {
         }
     }
 
-    fn pin_list_incarnation(db: &rusqlite::Connection, name: &str, incarnation: &str) {
-        // The list does not open the value. Fix its nondeterministic incarnation and
-        // keep the rule metadata attached so the fixture still obeys its foreign key.
-        let tx = db.unchecked_transaction().unwrap();
-        tx.execute_batch("PRAGMA defer_foreign_keys=ON").unwrap();
-        assert_eq!(tx.execute(
-            "UPDATE agent_secret_rules SET incarnation=?1 WHERE incarnation=(SELECT incarnation FROM agent_secrets WHERE name=?2)",
-            [incarnation, name],
-        ).unwrap(), 1);
-        assert_eq!(tx.execute("UPDATE agent_secrets SET incarnation=?1 WHERE name=?2", [incarnation, name]).unwrap(), 1);
-        tx.commit().unwrap();
-    }
-
     #[tokio::test]
     async fn desktop_secrets_list_matches_phone_and_emits_samples() {
         let rig = Rig::new(229).await;

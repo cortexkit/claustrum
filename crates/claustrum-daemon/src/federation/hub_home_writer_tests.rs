@@ -1141,6 +1141,11 @@ async fn delivered_vault() -> (Rig, [i64; 2]) {
 #[tokio::test(start_paused = true)]
 async fn hub_move_reseeds_login_lists_on_a_live_connection_replacement() {
     let (mut rig, before) = delivered_vault().await;
+    let fleet = "a".repeat(32);
+    rig.store.fleet_name_current(&fleet).unwrap();
+    rig.store
+        .record_confirmed_account("fixture-account-alpha")
+        .unwrap();
     rig.client.connect_to(&rig.hub, named_hub(HUB_A, 1));
     let store = Arc::clone(&rig.store);
     let client = rig.client.clone();
@@ -1170,8 +1175,13 @@ async fn hub_move_reseeds_login_lists_on_a_live_connection_replacement() {
     assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_A));
     assert_eq!(moves(), 0);
 
+    rig.store.record_removal_from_account(true).unwrap();
     let new = StandIn::new();
     let mut watch = publication(&new).await;
+    rig.store
+        .record_confirmed_account("fixture-account-beta")
+        .unwrap();
+    rig.store.record_removal_from_account(false).unwrap();
     rig.client.connect_to(&new, named_hub(HUB_B, 2));
     let after = counters(&mut watch).await;
     wait_named_hub(&rig, HUB_B).await;
@@ -1179,6 +1189,7 @@ async fn hub_move_reseeds_login_lists_on_a_live_connection_replacement() {
         .await
         .unwrap();
     assert_eq!(moves(), 1);
+    assert_eq!(rig.store.fleet_current_id().unwrap(), fleet);
     assert!(after.into_iter().zip(before).all(|(new, old)| new >= old));
     assert_eq!(counters(&mut publication(&rig.hub).await).await, before);
 

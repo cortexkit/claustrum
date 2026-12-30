@@ -428,8 +428,14 @@ impl Admission {
         let reply = match self {
             Self::Refuse => uniform_not_found(),
             Self::List if params.as_object().is_some_and(serde_json::Map::is_empty) => {
-                blocking_task(move || match surface.store().fleet_list() {
-                    Ok(list) => wrap_result(list),
+                blocking_task(move || match surface.store().fleet_list_for_callosum() {
+                    Ok((list, account)) => {
+                        let mut reply = json!(list);
+                        if let Some(account) = account {
+                            reply["fleets"][0]["confirmed_account_id"] = Value::String(account);
+                        }
+                        wrap_result(reply)
+                    }
                     Err(error) => {
                         wrap_result(json!({"error":{"code":error.code(),"class":error.class()}}))
                     }

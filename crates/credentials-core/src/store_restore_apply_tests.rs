@@ -142,6 +142,57 @@ fn prefix_map() -> BTreeMap<String, Vec<String>> {
 }
 
 #[test]
+fn a_backup_keeps_its_confirmed_account_but_restoring_items_does_not_import_it() {
+    let (source_dir, source) = rig("restore-confirmed-account-source", 155);
+    let (_dest_dir, dest) = rig("restore-confirmed-account-dest", 156);
+    let source_fleet = "a".repeat(32);
+    let dest_fleet = "b".repeat(32);
+    source.fleet_name_current(&source_fleet).unwrap();
+    source
+        .record_confirmed_account("fixture-source-account")
+        .unwrap();
+    put_key(
+        &source,
+        "opaque:restore-account-probe",
+        CredentialKind::Opaque,
+        "active",
+        PAYLOAD,
+    );
+    dest.fleet_name_current(&dest_fleet).unwrap();
+    dest.record_confirmed_account("fixture-destination-account")
+        .unwrap();
+
+    let copy = WorkingCopy::from_source(source_dir.path(), source);
+    let conn = Connection::open(&copy.db).unwrap();
+    let account_setting = format!("fleet.confirmed_account_id.{source_fleet}");
+    let stored: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE name = ?1",
+            [&account_setting],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "fixture-source-account");
+    drop(conn);
+
+    copy.run(
+        &dest,
+        &context(37, BTreeMap::new()).unwrap(),
+        RestoreMode::Apply,
+    )
+    .unwrap();
+    assert!(dest.get("opaque:restore-account-probe").is_ok());
+    let (list, account) = dest.fleet_list_for_callosum().unwrap();
+    assert_eq!(list.current.as_deref(), Some(dest_fleet.as_str()));
+    assert_eq!(account.as_deref(), Some("fixture-destination-account"));
+    assert!(!sql(&dest, |conn| conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE name = ?1)",
+        [&account_setting],
+        |row| row.get::<_, bool>(0)
+    )));
+}
+
+#[test]
 fn restored_chat_keys_keep_their_categories_but_need_destination_read_access() {
     let (source_root, source) = rig("chat-coverage-source", 171);
     let (_dest_root, dest) = rig("chat-coverage-destination", 172);

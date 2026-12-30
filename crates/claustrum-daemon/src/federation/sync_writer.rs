@@ -2632,6 +2632,60 @@ mod tests {
             rig.stop().await;
         }
 
+        #[tokio::test(start_paused = true)]
+        async fn the_same_fleet_reseeds_its_sync_entries_once_after_an_account_move() {
+            let dir = TestTempDir::new("hub-sync-account-move");
+            let fixture = Lifecycle::new(&dir).await;
+            fixture.create("opaque:account-move-sync-probe");
+            let peer = fixture.a_peer.clone();
+            let recipient_key = fixture.b_peer.public.key_id();
+            let peer_key = fixture.stand_in.entry(SYNC_BUCKET, &format!("{B}.key")).unwrap().unwrap().value;
+            let fleet = "a".repeat(32);
+            fixture.worker.store.fleet_name_current(&fleet).unwrap();
+            fixture.worker.store.record_confirmed_account("fixture-account-alpha").unwrap();
+            let rig = Rig::start_with(fixture, false);
+            rig.settle().await;
+
+            let features = format!("{A}.features");
+            let read = |hub: &StandIn, key| hub.entry(SYNC_BUCKET, key).unwrap().unwrap();
+            let signed_key = read(&rig.stand_in, &rig.own_key);
+            let signed_features = read(&rig.stand_in, &features);
+            let old_list = read(&rig.stand_in, OUTGOING);
+            let prior_writes = rig.writes(OUTGOING);
+            rig.store.record_removal_from_account(true).unwrap();
+            rig._views.0.send_replace(None);
+            rig._views.1.send_replace(None);
+            rig.settle().await;
+
+            let new = StandIn::new();
+            rig.store.record_confirmed_account("fixture-account-beta").unwrap();
+            rig.store.record_removal_from_account(false).unwrap();
+            rig.client.connect_to(&new, None);
+            rig.settle().await;
+            assert_eq!(rig.store.fleet_current_id().unwrap(), fleet);
+            assert_eq!(read(&new, &rig.own_key).value, signed_key.value);
+            assert_eq!(read(&new, &features).value, signed_features.value);
+            assert!(new.entry(SYNC_BUCKET, OUTGOING).unwrap().is_none());
+
+            // A list is sent only once a paired recipient joins this hub and has a key.
+            put(&new.client(B), &rig.peer_key, &peer_key).await.unwrap();
+            let listed = roster(true, "pair");
+            rig._views.0.send_replace(Some(binding(&listed, "pair", &fleet_public(&signing_pem(32)))));
+            rig._views.1.send_replace(Some(listed));
+            rig.settle().await;
+            let opened = peer.open(&rig.b, B, &recipient_key, &read(&new, OUTGOING)).unwrap().plaintext();
+            let old = peer.open(&rig.b, B, &recipient_key, &old_list).unwrap().plaintext();
+            assert_eq!(opened["items"], old["items"]);
+            assert!(!opened["items"].as_array().unwrap().is_empty());
+            assert!(!opened.to_string().contains("fixture-account-"));
+            assert!(![&signed_key, &signed_features].iter().any(|entry| String::from_utf8_lossy(&entry.value).contains("fixture-account-")));
+            assert_eq!(read(&rig.stand_in, OUTGOING), old_list);
+            assert_eq!(rig.writes(&rig.own_key), 2);
+            assert_eq!(rig.writes(&features), 2);
+            assert_eq!(rig.writes(OUTGOING), prior_writes + 1);
+            rig.stop().await;
+        }
+
         fn peer_item() -> serde_json::Value {
             json!([{"item_id":"44444444444444444444444444444444","owner":B,
                 "name":{"domain":"credential","id":"opaque:received"},"version":1,"created_at_ms":10,

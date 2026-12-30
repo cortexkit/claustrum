@@ -2,6 +2,47 @@ use super::*;
 use credentials_core::fleet::{BUS_KEY_ID, RECORD_KEY_ID, WRAP_KEY_ID};
 
 #[tokio::test]
+async fn fleet_list_account_copy_samples_pin_the_two_callers() {
+    let (surface, admin, store) = scoped_rig(246);
+    admin.record_bind_at(120, 1, reserved("callosum"), "");
+    admin.record_bind_at(121, 1, reserved("entorhinal"), "");
+    let fleet = "a".repeat(32);
+    store.fleet_name_current(&fleet).unwrap();
+    let base = json!({"result":{"current":fleet,"fleets":[{"fleet":fleet,"current_epoch":null,"epochs":[]}]}});
+    let mut cases = Vec::new();
+    for (name, caller, channel, account) in [
+        ("callosum_before_confirmation", "callosum", 120, None),
+        ("callosum_after_confirmation", "callosum", 120, Some("fixture-account-alpha")),
+        ("entorhinal_after_confirmation", "entorhinal", 121, None),
+    ] {
+        let mut expected = base.clone();
+        if let Some(account) = account {
+            store.record_confirmed_account(account).unwrap();
+            expected["result"]["fleets"][0]["confirmed_account_id"] = json!(account);
+        }
+        let response = routed_json(&surface, &admin, channel, "fleet.list", json!({})).await;
+        assert_eq!(response, expected, "{name}");
+        cases.push(json!({"name":name,"caller":format!("reserved:{caller}"),"method":"fleet.list","params":{},"response":response}));
+    }
+    // Neither a paired computer nor an app can borrow the reserved route.
+    for caller in [
+        federation::RouteCaller::Member("fed-computer:11111111111111111111111111111111".into()),
+        federation::RouteCaller::Phone("11".repeat(32).into()),
+    ] {
+        assert!(callosum_fleet::admission(&caller, "fleet.list").is_none());
+    }
+
+    let mut recorded = serde_json::to_string_pretty(&json!({"version":"fleet-account-copy-v1","cases":cases})).unwrap();
+    recorded.push('\n');
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../credentials-module/tests/fixtures/fleet-account-copy-v1/cases.json");
+    if std::env::var_os("CK_EMIT_FLEET_ACCOUNT_COPY_SAMPLES").is_some() {
+        std::fs::write(&path, &recorded).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), recorded);
+}
+
+#[tokio::test]
 async fn fleet_guard_routes_admit_only_callosum_and_require_closed_params() {
     let (surface, admin, store) = scoped_rig(232);
     admin.record_bind_at(120, 1, reserved("callosum"), "");

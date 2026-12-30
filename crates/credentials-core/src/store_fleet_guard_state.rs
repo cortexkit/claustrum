@@ -264,6 +264,22 @@ impl FleetGuardGate {
     pub(super) fn fleet_epoch(&self) -> u64 {
         self.live().fleet_epoch
     }
+
+    pub(super) fn allows_epoch_mint(&self, fleet: &str) -> bool {
+        let live = self.live();
+        let permits = |observed: &BookFleet| match observed {
+            // An older Connected Devices may not supply a key book. With no observation,
+            // keep the previous minting behavior, including the first mint.
+            BookFleet::Absent => true,
+            BookFleet::Null => false,
+            BookFleet::Named(named) => named == fleet,
+        };
+        permits(&live.accepted.fleet)
+            && live
+                .pending
+                .as_ref()
+                .is_none_or(|pending| permits(&pending.next.fleet))
+    }
 }
 
 impl Live {

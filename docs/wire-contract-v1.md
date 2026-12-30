@@ -11437,13 +11437,22 @@ selects the current fleet. A valid held id selects the held fleet. An unknown
 id is `fleet_not_held` for the whole call, not a batch item result. A default
 open never tries the held fleet's keys.
 
+`epoch_mint` refuses with transient `fleet_epoch_unavailable` while Connected
+Devices marks this computer as removed or the last readable key book names no
+fleet (`fleet_id: null`) or a different fleet. Losing the watch does not undo a
+known refusal. If no book has yet named a fleet or given an explicit `null`, and
+the computer is not marked removed, minting works as before, including the first
+mint for an unnamed fleet.
+
 `name_current` names the unnamed fleet, moving its epochs and removals to that
 id, with `named: true`. Repeating the current name returns `named: false`
 without a write. Trying to rename a named fleet or use a held fleet's id
 refuses `fleet_name_conflict`.
 
 `list` returns the current fleet first, even if it is empty, then the held fleet
-if any. All reply fields are required; only `current`, `fleet` and
+if any. Only `reserved:callosum` can receive the optional `confirmed_account_id`
+on the first entry. It names the last confirmed CortexKit account for that fleet
+on this computer. All other reply fields are required; only `current`, `fleet` and
 `current_epoch` may be null. `current` and `fleet` are null for the unnamed
 fleet. `epochs` lists non-pending epochs in ascending order, so an empty
 fleet has `current_epoch: null` and `epochs: []`.
@@ -12561,6 +12570,16 @@ so the stored state stays. It survives a restart. A recovery forgets it, because
 come from another computer, and the next read brings it again. Each change writes one audit
 row, `fleet_computer_removed` or `fleet_computer_returned`.
 
+**Last confirmed account.** These same reads and notices can also give
+`self.confirmed_account_id`, a string of 1 to 128 visible ASCII bytes (`0x21` to
+`0x7e`). An absent or malformed value is ignored independently of the rest of the
+snapshot. A valid value replaces the current named fleet's copy. The unnamed
+fleet keeps no copy; naming it makes the vault read the roster again. The copy
+stays with its fleet until the fleet is dropped. It is returned only to this computer's
+Connected Devices in `fleet.list`. It is not sent to other computers or included in
+logs, errors, health reports or audits. A store backup includes the copy, but
+restoring another computer's backup does not import it or its fleet.
+
 **What changes on a removed computer:**
 
 - No fleet grant is in effect. `credential.policy_token` refuses `grant_not_in_effect`, a use of
@@ -12581,7 +12600,7 @@ row, `fleet_computer_removed` or `fleet_computer_returned`.
 - `permissions.list` keeps showing the `fleet:` rows and paused temporary approvals,
   each with a `problem`.
 
-**What stays the same.** `fleet.current`, sealing, opening, epochs, `fleet.list` and
+**What stays the same.** `fleet.current`, sealing, opening existing epochs, `fleet.list` and
 `fleet.adopt` work as always; only the
 [list that a join keeps](#keeping-permissions-after-a-join) is empty. Taking a permission
 away doesn't look at the removal either: a removal in a

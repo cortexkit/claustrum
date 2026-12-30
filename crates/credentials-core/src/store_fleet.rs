@@ -36,6 +36,12 @@ redacted_debug!(EpochRow);
 
 pub(super) const CURRENT_FLEET_SETTING: &str = "fleet.current";
 const UNNAMED_NAMED_SETTING: &str = "fleet.unnamed_named";
+// THRESHOLD: Connected Devices' last confirmed account id is an opaque wire value.
+const MAX_CONFIRMED_ACCOUNT_ID_BYTES: usize = 128;
+
+fn confirmed_account_setting(fleet: &str) -> String {
+    format!("fleet.confirmed_account_id.{fleet}")
+}
 
 fn read_fleet_setting(
     conn: &rusqlite::Connection,
@@ -567,15 +573,53 @@ impl EncryptedStore {
     }
 
     pub fn fleet_list(&self) -> Result<FleetList, FleetError> {
+        self.fleet_list_with_account(false).map(|(list, _)| list)
+    }
+
+    /// Read the list and the current group's account in one snapshot, for Connected Devices.
+    pub fn fleet_list_for_callosum(&self) -> Result<(FleetList, Option<String>), FleetError> {
+        self.fleet_list_with_account(true)
+    }
+
+    fn fleet_list_with_account(
+        &self,
+        include_account: bool,
+    ) -> Result<(FleetList, Option<String>), FleetError> {
         self.fleet_read(|conn| {
             let current = current_fleet(conn)?;
             let held = held_fleet(conn, &current)?;
+            let account = if include_account && !current.is_empty() {
+                read_fleet_setting(conn, &confirmed_account_setting(&current))?
+            } else {
+                None
+            };
             let mut fleets = vec![fleet_list_entry(conn, current)?];
             let current = fleets[0].fleet.clone();
             if let Some(held) = held {
                 fleets.push(fleet_list_entry(conn, held)?);
             }
-            Ok(FleetList { current, fleets })
+            Ok((FleetList { current, fleets }, account))
+        })
+    }
+
+    /// Remember valid observations for a named fleet. A malformed member never clears the copy.
+    pub fn record_confirmed_account(&self, account: &str) -> Result<(), FleetError> {
+        if account.is_empty()
+            || account.len() > MAX_CONFIRMED_ACCOUNT_ID_BYTES
+            || !account.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Ok(());
+        }
+        self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
+            if fleet.is_empty() {
+                return Ok(());
+            }
+            let setting = confirmed_account_setting(&fleet);
+            if read_fleet_setting(tx, &setting)?.as_deref() != Some(account) {
+                federation_store::write_setting_tx(tx, &setting, account)?;
+            }
+            Ok(())
         })
     }
 
@@ -636,6 +680,13 @@ impl EncryptedStore {
 
             kept = crate::fleet_record_guard::note_join(self, tx, machine, &current, fleet, now)?;
             fleet_records::pause_adopted_fleet(tx, &current, fleet)?;
+            // An empty former fleet isn't held after adoption and cannot come back.
+            if !fleet_has_rows(tx, &current)? {
+                tx.execute(
+                    "DELETE FROM settings WHERE name = ?1",
+                    [confirmed_account_setting(&current)],
+                )?;
+            }
             federation_store::write_setting_tx(tx, CURRENT_FLEET_SETTING, fleet)?;
             audit_fleet(tx, &self.audit_key, AuditOp::FleetAdopt)?;
             Ok(true)
@@ -662,6 +713,10 @@ impl EncryptedStore {
 
             tx.execute("DELETE FROM fleet_epochs WHERE fleet = ?1", [fleet])?;
             tx.execute("DELETE FROM fleet_removals WHERE fleet = ?1", [fleet])?;
+            tx.execute(
+                "DELETE FROM settings WHERE name = ?1",
+                [confirmed_account_setting(fleet)],
+            )?;
             audit_fleet(tx, &self.audit_key, AuditOp::FleetDrop)?;
             Ok(true)
         })?;
@@ -1050,6 +1105,9 @@ impl EncryptedStore {
         }
         self.fleet_write(|tx| {
             let fleet = current_fleet(tx)?;
+            if fleet_records::computer_was_removed(tx)? || !self.fleet_guard_gate.allows_epoch_mint(&fleet) {
+                return Err(FleetError::EpochUnavailable);
+            }
             let myself = self_member(tx)?;
             let removed = removals(tx, &fleet)?;
             let rows = rows(tx, &fleet)?;
@@ -1650,6 +1708,34 @@ mod tests {
                 .optional()
             })
             .unwrap()
+    }
+
+    #[test]
+    fn confirmed_account_follows_only_named_groups_through_adoption_and_drop() {
+        let (_root, store) = rig("confirmed-account-fleet", 1);
+        let a = "a".repeat(32);
+        let b = "b".repeat(32);
+        let account = || store.fleet_list_for_callosum().unwrap().1;
+
+        store.record_confirmed_account("fixture-account-a").unwrap();
+        assert_eq!(account(), None, "an unnamed fleet doesn't keep a copy");
+        commit(&store, &[id(1)], &[]);
+        store.fleet_name_current(&a).unwrap();
+        assert_eq!(account(), None);
+        store.record_confirmed_account("fixture-account-a").unwrap();
+        assert_eq!(account().as_deref(), Some("fixture-account-a"));
+
+        seed_held(&store, &b, 1, &[id(1)]);
+        assert!(store.fleet_adopt(&b).unwrap().adopted);
+        assert_eq!(account(), None, "a different fleet starts without a copy");
+        store.record_confirmed_account("fixture-account-b").unwrap();
+        assert!(store.fleet_adopt(&a).unwrap().adopted);
+        assert_eq!(account().as_deref(), Some("fixture-account-a"));
+
+        assert!(store.fleet_drop(&b).unwrap().dropped);
+        seed_held(&store, &b, 1, &[id(1)]);
+        assert!(store.fleet_adopt(&b).unwrap().adopted);
+        assert_eq!(account(), None, "reimport cannot recover a dropped copy");
     }
 
     fn assert_no_fleet_write<T: std::fmt::Debug + PartialEq>(

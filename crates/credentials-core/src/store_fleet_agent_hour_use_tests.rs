@@ -415,6 +415,32 @@ async fn a_press_timed_hour_serves_its_fonso_on_this_computer_and_does_not_repla
 }
 
 #[tokio::test]
+async fn the_same_fleet_account_move_pauses_an_hour_without_ending_or_extending_it() {
+    let (_root, store) = vault("hour-use-account-move");
+    let guard = FleetRecordGuard::new(SSH_MACHINE.into());
+    let hour = SignedHour::for_card(&store, FleetCardMode::GrantHour, false);
+    let at = hour.start + 1;
+    hour.accept(&guard, &store, at).await;
+    store
+        .record_confirmed_account("fixture-account-alpha")
+        .unwrap();
+    assert!(hour.serves(&store, SSH_MACHINE, at));
+
+    store.record_removal_from_account(true).unwrap();
+    assert!(!hour.serves(&store, SSH_MACHINE, at + 1));
+    assert!(hour.accepted(&store));
+    assert!(hour.visible(&store, at + 1));
+
+    store
+        .record_confirmed_account("fixture-account-beta")
+        .unwrap();
+    store.record_removal_from_account(false).unwrap();
+    assert!(hour.serves(&store, SSH_MACHINE, at + 2));
+    assert!(hour.serves(&store, SSH_MACHINE, hour.start + HOUR - 1));
+    assert!(!hour.serves(&store, SSH_MACHINE, hour.start + HOUR));
+}
+
+#[tokio::test]
 async fn a_clock_rollback_holds_an_accepted_hour_instead_of_confirming_its_removal() {
     let (_root, store) = vault("hour-use-held");
     let guard = FleetRecordGuard::new(SSH_MACHINE.into());

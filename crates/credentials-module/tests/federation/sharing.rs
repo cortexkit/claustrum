@@ -1281,3 +1281,178 @@ async fn a_notice_that_this_computer_was_removed_from_the_account_is_stored_at_o
     assert!(state());
     rig.stop().await;
 }
+
+#[tokio::test]
+async fn confirmed_account_accepts_one_to_128_visible_ascii_bytes_and_keeps_the_last_copy() {
+    let account_a = "fixture-account-alpha";
+    let account_b = format!("fixture-account-beta-{}", "~".repeat(107));
+    assert_eq!(account_b.len(), 128);
+    let mut initial = snapshot("all_classes");
+    initial["self"]["confirmed_account_id"] = json!(account_a);
+    let mut rig = Rig::new("sharing-confirmed-account", initial).await;
+    let store = Arc::clone(&rig.home.store);
+    let logs = CapturedLogs::new();
+    rig.task = Some(tokio::spawn(
+        logs.follow(run(Arc::clone(&store), rig.vault.outbound.clone())),
+    ));
+    wait_until(|| rig.callosum.saw_method(WATCH)).await;
+    rig.grants(4).await;
+    let remembered = || store.fleet_list_for_callosum().unwrap().1;
+    assert_eq!(remembered(), None);
+    store.fleet_name_current(&"a".repeat(32)).unwrap();
+    wait_until(|| remembered().as_deref() == Some(account_a) && method_count(&rig, WATCH) >= 2)
+        .await;
+
+    // Alternate grants as a barrier: the frame is applied even when its account id isn't.
+    for (index, bad) in [
+        None,
+        Some(Value::Null),
+        Some(json!(7)),
+        Some(json!("")),
+        Some(json!("fixture-account-with space")),
+        Some(json!("fixture-account-💡")),
+        Some(json!(format!("{account_b}!"))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let empty = index % 2 == 0;
+        let mut frame = snapshot(if empty { "empty" } else { "all_classes" });
+        if let Some(bad) = bad {
+            frame["self"]["confirmed_account_id"] = bad;
+        }
+        rig.callosum.watch_snapshot(Some(frame)).await;
+        rig.grants(if empty { 0 } else { 4 }).await;
+        assert_eq!(remembered().as_deref(), Some(account_a));
+    }
+
+    let tip = store.audit_tip().unwrap();
+    for account in ["!", &account_b] {
+        let mut frame = snapshot("empty");
+        frame["self"]["confirmed_account_id"] = json!(account);
+        rig.callosum.watch_snapshot(Some(frame)).await;
+        wait_until(|| remembered().as_deref() == Some(account)).await;
+    }
+    assert_eq!(store.audit_tip().unwrap(), tip, "the id isn't audited");
+    let mut broken = snapshot("empty");
+    broken["self"]["confirmed_account_id"] = json!(account_b);
+    broken["devices"] = json!(7);
+    rig.callosum.watch_snapshot(Some(broken)).await;
+    let warning = "vault sharing unchanged until Callosum supplies a valid snapshot";
+    wait_until(|| logs.text().contains(warning)).await;
+    logs.assert_never_logged(warning, ["fixture-account-"]);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn fleet_mint_waits_for_account_confirmation_and_the_named_book_after_a_late_removal() {
+    use claustrum_daemon::test_access::fleet_ops::{self, Answer};
+    use credentials_core::fleet::FleetRemoval;
+    use credentials_core::store::fleet_guard_state::GuardBook;
+    use subc_protocol::Principal;
+
+    let mut before = snapshot("empty");
+    before["self"]["confirmed_account_id"] = json!("fixture-account-a");
+    let mut rig = Rig::new("mint-after-account-confirmation", before.clone()).await;
+    let store = Arc::clone(&rig.home.store);
+    let fleet = "a".repeat(32);
+    let machine = "300c9c9603b92a4b39ed3958bf924011";
+    store.fleet_name_current(&fleet).unwrap();
+    store.ensure_fleet_keys(1).unwrap();
+    rig.callosum.answer(
+        TARGET_MODULE,
+        "callosum.peer_keys_read",
+        Reply::Ok(json!({"peers":[]})),
+    );
+    rig.start().await;
+    let own = store.federation_self_member().unwrap().unwrap();
+    let principal = Principal::Reserved {
+        module_id: "entorhinal".into(),
+    };
+    let mint = || async {
+        match fleet_ops::serve(
+            Arc::clone(&store),
+            Some(&rig.vault.outbound),
+            Some(&principal),
+            Some(machine),
+            "fleet.epoch_mint",
+            &json!({"members":[own]}),
+        )
+        .await
+        {
+            Answer::Reply(body) => body,
+            Answer::InvalidParams => panic!("valid epoch mint refused by transport"),
+        }
+    };
+    let first = mint().await;
+    assert_eq!(
+        first["epoch"], 1,
+        "no observed book preserves the old bootstrap"
+    );
+    store
+        .fleet_epoch_commit(1, first["mint_id"].as_str().unwrap())
+        .unwrap();
+
+    let mut removed = before.clone();
+    removed["self"]["removed_from_account"] = json!(true);
+    rig.callosum.watch_snapshot(Some(removed)).await;
+    wait_until(|| store.removed_from_account().unwrap()).await;
+    store.ensure_fleet_keys(2).unwrap();
+    store
+        .fleet_record_removals(
+            &[FleetRemoval {
+                member_id: MEMBER.into(),
+                removal_id: "fixture-late-removal".into(),
+            }],
+            3,
+        )
+        .unwrap();
+    let refused = json!({"error":{"code":"fleet_epoch_unavailable","class":"transient"}});
+    assert_eq!(mint().await, refused);
+
+    store.start_fleet_guard().unwrap();
+    let observe = |fleet_id| {
+        let book = GuardBook::decode(
+            &json!({"box_id":machine,"fleet_id":fleet_id,"computers":[],"devices":[]}),
+            machine,
+        )
+        .unwrap();
+        store
+            .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
+            .unwrap();
+    };
+    observe(Value::Null);
+    store.fleet_guard_watch_unsupported();
+    assert_eq!(
+        mint().await,
+        refused,
+        "losing the book cannot undo the fence"
+    );
+    assert!(store.fleet_epoch_status().unwrap().pending.is_none());
+
+    before["self"]["confirmed_account_id"] = json!("fixture-account-b");
+    rig.callosum.watch_snapshot(Some(before)).await;
+    wait_until(|| {
+        store.fleet_list_for_callosum().unwrap().1.as_deref() == Some("fixture-account-b")
+    })
+    .await;
+    assert!(!store.removed_from_account().unwrap());
+    assert_eq!(
+        mint().await,
+        refused,
+        "the paired-device notice can arrive first"
+    );
+    observe(json!("b".repeat(32)));
+    assert_eq!(
+        mint().await,
+        refused,
+        "a different named book also fences the current fleet"
+    );
+    observe(json!(fleet));
+    let second = mint().await;
+    assert_eq!(second["epoch"], 2);
+    store
+        .fleet_epoch_commit(2, second["mint_id"].as_str().unwrap())
+        .unwrap();
+    rig.stop().await;
+}

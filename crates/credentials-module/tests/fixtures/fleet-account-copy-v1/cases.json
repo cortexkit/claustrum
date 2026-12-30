@@ -1,0 +1,60 @@
+{
+  "cases": [
+    {
+      "caller": "reserved:callosum",
+      "method": "fleet.list",
+      "name": "callosum_before_confirmation",
+      "params": {},
+      "response": {
+        "result": {
+          "current": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fleets": [
+            {
+              "current_epoch": null,
+              "epochs": [],
+              "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:callosum",
+      "method": "fleet.list",
+      "name": "callosum_after_confirmation",
+      "params": {},
+      "response": {
+        "result": {
+          "current": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fleets": [
+            {
+              "confirmed_account_id": "fixture-account-alpha",
+              "current_epoch": null,
+              "epochs": [],
+              "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.list",
+      "name": "entorhinal_after_confirmation",
+      "params": {},
+      "response": {
+        "result": {
+          "current": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "fleets": [
+            {
+              "current_epoch": null,
+              "epochs": [],
+              "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "version": "fleet-account-copy-v1"
+}

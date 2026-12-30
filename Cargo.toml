@@ -200,7 +200,3 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.sha1]
 opt-level = 3
-
-# Until AFT 0.80.0 is on crates.io; see SOURCE.md there.
-[patch.crates-io]
-aft-secret-rules = { path = "vendor/aft-secret-rules-0.80.0" }

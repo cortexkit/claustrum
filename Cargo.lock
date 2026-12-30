@@ -62,6 +62,8 @@ dependencies = [
 [[package]]
 name = "aft-secret-rules"
 version = "0.80.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37f641575bdf2452b86fda2594c8754df962ddf5da414b1517e2fddfa636658b"
 dependencies = [
  "idna",
  "serde",

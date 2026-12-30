@@ -15,14 +15,16 @@ pub fn valid_program_path(path: &str) -> bool {
     Path::new(path).is_absolute()
         && path.len() <= MAX_PROGRAM_PATH_BYTES
         && !path.split(segments).any(|s| matches!(s, "." | ".."))
-        && !path.chars().any(|c| {
-            c.is_control()
-                || (c != ' ' && c.is_whitespace())
-                || c == '\u{2800}'
-                || CodePointMapData::<props::GeneralCategory>::new().get(c)
-                    == props::GeneralCategory::Format
-                || CodePointSetData::new::<props::DefaultIgnorableCodePoint>().contains(c)
-        })
+        && !path.chars().any(unreadable_program_card_character)
+}
+
+pub(crate) fn unreadable_program_card_character(c: char) -> bool {
+    c.is_control()
+        || (c != ' ' && c.is_whitespace())
+        || c == '\u{2800}'
+        || CodePointMapData::<props::GeneralCategory>::new().get(c)
+            == props::GeneralCategory::Format
+        || CodePointSetData::new::<props::DefaultIgnorableCodePoint>().contains(c)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

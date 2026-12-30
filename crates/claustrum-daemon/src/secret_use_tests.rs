@@ -865,6 +865,187 @@ fn sudo_start_grammar_is_closed_before_persisting_requests_in_both_modes() {
     });
 }
 
+fn program_input_params() -> Value {
+    json!({"name":"key","stamp":stamp(ScopeKind::Head),"target":{
+        "use":"program_input", "program":"/opt/tools/archiver", "written":"/bin/archiver",
+        "sha256":"a".repeat(64), "args":["", "a b\"c"], "workdir":"/work/example",
+        "start_id":"0123456789abcdef0123456789abcdef", "purpose":"save an archive",
+        "expects":"an archive", "undoable":"no"
+    }})
+}
+
+#[test]
+fn program_input_checks_caller_shape_origin_platform_home_and_switch_in_order() {
+    use credentials_core::audit::{AuditCtx, AuditOp};
+    let (_root, store) = rig("program-input-order");
+    let aft = principal("aft");
+    let invalid = json!({"transport":"invalid_params"});
+    let run = |who: Option<&Principal>, p: &Value, supported| {
+        body(
+            serve_program_input(&store, None, who, p, supported, || 1000)
+                .unwrap_or_else(Refused::explained),
+        )
+    };
+    let mut call = program_input_params();
+    call["stamp"] = json!({});
+    call["coverage"] = json!("agent_and_workers");
+    call["target"]["workdir"] = json!("relative");
+    call["target"]["start_id"] = json!("A".repeat(32));
+    let home = "fed-computer:11111111111111111111111111111111";
+    store
+        .set_federation_self_member_audited(MACHINE, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    store
+        .set_secret_home_audited(Some(home), AuditCtx::admin(AuditOp::SecretHomeSet))
+        .unwrap();
+
+    for who in [
+        None,
+        Some(Principal::Direct),
+        Some(principal("cerebellum")),
+        Some(principal("basal")),
+    ] {
+        assert_eq!(
+            run(who.as_ref(), &call, false),
+            SecretError::NotFound.body()
+        );
+    }
+    for bad_start in [
+        json!(null),
+        json!(32),
+        json!("0".repeat(31)),
+        json!("0".repeat(33)),
+        json!("A".repeat(32)),
+        json!("g".repeat(32)),
+    ] {
+        call["target"]["start_id"] = bad_start;
+        assert_eq!(run(Some(&aft), &call, false), invalid);
+    }
+    call["target"]["start_id"] = program_input_params()["target"]["start_id"].clone();
+    let mut remote = call.clone();
+    remote["stamp"] = json!(stamp(ScopeKind::Federated));
+    assert_eq!(run(Some(&aft), &remote, false), invalid);
+    assert!(sender_call("secret.use", Some(&aft), &call).is_none());
+    assert_eq!(
+        run(Some(&aft), &call, false)["error"]["code"],
+        "unsupported_platform"
+    );
+    assert_eq!(
+        run(Some(&aft), &call, true),
+        json!({"error":{
+            "code":"secret_home_elsewhere","class":"permanent","remedy_member":home
+        }})
+    );
+    store
+        .set_secret_home_audited(None, AuditCtx::admin(AuditOp::SecretHomeSet))
+        .unwrap();
+    assert_eq!(
+        run(Some(&aft), &call, true),
+        SecretError::SecretLocalProgramsDisabled.body()
+    );
+    assert!(store.recent_auth_events(100).unwrap().is_empty());
+
+    programs_on(&store);
+    assert_eq!(run(Some(&aft), &call, true), not_found_because("no_fonso"));
+    call["stamp"] = json!(stamp(ScopeKind::Head));
+    assert_eq!(run(Some(&aft), &call, true), invalid);
+    call["target"]["workdir"] = json!("/work/example");
+    assert_eq!(
+        run(Some(&aft), &call, true),
+        invalid,
+        "coverage checks before key lookup"
+    );
+    call["coverage"] = json!("scope");
+    call["target"]["purpose"] = json!("x".repeat(513));
+    assert_eq!(
+        run(Some(&aft), &call, true),
+        json!({"error": {
+            "code":"limit_exceeded", "class":"permanent"
+        }})
+    );
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn program_input_checks_key_before_machine_and_never_stores_a_card() {
+    for mode in ["forwarded", "fleet"] {
+        let (root, store) = rig(&format!("program-input-no-card-{mode}"));
+        put_basic(&store, "key");
+        put_basic(&store, "broken");
+        put_login(&store, "login");
+        programs_on(&store);
+        let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+        db.execute("UPDATE secret_permission_state SET mode=?1", [mode])
+            .unwrap();
+        db.execute(
+            "UPDATE agent_secrets SET envelope=x'00' WHERE name='broken'",
+            [],
+        )
+        .unwrap();
+        let aft = principal("aft");
+        let ask = |machine, params: &Value| {
+            body(serve_on_machine(
+                &store,
+                machine,
+                Some(&aft),
+                params,
+                || 1000,
+            ))
+        };
+        let mut call = program_input_params();
+        for name in ["absent", "broken", "login"] {
+            call["name"] = json!(name);
+            assert_eq!(ask(None, &call), not_found_because("unknown_name"));
+        }
+        call["name"] = json!("key");
+        assert_eq!(ask(None, &call), SecretError::SecretSetupIncomplete.body());
+        let no_card = json!({"status":"approval_required"});
+        assert_eq!(ask(Some(MACHINE), &call), no_card);
+        assert_eq!(ask(Some(MACHINE), &call), no_card);
+
+        let invalid = json!({"transport":"invalid_params"});
+        let mut with_extra = call.clone();
+        with_extra["target"]["command"] = json!("other command");
+        assert_eq!(ask(Some(MACHINE), &with_extra), invalid);
+        for field in [
+            "program", "written", "sha256", "args", "workdir", "start_id", "purpose", "expects",
+            "undoable",
+        ] {
+            let mut missing = call.clone();
+            missing["target"].as_object_mut().unwrap().remove(field);
+            assert_eq!(ask(Some(MACHINE), &missing), invalid, "missing {field}");
+        }
+        for (field, unsafe_member) in [
+            ("program", json!("/tools/../archiver")),
+            ("written", json!("/tools/./archiver")),
+            ("workdir", json!("/work/\u{200b}hidden")),
+            ("args", json!(["a\u{00a0}b"])),
+            ("sha256", json!("A".repeat(64))),
+            ("undoable", json!("maybe")),
+        ] {
+            let mut bad = call.clone();
+            bad["target"][field] = unsafe_member;
+            assert_eq!(ask(Some(MACHINE), &bad), invalid, "unsafe {field}");
+        }
+        for table in [
+            "secret_pending_requests",
+            "secret_filed_requests",
+            "secret_agent_cards",
+            "secret_grants",
+            "secret_program_open_starts",
+            "secret_program_spent_starts",
+        ] {
+            assert_eq!(
+                db.query_row::<i64, _, _>(&format!("SELECT count(*) FROM {table}"), [], |row| row
+                    .get(0))
+                    .unwrap(),
+                0,
+                "{table}"
+            );
+        }
+    }
+}
+
 #[test]
 fn secret_use_reports_an_uncovered_target_as_another_destination() {
     in_every_local_mode("destination", |store, _, ask| {

@@ -44,6 +44,35 @@ mod secret_home_vectors {
         json!({"devices":[{"class":"phone","fingerprint":PHONE_FP,"pairing_id":"pair-home"}]})
     }
 
+    #[tokio::test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn program_input_neither_forwards_from_a_remote_vault_nor_serves_a_member() {
+        use crate::federation::ingress::{HomeAnswer, OP_SECRET_USE};
+        let rig = Rig::new(162).await;
+        rig.set_self(SELF_MEMBER);
+        rig.set_home(Some(HOME_MEMBER));
+        let call = json!({"name":"key","stamp":{},"target":{
+            "use":"program_input", "program":"/opt/tools/archiver", "written":"/bin/archiver",
+            "sha256":"a".repeat(64), "args":[], "workdir":"/work/example", "start_id":"0".repeat(32),
+            "purpose":"save an archive", "expects":"an archive", "undoable":"no"
+        }});
+        let answer = rig.route(PRINCIPAL_CHANNEL, "secret.use", call.clone()).await;
+        assert_eq!(result(&answer), json!({"error":{
+            "code":"secret_home_elsewhere", "class":"permanent", "remedy_member":HOME_MEMBER
+        }}));
+
+        rig.set_home(Some(SELF_MEMBER));
+        for sender in ["aft", "cerebellum"] {
+            let params = json!({"sender":sender, "call":call});
+            let answer = rig.admin.home().serve(HOME_MEMBER, OP_SECRET_USE, &params).await;
+            if sender == "aft" {
+                assert!(matches!(answer, HomeAnswer::InvalidParams(_)));
+            } else {
+                assert!(matches!(answer, HomeAnswer::Reply(reply) if reply["error"]["code"] == "not_found"));
+            }
+        }
+    }
+
     /// Ask `method` on the phone channel with `lookup` as callosum's paired-devices
     /// answer, and return the Response body bytes the phone route writes for it. The
     /// route wraps every `PhoneAnswer::Reply` in `result`, a refusal body included

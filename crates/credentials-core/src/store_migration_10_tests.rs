@@ -1861,7 +1861,9 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "fleet_local_removals",
         "fleet_paused_fleets",
         "fleet_own_key_history",
+        "secret_program_open_starts",
         "secret_program_places",
+        "secret_program_spent_starts",
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "new table {table}");
     }

@@ -168,6 +168,7 @@ const SECRET_PROGRAM_PLACE_READING_SCHEMA_VERSION: u32 = 105;
 const SECRET_EDIT_SCHEMA_VERSION: u32 = 106;
 const SECRET_EDIT_RECEIPTS_SCHEMA_VERSION: u32 = 107;
 const SECRET_OPEN_APPROVALS_SCHEMA_VERSION: u32 = 108;
+const SECRET_PROGRAM_STARTS_SCHEMA_VERSION: u32 = 109;
 
 #[path = "store_replacement.rs"]
 mod replacement;
@@ -2305,6 +2306,8 @@ pub use secret_edit::{
 };
 #[path = "store_secret_program_places.rs"]
 pub mod secret_program_places;
+#[path = "store_secret_program_use.rs"]
+pub mod secret_program_use;
 #[path = "store_agent_secrets.rs"]
 mod store_agent_secrets;
 #[path = "sync_key.rs"]

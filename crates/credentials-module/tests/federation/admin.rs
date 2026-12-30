@@ -1931,7 +1931,6 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "recovery_transfer/tests.rs",
         "recovery_transfer_loop_tests.rs",
         "operation_titles.rs",
-        "module_manifest.rs",
         "operator_admission.rs",
         "secret_edit_admin.rs",
         "manage_phone.rs",

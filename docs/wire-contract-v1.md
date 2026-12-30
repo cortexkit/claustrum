@@ -11517,9 +11517,11 @@ in order. A correlated answer can wait for a readable book or an unresolved wait
 that the book may have left out.
 
 **Recovery inventory (`record-hold/v1`).** A program may use this operation only when the
-manifest declares the capability. The route itself is served only to the daemon-attested
+manifest declares the capability. The declaration is off by default and can only be
+enabled at build time. The vault enforces the pause and catch-up rules and serves the
+authenticated recovery route even in builds without the declaration. Only the daemon-attested
 `reserved:callosum` principal bound with the exact `callosum-self` harness on its live local
-route, regardless of the mapping gates. Other dispatch callers receive the uniform
+route can use it, regardless of the mapping gates. Other dispatch callers receive the uniform
 `not_found` before parameter decoding. This does not change `fleet.records_held` admission.
 
 The reply gives the exact retained container bytes as unpadded base64url: ordinary removals

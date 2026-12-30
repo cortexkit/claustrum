@@ -50,13 +50,17 @@ fn fleet_guard_manifest_declares_grant_and_revoke() {
 }
 
 #[test]
-fn recovery_inventory_capability_is_not_declared() {
-    assert!(!manifest("claustrum", None)
-        .capabilities
-        .unwrap()
-        .provides
-        .iter()
-        .any(|name| name == "record-hold/v1"));
+fn recovery_inventory_capability_follows_the_build_gate() {
+    let m = manifest("claustrum", None);
+    assert_eq!(
+        m.capabilities
+            .unwrap()
+            .provides
+            .iter()
+            .filter(|name| *name == "record-hold/v1")
+            .count(),
+        usize::from(cfg!(feature = "record-hold"))
+    );
 }
 
 #[test]

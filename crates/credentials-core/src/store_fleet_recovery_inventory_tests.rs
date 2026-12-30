@@ -734,7 +734,7 @@ fn wrapped_byte_limit_does_not_skip_the_first_removal_that_did_not_fit() {
         expected.push(URL_SAFE_NO_PAD.encode(bytes));
     }
     // A small removal would fit in the space left by the first one that did not fit.
-    first.offer(b"small removal");
+    first.offer::<MAX_ENTRIES>(b"small removal");
     expected.push(URL_SAFE_NO_PAD.encode(b"small removal"));
     let first = first.finish(EMPTY_SNAPSHOT.to_owned(), 1).unwrap();
     assert!(first.containers_b64url.len() < MAX_ENTRIES);
@@ -766,15 +766,15 @@ fn a_continuation_displaces_the_last_entry_when_its_cursor_needs_the_space() {
         if page.used + (largest.len() * 4).div_ceil(3) + 3 >= MAX_WRAPPED_BYTES - 64 {
             break;
         }
-        page.offer(&largest);
+        page.offer::<MAX_ENTRIES>(&largest);
     }
     // Leave room for another tiny entry, but not for the continuation's cursor.
     let remaining = MAX_WRAPPED_BYTES - page.used;
     let displaced = vec![2; (remaining - 32) * 3 / 4];
     let offset = page.reply.containers_b64url.len();
-    page.offer(&displaced);
+    page.offer::<MAX_ENTRIES>(&displaced);
     assert_eq!(page.reply.containers_b64url.len(), offset + 1);
-    page.offer(&largest);
+    page.offer::<MAX_ENTRIES>(&largest);
 
     let page = page.finish(EMPTY_SNAPSHOT.to_owned(), 1).unwrap();
     assert!(serde_json::to_vec(&json!({"result": page})).unwrap().len() <= MAX_WRAPPED_BYTES);

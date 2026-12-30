@@ -373,7 +373,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "restore_receipts",
                 "secret_edit_initialization",
                 "secret_edit_receipts",
+                "secret_program_open_starts",
                 "secret_program_places",
+                "secret_program_spent_starts",
                 "secret_switch_card_withdrawals",
                 "terminal_history_outbox",
             ]
@@ -395,6 +397,13 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                         reading_ctime reading_ctime_nsec reading_sha256 reading_rule_version \
                         reading_state reading_reason";
         assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
+        for (table, expected) in [
+            ("secret_program_open_starts", "asking_owner asking_kind asking_ref asking_epoch start_id request_id call_digest binding_digest"),
+            ("secret_program_spent_starts", "asking_owner asking_kind asking_ref asking_epoch start_id forget_at_ms"),
+        ] {
+            let names = rows(conn, &format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid"))?;
+            assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
+        }
         check_shapes(conn, true)
     })
     .unwrap();

@@ -78,6 +78,15 @@ fn replacement_reseals_and_spends_forwarded_release_receipts_in_the_sync_write()
     let original = SecretMaterial::ApiKey(Secret::new(b"fixture-original-token-e9".to_vec()));
     let incarnation = put(&store, &scope, &original, false);
     let before = metadata(&store);
+    let lineage = store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT lineage FROM agent_secrets WHERE name=?1",
+                [NAME],
+                |r| r.get::<_, String>(0),
+            )
+        })
+        .unwrap();
     let (own_item, version) = item_meta(&store, SyncName::Secret(NAME)).unwrap();
     store.fenced_write(|tx| {
         tx.execute("UPDATE agent_secrets SET held_item=?1, held_version=?2 WHERE name=?3", params![own_item, version, NAME])?;
@@ -134,7 +143,7 @@ fn replacement_reseals_and_spends_forwarded_release_receipts_in_the_sync_write()
             "SELECT held_item, held_version, lineage, envelope FROM agent_secrets WHERE name=?1",
             [NAME], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        assert_eq!((&held.0, held.1, held.2), (&own_item, version + 1, format!("{own_item}@{version}")));
+        assert_eq!((&held.0, held.1, held.2), (&own_item, version + 1, lineage));
         assert_eq!(agent_secret::open(&store.key, &incarnation, NAME, &scope, &held.3).unwrap(), next);
         let receipt = |nonce| conn.query_row("SELECT expires_at_ms, length(enc), length(ciphertext) FROM secret_release_receipts WHERE nonce=?1", [nonce], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)));
         assert_eq!(receipt("old")?, (0, 0, 0));

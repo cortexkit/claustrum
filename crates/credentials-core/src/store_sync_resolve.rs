@@ -155,6 +155,24 @@ impl EncryptedStore {
                 bytes
             };
 
+            let renewed = if let Some(members) =
+                super::secret_members::SecretMembers::renew_for_ownership(tx, &name, &kept.value)?
+            {
+                let mut value = serde_json::from_slice(&bytes)
+                    .map_err(|_| rusqlite_err("could not read chosen secret value"))?;
+                members.insert_into(&mut value);
+                let chosen = kept.with_value(live::decode_value(&name, &value));
+                let bytes = Zeroizing::new(
+                    serde_json::to_vec(&value)
+                        .map_err(|_| rusqlite_err("could not encode renewed secret value"))?,
+                );
+                Some((chosen, bytes))
+            } else {
+                None
+            };
+            let (kept, bytes) = renewed
+                .as_ref()
+                .map_or((kept, &bytes), |(kept, bytes)| (kept, bytes));
             live::rebuild_live_peer_refs(tx, name.as_name(), live::live_peers(candidates))?;
             // Materializing sets the edit's backing to the kept item. The local
             // write can then raise the kept item's version only if this vault
@@ -170,10 +188,8 @@ impl EncryptedStore {
                     now: now_ms(),
                 },
             )?;
-            sync_local::local_change_tx(tx, &self.key, name.as_name(), &current, Some(&bytes))?;
-            if changed {
-                super::secret_members::record_owned_backing(tx, name.as_name())?;
-            }
+            sync_local::local_change_tx(tx, &self.key, name.as_name(), &current, Some(bytes))?;
+            super::secret_members::record_owned_backing(tx, name.as_name())?;
             append_audit_tx(
                 tx,
                 &self.audit_key,

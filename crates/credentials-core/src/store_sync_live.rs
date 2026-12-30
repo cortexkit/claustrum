@@ -430,6 +430,20 @@ pub(super) struct Candidate<'a> {
     pub(super) value: SyncValue,
 }
 
+impl<'a> Candidate<'a> {
+    pub(super) fn with_value(&self, value: SyncValue) -> Self {
+        Self {
+            id: self.id.clone(),
+            owner: self.owner,
+            created_at_ms: self.created_at_ms,
+            version: self.version,
+            stream: self.stream,
+            from: self.from.clone(),
+            value,
+        }
+    }
+}
+
 type ByName<'a> = BTreeMap<ItemName, Vec<Candidate<'a>>>;
 
 #[derive(Default)]
@@ -1871,27 +1885,32 @@ impl EncryptedStore {
                 self.sync_credential_tx(tx, id, winner.owner, value, old_value, apply.now)?
             }
             SyncValue::Secret(scope, material, members) => {
-                if current_value
-                    .as_ref()
-                    .is_some_and(|old| old.equal_group(&winner.value))
-                {
-                    false
-                } else if let Some(row) = local_programs::row_name(tx, id)? {
-                    delete_secret_tx(self, tx, row, apply.now)?;
-                    let incarnation =
-                        self.sync_create_secret_tx(tx, row, scope, material, apply.now)?;
-                    super::secret_members::install(
+                if let Some(row) = local_programs::row_name(tx, id)? {
+                    if let Some(changed) = self.continue_synced_secret_tx(
                         tx,
-                        &incarnation,
-                        scope,
-                        &winner.id,
-                        winner.version,
-                        members.as_ref(),
-                    )?;
-                    if let Some((_, machine)) = local_programs::split_address(id) {
-                        local_programs::bind_row_tx(tx, &incarnation, machine)?;
+                        row,
+                        winner,
+                        current_value.as_ref(),
+                        apply.now,
+                    )? {
+                        changed
+                    } else {
+                        delete_secret_tx(self, tx, row, apply.now)?;
+                        let incarnation =
+                            self.sync_create_secret_tx(tx, row, scope, material, apply.now)?;
+                        super::secret_members::install(
+                            tx,
+                            &incarnation,
+                            scope,
+                            &winner.id,
+                            winner.version,
+                            members.as_ref(),
+                        )?;
+                        if let Some((_, machine)) = local_programs::split_address(id) {
+                            local_programs::bind_row_tx(tx, &incarnation, machine)?;
+                        }
+                        true
                     }
-                    true
                 } else {
                     // Another computer's secret for a local program gets no row, so nothing
                     // here can use it. It is listed from its item.

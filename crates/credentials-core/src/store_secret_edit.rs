@@ -468,24 +468,44 @@ impl EncryptedStore {
                 None => mint_rule_id()?,
             })
         };
-        let envelope = agent_secret::seal(&self.key, &incarnation, &row.name, scope, material)
-            .map_err(|_| rusqlite_err("secret seal failed"))?;
-        let scope_json = scope
-            .scope_json()
-            .map_err(|_| rusqlite_err("secret scope encoding failed"))?;
-        let (host, prefix, location, origin) = phone::columns(scope);
         if renew {
             rules::cancel_incarnation_preparations(tx, &row.incarnation, now)?;
             end_secret_permissions_tx(self, tx, &row.name, &row.incarnation, false, now)?;
         }
         rules::change(self, tx, &row.incarnation, (!renew).then_some(scope), now)?;
+        self.write_edited_secret_row(tx, &row.name, &incarnation, scope, material)?;
+        tx.execute(
+            "UPDATE agent_secrets SET lineage=?2, unproven=0,
+             held_item=CASE WHEN ?3 THEN NULL ELSE held_item END,
+             held_version=CASE WHEN ?3 THEN NULL ELSE held_version END WHERE name=?1",
+            params![row.name, lineage, renew],
+        )?;
+        if renew {
+            super::secret_coverage::seed_rules(tx, &incarnation, scope)?;
+        }
+        clear_release_replies(tx, &row.incarnation)?;
+        Ok(incarnation)
+    }
+
+    pub(super) fn write_edited_secret_row(
+        &self,
+        tx: &Transaction<'_>,
+        name: &str,
+        incarnation: &str,
+        scope: &SecretScope,
+        material: &SecretMaterial,
+    ) -> rusqlite::Result<()> {
+        let envelope = agent_secret::seal(&self.key, incarnation, name, scope, material)
+            .map_err(|_| rusqlite_err("secret seal failed"))?;
+        let scope_json = scope
+            .scope_json()
+            .map_err(|_| rusqlite_err("secret scope encoding failed"))?;
+        let (host, prefix, location, origin) = phone::columns(scope);
         tx.execute(
             "UPDATE agent_secrets SET incarnation=?2, host=?3, path_prefix=?4, location=?5,
-             origin=?6, scope_json=?7, key_id=?8, envelope=?9, revision=?10, lineage=?11,
-             unproven=0, held_item=CASE WHEN ?12 THEN NULL ELSE held_item END,
-             held_version=CASE WHEN ?12 THEN NULL ELSE held_version END WHERE name=?1",
+             origin=?6, scope_json=?7, key_id=?8, envelope=?9, revision=revision+1 WHERE name=?1",
             params![
-                row.name,
+                name,
                 incarnation,
                 host,
                 prefix,
@@ -493,17 +513,10 @@ impl EncryptedStore {
                 origin,
                 scope_json,
                 self.key_id.to_hex(),
-                envelope,
-                super::sql_i64(row.revision + 1)?,
-                lineage,
-                renew
+                envelope
             ],
         )?;
-        if renew {
-            super::secret_coverage::seed_rules(tx, &incarnation, scope)?;
-        }
-        clear_release_replies(tx, &row.incarnation)?;
-        Ok(incarnation)
+        Ok(())
     }
 }
 

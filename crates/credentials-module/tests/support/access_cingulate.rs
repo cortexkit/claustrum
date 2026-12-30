@@ -62,6 +62,8 @@ mod automatic_switch;
 mod card_answers;
 #[path = "access_cingulate_fleet_ssh.rs"]
 mod fleet_ssh;
+#[path = "access_cingulate_hour_route.rs"]
+mod hour_route;
 #[path = "access_cingulate_hour_sending.rs"]
 mod hour_sending;
 #[path = "access_cingulate_lost_cards.rs"]
@@ -508,6 +510,18 @@ fn decoded_card_field(value: &Value) -> Value {
             .unwrap(),
     )
     .unwrap()
+}
+
+/// When the request of a reply was made: the time in the first ten characters of its id.
+fn requested_at_ms(reply: &Value) -> i64 {
+    let id = reply["request_id"].as_str().unwrap();
+    id.bytes().take(10).fold(0, |time, c| {
+        let digit = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+            .iter()
+            .position(|known| *known == c)
+            .unwrap();
+        time << 5 | digit as i64
+    })
 }
 
 #[tokio::test]

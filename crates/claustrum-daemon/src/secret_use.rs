@@ -13,8 +13,8 @@ use credentials_core::{
     fleet_record_guard::VerifiedAgentStamp,
     secret::SecretString,
     store::{
-        EncryptedStore, FleetAgentUse, ForwardedUse, LocalUseOutcome, OpenCard, OwnCardLifetime,
-        ReleaseRequest, SealedRelease, SecretHomeRole,
+        EncryptedStore, FleetAgentUse, FleetAgentUseAttempt, FleetCardMode, ForwardedUse,
+        LocalUseOutcome, OpenCard, OwnCardLifetime, ReleaseRequest, SealedRelease, SecretHomeRole,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -42,11 +42,20 @@ pub enum UseAnswer {
     InvalidParams,
 }
 
-/// The call would make a new request, whose card the calling module files itself, and nobody has
-/// said yet how long that card may wait. The route finds it out and makes the call again. This
-/// never leaves the vault.
+/// A new request needs a capability check before the vault can save it.
 #[derive(Debug)]
-pub(crate) struct NeedsCardLifetime;
+pub(crate) enum CardLookup {
+    OwnLifetime,
+    FleetMode,
+}
+
+/// Separate readings for a caller-filed card in forwarded mode and a vault-filed fleet card.
+/// A retry can find the vault in a different mode, but neither result answers the other check.
+#[derive(Clone, Copy)]
+pub(crate) struct CardReadiness {
+    pub(crate) own: OwnCardLifetime,
+    pub(crate) fleet: FleetCardMode,
+}
 
 /// A call refused before the store decides it. The checks are shared with SSH signing and
 /// with calls another computer forwarded, and neither may answer with a reason, so it
@@ -1078,10 +1087,15 @@ pub(crate) fn serve_agent_use_attempt(
     fresh_card: bool,
     clock: impl Fn() -> i64,
 ) -> UseAnswer {
-    let card = OwnCardLifetime::TenMinutes;
-    serve_agent_use(store, machine, principal, params, fresh_card, card, clock)
-        .map(AgentUseAnswer::into_reply)
-        .unwrap_or_else(|NeedsCardLifetime| UseAnswer::Reply(SecretError::StoreError.body()))
+    let readiness = CardReadiness {
+        own: OwnCardLifetime::TenMinutes,
+        fleet: FleetCardMode::Old,
+    };
+    serve_agent_use(
+        store, machine, principal, params, fresh_card, readiness, clock,
+    )
+    .map(AgentUseAnswer::into_reply)
+    .unwrap_or_else(|_| UseAnswer::Reply(SecretError::StoreError.body()))
 }
 
 pub(crate) enum AgentUseAnswer {
@@ -1104,18 +1118,17 @@ impl AgentUseAnswer {
 }
 
 /// Caller admission precedes parsing and diagnostics. Only Agent Foundational Toolkit and Browser and
-/// Computer Use learn why a use was refused. With [`OwnCardLifetime::Unknown`], a call
-/// that needs a new card first asks the caller to look up its lifetime.
+/// Computer Use learn why a use was refused. A new card can ask the route to look up
+/// capabilities and retry the use before returning an approval request.
 pub(crate) fn serve_agent_use(
     store: &Arc<EncryptedStore>,
     machine: Option<&str>,
     principal: Option<&Principal>,
     params: &Value,
     fresh_card: bool,
-    card: OwnCardLifetime,
+    readiness: CardReadiness,
     clock: impl Fn() -> i64,
-) -> Result<AgentUseAnswer, NeedsCardLifetime> {
-    use credentials_core::store::{FleetAgentUseAttempt, FleetCardMode};
+) -> Result<AgentUseAnswer, CardLookup> {
     use AgentUseAnswer::Answer;
 
     let basal_flow = matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "basal")
@@ -1181,7 +1194,7 @@ pub(crate) fn serve_agent_use(
             asking,
             call,
             fresh_card,
-            FleetCardMode::Old,
+            readiness.fleet,
             &clock,
         ),
         (ParsedUse::ByTarget(call), Some((machine, asking))) => store
@@ -1191,7 +1204,7 @@ pub(crate) fn serve_agent_use(
                 asking,
                 call,
                 fresh_card,
-                FleetCardMode::Old,
+                readiness.fleet,
                 &clock,
             ),
         (ParsedUse::Named(call), None) => store
@@ -1203,19 +1216,22 @@ pub(crate) fn serve_agent_use(
     };
     let result = match fleet {
         Ok(FleetAgentUseAttempt::SharedPaused) => return Ok(AgentUseAnswer::SharedPaused),
-        Ok(FleetAgentUseAttempt::NeedsCardMode) => Err(SecretError::StoreError.into()),
+        Ok(FleetAgentUseAttempt::NeedsCardMode) => return Err(CardLookup::FleetMode),
         Ok(FleetAgentUseAttempt::Done(FleetAgentUse::ForwardedMode)) => {
             let used = match call {
                 ParsedUse::Named(call) => {
-                    store.secret_use_with_own_card(&call, fresh_card, card, clock)
+                    store.secret_use_with_own_card(&call, fresh_card, readiness.own, clock)
                 }
-                ParsedUse::ByTarget(call) => {
-                    store.secret_use_by_target_with_own_card(&call, fresh_card, card, clock)
-                }
+                ParsedUse::ByTarget(call) => store.secret_use_by_target_with_own_card(
+                    &call,
+                    fresh_card,
+                    readiness.own,
+                    clock,
+                ),
             };
             match used {
                 Ok(LocalUseOutcome::Done(outcome)) => Ok(outcome),
-                Ok(LocalUseOutcome::NeedsCardLifetime) => return Err(NeedsCardLifetime),
+                Ok(LocalUseOutcome::NeedsCardLifetime) => return Err(CardLookup::OwnLifetime),
                 Err(refusal) => Err(refusal),
             }
         }

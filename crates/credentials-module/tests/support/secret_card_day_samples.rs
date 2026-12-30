@@ -148,18 +148,6 @@ async fn the_vault_takes_back_the_card_that_gives_way() {
     assert_eq!(t.filings(), 9);
 }
 
-/// When the request of a reply was made: the time in the first ten characters of its id.
-fn requested_at_ms(reply: &Value) -> i64 {
-    let id = reply["request_id"].as_str().unwrap();
-    id.bytes().take(10).fold(0, |time, c| {
-        let digit = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-            .iter()
-            .position(|known| *known == c)
-            .unwrap();
-        time << 5 | digit as i64
-    })
-}
-
 /// A vault before the switch to fleet permissions, where the calling module files the card.
 async fn forwarded_vault() -> Fixture {
     let fixture = Fixture::on_machine(MIGRATION_MACHINE).await;

@@ -72,6 +72,19 @@ async fn sign_in_is_shown(asking: impl Future<Output = Result<Value, OutboundErr
 }
 
 impl Cingulate<'_> {
+    /// Ask just before creating a new head card. Filing checks again with its own budget.
+    pub(crate) async fn grant_hour_ready(&self) -> bool {
+        use crate::secret_ports::{read_catalog, CATALOG_WAIT};
+
+        let (catalog, apps) = tokio::join!(
+            read_catalog(Some(self.0)),
+            self.apps_show_hour(CATALOG_WAIT)
+        );
+        apps == HourReadiness::Ready
+            && hour_catalog_readiness(catalog.as_ref()) == HourReadiness::Ready
+            && catalog.as_ref().is_some_and(advertised)
+    }
+
     /// A single app must show and answer the whole card. Use one budget for the
     /// two independent reads, and don't reuse a previous affirmative answer.
     pub(crate) async fn program_input_ready(&self) -> bool {

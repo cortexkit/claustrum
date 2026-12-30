@@ -7720,9 +7720,10 @@ In fleet mode, an eligible call with no live grant replies
 `{"status":"approval_required","request_id":"<id>","expires_at_ms":<ms>}`. The vault files
 the card itself through `consent.request` as `reserved:claustrum`; callers never receive or
 file a fleet statement, so there is never a `statement_b64url`. The two members name the
-open card: `request_id` is its request, and `expires_at_ms` is when it ends. While the
-person's answer is being checked the card is still open, and `expires_at_ms` can be the
-later time by which that answer must have arrived. Both members are present, or neither.
+card: `request_id` is its request, and `expires_at_ms` is when the question ends. While a
+saved answer is being checked, a card with `grant.hour` still reports the question's own
+deadline, even if it has passed. An older-format card can report the later time by which
+the answer must have arrived. Both members are present, or neither.
 Neither means that no card was saved for the call: the person's group of computers has no
 name on this vault yet, the caller's stamp is older than one the vault has already seen, or
 this computer has no machine id. When the card [after a
@@ -7738,15 +7739,16 @@ program such as `sudo`.
 | an API key or a site login, on the vault's own card without a permission from a signed record (`secret_use`): a worker's | after 24 hours |
 | an API key or a site login in forwarded mode, whose caller declares `secret-card-day/v1` | after 24 hours |
 | an API key or a site login in forwarded mode, whose caller doesn't declare it, or on another computer | after 10 minutes |
-| an API key or a site login, on a card that also offers lasting permissions (`grant` with `alternatives`): a Fonso's own | after 10 minutes |
+| a Fonso's API key or site login on the vault's own card with `grant.hour` | after 24 hours |
+| a Fonso's API key or site login on the vault's own card without `grant.hour` | after 10 minutes |
 | `secret.ssh_sign`, `sudo`, `secret.prepare_delete` | after 10 minutes |
 | an automation's ([flow secrets](#flow-secrets-install-approval-run-time-use-and-revocation)) | after 24 hours |
 
-- *Why a card with lasting permissions ends after ten minutes.* The vault prepares the signed
-  record of each lasting choice when it files the card, and "For an hour" is one of them. Its
-  hour begins at the filing, so an hour later the card would offer a choice that gives nothing.
-  "Once" and "For a day" have no prepared record: the device signs their time with the yes. These
-  cards can wait for a day when the device signs the hour at approval instead.
+- *The two forms of "For an hour".* On the ten-minute card the vault prepares the hour
+  when it makes the question, so the hour starts then. With `grant.hour` the device signs
+  the hour at approval instead. The signed issue time sets its start and end, but access
+  begins only once the asking vault accepts the grant. "Once" and "For a day" still have
+  no prepared grant record: the device signs their time with the yes.
 - *`secret-card-day/v1`.* In forwarded mode the calling module files the card. A module declares
   the capability in `capabilities.provides` when that card stays open after the call has ended.
   An older module withdraws its card then. Approvals knows the withdrawn card by the request's
@@ -7766,14 +7768,23 @@ program such as `sudo`.
 The [recorded card and its late answers](../crates/credentials-module/tests/fixtures/secret-card-day-v1/README.md)
 are for the apps.
 
-**Filing a card with `grant.hour`.** The vault does not yet create these cards in normal
-use. Before the first send it checks that Approvals provides `grant-hour/v1` as well as
+**Filing a card with `grant.hour`.** In fleet mode, the vault can make this form for a
+new head Fonso request for an API key from `aft` by name or by target, or for a site
+login from `cerebellum` by name. That includes questions with the extra
+workers choice; the hour itself is only for the Fonso on this computer. Worker, local
+program and SSH cards do not use this form. `grant.hour` holds the reserved `grant_id`
+and `from`, the ID of the Fonso-only permanent option it is based on. Before making
+the question the vault reads the catalog and asks `consent.app_features` in parallel,
+waiting at most 500 ms for each. Unless the catalog and every active app confirm
+support as below, it makes the complete ten-minute card instead.
+
+Before the first send the vault checks that Approvals provides `grant-hour/v1` as well as
 the usual card capabilities. It also checks that at least one app is active and every
 active app supports the card, including `grant-hour`. Sign-in support is independent.
 The vault checks again after any intervening filing or answer read.
 
-A running Approvals entry that declares the capability counts even on older services.
-Only a complete catalog (`catalog_complete: true`) with a running Approvals entry can
+A unique running Approvals entry that declares the capability counts even on older services.
+Only a complete catalog (`catalog_complete: true`) with a unique running Approvals entry can
 confirm that the capability is missing. A restart, a missing entry or an unreadable
 reply leaves that check undecided. A negative result from either check ends the unsent
 request without a decline. Otherwise, if a check is undecided or a baseline capability

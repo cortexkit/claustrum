@@ -4005,7 +4005,7 @@ operation without changing existing grants. Snapshot the store before restarting
 each computer; a step-59 binary cannot open a step-60 store.
 
 **A daemon rollback copy stops being a rollback target at the next migration.** Rolling the
-daemon back is safe only while the target's migration chain is at least as new as the store's.
+daemon back requires the target's migration chain to be at least as new as the store's.
 A binary refuses to open a store ahead of its chain, naming both versions, but that refusal
 lives in the binary you roll back TO: a target that predates the refusal migrates and serves a
 schema it cannot reason about, and fails at the first write of the wrong shape. Check the
@@ -4021,6 +4021,16 @@ git merge-base --is-ancestor <newest-migration-commit> <target-rev> \
 A stale target is not a rollback. Restore the store alongside the binary from a backup taken
 before the migration (with its master key, [section 10](#10-backups-and-restore)), or roll
 forward.
+
+**Do not roll the vault back after it has created a card with `grant.hour`.** A vault from
+before this feature is unsupported on that data, even when its schema version matches and
+all the cards have closed: an accepted hour can outlive its card. If the clock is set back,
+old software can serve an accepted or recovered hour up to ten minutes before its signed
+start. It can accept a permanent answer the current vault would refuse because of its answer
+time or statement, lose an unsettled hour or a late answer, and send unsent or lost cards
+without checking for hour support. It may also return the ID and later answer deadline of
+an answer-only or settled card and keep counting it at the open-card limits until then. No
+migration gate or downgrade support was added for this feature.
 
 To roll back a binary: place the rollback copy by rename exactly as above, restart the module,
 and run `scripts/accept-deploy.sh` against the rev you rolled back to.

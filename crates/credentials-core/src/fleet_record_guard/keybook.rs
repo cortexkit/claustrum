@@ -391,4 +391,30 @@ mod tests {
         let key = keys.device(&fingerprint).unwrap();
         assert_eq!((key.registered_at_ms, key.removed_after), (300, Some(150)));
     }
+
+    #[test]
+    fn own_app_recording_keeps_one_period_while_the_paired_app_goes_and_returns() {
+        let recorded: Value = serde_json::from_str(include_str!(
+            "../../../credentials-module/tests/fixtures/callosum/own-app-key-v1/key-book.json"
+        ))
+        .unwrap();
+        let (_dir, _, store) = super::super::tests::rig();
+        let books = recorded["same_key_continuity"].as_array().unwrap();
+        assert_eq!(books.len(), 2);
+        for case in books {
+            let book = &case["guard"];
+            let id = book["devices"][0]["fingerprint"].as_str().unwrap();
+            let keys = WatchedKeyRows::decode(book, book["box_id"].as_str().unwrap())
+                .unwrap()
+                .verification_keys(&store)
+                .unwrap();
+            let key = keys.device(id).unwrap();
+            assert_eq!(
+                (key.registered_at_ms, key.removed_after),
+                (120, None),
+                "{}",
+                case["name"]
+            );
+        }
+    }
 }

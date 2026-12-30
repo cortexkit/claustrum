@@ -1885,6 +1885,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "callosum_fleet/inventory_tests.rs",
         "callosum_fleet/keybook.rs",
         "callosum_fleet/lifecycle.rs",
+        "callosum_fleet/own_app_vectors_tests.rs",
         "callosum_fleet/shown.rs",
         "callosum_fleet/shown_tests.rs",
         "callosum_fleet/tests.rs",

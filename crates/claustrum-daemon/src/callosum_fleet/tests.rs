@@ -27,6 +27,8 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 mod deny_producer;
 #[path = "inventory_tests.rs"]
 mod inventory_tests;
+#[path = "own_app_vectors_tests.rs"]
+mod own_app_vectors_tests;
 #[path = "../../../credentials-module/tests/fixtures/fleet_revoke_producer.rs"]
 mod producer;
 #[path = "../../../credentials-module/tests/fixtures/permissions_secret_fleet_producer.rs"]

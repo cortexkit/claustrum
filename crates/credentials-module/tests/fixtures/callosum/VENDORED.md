@@ -39,6 +39,10 @@ the corresponding test pins. A preview is pinned by digest until its tag is publ
 | `vault-approval-key/cases.json` | `test-vectors/vault-approval-key-v1/cases.json` | `vault-approval-key-vectors-v1.0` | `beb1b99684ea529022acdbb6f5e25955b03b6ab8` | `4606935e8d2f5cd3f8c976987925fc4b4b1bf2845d285799d039b59f6cb9a2f9` |
 | `vault-approval-key/README.md` | `test-vectors/vault-approval-key-v1/README.md` | `vault-approval-key-vectors-v1.0` | `beb1b99684ea529022acdbb6f5e25955b03b6ab8` | `5fd47efd47ca6c2495af4c843429003ce557b0f342062032c08d21ae9f506a7a` |
 | `vault-approval-key/SHA256SUMS` | `test-vectors/vault-approval-key-v1/SHA256SUMS` | `vault-approval-key-vectors-v1.0` | `beb1b99684ea529022acdbb6f5e25955b03b6ab8` | `24fd89559d42425e2821a054762e0bb7b3365011c4f7a0af12cefda30487ce29` |
+| `own-app-key-v1/paired-devices.json` | `test-vectors/own-app-key-v1/paired-devices.json` | `own-app-key-vectors-v1.0` (preview) | — | `86851f97396a7fe6775d15a53127933db3f4e31ddfb019aa6d737fdcf654dab9` |
+| `own-app-key-v1/key-book.json` | `test-vectors/own-app-key-v1/key-book.json` | `own-app-key-vectors-v1.0` (preview) | — | `80b8bc6af1cd45de7b23d1c65b970e16974b91a142081f5a0753bd5041f22ccd` |
+| `own-app-key-v1/README.md` | `test-vectors/own-app-key-v1/README.md` | `own-app-key-vectors-v1.0` (preview) | — | `7cdb0031c63776b9183b86920b8dc869640dbffc9a68f74e37ac129f1b80f6cc` |
+| `own-app-key-v1/SHA256SUMS` | `test-vectors/own-app-key-v1/SHA256SUMS` | `own-app-key-vectors-v1.0` (preview) | — | `f2221d45519796a831433ca0dc08a1597caaf8ae06390578b490fc1642c73a50` |
 
 The paired-devices fixture's own static key is `8520f009…4e6a`, and its documented
 member id is `fed-computer:300c9c9603b92a4b39ed3958bf924011` (the first 16 bytes of
@@ -59,3 +63,7 @@ The paired-devices-v9 fixture is replayed in the same file. Its phone rows also 
 key registration in `tests/support/phone_key_proofs.rs`.
 
 The vault-approval-key fixture is pinned and replayed in `src/approver_key_tests.rs`.
+
+The own-app-key-v1 fixture is replayed in
+`crates/claustrum-daemon/src/callosum_fleet/own_app_vectors_tests.rs`. Its `frames.json` and
+`devices-read.json` are kept only for `SHA256SUMS`: the vault never sees those messages.

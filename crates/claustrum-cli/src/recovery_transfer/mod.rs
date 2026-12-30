@@ -287,7 +287,7 @@ async fn start(
         replace,
         start_id: start_id.clone(),
     });
-    let (notify, sending) = oneshot::channel();
+    let (notify, mut sending) = oneshot::channel();
     let notify = Cell::new(Some(notify));
     let on_send = || {
         if let Some(notify) = notify.take() {
@@ -296,22 +296,29 @@ async fn start(
     };
     let reply = rpc.call(op, Some(&on_send));
     tokio::pin!(reply);
+    let mut lost_route = false;
     let sent = tokio::select! {
         biased;
-        stamp = sending => stamp.map_err(|_| (Failure::unconfirmed(), None))?,
+        stamp = &mut sending => stamp,
         result = &mut reply => {
-            // A challenge or local failure can complete without sending admin.op.
-            // A ready reply can also win this poll just after issuing the send.
-            return decode_start(result, offer, notify.take().is_none())
-                .map(|start| (start, FilingClock::new(Sample::now(), Duration::ZERO)))
-                .map_err(|failure| (failure, None));
+            let sent = notify.take().is_none();
+            if sent && matches!(result, RouteCommit::Indeterminate(_)) {
+                // The send and the lost reply can happen in the same poll. Use the send's
+                // timestamp and check the same start ID, without polling the finished RPC.
+                lost_route = true;
+                sending.await
+            } else {
+                return decode_start(result, offer, sent)
+                    .map(|start| (start, FilingClock::new(Sample::now(), Duration::ZERO)))
+                    .map_err(|failure| (failure, None));
+            }
         }
-    };
+    }
+    .map_err(|_| (Failure::unconfirmed(), None))?;
     let long_end = sent.elapsed + APPROVAL_RPC_MAX_WAIT;
     let mut next_read = sent.elapsed + MIN_STATUS_INTERVAL;
     let mut filing: Option<FilingClock> = None;
     let mut question = None;
-    let mut lost_route = false;
     loop {
         let next_event = async {
             let timing = async {

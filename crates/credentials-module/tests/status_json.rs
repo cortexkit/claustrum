@@ -464,6 +464,31 @@ fn recovery_transfer_status_names_passive_offers_and_requires_selection_on_confl
 }
 
 #[test]
+fn recovery_transfer_status_omits_invalid_offers() {
+    let vault = Vault::with_source("transfer-invalid-offers", true);
+    let mut invalid_id = offer();
+    invalid_id["recovery_key_id"] = json!("not-a-key-id");
+    let mut invalid_name = offer();
+    invalid_name["sender"]["name"] = json!("Studio\n\x1b[2J");
+    let human = vault.online_status_with_transfer(
+        &[],
+        credentials_core::admin_ops::status_result(&[], &[], 0, false),
+        TransferReply::Answer(transfer_status(
+            vec![invalid_id, offer(), invalid_name],
+            false,
+            Value::Null,
+        )),
+    );
+    let lines: Vec<_> = human
+        .lines()
+        .filter(|line| line.starts_with("Recovery key available"))
+        .collect();
+    assert_eq!(lines, [format!(
+        "Recovery key available (names used here): Studio-2 (aaaaaaaa) to Home (cccccccc), key ID {TRANSFER_KEY}."
+    )]);
+}
+
+#[test]
 fn recovery_transfer_answer_names_the_giver_without_changing_json() {
     let vault = Vault::with_source("transfer-answer", true);
     let run = |json_output: bool, local_desktop: bool, phone: bool| {

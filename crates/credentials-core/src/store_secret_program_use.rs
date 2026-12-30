@@ -888,6 +888,69 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
+    async fn a_file_check_is_reused_only_for_the_same_written_name() {
+        use super::super::secret_program_places::SecretProgramFile;
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+
+        let (root, store) = rig("program-input-written-name", 95);
+        let store = Arc::new(store);
+        let dir = root.canonicalize().unwrap();
+        let file = dir.join("tool");
+        #[cfg(target_os = "linux")]
+        let bytes = b"\x7fELF synthetic program";
+        #[cfg(target_os = "macos")]
+        let bytes = b"\xcf\xfa\xed\xfe synthetic program";
+        fs::write(&file, bytes).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut target = target();
+        target.written = file.to_str().unwrap().into();
+        target.program.clone_from(&target.written);
+        target.sha256 = format!("{:x}", Sha256::digest(bytes));
+        let owner = SecretProgramPlaceOwner {
+            name: "key",
+            incarnation: save_program_key(&store),
+            machine_id: Some("machine"),
+        };
+        store
+            .add_secret_program_place(
+                owner,
+                &target.written,
+                &SecretProgramFile {
+                    file: target.program.clone(),
+                    size: bytes.len() as u64,
+                    sha256: target.sha256.clone(),
+                },
+                1000,
+            )
+            .unwrap();
+        let (_, key) = store
+            .preflight_program_start("key", owner.machine_id, &scope(), &target, 1000)
+            .unwrap();
+        let first = store
+            .check_program_input_file(key.clone(), &target, ProgramInputRead::First)
+            .await
+            .unwrap();
+
+        let shell = dir.join("bash");
+        symlink(&file, &shell).unwrap();
+        target.written = shell.to_str().unwrap().into();
+        assert_eq!(
+            store
+                .check_program_input_file(key, &target, ProgramInputRead::Repeat(&first))
+                .await
+                .unwrap_err(),
+            ProgramInputError::Refused(ProgramRefusal::Rule(
+                secret_rules::program_place::Refused::Shell
+            )),
+            "the shell name must not inherit the inspection for the confirmed name"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
     async fn program_input_keeps_the_bound_place_and_never_files_after_reconfirmation() {
         use super::super::secret_program_places::SecretProgramFile;
         use crate::audit::{AuditCtx, AuditOp};

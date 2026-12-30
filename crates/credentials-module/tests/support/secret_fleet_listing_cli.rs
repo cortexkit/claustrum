@@ -362,6 +362,23 @@ fn check_desktop_permissions(verb: &str) {
         "state=live"
     )
     .contains("methods=GET,POST"));
+
+    if verb == "list" {
+        let mut reply = desktop_reply(&vault, &cases, "fleet_own_grants");
+        reply["result"]["shown_grants"] = shown_page()["result"]["shown_grants"].clone();
+        open_leased_store(&vault.data_dir, &vault.key_path)
+            .record_computer_names(&[(STUDIO.to_owned(), "Linden".to_owned())].into())
+            .unwrap();
+        let out = list_online(&vault, verb, reply);
+        let (stdout, stderr) = checked_text(&out);
+        assert!(out.status.success(), "{stderr}");
+        let hint = "  also allowed on Linden, see the end of this list";
+        let start = stdout.find("deploy-key agent_api_key active ").unwrap();
+        let hint_at = stdout.find(hint).expect(stdout);
+        let reports = stdout.find("Remote report:").expect(stdout);
+        assert!(start < hint_at && hint_at < reports, "{stdout}");
+        assert_eq!(stdout.matches(hint).count(), 1, "{stdout}");
+    }
     drop(vault);
 
     let vault = seed_vault(&format!("remote-{verb}"), &cases);
@@ -417,6 +434,21 @@ fn check_desktop_permissions(verb: &str) {
             "unconfirmed grant reported live: {row}"
         );
     }
+    open_leased_store(&vault.data_dir, &vault.key_path)
+        .record_computer_names(&[(LAPTOP.to_owned(), "Linden".to_owned())].into())
+        .unwrap();
+    let out = list_online(
+        &vault,
+        verb,
+        desktop_reply(&vault, &cases, "copy_secret_missing_here"),
+    );
+    let (stdout, stderr) = checked_text(&out);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stdout.contains(&format!("computer={LAPTOP} (Linden)")),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&format!("computer={STUDIO} ")), "{stdout}");
 }
 
 #[test]
@@ -507,6 +539,58 @@ fn shown_page() -> Value {
                        "duration": "version", "methods": ["GET"], "state": "live"}}
         ]
     }})
+}
+
+#[test]
+fn remote_permission_names_are_shown_for_both_verbs_and_revocation() {
+    let vault = GrantCliVault::new("shown-computer-names");
+    vault.bootstrap();
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    store
+        .record_computer_names(
+            &[
+                (LAPTOP.to_owned(), "Linden".to_owned()),
+                (STUDIO.to_owned(), "Linden".to_owned()),
+            ]
+            .into(),
+        )
+        .unwrap();
+    drop(store);
+    let mut page = shown_page();
+    page["result"]["shown_grants"][0]["grant"]["removing_since_ms"] = json!(1_700_000_000_000_i64);
+    for verb in ["list", "grants"] {
+        let out = list_online(&vault, verb, page.clone());
+        let (stdout, stderr) = checked_text(&out);
+        assert!(out.status.success(), "{stderr}");
+        assert!(
+            stdout.contains(&format!("computer={LAPTOP} (Linden)")),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("computer={STUDIO} (Linden)")),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("Revoking… waiting for Linden (since"),
+            "{stdout}"
+        );
+        assert!(stdout.contains(&shown_reference()), "{stdout}");
+    }
+    let reference = shown_reference();
+    let request = json!({"op":"admin.secret_revoke_grant", "v":2,
+        "shown":{"grant_id":SHOWN_ID, "computer":STUDIO, "record_digest":SHOWN_DIGEST}});
+    let out = admin_online(
+        &vault,
+        &["secret", "revoke", "--grant-id", &reference],
+        request,
+        Some((FrameType::Response, json!({"result":{"outcome":"revoked"}}))),
+    );
+    let (stdout, stderr) = checked_text(&out);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        stdout,
+        "Revocation has started. Access may still work on Linden.\n"
+    );
 }
 
 #[test]

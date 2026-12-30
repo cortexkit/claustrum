@@ -204,6 +204,7 @@ async fn workspace_scoped_identity_samples() {
         token_url: "https://example.test/token".into(),
         client_id: None,
         client_secret: None,
+        mcp_token_auth: None,
         service_resource: None,
         scopes: Vec::new(),
     };

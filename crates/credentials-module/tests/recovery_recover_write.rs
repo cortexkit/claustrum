@@ -386,7 +386,15 @@ fn recover_without_a_folder_changes_nothing_in_a_vault_that_opens() {
 #[test]
 fn recover_without_a_folder_recovers_a_vault_whose_key_is_gone() {
     // A lost key file, and records that name no key at all.
-    for record in [None, Some(""), Some("version:1\nunknown\n")] {
+    for (record, invalid) in [
+        (None, None),
+        (Some(""), Some("unknown version")),
+        (Some("version:1\nunknown\n"), Some("unknown backend")),
+        (
+            Some("version:1\nfile:relative.key\n"),
+            Some("must be absolute"),
+        ),
+    ] {
         let vault = Vault::usual("default-lost").provision();
         let (_, words) = vault.create(false);
         let master_id = vault.current().unwrap().key_id();
@@ -398,9 +406,20 @@ fn recover_without_a_folder_recovers_a_vault_whose_key_is_gone() {
             (true, "counting".into())
         );
         fs::remove_file(&vault.key_path).unwrap();
+        let marker = vault.data.join("key-source");
         match record {
-            Some(record) => fs::write(vault.data.join("key-source"), record).unwrap(),
-            None => vault.assert_source(),
+            Some(record) => fs::write(&marker, record).unwrap(),
+            None => fs::remove_file(&marker).unwrap(),
+        }
+        if let Some(detail) = invalid {
+            let setup = vault.command(&["bootstrap"]).output().unwrap();
+            assert_eq!(setup.status.code(), Some(4));
+            assert!(String::from_utf8_lossy(&setup.stderr).contains(detail));
+            assert_eq!(
+                fs::read_to_string(&marker).unwrap().as_str(),
+                record.unwrap()
+            );
+            assert!(vault.current().is_none());
         }
         vault
             .recover_with(with_systemd(vault.plain_recover(), &vault), &words, None)
@@ -421,6 +440,46 @@ fn recover_without_a_folder_recovers_a_vault_whose_key_is_gone() {
             .success("already_recovered", master_id);
         assert!(vault.everything() == before);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recovery_write_refuses_unrepairable_versions_before_the_lease_or_slots() {
+    let vault = Vault::usual("unrepairable-record").provision();
+    let marker = vault.data.join("key-source");
+    vault
+        .source()
+        .backend()
+        .store_slot(
+            &vault.data,
+            KeySlot::Next,
+            &MasterKey::from_bytes([0x45; 32]),
+        )
+        .unwrap();
+    let slots = [&vault.key_path, &vault.root.join("master.key.next")];
+    let before_slots = slots.map(|path| Secret::new(fs::read(path).unwrap()));
+    let lease = cortexkit_store::acquire_store_lease(&vault.descriptor()).unwrap();
+    for (bytes, detail) in [
+        ("version:9\nkeychain\n", "unknown version"),
+        ("version:2\nscope:bad\npending\n", "malformed version:2"),
+        ("version:1 \nunknown\n", "unknown version"),
+    ] {
+        fs::write(&marker, bytes).unwrap();
+        let before = vault.everything();
+        let output = with_systemd(vault.plain_recover(), &vault)
+            .arg("--words-stdin")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(4));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(detail));
+        assert!(vault.everything() == before);
+        for (path, before) in slots.into_iter().zip(&before_slots) {
+            assert!(fs::read(path).unwrap() == *before.expose());
+        }
+        assert!(!vault.root.join("arguments").exists());
+    }
+    drop(lease);
 }
 
 /// A stand-in for `systemd-creds`, so that this computer keeps a key by itself.
@@ -494,21 +553,26 @@ fn recover_without_a_folder_says_how_to_stop_a_running_vault() {
 }
 
 #[test]
-fn recovery_write_retries_after_install_without_a_second_used_row() {
+fn recovery_write_refuses_a_directory_at_key_source_before_install() {
     let vault = Vault::provisioned("install-cut");
-    let (_, words) = vault.create(false);
-    let master_id = vault.current().unwrap().key_id();
-    let copy = vault.copy("install-cut-copy");
+    vault.create(false);
+    let mut copy = vault.copy("install-cut-copy");
+    let destination = copy.root.join("home/share/cortexkit/claustrum");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    fs::rename(&copy.data, &destination).unwrap();
+    copy.data = destination;
     let record = copy.data.join("key-source");
-    let original = fs::read(&record).unwrap();
+    let before = fs::read(copy.db()).unwrap();
     fs::remove_file(&record).unwrap();
-    // A directory in the record's place makes publication fail after Current is installed.
     fs::create_dir(&record).unwrap();
-    let failed = copy.recover(&words, None);
-    assert_ne!(failed.code, Some(0));
-    assert!(failed.stdout.expose().is_empty());
-    assert_eq!(copy.current().unwrap().key_id(), master_id);
-    assert_eq!(copy.used_count(), 1);
+    let failed = copy.plain_recover().arg("--words-stdin").output().unwrap();
+    assert_eq!(failed.status.code(), Some(4));
+    assert!(failed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("key-source must be a regular file"));
+    assert!(copy.current().is_none());
+    assert_eq!(copy.used_count(), 0);
+    assert_eq!(fs::read(copy.db()).unwrap(), before);
+    assert!(record.is_dir());
     assert!(!fs::read_dir(&copy.data).unwrap().any(|entry| {
         entry
             .unwrap()
@@ -516,14 +580,6 @@ fn recovery_write_retries_after_install_without_a_second_used_row() {
             .to_string_lossy()
             .starts_with(".key-source.")
     }));
-
-    fs::remove_dir(&record).unwrap();
-    fs::write(&record, original).unwrap();
-    copy.recover(&words, None)
-        .success("already_recovered", master_id);
-    assert_eq!(copy.used_count(), 1);
-    copy.assert_source();
-    copy.assert_credential();
 }
 
 #[test]

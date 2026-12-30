@@ -66,6 +66,7 @@ pub mod provider_ids;
 pub mod push_key;
 pub use claustrum_model::record;
 pub mod recovery;
+pub mod recovery_transfer;
 pub use claustrum_providers::refresh_adapters;
 pub mod resolver;
 pub use claustrum_model::secret;

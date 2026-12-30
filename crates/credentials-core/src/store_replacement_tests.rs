@@ -35,6 +35,7 @@ fn login(adapter: &str, access: &str, refresh: &str) -> VaultRecord {
             token_url: String::new(),
             client_id: Some("fixture-client".into()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec![],
         },

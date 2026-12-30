@@ -36,6 +36,7 @@ fn mcp_record(adapter: &str, granted: Option<&[&str]>) -> VaultRecord {
             },
             client_id: Some("public-client".into()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec!["requested".into()],
         },

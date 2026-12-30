@@ -120,7 +120,10 @@ mod recovery_passkey_phone;
 mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
+mod recovery_transfer;
+use recovery_transfer::{local as transfer_local, peer as transfer_peer};
 mod secret_call_route;
+mod secret_copies;
 mod secret_delete_names;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
@@ -158,12 +161,11 @@ use credentials_core::enrollment::{EnrollmentDisposition, EnrollmentError, Enrol
 use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
 use credentials_core::recovery::RecoveryChangeActor;
 use credentials_core::refresh_adapters::registered_refresh_adapters;
-use credentials_core::resolver;
 use credentials_core::store::EncryptedStore;
 #[cfg(test)]
 use credentials_core::store::SelectorKind;
 use hub_tasks::AbortOnDrop;
-use launch_args::{key_path_from_args, parse_launch_args, resolver_config_from_env};
+use launch_args::{key_path_from_args, parse_launch_args};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subc_client_rs::{registration, ModuleStream};
@@ -1118,7 +1120,7 @@ where
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());
     let hub = start_hub(Arc::clone(&hub_health));
-    let _sharing_guards = hub_tasks::start(
+    let _sharing_guards = hub_tasks::start_observing(
         Arc::clone(surface.store()),
         outbound.clone(),
         async move {
@@ -1131,6 +1133,7 @@ where
         },
         admin.fleet_recovery(),
         admin.sync_outgoing(),
+        Some(Arc::clone(&surface.recovery_transfer_peers)),
     );
     let names_from = outbound.clone();
     let _computer_names_guard = AbortOnDrop(tokio::spawn(hub_tasks::keep_computer_names(
@@ -1152,8 +1155,12 @@ where
     let _login_move_guard = AbortOnDrop(tokio::spawn(Arc::clone(admin.login_moves()).run()));
     let _app_installation_guard =
         AbortOnDrop(tokio::spawn(Arc::clone(&admin).watch_app_installations()));
-    let _approvals =
-        access_cingulate::spawn_workers(surface.store(), &outbound, routes.phone_requests());
+    let _approvals = access_cingulate::spawn_workers(
+        surface.store(),
+        &outbound,
+        routes.phone_requests(),
+        &surface.recovery_transfer_peers,
+    );
     let _join_card_guard = access_cingulate::join::start(
         &surface,
         outbound.clone(),
@@ -1417,7 +1424,11 @@ async fn build_surface(
     let vault_id = credentials_core::vault_id_for(&data_dir)
         .ok_or_else(|| ModuleError::Message("cannot derive vault id from data dir".into()))?;
     let kimi_device_id_file = credentials_core::refresh_adapters::kimi::device_id_path(&data_dir);
-    let resolver_config = resolver_config_from_env(data_dir)?;
+    let (resolver_config, custody) = startup_frames::resolver_config_from_args(
+        data_dir,
+        &copied::effective_data_home(),
+        std::env::args_os().skip(1),
+    )?;
 
     // Open the store, resolve the master key from its plaintext fingerprint, then
     // migrate. Migration 10 needs the key before it can append its category-backfill
@@ -1439,7 +1450,8 @@ async fn build_surface(
     };
     let db_key_id = EncryptedStore::read_db_key_id(&store)
         .map_err(|e| ModuleError::Message(format!("read db key id: {e}")))?;
-    let key = resolver::resolve_for_startup(&resolver_config, db_key_id)
+    let key = custody
+        .resolve_for_startup(&resolver_config, db_key_id)
         .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
     // After key resolution, because the resolver creates the data dir and sets it
     // owner-only. Failing to write the descriptor only means engram keeps backing up
@@ -1464,6 +1476,7 @@ async fn build_surface(
 
     let store = EncryptedStore::open(store, key)
         .map_err(|e| ModuleError::Message(format!("open vault: {e}")))?;
+    store.refresh_key_name_record(&custody);
     store.grant_revoke_barrier().arm();
     let data_dir = &resolver_config.data_dir;
     store.catalog_trust().set_vault_dir(data_dir);
@@ -1929,6 +1942,7 @@ async fn handle_frame(
                         | recovery_status_route::DISCARD
                         | federation::sync_resolve::OP
                 ) || github_installations::is_picker_op(&r.method)
+                    || transfer_local::is_op(&r.method)
             }) {
                 let bind =
                     admin.capture_operator_bind(request.header.channel, request.header.epoch);
@@ -2181,7 +2195,7 @@ struct RouteRequest {
     header: subc_protocol::EnvelopeHeader,
     grant_deadline: grant_revoke_wait::Deadline,
     body: Result<ReadRequest, serde_json::Error>,
-    bus_hub_tls_body: Option<Box<[u8]>>,
+    strict_body: Option<Box<[u8]>>,
     fleet_ticket: Option<callosum_fleet::Ticket>,
     pending_confirmation: Option<read_surface::confirmed_account_token::Pending>,
 }
@@ -2201,17 +2215,21 @@ impl RouteRequest {
     fn decode(frame: Frame) -> Self {
         let mut body = serde_json::from_slice::<ReadRequest>(&frame.body);
         federation::shown_revoke::check_raw_params(&mut body, &frame.body);
-        // Keep the original rotation request so its strict decoder can reject
+        // Keep the original request so the strict decoders can reject
         // duplicate parameter names instead of seeing a last-value-wins JSON map.
-        let bus_hub_tls_body = body
+        let strict_body = body
             .as_ref()
-            .is_ok_and(|request| request.method == OP_BUS_HUB_TLS_ROTATE)
+            .is_ok_and(|r| {
+                r.method == OP_BUS_HUB_TLS_ROTATE
+                    || transfer_peer::is_op(&r.method)
+                    || transfer_local::is_op(&r.method)
+            })
             .then(|| frame.body.into_boxed_slice());
         Self {
             header: frame.header,
             grant_deadline: grant_revoke_wait::Deadline::from_arrival(),
             body,
-            bus_hub_tls_body,
+            strict_body,
             fleet_ticket: None,
             pending_confirmation: None,
         }
@@ -2232,6 +2250,8 @@ impl std::fmt::Debug for ReadRequest {
                 | federation::ingress::OP_CLEAR_CONDITION
                 | secret_phone::OP_ACCESS_APPROVE
                 | secret_phone::KEY_DEPOSIT_OP
+                | secret_copies::CHECK_OP
+                | secret_copies::COPIES_OP
                 | callosum_fleet::DELIVER
                 | callosum_fleet::SHOWN
                 | policy_token::OP_POLICY_TOKEN
@@ -2250,6 +2270,7 @@ impl std::fmt::Debug for ReadRequest {
                 | approver_key::SIGN
                 | approver_key::TAP_SIGN
         ) || login_daemon::Method::parse(&self.method).is_some()
+            || transfer_local::is_op(&self.method)
         {
             request.finish_non_exhaustive()
         } else {
@@ -2302,6 +2323,8 @@ fn secret_carrier(
                 body.method.as_str(),
                 secret_phone::HOME_OP
                     | secret_phone::LIST_OP
+                    | secret_copies::CHECK_OP
+                    | secret_copies::COPIES_OP
                     | secret_phone::DELETE_OP
                     | "secret.approve"
                     | desktop_confirm::BATCH_OP
@@ -2353,7 +2376,11 @@ async fn dispatch_request(
         return approver_key::serve(op, decoded, writer, surface, admin, bind, routes).await;
     }
     let method = decoded.body.as_ref().ok();
-    if let Some(body) = decoded.bus_hub_tls_body {
+    if let Some(body) = decoded.strict_body {
+        if let Some(request) = method.filter(|r| transfer_peer::is_op(&r.method)) {
+            return transfer_peer::serve(writer, header, surface, admin, &caller, request, &body)
+                .await;
+        }
         return Box::pin(bus_hub_tls::serve(
             writer,
             header,
@@ -2570,6 +2597,8 @@ async fn dispatch_request(
                         request.method.as_str(),
                         secret_phone::HOME_OP
                             | secret_phone::LIST_OP
+                            | secret_copies::CHECK_OP
+                            | secret_copies::COPIES_OP
                             | secret_phone::DELETE_OP
                             | connect_describe::OP
                     )
@@ -2874,6 +2903,9 @@ async fn serve_operator(
         .await
     } else if method == recovery_import_route::IMPORT {
         recovery_import_route::serve(surface, routes, header, bind, admin, params).await
+    } else if transfer_local::is_op(&method) {
+        let params = (&params, request.strict_body.as_deref());
+        transfer_local::serve_desktop(&method, surface, routes, header, bind, admin, params).await
     } else if matches!(
         method.as_str(),
         recovery_status_route::STATUS | recovery_status_route::DISCARD
@@ -4253,6 +4285,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             callosum_fleet::DENY_CAPABILITY.to_owned(),
             approver_key::LIFT_CAPABILITY.to_owned(),
             approver_key::TAP_CAPABILITY.to_owned(),
+            transfer_local::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
             // Connected Devices also delivers the vault's grants and revokes that name only
@@ -4271,6 +4304,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             secret_use::WORKERS_CHOICE_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
             "secret-delete-elsewhere/v1".to_owned(),
+            secret_copies::CAPABILITY.to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -4281,22 +4315,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         serde_json::Map::from_iter([("shares".to_owned(), json!([{
             "id": "vault",
             "label": "Use sign-ins and secrets saved here",
-            "operations": [
-                federation::ingress::OP_REMOTE_TOKEN,
-                federation::ingress::OP_REPORT_AUTH_FAILURE,
-                federation::ingress::OP_REPORT_CONDITION,
-                federation::ingress::OP_CLEAR_CONDITION,
-                federation::ingress::OP_TRANSFER_DELIVER,
-                federation::ingress::OP_SECRET_USE,
-                federation::ingress::OP_SECRET_TARGETS,
-                federation::ingress::OP_SECRET_SSH_SIGN,
-                federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
-                federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
-                federation::ingress::OP_SECRET_GRANT_STATES,
-                federation::ingress::OP_LOGIN_MOVE_READY,
-                federation::ingress::OP_LOGIN_MOVE_TAKE,
-                federation::ingress::OP_LOGIN_MOVE_CANCEL,
-            ],
+            "operations": federation::ingress::FEDERATION_OPS,
             "peer_classes": ["computer"],
         }]))]),
     ), (
@@ -4465,7 +4484,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         // out loud is that the manifest stops depending on an upstream default staying
         // what it is.
         concurrency: Concurrency::ModuleManaged,
-        operations: manage_phone::with_operations(vec![
+        operations: transfer_peer::with_operations(manage_phone::with_operations(vec![
             ManagementOperation { name: "secret.phone_keys_register".into(), description: Some("Register the public keys a phone uses to protect secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.deposit_keys".into(), description: Some("Show the public keys used to protect a deposited secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.deposit".into(), description: Some("Save a secret typed on this device in the vault.".into()), kind: ManagementOperationKind::Mutate },
@@ -4476,6 +4495,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "access.approve".into(), description: Some("Allow a plugin to use the requested sign-in or key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on the phone or a Desktop.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: secret_copies::CHECK_OP.into(), description: Some("Check what a paired computer reported having.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: secret_copies::COPIES_OP.into(), description: Some("List keys and passwords to change after removal.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Revoke a Fonso's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             // Which vault holds this account's secrets, so a phone finds the home from a field it reads.
@@ -4565,6 +4586,9 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.password_file_create".into(), description: Some("Make a password-protected recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_import".into(), description: Some("Use a recovery key from your other computers on this vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.status".into(), description: Some("Show whether this vault and its fleet keep a recovery key.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: transfer_local::STATUS.into(), description: Some("Show recovery key offers and transfers for this vault.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: transfer_local::CANCEL.into(), description: Some("Stop a recovery key transfer before it commits.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: transfer_local::START.into(), description: Some("Ask to receive a recovery key from a paired computer.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "sync.resolve".into(), description: Some("Keep one copy of a synced key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_change_discard".into(), description: Some("Discard an unfinished recovery key change without creating a key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
@@ -4849,7 +4873,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 description: Some("Stop a paired computer's sign-in from moving here, unless it has arrived.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
-        ]),
+        ])),
         config_schema: json!({ "type": "object" }),
         observability: Vec::new(),
         identity_scope: Vec::new(),
@@ -4912,6 +4936,9 @@ pub mod probe {
 
 #[cfg(test)]
 mod tests {
+    mod recovery_transfer_loop_tests {
+        include!("recovery_transfer_loop_tests.rs");
+    }
     mod incarnation_tests {
         include!("incarnation_tests.rs");
     }
@@ -5082,6 +5109,64 @@ mod tests {
         assert!(!local.exists(), "even the Local directory must stay absent");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn startup_never_uses_an_operator_or_legacy_slot_for_scoped_or_invalid_custody() {
+        use credentials_core::resolver::{
+            encode_key_source_v2, KeyScope, KeySource, MasterKeyError,
+        };
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = credentials_core::test_support::TestTempDir::new("daemon-scoped-startup");
+        let data_dir = root.canonicalize().unwrap().join("claustrum");
+        std::fs::create_dir(&data_dir).unwrap();
+        let key_folder = data_dir.with_file_name("claustrum-key");
+        std::fs::create_dir(&key_folder).unwrap();
+        std::fs::set_permissions(&key_folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let legacy = key_folder.join("sealed-key.json");
+        std::fs::write(&legacy, b"this file must not be opened").unwrap();
+        cortexkit_lease::protect_file(&legacy).unwrap();
+        let source = data_dir.join("key-source");
+        let scope = KeyScope::from_bytes([0x8a; 16]);
+        let override_path = root.join("never-created.key");
+        let args = || ["--key-path".into(), override_path.clone().into_os_string()];
+        let startup_error =
+            |args: [std::ffi::OsString; 2]| match super::startup_frames::resolver_config_from_args(
+                data_dir.clone(),
+                &root,
+                args,
+            ) {
+                Ok(_) => panic!("startup must refuse before opening a key"),
+                Err(error) => error.to_string(),
+            };
+
+        std::fs::write(&source, b"version:3\n").unwrap();
+        let invalid = startup_error(args());
+        assert!(invalid.contains("version"), "{invalid}");
+        assert!(!invalid.contains("override"), "{invalid}");
+
+        std::fs::write(
+            &source,
+            encode_key_source_v2(scope, Some(&KeySource::Password)).unwrap(),
+        )
+        .unwrap();
+        let conflict = startup_error(args());
+        assert!(conflict.contains("remove the conflicting"), "{conflict}");
+        let (config, custody) =
+            super::startup_frames::resolver_config_from_args(data_dir.clone(), &root, []).unwrap();
+        assert_eq!(config.source, KeySource::Password);
+        assert!(matches!(
+            custody.resolve_for_startup(&config, None),
+            Err(MasterKeyError::SetupIncomplete { .. })
+        ));
+        assert_eq!(
+            std::fs::read(&legacy).unwrap(),
+            b"this file must not be opened"
+        );
+        assert_eq!(std::fs::read_dir(&key_folder).unwrap().count(), 1);
+        assert!(!override_path.exists());
+    }
+
     #[test]
     fn daemon_uses_shared_record_and_key_path_override_rules() {
         use credentials_core::resolver::KeySource;
@@ -5098,12 +5183,15 @@ mod tests {
         )
         .unwrap();
         let args = vec!["--key-path".into(), key_path.clone().into_os_string()];
-        let daemon = super::launch_args::resolver_config_from_args(data_dir.clone(), args).unwrap();
+        let (daemon, _) =
+            super::startup_frames::resolver_config_from_args(data_dir.clone(), &root, args)
+                .unwrap();
         let shared = credentials_core::resolver::key_source(&data_dir, Some(&key_path)).unwrap();
         assert_eq!(daemon.source, shared);
         assert_eq!(daemon.source, KeySource::OperatorPath { path: key_path });
-        assert!(super::launch_args::resolver_config_from_args(
+        assert!(super::startup_frames::resolver_config_from_args(
             data_dir,
+            &root,
             vec!["--key-path".into(), root.join("other.key").into_os_string()]
         )
         .is_err());
@@ -5199,6 +5287,7 @@ mod tests {
                 "fleet-deny-sign/v1",
                 "approver-sign-lift/v1",
                 "approver-tap-key/v1",
+                "recovery-key-transfer/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "fleet-guard-others/v1",
@@ -5212,6 +5301,7 @@ mod tests {
                 "secret-workers-choice/v1",
                 "agent-data/v1",
                 "secret-delete-elsewhere/v1",
+                "secret-copies/v1",
             ]
         );
     }
@@ -5305,6 +5395,8 @@ mod tests {
                 "secret.deposit_keys"
                     | connect_describe::OP
                     | "secret.list"
+                    | secret_copies::CHECK_OP
+                    | secret_copies::COPIES_OP
                     | "secret.home"
                     | "secret.targets"
                     | "secret.flow_install_status"
@@ -5455,6 +5547,8 @@ mod tests {
             ),
             ("access.approve", "Approve a plugin's access"),
             ("secret.list", "List secrets"),
+            ("secret.copies_check", "Check for copies"),
+            ("secret.copies", "List keys and passwords to change"),
             ("secret.delete", "Delete a secret"),
             ("secret.revoke_grant", "Stop a Fonso from using a secret"),
             ("secret.home", "Show where secrets are kept"),
@@ -5561,6 +5655,9 @@ mod tests {
             ),
             ("recovery.key_import", "Import a recovery key"),
             ("recovery.status", "Show recovery key status"),
+            ("recovery.transfer_status", "Show recovery key transfers"),
+            ("recovery.transfer_cancel", "Cancel a recovery key transfer"),
+            ("recovery.transfer_start", "Request a recovery key transfer"),
             ("sync.resolve", "Keep one copy of a synced key"),
             (
                 "recovery.key_change_discard",
@@ -5626,6 +5723,11 @@ mod tests {
             ("credential.report_condition", "Report a sign-in problem"),
             ("credential.clear_condition", "Clear a sign-in problem"),
             ("federation.remote_token", "Provide a sign-in token"),
+            ("federation.recovery_key_request", "Request a recovery key"),
+            (
+                "federation.recovery_key_collect",
+                "Read a recovery key request",
+            ),
             (
                 "federation.report_auth_failure",
                 "Report a shared sign-in rejection",
@@ -5834,6 +5936,14 @@ mod tests {
                 "federation.login_move_cancel",
                 ManagementOperationKind::Mutate,
             ),
+            (
+                federation::ingress::OP_RECOVERY_KEY_REQUEST,
+                ManagementOperationKind::Mutate,
+            ),
+            (
+                federation::ingress::OP_RECOVERY_KEY_COLLECT,
+                ManagementOperationKind::Query,
+            ),
         ] {
             assert!(federation::is_federation_op(op), "{op} must be allowlisted");
             assert!(
@@ -5981,6 +6091,7 @@ mod tests {
                 token_url: "https://example.invalid/token".into(),
                 client_id: None,
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             },
@@ -6278,6 +6389,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: Vec::new(),
                     },
@@ -8913,6 +9025,8 @@ mod tests {
                         | secret_phone::OP_ACCESS_APPROVE
                         | secret_phone::OP_PASSKEY_SEAL_PHONE
                         | secret_phone::LIST_OP
+                        | secret_copies::CHECK_OP
+                        | secret_copies::COPIES_OP
                         | secret_phone::DELETE_OP
                         | connect_describe::OP
                         | secret_phone::HOME_OP => {
@@ -9098,6 +9212,7 @@ mod tests {
                 token_url: "https://token.test".into(),
                 client_id: None,
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: vec![],
             },
@@ -9959,10 +10074,11 @@ mod tests {
         assert_eq!(
             calls.iter().map(|(method, _)| *method).collect::<Vec<_>>(),
             // The alert secrets belong to this computer's own keys, so they don't
-            // depend on where the account's secrets live.
+            // depend on where the account's secrets live. The copies queries run
+            // through AdminSurface, not the standalone phone store dispatcher.
             secret_phone::PHONE_OPS
                 .into_iter()
-                .filter(|op| *op != push_keys::SECRETS_READ)
+                .filter(|op| *op != push_keys::SECRETS_READ && !secret_copies::is_op(op))
                 .collect::<Vec<_>>()
         );
         for (method, params) in &calls {
@@ -11635,6 +11751,7 @@ mod tests {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             },
@@ -12371,6 +12488,7 @@ mod tests {
                         token_url: "https://token.test".into(),
                         client_id: None,
                         client_secret: None,
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: vec![],
                     },
@@ -14785,6 +14903,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: Vec::new(),
                     },
@@ -16220,6 +16339,7 @@ mod tests {
                 token_url: "https://oauth2.googleapis.com/token".to_string(),
                 client_id: Some("client".to_string()),
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             },
@@ -17521,6 +17641,7 @@ mod tests {
             token_url: "https://api.anthropic.com/v1/oauth/token".to_string(),
             client_id: Some("client".to_string()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };
@@ -17900,6 +18021,7 @@ mod tests {
             token_url: "https://example.invalid/token".to_string(),
             client_id: Some("client".to_string()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };
@@ -22112,6 +22234,7 @@ mod tests {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };
@@ -22286,6 +22409,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: Vec::new(),
                     },
@@ -22465,6 +22589,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: Vec::new(),
                     },
@@ -23023,6 +23148,7 @@ mod tests {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             },
@@ -23341,6 +23467,7 @@ mod tests {
                     token_url: "https://example.invalid/token".into(),
                     client_id: None,
                     client_secret: None,
+                    mcp_token_auth: None,
                     service_resource: None,
                     scopes: Vec::new(),
                 },
@@ -24032,6 +24159,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: Vec::new(),
                     },
@@ -24194,6 +24322,7 @@ mod tests {
                         token_url: "https://example.invalid/token".into(),
                         client_id: None,
                         client_secret: None,
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: Vec::new(),
                     },
@@ -24430,6 +24559,7 @@ mod tests {
             token_url: "https://auth.openai.com/oauth/token".to_string(),
             client_id: Some("app_x".to_string()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };
@@ -24536,6 +24666,7 @@ mod tests {
                 token_url: "https://auth.openai.com/oauth/token".to_string(),
                 client_id: Some("app_x".to_string()),
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             },
@@ -24607,6 +24738,7 @@ mod tests {
             token_url: "https://api.anthropic.com/v1/oauth/token".to_string(),
             client_id: Some("client".to_string()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };
@@ -24704,6 +24836,7 @@ mod tests {
             token_url: "https://example.invalid/token".to_string(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };
@@ -25002,6 +25135,7 @@ mod tests {
     ///             names and titles), before any connection exists; no store is read
     ///   writeln!  startup thread protection failed; reports only the OS error
     ///   writeln!  offline copy check: fixed status, reason and possible remedies only
+    ///   writeln!  offline preparation: fixed success and optional operator-file advice only
     ///   eprintln! launch refusal: the offending argument text and fixed usage words
     ///             only, before any connection exists; never store or secret bytes
     ///   eprintln! the logger failed to install (no request has been read yet)
@@ -25224,6 +25358,7 @@ mod tests {
             include_str!("startup_frames.rs"),
             include_str!("new_vault_mode.rs"),
             include_str!("copied.rs"),
+            include_str!("copied_separate.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -25252,7 +25387,7 @@ mod tests {
         );
         assert_eq!(
             observed,
-            (0, 4, 2, 78, 0, 0, 2, 2),
+            (0, 4, 3, 78, 0, 0, 2, 2),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, print, other, reports, required). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -25287,6 +25422,10 @@ mod tests {
         }
         assert_eq!(
             output_site_arguments(include_str!("copied.rs"), &shapes),
+            vec![("writeln".into(), "output, \"{answer}\"".into())]
+        );
+        assert_eq!(
+            output_site_arguments(include_str!("copied_separate.rs"), &shapes),
             vec![("writeln".into(), "output, \"{answer}\"".into())]
         );
         assert_eq!(

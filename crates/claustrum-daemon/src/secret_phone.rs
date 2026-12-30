@@ -46,7 +46,7 @@ const MAX_DESCRIBED_PROVIDERS: usize = 32;
 const MAX_DESCRIBED_RESOURCES: usize = 32;
 // THRESHOLD: limit the byte length of a user-supplied credential id suffix.
 const MAX_KEY_LABEL_BYTES: usize = 64;
-pub const PHONE_OPS: [&str; 12] = [
+pub const PHONE_OPS: [&str; 14] = [
     "secret.phone_keys_register",
     "secret.deposit_keys",
     "secret.deposit",
@@ -56,6 +56,8 @@ pub const PHONE_OPS: [&str; 12] = [
     OP_ACCESS_APPROVE,
     OP_PASSKEY_SEAL_PHONE,
     LIST_OP,
+    crate::secret_copies::CHECK_OP,
+    crate::secret_copies::COPIES_OP,
     DELETE_OP,
     REVOKE_OP,
     push_keys::SECRETS_READ,

@@ -2,6 +2,13 @@
 
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[cfg(target_os = "linux")]
+#[path = "support/recovery_transfer_route.rs"]
+mod recovery_transfer_route;
+#[cfg(target_os = "linux")]
+#[path = "common/route_daemon.rs"]
+#[allow(dead_code)]
+mod route_daemon;
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
 
@@ -460,6 +467,7 @@ fn recovery_import_validates_usage_before_touching_a_missing_store() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.starts_with("ck auth recovery-key import --expect-id <32 hex>"));
     assert!(help.contains("--recovery-file <file>") && help.contains("--replace"));
+    assert!(help.contains("--from-other-computer") && help.contains("--json"));
     for flag in ["--words-stdin", "--password-stdin"] {
         assert_eq!(
             help.lines()
@@ -492,6 +500,112 @@ fn recovery_import_validates_usage_before_touching_a_missing_store() {
     );
     assert!(!vault.data.exists());
     assert!(!vault.key_path.exists());
+}
+
+#[test]
+fn recovery_import_peer_form_never_takes_material_or_uses_an_offline_vault() {
+    let vault = Vault::new("peer-offline");
+    let command = ["recovery-key", "import", "--from-other-computer", "--json"];
+    for input in [
+        &["--words-stdin"][..],
+        &["--password-stdin"],
+        &["--passkey-secret-stdin"],
+        &["--recovery-file", "missing-file"],
+    ] {
+        let output = vault.output(&[&command[..], input].concat());
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains("cannot be used with a recovery file or stdin flags"),
+            "{err}"
+        );
+    }
+    let output = vault.output(&command);
+    assert_eq!(output.status.code(), Some(1));
+    let fixture = include_str!("fixtures/recovery-transfer-v1/cli-results.jsonl");
+    let sample = fixture
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|sample| sample["case"] == "vault_not_running")
+        .unwrap();
+    let expected_stdout = format!("{}\n", sample["stdout"]);
+    assert_eq!(output.stdout, expected_stdout.as_bytes());
+    let expected = "The vault isn't running on this computer. Run `ck module start claustrum` and try again. (vault_not_running)\n";
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+
+    let output = vault.output(&command[..3]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    assert!(!vault.data.exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn recovery_import_peer_status_read_does_not_take_over_terminal() {
+    use recovery_transfer_route::{serve_status_op, TransferReply};
+    use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
+    use serde_json::{json, Value};
+
+    if subc_os::effective_uid() == 0 {
+        // The confirmation guard is already a no-op for root.
+        return;
+    }
+    let vault = Vault::initialized("peer-status-terminal");
+    let vault_id = credentials_core::vault_id_for(&vault.data)
+        .unwrap()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let key_id = vault.master().key_id().to_hex();
+    let (send_tty, recv_tty) = tokio::sync::oneshot::channel::<fs::File>();
+    let peer = route_daemon::spawn_route_server(&vault.root, move |stream| async move {
+        let tty = recv_tty.await.unwrap();
+        serve_status_op(
+            stream,
+            json!({"op":"recovery.transfer_status","v":2}),
+            TransferReply::Answer(json!({
+                "boot_id":"00000000000000000000000000000000",
+                "offers":[], "offers_reason":"no_computer", "conflict":false, "transfer":null,
+            })),
+            key_id,
+            vault_id,
+            || {
+                // Simulate another question turning echo off while the status
+                // request is in flight. A guard for this read would restore it.
+                let mut mode = tcgetattr(&tty).unwrap();
+                assert!(mode.local_modes.contains(LocalModes::ECHO));
+                mode.local_modes.remove(LocalModes::ECHO);
+                tcsetattr(&tty, OptionalActions::Now, &mode).unwrap();
+            },
+        )
+        .await;
+    });
+    let mut command = vault.command(&["recovery-key", "import", "--from-other-computer", "--json"]);
+    command.arg("--subc").arg(&peer.connection);
+    let mut tty = None;
+    let (status, screen, stdout) =
+        terminal_cli::run_with_terminal_agent(command, |master, slave| {
+            let mut mode = tcgetattr(slave).unwrap();
+            mode.local_modes.insert(LocalModes::ECHO);
+            tcsetattr(slave, OptionalActions::Now, &mode).unwrap();
+            // Closing the last master hangs up the terminal before echo can be checked.
+            tty = Some((master.try_clone().unwrap(), slave.try_clone().unwrap()));
+            send_tty.send(slave.try_clone().unwrap()).unwrap();
+        });
+    drop(peer);
+    assert_eq!(status.code(), Some(1), "{screen}");
+    let receipt: Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(receipt["error"]["code"], "recovery_no_offer");
+    let (_master, slave) = tty.unwrap();
+    assert!(
+        !tcgetattr(slave)
+            .unwrap()
+            .local_modes
+            .contains(LocalModes::ECHO),
+        "the status read restored terminal echo owned by another question"
+    );
 }
 
 #[test]

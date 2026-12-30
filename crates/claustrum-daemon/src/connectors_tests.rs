@@ -151,7 +151,7 @@ mod connectors_contract {
         VaultRecord::new_oauth("test", adapter, credentials_core::oauth::OAuthCredential {
             access_token: "synthetic".to_owned().into(), refresh_token: "synthetic".to_owned().into(), expires_at_ms: None,
             token_url: String::new(), client_id: None, client_secret: None,
-                service_resource: None, scopes: vec![],
+            mcp_token_auth: None, service_resource: None, scopes: vec![],
         }, vec![2])
     }
 
@@ -1353,11 +1353,13 @@ mod connectors_contract {
                 | crate::recovery_create_route::CONFIRM
                 | crate::recovery_file_route::PASSWORD_FILE_CREATE
                 | crate::recovery_import_route::IMPORT
+                | crate::transfer_local::CANCEL
+                | crate::transfer_local::START
                 | crate::recovery_status_route::DISCARD => {
                     assert!(matches!(op.kind, ManagementOperationKind::Mutate));
                     None
                 }
-                crate::recovery_status_route::STATUS => {
+                crate::recovery_status_route::STATUS | crate::transfer_local::STATUS => {
                     assert!(matches!(op.kind, ManagementOperationKind::Query));
                     None
                 }
@@ -1372,6 +1374,8 @@ mod connectors_contract {
                 | "secret.approve"
                 | "secret.approve_batch"
                 | "secret.list"
+                | crate::secret_copies::CHECK_OP
+                | crate::secret_copies::COPIES_OP
                 | "secret.delete"
                 | "secret.revoke_grant"
                 | "secret.home"
@@ -1434,6 +1438,14 @@ mod connectors_contract {
                 | federation::ingress::OP_LOGIN_MOVE_READY
                 | federation::ingress::OP_LOGIN_MOVE_TAKE
                 | federation::ingress::OP_LOGIN_MOVE_CANCEL => None,
+                federation::ingress::OP_RECOVERY_KEY_REQUEST => {
+                    assert!(matches!(op.kind, ManagementOperationKind::Mutate));
+                    None
+                }
+                federation::ingress::OP_RECOVERY_KEY_COLLECT => {
+                    assert!(matches!(op.kind, ManagementOperationKind::Query));
+                    None
+                }
                 // Fleet admission uses the attested caller and method, not a grant selector.
                 name if crate::fleet_ops::OPS.contains(&name) => None,
                 // The fleet record guard and signing operations admit only Connected

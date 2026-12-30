@@ -91,6 +91,47 @@ pub(super) fn choose(
     platform: &str,
     backends: Backends,
 ) -> Result<KeyChoice, MasterKeyError> {
+    choose_with_custody(data_dir, flag_path, env_path, platform, backends, None)
+}
+
+impl super::Custody {
+    /// Check setup eligibility without accepting scoped custody or using legacy names
+    /// if a matching key-name record appears during discovery.
+    pub fn choose_legacy(&self, flag_path: Option<&Path>) -> Result<KeyChoice, MasterKeyError> {
+        let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+        self.require_legacy(
+            flag_path.is_some()
+                || env_path
+                    .as_ref()
+                    .is_some_and(|path| !path.as_os_str().is_empty()),
+            super::CustodyOperation::Normal,
+        )?;
+        let dir = self.vault_dir();
+        let result = choose_with_custody(
+            dir,
+            flag_path,
+            env_path.as_deref(),
+            std::env::consts::OS,
+            &KeySource::backend,
+            Some(self),
+        );
+        self.recheck(dir)?;
+        result
+    }
+}
+
+fn choose_with_custody(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+    env_path: Option<&Path>,
+    platform: &str,
+    backends: Backends,
+    custody: Option<&super::Custody>,
+) -> Result<KeyChoice, MasterKeyError> {
+    let slot_backend = |source: &KeySource| match custody {
+        Some(custody) => custody.named_backend(source),
+        None => backends(source),
+    };
     let state = source_record::store_key_state(data_dir)?;
     let found = |source, existing| KeyChoice {
         source: Some(source),
@@ -102,7 +143,7 @@ pub(super) fn choose(
     {
         let recorded = source_record::read_key_source(data_dir)?.is_some();
         let existing = state != StoreKeyState::NeverKeyed
-            || match backends(&source).load_slot(data_dir, KeySlot::Current) {
+            || match slot_backend(&source).load_slot(data_dir, KeySlot::Current) {
                 Ok(key) => key.is_some(),
                 // A record says that there is a key. That it can't be read now, or that a
                 // named key file can't be used, is for the command that needs it to report.
@@ -113,7 +154,7 @@ pub(super) fn choose(
     if state != StoreKeyState::NeverKeyed {
         let source = if native_source_for(platform) == KeySource::Keychain {
             let source = KeySource::Keychain;
-            (platform == "macos" && has_key(backends(&source).as_ref(), data_dir)?)
+            (platform == "macos" && has_key(slot_backend(&source).as_ref(), data_dir)?)
                 .then_some(source)
         } else if state == StoreKeyState::Unverified {
             None
@@ -122,7 +163,7 @@ pub(super) fn choose(
                 data_dir,
                 source_record::store_key_id(data_dir)?,
                 platform,
-                backends,
+                &slot_backend,
             ) {
                 Unrecorded::Found(source) => Some(source),
                 Unrecorded::Locked => Some(KeySource::Password),
@@ -138,7 +179,8 @@ pub(super) fn choose(
         let backend = backends(&source);
         match try_store(backend.as_ref(), data_dir) {
             Ok(()) => {
-                let existing = data_dir.exists() && has_key(backend.as_ref(), data_dir)?;
+                let existing =
+                    data_dir.exists() && has_key(slot_backend(&source).as_ref(), data_dir)?;
                 return Ok(KeyChoice {
                     source: Some(source),
                     existing,
@@ -255,6 +297,54 @@ pub fn key_status(
     Ok(Some((config.source, open.map(drop))))
 }
 
+impl super::Custody {
+    /// Look at the recorded backend with this operation's names, without migrating custody.
+    #[allow(clippy::type_complexity)]
+    pub fn key_status(
+        &self,
+        flag_path: Option<&Path>,
+    ) -> Result<Option<(KeySource, Result<(), MasterKeyError>)>, MasterKeyError> {
+        let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+        let has_override = flag_path.is_some()
+            || env_path
+                .as_ref()
+                .is_some_and(|path| !path.as_os_str().is_empty());
+        if self.pending_never_keyed(has_override)? {
+            return Ok(None);
+        }
+        let source = self.recorded_or_requested(flag_path, env_path.as_deref())?;
+        let data_dir = self.vault_dir();
+        let key_id = source_record::store_key_id(data_dir)?;
+        let source = match (source, key_id) {
+            (Some(source), _) => source,
+            (None, None) => return Ok(None),
+            (None, key_id) => {
+                unrecorded_source(data_dir, key_id, std::env::consts::OS, &|source| {
+                    self.named_backend(source)
+                })
+            }
+        };
+        let config = ResolverConfig {
+            data_dir: data_dir.to_owned(),
+            source,
+        };
+        let open = self.resolve_read_only(&config, key_id).map(drop);
+        let open = if self.scope().is_some()
+            && key_id.is_none()
+            && matches!(open, Err(MasterKeyError::NotBootstrapped))
+            && matches!(
+                source_record::scoped_store_key_state(data_dir),
+                Ok(StoreKeyState::NeverKeyed)
+            ) {
+            super::setup::check_scoped_next(self, &config.source).and(open)
+        } else {
+            open
+        };
+        self.recheck(data_dir)?;
+        Ok(Some((config.source, open)))
+    }
+}
+
 pub(super) fn sealed_elsewhere(data_dir: &Path, state: StoreKeyState) -> MasterKeyError {
     if state == StoreKeyState::Unverified {
         return MasterKeyError::KeyStoreUnwritable(
@@ -293,6 +383,7 @@ pub(super) fn try_store(
 /// yet. The trial uses a hidden name beside it, so that a stop can't leave a file that a
 /// vault would take for its key.
 pub fn try_key_file(data_dir: &Path, path: &Path) -> Result<(), MasterKeyError> {
+    source_record::read_key_source(data_dir)?;
     let name = path
         .file_name()
         .ok_or_else(|| MasterKeyError::KeyPathInvalid("the key file must have a name".into()))?;
@@ -351,20 +442,34 @@ impl Drop for TrialVault {
     }
 }
 
-/// The key as the vault's own `key-source` record names it, if it is there and is the one
-/// with this id: such a vault needs no recovery. `None` for any other reason too, because a
-/// record or key that can't be read is what a recovery is for. This only reads.
-pub fn recorded_custody(data_dir: &Path, key_id: KeyId) -> Option<RecoveryCustody> {
-    let config = ResolverConfig {
-        data_dir: data_dir.to_owned(),
-        source: source_record::read_key_source(data_dir).ok()??,
-    };
-    super::resolve_for_db_read_only(&config, key_id).ok()?;
-    Some(RecoveryCustody {
-        config,
-        current_matches: true,
-        new_password: None,
-    })
+impl super::Custody {
+    /// Leave an ordinary unscoped vault alone when its recorded key still opens it.
+    /// A slot error can mean recovery is needed; a custody change ends the operation.
+    pub fn recorded_custody(
+        &self,
+        key_id: KeyId,
+    ) -> Result<Option<RecoveryCustody>, MasterKeyError> {
+        use super::CustodyState::Selected;
+
+        let (None, Selected(source)) = (self.scope(), self.state()) else {
+            return Ok(None);
+        };
+        let config = ResolverConfig {
+            data_dir: self.vault_dir().to_owned(),
+            source: source.clone(),
+        };
+        match self.resolve_read_only(&config, Some(key_id)) {
+            Ok(_) => Ok(Some(RecoveryCustody {
+                config,
+                current_matches: true,
+                new_password: None,
+                custody: Some(self.clone()),
+                needs_password: false,
+            })),
+            Err(error @ MasterKeyError::KeySourceInvalid(_)) => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
 }
 
 /// Where a recovered key goes, after checking that no other key is there. The caller must
@@ -400,6 +505,9 @@ fn custody(
 ) -> Result<RecoveryCustody, RecoveryCustodyError> {
     use RecoveryCustodyError::Unavailable;
 
+    super::custody::read_source_only(data_dir)
+        .legacy_source(super::CustodyOperation::Recovery)
+        .map_err(|_| Unavailable)?;
     ensure_vault_dir(data_dir).map_err(|_| Unavailable)?;
     let platform = std::env::consts::OS;
     let (source, current_matches) = match key_path {
@@ -422,6 +530,8 @@ fn custody(
         },
         current_matches,
         new_password: None,
+        custody: None,
+        needs_password: false,
     })
 }
 
@@ -451,7 +561,7 @@ pub(super) fn recovery_source(
                 free.push(source);
             }
             Err(RecoveryCustodyError::Unavailable) => {}
-            Err(RecoveryCustodyError::Occupied) => return Err(RecoveryCustodyError::Occupied),
+            Err(error) => return Err(error),
         }
     }
     if !only_way {
@@ -460,8 +570,8 @@ pub(super) fn recovery_source(
         // a new password, and the locked file is kept aside.
         match inspect_recovery_slots(backends(&KeySource::Password).as_ref(), data_dir, key_id) {
             Ok(true) => return Ok((KeySource::Password, true)),
-            Err(RecoveryCustodyError::Occupied) => return Err(RecoveryCustodyError::Occupied),
             Ok(false) | Err(RecoveryCustodyError::Unavailable) => {}
+            Err(error) => return Err(error),
         }
     }
     free.into_iter()

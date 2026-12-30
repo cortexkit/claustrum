@@ -6,6 +6,7 @@ use super::{
     GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
 use crate::cli_support::report::{self, reportln, requiredln};
+use crate::recovery_transfer::status_view;
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck, SyncOff};
 
 pub(super) fn request_admin_status(global: &GlobalArgs) -> Result<serde_json::Value, CliError> {
@@ -52,6 +53,7 @@ fn request_inventory_report(
         match admin_client::commit(
             &global.data_dir,
             &resolver_config(global),
+            &global.custody,
             conn_path,
             &op,
             None,
@@ -638,6 +640,12 @@ struct StatusJson<'a> {
     fleet_recovery_key_id: Option<&'a str>,
     fleet_recovery_key_conflict: bool,
     fleet_recovery_key_known: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_transfer: Option<&'a status_view::Progress>,
+    /// True if the running vault can get the recovery key from another computer; absent if
+    /// it can't, or didn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_transfer_supported: Option<bool>,
     #[serde(flatten)]
     catalog_copy: Option<credentials_core::charge_basis::CatalogCopyStatus>,
     /// Sign-ins on their way to another computer; absent when there is none.
@@ -705,6 +713,15 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     let serving = result["active"].as_u64().unwrap_or(0);
     use credentials_core::settings::{MediaKeysForNewKeys, TerminalWidening};
     let db = credentials_core::usable::open_store_read_only(&store_path(global)).ok();
+    let transfer_view = status_view::read(global);
+    let recorded_progress;
+    let recovery_transfer = match &transfer_view {
+        Some(view) => view.progress.as_ref(),
+        None => {
+            recorded_progress = db.as_ref().and_then(status_view::Progress::recorded_final);
+            recorded_progress.as_ref()
+        }
+    };
     let media = db
         .as_ref()
         .and_then(|db| MediaKeysForNewKeys::read(db).ok())
@@ -750,6 +767,8 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             fleet_recovery_key_id,
             fleet_recovery_key_conflict,
             fleet_recovery_key_known: result["fleet_recovery_key_known"].as_bool() == Some(true),
+            recovery_transfer,
+            recovery_transfer_supported: transfer_view.is_some().then_some(true),
             catalog_copy,
             moving: leaving
                 .iter()
@@ -824,12 +843,13 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     for line in recovery.lines() {
         reportln!("{line}")?;
     }
-    if fleet_recovery_key_conflict {
+    if fleet_recovery_key_conflict || transfer_view.as_ref().is_some_and(|view| view.conflict) {
         reportln!(
             "Your other computers keep different recovery keys. Keep them all: each key opens \
              the vault of the computer that made it. To use one for all, see \
              ck auth help recovery-key import."
         )?;
+        reportln!("To import from another computer, select a recovery key ID with --expect-id.")?;
     } else if let (Some(fleet), Some(kept)) = (fleet_recovery_key_id, recovery.key_id.as_deref()) {
         if fleet != kept {
             reportln!(
@@ -837,6 +857,16 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                  key opens the vault of the computer that made it. To use one for all, see \
                  ck auth help recovery-key import."
             )?;
+        }
+    }
+    if let Some(view) = &transfer_view {
+        for line in view.offer_lines() {
+            reportln!("{line}")?;
+        }
+    }
+    if let Some(progress) = recovery_transfer {
+        for line in progress.lines(transfer_view.as_ref()) {
+            reportln!("{line}")?;
         }
     }
     reportln!()?;
@@ -1940,11 +1970,10 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
     // `next`; loading `current` would report every record unreadable on a vault that is
     // serving perfectly well.
     let cfg = resolver_config(global);
-    let key = match usable::read_db_key_id_read_only(&conn) {
-        Some(db_key_id) => resolver::resolve_for_db(&cfg, db_key_id),
-        None => resolver::resolve(&cfg, None),
-    }
-    .map_err(CliError::MasterKey)?;
+    let key = global
+        .custody
+        .resolve(&cfg, usable::read_db_key_id_read_only(&conn))
+        .map_err(CliError::MasterKey)?;
 
     let rows = match usable::scan(&conn, &key) {
         Ok(rows) => rows,
@@ -2000,11 +2029,13 @@ pub(super) fn cmd_verify_audit(global: &GlobalArgs) -> Result<(), CliError> {
     let conn = credentials_core::usable::open_store_read_only(&db)
         .map_err(|e| CliError::Io(e.to_string()))?;
     let cfg = resolver_config(global);
-    let key = match credentials_core::usable::read_db_key_id_read_only(&conn) {
-        Some(db_key_id) => resolver::resolve_for_db(&cfg, db_key_id),
-        None => resolver::resolve(&cfg, None),
-    }
-    .map_err(CliError::MasterKey)?;
+    let key = global
+        .custody
+        .resolve(
+            &cfg,
+            credentials_core::usable::read_db_key_id_read_only(&conn),
+        )
+        .map_err(CliError::MasterKey)?;
     drop(conn);
 
     audit_chain_result(credentials_core::store::verify_audit_chain_read_only(
@@ -2042,13 +2073,12 @@ pub(super) fn cmd_verify_audit_store(globals: &ParsedOptions) -> Result<(), CliE
         let key_path = globals.optional("--key-path").map(std::path::PathBuf::from);
         // A bad custody record or unavailable key is an audit failure, not a reason to
         // skip SQLite. Source discovery can reuse the connection for legacy vaults.
-        let key = resolver::key_source_for_open_store(&data_dir, key_path.as_deref(), &conn)
+        let custody = crate::custody_for(&data_dir);
+        let key = custody
+            .select_source_for_open_store(key_path.as_deref(), &conn)
             .and_then(|source| {
                 let config = resolver::ResolverConfig { data_dir, source };
-                match observed_id {
-                    Some(id) => resolver::resolve_for_db_read_only(&config, id),
-                    None => resolver::resolve_read_only(&config),
-                }
+                custody.resolve_read_only(&config, observed_id)
             });
         credentials_core::store::verify_store_snapshot(&mut conn, observed_id, key)
             .map_err(|e| CliError::Io(format!("could not start a read snapshot: {e}")))
@@ -2148,6 +2178,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: credentials_core::resolver::KeySource::OperatorPath { path: key_path },
             subc_conn: None,
@@ -2177,6 +2208,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: KeySource::OperatorPath { path: key_path },
             subc_conn: None,
@@ -2228,6 +2260,7 @@ mod tests {
                             token_url: String::new(),
                             client_id: None,
                             client_secret: None,
+                            mcp_token_auth: None,
                             service_resource: None,
                             scopes: vec![],
                         },
@@ -2469,6 +2502,7 @@ mod tests {
                     token_url: String::new(),
                     client_id: None,
                     client_secret: None,
+                    mcp_token_auth: None,
                     service_resource: None,
                     scopes: vec![],
                 },
@@ -2559,6 +2593,7 @@ mod tests {
                     token_url: String::new(),
                     client_id: None,
                     client_secret: None,
+                    mcp_token_auth: None,
                     service_resource: None,
                     scopes: vec![],
                 },
@@ -2625,6 +2660,7 @@ mod tests {
                     token_url: String::new(),
                     client_id: None,
                     client_secret: None,
+                    mcp_token_auth: None,
                     service_resource: None,
                     scopes: vec![],
                 },
@@ -2687,6 +2723,7 @@ mod tests {
                     token_url: String::new(),
                     client_id: None,
                     client_secret: None,
+                    mcp_token_auth: None,
                     service_resource: None,
                     scopes: vec![],
                 },
@@ -2754,6 +2791,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: KeySource::OperatorPath { path: key_path },
             subc_conn: None,
@@ -2843,6 +2881,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: KeySource::OperatorPath { path: key_path },
             subc_conn: None,
@@ -3000,6 +3039,7 @@ mod tests {
 
         // The same without the key, where the conflict can only come from the report.
         let without_key = GlobalArgs {
+            custody: global.custody.clone(),
             data_dir: global.data_dir.clone(),
             key_source: credentials_core::resolver::KeySource::OperatorPath {
                 path: global.data_dir.with_file_name("no-such.key"),
@@ -3165,6 +3205,7 @@ mod tests {
         )
         .unwrap();
         let global = GlobalArgs {
+            custody: crate::custody_for(&data_dir),
             data_dir,
             key_source: credentials_core::resolver::KeySource::OperatorPath { path: key_path },
             subc_conn: None,

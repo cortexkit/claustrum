@@ -1,0 +1,438 @@
+{
+  "collect": [
+    {
+      "action": "offer",
+      "recovery_key_id": "06060606060606060606060606060606"
+    },
+    {
+      "action": "poll",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d"
+    },
+    {
+      "action": "poll",
+      "card_id": "x-1",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d"
+    }
+  ],
+  "delivery_context_sha256": "19542af0f09d2e758b123cc719d67ec01d32b2268197dcf8ef2ac247a9deca0e",
+  "malformed": {
+    "collect": [
+      "{\"action\":\"offer\",\"action\":\"offer\",\"recovery_key_id\":\"06060606060606060606060606060606\"}",
+      "{\"action\":\"offer\",\"recovery_key_id\":\"1234\"}",
+      "{\"action\":\"offer\",\"bearer\":\"x\"}",
+      "{\"action\":\"poll\""
+    ],
+    "mutation": [
+      "{\"body_b64url\":\"a\",\"body_b64url\":\"a\",\"signature_b64url\":\"b\"}",
+      "{\"body_b64url\":\"a\""
+    ],
+    "reply": [
+      "{\"fleet_id\":\"05050505050505050505050505050505\",\"issued_at_ms\":1700000000000,\"kind\":\"offer\",\"process_id\":\"07070707070707070707070707070707\",\"receiver\":{\"computer\":\"fed-computer:03030303030303030303030303030303\",\"machine_id\":\"04040404040404040404040404040404\",\"name\":\"X2\"},\"recovery_key_id\":\"06060606060606060606060606060606\",\"sender\":{\"computer\":\"fed-computer:01010101010101010101010101010101\",\"machine_id\":\"02020202020202020202020202020202\",\"name\":\"X1\"},\"sender_binding_sha256\":\"0909090909090909090909090909090909090909090909090909090909090909\"",
+      "{\"fleet_id\":\"05050505050505050505050505050505\",\"issued_at_ms\":1700000000000,\"kind\":\"offer\",\"kind\":\"offer\",\"process_id\":\"07070707070707070707070707070707\",\"receiver\":{\"computer\":\"fed-computer:03030303030303030303030303030303\",\"machine_id\":\"04040404040404040404040404040404\",\"name\":\"X2\"},\"recovery_key_id\":\"06060606060606060606060606060606\",\"sender\":{\"computer\":\"fed-computer:01010101010101010101010101010101\",\"machine_id\":\"02020202020202020202020202020202\",\"name\":\"X1\"},\"sender_binding_sha256\":\"0909090909090909090909090909090909090909090909090909090909090909\"}",
+      "{\"extra\":true,\"fleet_id\":\"05050505050505050505050505050505\",\"issued_at_ms\":1700000000000,\"kind\":\"offer\",\"process_id\":\"07070707070707070707070707070707\",\"receiver\":{\"computer\":\"fed-computer:03030303030303030303030303030303\",\"machine_id\":\"04040404040404040404040404040404\",\"name\":\"X2\"},\"recovery_key_id\":\"06060606060606060606060606060606\",\"sender\":{\"computer\":\"fed-computer:01010101010101010101010101010101\",\"machine_id\":\"02020202020202020202020202020202\",\"name\":\"X1\"},\"sender_binding_sha256\":\"0909090909090909090909090909090909090909090909090909090909090909\"}",
+      "{\"error\":{\"class\":\"permanent\",\"code\":\"invalid_params\"},\"kind\":\"offer\"}",
+      "{\"kind\":\"receipt\",\"nonce\":null,\"process_id\":\"07070707070707070707070707070707\",\"request_id\":\"08080808080808080808080808080808\",\"request_sha256\":\"98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d\",\"state\":\"requesting\"}",
+      "{\"ciphertext_b64url\":\"MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy\",\"context\":{\"card_id\":\"x-1\",\"expires_at_ms\":1700000010000,\"fleet_id\":\"05050505050505050505050505050505\",\"issued_at_ms\":1700000000000,\"nonce\":\"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a\",\"process_id\":\"07070707070707070707070707070707\",\"receiver\":{\"computer\":\"fed-computer:03030303030303030303030303030303\",\"machine_id\":\"04040404040404040404040404040404\",\"name\":\"X2\"},\"recovery_key_id\":\"06060606060606060606060606060606\",\"request_id\":\"08080808080808080808080808080808\",\"request_sha256\":\"98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d\",\"sender\":{\"computer\":\"fed-computer:01010101010101010101010101010101\",\"machine_id\":\"02020202020202020202020202020202\",\"name\":\"X1\"},\"statement_sha256\":\"44a17a842ebd6def7445a9b5e5e6f49aa42205600ab825f4509c6a05e4cb2645\",\"v\":\"ck-vault-recovery-delivery/v1\"},\"encapsulation_b64url\":\"MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQ\",\"kind\":\"sealed\",\"signature_b64url\":\"AA\"}"
+    ]
+  },
+  "mutations": [
+    {
+      "action": "start",
+      "body": {
+        "action": "start",
+        "expires_at_ms": 1700003600000,
+        "fleet_id": "05050505050505050505050505050505",
+        "issued_at_ms": 1700000000000,
+        "process_id": "07070707070707070707070707070707",
+        "receive_key_b64url": "ISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhIQ",
+        "receiver": {
+          "computer": "fed-computer:03030303030303030303030303030303",
+          "machine_id": "04040404040404040404040404040404",
+          "name": "X2"
+        },
+        "receiver_key_id": "0c0c0c0c0c0c0c0c",
+        "recovery_key_id": "06060606060606060606060606060606",
+        "request_id": "08080808080808080808080808080808",
+        "sender": {
+          "computer": "fed-computer:01010101010101010101010101010101",
+          "machine_id": "02020202020202020202020202020202",
+          "name": "X1"
+        },
+        "sender_binding_sha256": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sender_key_id": "0b0b0b0b0b0b0b0b",
+        "v": "ck-vault-recovery-request/v1"
+      },
+      "canonical_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "signing_input_sha256": "21d682dbfb66b301ef4bac83136b4840be4004c841cb68ff92ac844e4de97440",
+      "wire": {
+        "body_b64url": "eyJhY3Rpb24iOiJzdGFydCIsImV4cGlyZXNfYXRfbXMiOjE3MDAwMDM2MDAwMDAsImZsZWV0X2lkIjoiMDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1MDUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInByb2Nlc3NfaWQiOiIwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNyIsInJlY2VpdmVfa2V5X2I2NHVybCI6IklTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElTRWhJU0VoSVNFaElRIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMiLCJtYWNoaW5lX2lkIjoiMDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQiLCJuYW1lIjoiWDIifSwicmVjZWl2ZXJfa2V5X2lkIjoiMGMwYzBjMGMwYzBjMGMwYyIsInJlY292ZXJ5X2tleV9pZCI6IjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2IiwicmVxdWVzdF9pZCI6IjA4MDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgwODA4Iiwic2VuZGVyIjp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxIiwibWFjaGluZV9pZCI6IjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyIiwibmFtZSI6IlgxIn0sInNlbmRlcl9iaW5kaW5nX3NoYTI1NiI6IjA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkiLCJzZW5kZXJfa2V5X2lkIjoiMGIwYjBiMGIwYjBiMGIwYiIsInYiOiJjay12YXVsdC1yZWNvdmVyeS1yZXF1ZXN0L3YxIn0",
+        "signature_b64url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "action": "cancel",
+      "body": {
+        "action": "cancel",
+        "expires_at_ms": 1700003600000,
+        "fleet_id": "05050505050505050505050505050505",
+        "issued_at_ms": 1700000000000,
+        "process_id": "07070707070707070707070707070707",
+        "receiver": {
+          "computer": "fed-computer:03030303030303030303030303030303",
+          "machine_id": "04040404040404040404040404040404",
+          "name": "X2"
+        },
+        "receiver_key_id": "0c0c0c0c0c0c0c0c",
+        "recovery_key_id": "06060606060606060606060606060606",
+        "request_id": "08080808080808080808080808080808",
+        "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+        "sender": {
+          "computer": "fed-computer:01010101010101010101010101010101",
+          "machine_id": "02020202020202020202020202020202",
+          "name": "X1"
+        },
+        "sender_binding_sha256": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sender_key_id": "0b0b0b0b0b0b0b0b",
+        "v": "ck-vault-recovery-request/v1"
+      },
+      "canonical_sha256": "72f58fdc7006dbf6c0d0fec9f83cff24e0777b44ba47284532d7481d732480f7",
+      "signing_input_sha256": "d174ad2cd45d6850a795cd74f66e8fa18939ed95cdcb08a8110e4f146a071db2",
+      "wire": {
+        "body_b64url": "eyJhY3Rpb24iOiJjYW5jZWwiLCJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJwcm9jZXNzX2lkIjoiMDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDciLCJyZWNlaXZlciI6eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjowMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMyIsIm1hY2hpbmVfaWQiOiIwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNCIsIm5hbWUiOiJYMiJ9LCJyZWNlaXZlcl9rZXlfaWQiOiIwYzBjMGMwYzBjMGMwYzBjIiwicmVjb3Zlcnlfa2V5X2lkIjoiMDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYiLCJyZXF1ZXN0X2lkIjoiMDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgiLCJyZXF1ZXN0X3NoYTI1NiI6Ijk4ZDg5NWY0YzMzMTI2ZjFkZjFmMjJjN2RlNjMzNTA0MDJmMGJhNjYyMzJkZmE3YWZiMDg2NGY3ODI3MTY1MGQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJtYWNoaW5lX2lkIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJuYW1lIjoiWDEifSwic2VuZGVyX2JpbmRpbmdfc2hhMjU2IjoiMDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOSIsInNlbmRlcl9rZXlfaWQiOiIwYjBiMGIwYjBiMGIwYjBiIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXJlcXVlc3QvdjEifQ",
+        "signature_b64url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    },
+    {
+      "action": "ack",
+      "body": {
+        "action": "ack",
+        "expires_at_ms": 1700003600000,
+        "fleet_id": "05050505050505050505050505050505",
+        "issued_at_ms": 1700000000000,
+        "process_id": "07070707070707070707070707070707",
+        "receiver": {
+          "computer": "fed-computer:03030303030303030303030303030303",
+          "machine_id": "04040404040404040404040404040404",
+          "name": "X2"
+        },
+        "receiver_key_id": "0c0c0c0c0c0c0c0c",
+        "recovery_key_id": "06060606060606060606060606060606",
+        "request_id": "08080808080808080808080808080808",
+        "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+        "sender": {
+          "computer": "fed-computer:01010101010101010101010101010101",
+          "machine_id": "02020202020202020202020202020202",
+          "name": "X1"
+        },
+        "sender_binding_sha256": "0909090909090909090909090909090909090909090909090909090909090909",
+        "sender_key_id": "0b0b0b0b0b0b0b0b",
+        "v": "ck-vault-recovery-request/v1"
+      },
+      "canonical_sha256": "f38e05be46467acffd99db54baae11d87959a20d6db284c05f5bc94fe3a1123d",
+      "signing_input_sha256": "d2d1d0fc6c4a6a055ed34270945ac5c01b00fa2c2dab2f0fe0c2e01b5c9ecd0e",
+      "wire": {
+        "body_b64url": "eyJhY3Rpb24iOiJhY2siLCJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJwcm9jZXNzX2lkIjoiMDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDciLCJyZWNlaXZlciI6eyJjb21wdXRlciI6ImZlZC1jb21wdXRlcjowMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMyIsIm1hY2hpbmVfaWQiOiIwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNCIsIm5hbWUiOiJYMiJ9LCJyZWNlaXZlcl9rZXlfaWQiOiIwYzBjMGMwYzBjMGMwYzBjIiwicmVjb3Zlcnlfa2V5X2lkIjoiMDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYiLCJyZXF1ZXN0X2lkIjoiMDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgiLCJyZXF1ZXN0X3NoYTI1NiI6Ijk4ZDg5NWY0YzMzMTI2ZjFkZjFmMjJjN2RlNjMzNTA0MDJmMGJhNjYyMzJkZmE3YWZiMDg2NGY3ODI3MTY1MGQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJtYWNoaW5lX2lkIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJuYW1lIjoiWDEifSwic2VuZGVyX2JpbmRpbmdfc2hhMjU2IjoiMDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOTA5MDkwOSIsInNlbmRlcl9rZXlfaWQiOiIwYjBiMGIwYjBiMGIwYjBiIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXJlcXVlc3QvdjEifQ",
+        "signature_b64url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      }
+    }
+  ],
+  "replies": [
+    {
+      "fleet_id": "05050505050505050505050505050505",
+      "issued_at_ms": 1700000000000,
+      "kind": "offer",
+      "process_id": "07070707070707070707070707070707",
+      "receiver": {
+        "computer": "fed-computer:03030303030303030303030303030303",
+        "machine_id": "04040404040404040404040404040404",
+        "name": "X2"
+      },
+      "recovery_key_id": "06060606060606060606060606060606",
+      "sender": {
+        "computer": "fed-computer:01010101010101010101010101010101",
+        "machine_id": "02020202020202020202020202020202",
+        "name": "X1"
+      },
+      "sender_binding_sha256": "0909090909090909090909090909090909090909090909090909090909090909"
+    },
+    {
+      "kind": "receipt",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "requesting"
+    },
+    {
+      "kind": "receipt",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "requesting"
+    },
+    {
+      "answer_at": {
+        "local_desktop": false,
+        "phone": true
+      },
+      "card_id": "x-1",
+      "kind": "receipt",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "waiting",
+      "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiIyYmEyOWQ3YTc1MGYzYzNmMzNlMzUyZDI1ZDZjOGY1MmY3NmQzYWVmOGE4MjAzM2FiY2U5NGYxMzJiMGZhMGQ5IiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMiLCJtYWNoaW5lX2lkIjoiMDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQiLCJuYW1lIjoiWDIifSwicmVjb3Zlcnlfa2V5X2lkIjoiMDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYiLCJyZXF1ZXN0X2lkIjoiMDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgiLCJyZXF1ZXN0X3NoYTI1NiI6Ijk4ZDg5NWY0YzMzMTI2ZjFkZjFmMjJjN2RlNjMzNTA0MDJmMGJhNjYyMzJkZmE3YWZiMDg2NGY3ODI3MTY1MGQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJtYWNoaW5lX2lkIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJuYW1lIjoiWDEifSwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLXN0YXRlbWVudC92MSJ9"
+    },
+    {
+      "answer_at": {
+        "local_desktop": false,
+        "phone": true
+      },
+      "card_id": "x-1",
+      "kind": "receipt",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "waiting",
+      "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiIyYmEyOWQ3YTc1MGYzYzNmMzNlMzUyZDI1ZDZjOGY1MmY3NmQzYWVmOGE4MjAzM2FiY2U5NGYxMzJiMGZhMGQ5IiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMiLCJtYWNoaW5lX2lkIjoiMDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQiLCJuYW1lIjoiWDIifSwicmVjb3Zlcnlfa2V5X2lkIjoiMDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYiLCJyZXF1ZXN0X2lkIjoiMDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgiLCJyZXF1ZXN0X3NoYTI1NiI6Ijk4ZDg5NWY0YzMzMTI2ZjFkZjFmMjJjN2RlNjMzNTA0MDJmMGJhNjYyMzJkZmE3YWZiMDg2NGY3ODI3MTY1MGQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJtYWNoaW5lX2lkIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJuYW1lIjoiWDEifSwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLXN0YXRlbWVudC92MSJ9"
+    },
+    {
+      "answer_at": {
+        "local_desktop": false,
+        "phone": true
+      },
+      "card_id": "x-1",
+      "kind": "receipt",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "approved",
+      "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiIyYmEyOWQ3YTc1MGYzYzNmMzNlMzUyZDI1ZDZjOGY1MmY3NmQzYWVmOGE4MjAzM2FiY2U5NGYxMzJiMGZhMGQ5IiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMiLCJtYWNoaW5lX2lkIjoiMDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQiLCJuYW1lIjoiWDIifSwicmVjb3Zlcnlfa2V5X2lkIjoiMDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYiLCJyZXF1ZXN0X2lkIjoiMDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgiLCJyZXF1ZXN0X3NoYTI1NiI6Ijk4ZDg5NWY0YzMzMTI2ZjFkZjFmMjJjN2RlNjMzNTA0MDJmMGJhNjYyMzJkZmE3YWZiMDg2NGY3ODI3MTY1MGQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJtYWNoaW5lX2lkIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJuYW1lIjoiWDEifSwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLXN0YXRlbWVudC92MSJ9"
+    },
+    {
+      "answer_at": {
+        "local_desktop": false,
+        "phone": true
+      },
+      "card_id": "x-1",
+      "kind": "receipt",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "approved",
+      "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1MDUwNTA1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiIyYmEyOWQ3YTc1MGYzYzNmMzNlMzUyZDI1ZDZjOGY1MmY3NmQzYWVmOGE4MjAzM2FiY2U5NGYxMzJiMGZhMGQ5IiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMwMzAzMDMiLCJtYWNoaW5lX2lkIjoiMDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQiLCJuYW1lIjoiWDIifSwicmVjb3Zlcnlfa2V5X2lkIjoiMDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYwNjA2MDYiLCJyZXF1ZXN0X2lkIjoiMDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgwODA4MDgiLCJyZXF1ZXN0X3NoYTI1NiI6Ijk4ZDg5NWY0YzMzMTI2ZjFkZjFmMjJjN2RlNjMzNTA0MDJmMGJhNjYyMzJkZmE3YWZiMDg2NGY3ODI3MTY1MGQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEwMTAxMDEiLCJtYWNoaW5lX2lkIjoiMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIwMjAyMDIiLCJuYW1lIjoiWDEifSwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLXN0YXRlbWVudC92MSJ9"
+    },
+    {
+      "kind": "receipt",
+      "process_id": "07070707070707070707070707070707",
+      "reason": "transfer_approval_invalid",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "failed"
+    },
+    {
+      "kind": "receipt",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "reason": "transfer_approval_invalid",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "failed"
+    },
+    {
+      "kind": "receipt",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "declined"
+    },
+    {
+      "kind": "receipt",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "declined"
+    },
+    {
+      "kind": "receipt",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "expired"
+    },
+    {
+      "kind": "receipt",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "expired"
+    },
+    {
+      "kind": "receipt",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "cancelled"
+    },
+    {
+      "kind": "receipt",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "cancelled"
+    },
+    {
+      "kind": "receipt",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "delivered"
+    },
+    {
+      "kind": "receipt",
+      "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "process_id": "07070707070707070707070707070707",
+      "request_id": "08080808080808080808080808080808",
+      "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+      "state": "delivered"
+    },
+    {
+      "ciphertext_b64url": "MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy",
+      "context": {
+        "card_id": "x-1",
+        "expires_at_ms": 1700000010000,
+        "fleet_id": "05050505050505050505050505050505",
+        "issued_at_ms": 1700000000000,
+        "nonce": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "process_id": "07070707070707070707070707070707",
+        "receiver": {
+          "computer": "fed-computer:03030303030303030303030303030303",
+          "machine_id": "04040404040404040404040404040404",
+          "name": "X2"
+        },
+        "recovery_key_id": "06060606060606060606060606060606",
+        "request_id": "08080808080808080808080808080808",
+        "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+        "sender": {
+          "computer": "fed-computer:01010101010101010101010101010101",
+          "machine_id": "02020202020202020202020202020202",
+          "name": "X1"
+        },
+        "statement_sha256": "44a17a842ebd6def7445a9b5e5e6f49aa42205600ab825f4509c6a05e4cb2645",
+        "v": "ck-vault-recovery-delivery/v1"
+      },
+      "encapsulation_b64url": "MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQ",
+      "kind": "sealed",
+      "signature_b64url": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "invalid_params"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "not_found"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "transfer_version"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "transfer_process_changed"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "transfer_binding_changed"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "transfer_request_conflict"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "transfer_expired"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "transfer_clock"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "transfer_key_unavailable"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "transfer_no_reader"
+      }
+    },
+    {
+      "error": {
+        "class": "permanent",
+        "code": "transfer_approval_invalid"
+      }
+    },
+    {
+      "error": {
+        "class": "transient",
+        "code": "store_error"
+      }
+    },
+    {
+      "error": {
+        "class": "transient",
+        "code": "transfer_approvals_unavailable"
+      }
+    },
+    {
+      "error": {
+        "class": "transient",
+        "code": "transfer_capacity"
+      }
+    },
+    {
+      "error": {
+        "class": "transient",
+        "code": "transfer_request_unknown"
+      }
+    },
+    {
+      "error": {
+        "class": "transient",
+        "code": "transfer_receiver_busy",
+        "retry_at_ms": 1700000060000
+      }
+    }
+  ],
+  "sealed_signing_input_sha256": "92cb856e2ce96cca557b2bcd149222c1bccdc935cdcd5741617e4bd1e9a423cf"
+}

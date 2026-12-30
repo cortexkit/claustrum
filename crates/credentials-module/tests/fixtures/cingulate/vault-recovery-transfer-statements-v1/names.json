@@ -1,0 +1,35 @@
+{
+  "cases": [
+    {
+      "after": "Lake Desk 🦆",
+      "before": "Lake Desk 🦆",
+      "name": "unchanged"
+    },
+    {
+      "after": "Café Oak",
+      "before": " Caf­é‮ Oak　",
+      "name": "trim-and-strip"
+    },
+    {
+      "after": "Coder 👩💻",
+      "before": "Coder 👩‍💻",
+      "name": "remove-emoji-joiner"
+    },
+    {
+      "after": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "before": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé and one more",
+      "name": "trim-after-truncation"
+    },
+    {
+      "after": "Café",
+      "before": "Café",
+      "name": "no-normalization"
+    },
+    {
+      "after": null,
+      "before": " ​　",
+      "name": "empty-after-cleaning"
+    }
+  ],
+  "tag": "vault-recovery-transfer-statements-v1"
+}

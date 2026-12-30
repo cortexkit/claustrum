@@ -2,9 +2,29 @@ use crate::{admin_client, resolver_config, CliError, GlobalArgs};
 use credentials_core::admin_ops::{AdminOpBody, SecretRevokeGrantRequest, ADMIN_OP_SCHEMA_V2};
 use credentials_core::federation::MEMBER_ID_PREFIX;
 use credentials_core::store::ShownRevokeRequest;
+use std::collections::BTreeMap;
 
 const PREFIX: &str = "shown:";
 pub(super) const INCOMPLETE: &str = "Some revocations may still be waiting for another computer.";
+
+pub(super) fn computer_with_name(
+    computer: &str,
+    names: &BTreeMap<String, String>,
+    escape: bool,
+) -> String {
+    match names.get(computer) {
+        Some(name) if escape => format!("{computer} ({})", name.escape_debug()),
+        Some(name) => format!("{computer} ({name})"),
+        None => computer.to_owned(),
+    }
+}
+
+pub(super) fn computer_label<'a>(
+    computer: &'a str,
+    names: &'a BTreeMap<String, String>,
+) -> &'a str {
+    names.get(computer).map_or(computer, String::as_str)
+}
 
 pub(super) fn waiting_label(computer: &str, since_ms: i64) -> String {
     let since = chrono::DateTime::from_timestamp_millis(since_ms).map_or_else(
@@ -36,9 +56,11 @@ pub(super) fn revoke(global: &GlobalArgs, shown: ShownRevokeRequest) -> Result<(
     };
     let connection = global.subc_conn.as_deref().ok_or_else(needs_vault)?;
     // The offline writer cannot collect fresh status or pairing evidence.
+    let computer = shown.computer.clone();
     let outcome = admin_client::commit(
         &global.data_dir,
         &resolver_config(global),
+        &global.custody,
         connection,
         &AdminOpBody::SecretRevokeGrant {
             v: ADMIN_OP_SCHEMA_V2,
@@ -49,7 +71,10 @@ pub(super) fn revoke(global: &GlobalArgs, shown: ShownRevokeRequest) -> Result<(
     match outcome {
         RouteCommit::Committed(body) => match body["outcome"].as_str() {
             Some("revoked") => {
-                println!("Revocation has started. Access may still work on the other computer.");
+                let names = super::secret_cli::computer_names(&crate::store_path(global))
+                    .unwrap_or_default();
+                let label = names.get(&computer).map_or("the other computer", String::as_str).escape_debug();
+                println!("Revocation has started. Access may still work on {label}.");
                 Ok(())
             }
             Some("not_found") => Err(CliError::NothingRevoked(

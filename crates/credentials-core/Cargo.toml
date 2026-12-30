@@ -1,6 +1,6 @@
 [package]
 name = "credentials-core"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -91,6 +91,7 @@ cortexkit-paths = { workspace = true }
 cortexkit-fleet-records = "=0.2.6"
 fusiform-protocol = { workspace = true }
 cingulate-grant = "=0.6.8"
+cingulate-statements = "=0.4.0"
 rusqlite = { workspace = true }
 # tokio for the engine's per-credential single-flight async lock (sync feature is
 # enough here; the binary brings the full runtime).
@@ -117,9 +118,8 @@ hpke = { workspace = true }
 cortexkit-push-seal = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-# Effective uid for the operator key-file owner check, through a safe API: this crate
-# forbids unsafe code.
-rustix = { version = "1.1.4", features = ["process"] }
+# Effective uid and no-follow file opens through safe APIs: this crate forbids unsafe code.
+rustix = { version = "1.1.4", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 subc-os = { workspace = true }

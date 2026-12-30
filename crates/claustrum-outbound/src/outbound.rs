@@ -877,6 +877,57 @@ impl OutboundClient {
         call: RouteCall,
         deadline: Duration,
     ) -> Result<Value, OutboundError> {
+        self.call_decoded(
+            route_key,
+            call,
+            deadline,
+            || true,
+            |raw| {
+                let body: Value = serde_json::from_slice(raw.expose()).map_err(|error| {
+                    OutboundError::Unavailable(format!("decode reply: {error}"))
+                })?;
+                Ok(body.get("result").cloned().unwrap_or(body))
+            },
+        )
+        .await
+        .map(|body| body.expect("unguarded call is not skipped"))
+    }
+
+    /// Return the original Response body, leaving JSON validation (including duplicate
+    /// member checks) to the caller. Refusals and unanswered calls match [`Self::call`].
+    pub async fn call_raw(
+        &self,
+        route_key: &str,
+        call: RouteCall,
+        deadline: Duration,
+    ) -> Result<credentials_core::secret::SecretBytes, OutboundError> {
+        self.call_raw_when(route_key, call, deadline, || true)
+            .await
+            .map(|body| body.expect("unguarded call is not skipped"))
+    }
+
+    /// Like [`Self::call_raw`], but `None` means the request was not sent.
+    /// `allow_send` runs with the link writer held just before writing the frame;
+    /// it must not block or attempt to acquire that writer.
+    pub async fn call_raw_when(
+        &self,
+        route_key: &str,
+        call: RouteCall,
+        deadline: Duration,
+        allow_send: impl FnOnce() -> bool,
+    ) -> Result<Option<credentials_core::secret::SecretBytes>, OutboundError> {
+        self.call_decoded(route_key, call, deadline, allow_send, Ok)
+            .await
+    }
+
+    async fn call_decoded<T>(
+        &self,
+        route_key: &str,
+        call: RouteCall,
+        deadline: Duration,
+        allow_send: impl FnOnce() -> bool,
+        decode: impl FnOnce(credentials_core::secret::SecretBytes) -> Result<T, OutboundError>,
+    ) -> Result<Option<T>, OutboundError> {
         let budget = tokio::time::Instant::now() + deadline;
         let mut binding = BindingRegistration {
             client: self,
@@ -885,8 +936,9 @@ impl OutboundClient {
             completed: false,
         };
         match self
-            .call_inner(route_key, &call, budget, &binding.used)
+            .call_inner(route_key, &call, budget, &binding.used, allow_send)
             .await
+            .and_then(|raw| raw.map(decode).transpose().map_err(failure))
         {
             Ok(reply) => {
                 binding.completed = true;
@@ -1053,7 +1105,8 @@ impl OutboundClient {
         call: &RouteCall,
         budget: tokio::time::Instant,
         used: &Mutex<Option<Arc<Binding>>>,
-    ) -> Result<Value, LinkFailure> {
+        allow_send: impl FnOnce() -> bool,
+    ) -> Result<Option<credentials_core::secret::SecretBytes>, LinkFailure> {
         let link = self.link(budget).await.map_err(failure)?;
 
         if let Some(prelude) = call.prelude.as_ref() {
@@ -1077,16 +1130,20 @@ impl OutboundClient {
         *used.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&binding));
         let corr = self.next_corr();
         let request = self.route_request(&binding, corr, call)?;
-        let reply = self
-            .exchange(
+        let Some(reply) = self
+            .exchange_when(
                 &link,
                 request,
                 WaiterKey::Route(binding.channel, corr),
                 budget,
                 "request",
                 Some(&binding),
+                allow_send,
             )
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         if reply.header.ty == FrameType::Error {
             if reply.header.channel == 0 {
                 return Err(failure(control_refusal(&reply.body)));
@@ -1099,9 +1156,7 @@ impl OutboundClient {
                 refusal,
             }));
         }
-        let body: Value = serde_json::from_slice(&reply.body)
-            .map_err(|error| OutboundError::Unavailable(format!("decode reply: {error}")))?;
-        Ok(body.get("result").cloned().unwrap_or(body))
+        Ok(Some(credentials_core::secret::SecretBytes::new(reply.body)))
     }
 
     async fn route_binding(
@@ -1243,6 +1298,7 @@ impl OutboundClient {
                 &self.route_request(&binding, corr, &call)?,
                 budget,
                 "watch",
+                || true,
             )
             .await
         {
@@ -1269,6 +1325,25 @@ impl OutboundClient {
         stage: &'static str,
         route: Option<&Binding>,
     ) -> Result<Frame, LinkFailure> {
+        self.exchange_when(link, frame, key, budget, stage, route, || true)
+            .await
+            .map(|frame| frame.expect("unguarded exchange is not skipped"))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the guard applies to this exact frame on this binding"
+    )]
+    async fn exchange_when(
+        &self,
+        link: &Arc<Link>,
+        frame: Frame,
+        key: WaiterKey,
+        budget: tokio::time::Instant,
+        stage: &'static str,
+        route: Option<&Binding>,
+        allow_send: impl FnOnce() -> bool,
+    ) -> Result<Option<Frame>, LinkFailure> {
         let (sender, reply) = oneshot::channel();
         link.waiters
             .lock()
@@ -1294,12 +1369,14 @@ impl OutboundClient {
             ))));
         }
         let written = self
-            .write(link, &frame, budget, stage)
+            .write(link, &frame, budget, stage, allow_send)
             .await
             .map_err(failure);
-        written?;
+        if !written? {
+            return Ok(None);
+        }
         match tokio::time::timeout_at(budget, reply).await {
-            Ok(Ok(Ok(frame))) => Ok(frame),
+            Ok(Ok(Ok(frame))) => Ok(Some(frame)),
             // The reader failed this call. If it closed the whole connection, the call
             // hands the link back to be retired; a route `Goodbye` leaves the link
             // healthy and costs this call only its binding.
@@ -1331,7 +1408,8 @@ impl OutboundClient {
         frame: &Frame,
         budget: tokio::time::Instant,
         stage: &'static str,
-    ) -> Result<(), OutboundError> {
+        allow_send: impl FnOnce() -> bool,
+    ) -> Result<bool, OutboundError> {
         let deadline = remaining(budget, || {
             OutboundError::Unavailable(format!("no time to send the {stage}"))
         })?;
@@ -1344,10 +1422,14 @@ impl OutboundClient {
                 )))
             }
         };
+        if !allow_send() {
+            return Ok(false);
+        }
         let sent = tokio::time::timeout_at(budget, write_frame(&mut *write, frame))
             .await
             .map_err(|_| OutboundError::Unavailable(format!("writing the {stage} timed out")))?;
-        sent.map_err(|error| OutboundError::Unavailable(format!("writing the {stage}: {error}")))
+        sent.map(|()| true)
+            .map_err(|error| OutboundError::Unavailable(format!("writing the {stage}: {error}")))
     }
 }
 
@@ -2070,6 +2152,10 @@ mod tests {
         }
 
         fn send(&self, conn: usize, ty: FrameType, channel: u16, corr: u64, body: Value) {
+            self.send_bytes(conn, ty, channel, corr, serde_json::to_vec(&body).unwrap());
+        }
+
+        fn send_bytes(&self, conn: usize, ty: FrameType, channel: u16, corr: u64, body: Vec<u8>) {
             let epoch = u32::from(channel != 0);
             let frame = Frame::build(
                 ty,
@@ -2077,7 +2163,7 @@ mod tests {
                 channel,
                 epoch,
                 corr,
-                serde_json::to_vec(&body).unwrap(),
+                body,
             )
             .unwrap();
             self.writers.lock().unwrap()[conn].send(frame).unwrap();
@@ -2145,6 +2231,102 @@ mod tests {
         );
         assert_eq!(call.await.unwrap().unwrap(), json!({"ok": true}));
         conn
+    }
+
+    #[tokio::test]
+    async fn raw_route_responses_preserve_repeated_members_and_broken_json() {
+        let mut daemon = FakeDaemon::start("raw-response").await;
+        let client = OutboundClient::new(&daemon.path, None);
+        let conn = first_route(&mut daemon, &client).await;
+        for bytes in [br#"{"result":1,"result":2}"#.as_slice(), b"{"] {
+            let again = client.clone();
+            let raw = tokio::spawn(async move {
+                again
+                    .call_raw("route", test_call(), Duration::from_secs(5))
+                    .await
+            });
+            let (_, request) = daemon.next().await;
+            daemon.send_bytes(
+                conn,
+                FrameType::Response,
+                12,
+                request.header.corr,
+                bytes.to_vec(),
+            );
+            let raw = raw.await.unwrap().unwrap();
+            assert_eq!(raw.expose().as_slice(), bytes);
+            assert_eq!(format!("{raw:?}"), "<redacted>");
+        }
+        let ordinary = spawn_call(&client);
+        let (_, request) = daemon.next().await;
+        daemon.send_bytes(
+            conn,
+            FrameType::Response,
+            12,
+            request.header.corr,
+            b"{".to_vec(),
+        );
+        assert!(matches!(
+            ordinary.await.unwrap(),
+            Err(OutboundError::Unavailable(_))
+        ));
+        assert_eq!(cached_channel(&client), None);
+    }
+
+    #[tokio::test]
+    async fn raw_send_guard_checks_cancel_and_resend_cutoff_after_waiting_for_the_writer() {
+        use std::{
+            future::Future,
+            sync::atomic::{AtomicBool, AtomicU64, Ordering},
+            task::Poll,
+        };
+
+        let mut daemon = FakeDaemon::start("raw-send-fence").await;
+        let client = OutboundClient::new(&daemon.path, None);
+        first_route(&mut daemon, &client).await;
+        let link = client.current_link().await.unwrap();
+        for cancel in [true, false] {
+            let writer = link.write.lock().await;
+            let cancelled = AtomicBool::new(false);
+            let age_ms = AtomicU64::new(119_999);
+            let mut call = std::pin::pin!(client.call_raw_when(
+                "route",
+                RouteCall {
+                    request: json!({"op":"must_not_send"}),
+                    ..test_call()
+                },
+                Duration::from_secs(5),
+                || !cancelled.load(Ordering::Acquire) && age_ms.load(Ordering::Acquire) < 120_000,
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(call.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            assert_eq!(link.waiters.lock().unwrap().len(), 1);
+            if cancel {
+                cancelled.store(true, Ordering::Release);
+            } else {
+                age_ms.store(120_000, Ordering::Release);
+            }
+            drop(writer);
+            assert!(call.await.unwrap().is_none());
+            assert!(link.waiters.lock().unwrap().is_empty());
+        }
+        let control = spawn_call(&client);
+        let (conn, frame) = daemon.next().await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame.body).unwrap(),
+            json!({"op":"test"})
+        );
+        daemon.send(
+            conn,
+            FrameType::Response,
+            12,
+            frame.header.corr,
+            json!({"ok":true}),
+        );
+        assert_eq!(control.await.unwrap().unwrap(), json!({"ok":true}));
     }
 
     #[tokio::test]

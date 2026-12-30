@@ -2845,6 +2845,7 @@ mod replacement_tests {
                 token_url: workspace::TOKEN_URL.into(),
                 client_id: Some(CLIENT.into()),
                 client_secret: Some(SECRET.to_owned().into()),
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: vec!["openid".into(), "email".into()],
             },

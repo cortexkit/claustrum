@@ -76,6 +76,21 @@ pub fn check_copied_vault(data_dir: &Path) -> Result<CopiedVault, CopiedVaultErr
     )
 }
 
+impl super::Custody {
+    /// Check the copy without changing custody or prompting for a vault password.
+    pub fn check_copied_vault(&self) -> Result<CopiedVault, CopiedVaultError> {
+        let env = std::env::var_os("CK_MASTER_KEY_PATH");
+        check_with_custody(
+            self.vault_dir(),
+            env.as_deref().map(Path::new),
+            std::env::consts::OS,
+            &|source| self.named_backend(source),
+            |_, conn| self.select_source_for_open_store(None, conn),
+            Some(self),
+        )
+    }
+}
+
 fn check(
     data_dir: &Path,
     env_path: Option<&Path>,
@@ -83,7 +98,30 @@ fn check(
     backends: Backends,
     unrecorded_macos: impl FnOnce(&Path, &Connection) -> Result<KeySource, MasterKeyError>,
 ) -> Result<CopiedVault, CopiedVaultError> {
+    check_with_custody(
+        data_dir,
+        env_path,
+        platform,
+        backends,
+        unrecorded_macos,
+        None,
+    )
+}
+
+fn check_with_custody(
+    data_dir: &Path,
+    env_path: Option<&Path>,
+    platform: &str,
+    backends: Backends,
+    unrecorded_macos: impl FnOnce(&Path, &Connection) -> Result<KeySource, MasterKeyError>,
+    custody: Option<&super::Custody>,
+) -> Result<CopiedVault, CopiedVaultError> {
     use CopiedVaultError as E;
+
+    let recorded = || match custody {
+        Some(custody) => custody.recorded_or_requested(None, env_path),
+        None => recorded_or_requested_source(data_dir, None, env_path),
+    };
 
     if cortexkit_lease::FileLeaseStore::new(data_dir)
         .any_held()
@@ -123,9 +161,7 @@ fn check(
     // The usual selector uses these same override rules. Its unrecorded native search
     // can discard read errors and return a source that would then be probed a second
     // time. Only macOS has an unrecorded default that does not search for the key.
-    let source = match recorded_or_requested_source(data_dir, None, env_path)
-        .map_err(|_| E::KeySourceUnusable)?
-    {
+    let source = match recorded().map_err(|_| E::KeySourceUnusable)? {
         Some(source) => source,
         None if platform == "macos" => {
             unrecorded_macos(data_dir, &snapshot).map_err(|_| E::KeySourceUnusable)?
@@ -145,7 +181,14 @@ fn check(
     };
     // This is the slot search used by resolve_for_db_read_only, with the backend
     // supplied separately so tests do not touch the system key store.
-    match resolve_for_db_with(&config, expected, backends(&config.source).as_ref()) {
+    let backend = backends(&config.source);
+    let resolved = match custody {
+        Some(custody) => super::resolve_db_slots(&config, expected, backend.as_ref(), || {
+            custody.recheck(data_dir)
+        }),
+        None => resolve_for_db_with(&config, expected, backend.as_ref()),
+    };
+    match resolved {
         Ok(key) => {
             EncryptedStore::authenticate_audit_key_read_only(&snapshot, &key)
                 .map_err(|_| E::AuditAuthenticationFailed)?;

@@ -1,0 +1,1439 @@
+[
+  {
+    "case": "status-unknown",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-no-computer",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "no_computer",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-no-key",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": true,
+        "offers": [],
+        "offers_reason": "no_key",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-one-offer",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": true,
+        "offers": [
+          {
+            "receiver": {
+              "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+              "machine_id": "11111111111111111111111111111111",
+              "name": "Home"
+            },
+            "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+            "sender": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            }
+          }
+        ],
+        "offers_reason": null,
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-two-offers-same-key",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": true,
+        "offers": [
+          {
+            "receiver": {
+              "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+              "machine_id": "11111111111111111111111111111111",
+              "name": "Home"
+            },
+            "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+            "sender": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            }
+          },
+          {
+            "receiver": {
+              "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+              "machine_id": "11111111111111111111111111111111",
+              "name": "Home"
+            },
+            "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+            "sender": {
+              "computer": "fed-computer:33333333333333333333333333333333",
+              "machine_id": "33333333333333333333333333333333",
+              "name": "Loft"
+            }
+          }
+        ],
+        "offers_reason": null,
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-two-offers-conflict",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": true,
+        "giving": [],
+        "known": true,
+        "offers": [
+          {
+            "receiver": {
+              "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+              "machine_id": "11111111111111111111111111111111",
+              "name": "Home"
+            },
+            "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+            "sender": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            }
+          },
+          {
+            "receiver": {
+              "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+              "machine_id": "11111111111111111111111111111111",
+              "name": "Home"
+            },
+            "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+            "sender": {
+              "computer": "fed-computer:33333333333333333333333333333333",
+              "machine_id": "33333333333333333333333333333333",
+              "name": "Loft"
+            }
+          }
+        ],
+        "offers_reason": null,
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-unusable",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": true,
+        "giving": [],
+        "known": true,
+        "offers": [],
+        "offers_reason": "unusable",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-computer-removed",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "computer_removed",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "start-already-kept",
+    "reply": {
+      "result": {
+        "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+        "result": "already_kept"
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "4d5d578aa9195f3990824af3d21554a6",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "01010101010101010101010101010101"
+      }
+    }
+  },
+  {
+    "case": "start-local-declined",
+    "reply": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "approval_declined",
+          "origin": "local",
+          "prompt_shown": true
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "722e18889b236d69f708473b0d224a18",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "00000000000000000000000000000002"
+      }
+    }
+  },
+  {
+    "case": "start-local-refused-after-question",
+    "reply": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "approval_unavailable",
+          "detail": {
+            "causes": [
+              {
+                "code": "approval_unavailable",
+                "group": "wait",
+                "started": "no"
+              }
+            ]
+          },
+          "origin": "local",
+          "prompt_shown": true
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "722e18889b236d69f708473b0d224a18",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "00000000000000000000000000000003"
+      }
+    }
+  },
+  {
+    "case": "start-sender-changed-after-question",
+    "reply": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "transfer_sender_changed",
+          "origin": "sender",
+          "prompt_shown": true
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "722e18889b236d69f708473b0d224a18",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "00000000000000000000000000000004"
+      }
+    }
+  },
+  {
+    "case": "start-sender-refused-before-question",
+    "reply": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "transfer_key_unavailable",
+          "origin": "sender",
+          "prompt_shown": false
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "722e18889b236d69f708473b0d224a18",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "00000000000000000000000000000005"
+      }
+    }
+  },
+  {
+    "case": "start-sender-busy",
+    "reply": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "transfer_receiver_busy",
+          "origin": "sender",
+          "prompt_shown": false,
+          "retry_at_ms": 1800003600000
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "722e18889b236d69f708473b0d224a18",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "00000000000000000000000000000006"
+      }
+    }
+  },
+  {
+    "case": "start-computer-removed-before-question",
+    "reply": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "transfer_computer_removed",
+          "origin": "local",
+          "prompt_shown": false
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "722e18889b236d69f708473b0d224a18",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "00000000000000000000000000000007"
+      }
+    }
+  },
+  {
+    "case": "status-by-start-id-question",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "handoff_age_ms": null,
+        "question": true
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {
+        "start_id": "01010101010101010101010101010101"
+      }
+    }
+  },
+  {
+    "case": "start-started",
+    "reply": {
+      "result": {
+        "result": "started",
+        "transfer": {
+          "answer_at": null,
+          "expires_at_ms": 1800003600000,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "requesting"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "722e18889b236d69f708473b0d224a18",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "01010101010101010101010101010101"
+      }
+    }
+  },
+  {
+    "case": "status-attempt-requesting",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "expires_at_ms": 1800003600000,
+          "request_id": "00000000000000000000000000000001",
+          "state": "requesting"
+        },
+        "transfer": {
+          "answer_at": null,
+          "expires_at_ms": 1800003600000,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "requesting"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-by-start-id-handed-off",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "handoff_age_ms": 0,
+        "question": false
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {
+        "start_id": "01010101010101010101010101010101"
+      }
+    }
+  },
+  {
+    "case": "status-attempt-waiting",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "expires_at_ms": 1800003599999,
+          "request_id": "00000000000000000000000000000001",
+          "state": "waiting"
+        },
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "waiting"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-by-request-id",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "waiting"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {
+        "request_id": "00000000000000000000000000000001"
+      }
+    }
+  },
+  {
+    "case": "status-unknown-id",
+    "reply": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "request_unknown"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {
+        "request_id": "adadadadadadadadadadadadadadadad"
+      }
+    }
+  },
+  {
+    "case": "cancel-cancelled",
+    "reply": {
+      "result": {
+        "result": "cancelled",
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "cancelled"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_cancel",
+      "params": {
+        "request_id": "00000000000000000000000000000001"
+      }
+    }
+  },
+  {
+    "case": "status-attempt-cancelled",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "expires_at_ms": 1800003599999,
+          "request_id": "00000000000000000000000000000001",
+          "state": "cancelled"
+        },
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "cancelled"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "cancel-already-final",
+    "reply": {
+      "result": {
+        "result": "already_final",
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "cancelled"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_cancel",
+      "params": {
+        "request_id": "00000000000000000000000000000001"
+      }
+    }
+  },
+  {
+    "case": "cancel-cancelling",
+    "reply": {
+      "result": {
+        "result": "cancelling",
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": "cancel_unconfirmed",
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "waiting"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_cancel",
+      "params": {
+        "request_id": "00000000000000000000000000000001"
+      }
+    }
+  },
+  {
+    "case": "status-attempt-cancel-unconfirmed",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "expires_at_ms": 1800003599999,
+          "request_id": "00000000000000000000000000000001",
+          "state": "cancelled"
+        },
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": "cancel_unconfirmed",
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "waiting"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-attempt-declined",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "code": "recovery_transfer_declined",
+          "expires_at_ms": 1800003600000,
+          "request_id": "00000000000000000000000000000001",
+          "state": "declined"
+        },
+        "transfer": {
+          "answer_at": null,
+          "expires_at_ms": 1800003600000,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "declined"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-attempt-expired",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "code": "recovery_transfer_expired",
+          "expires_at_ms": 1800003600000,
+          "request_id": "00000000000000000000000000000001",
+          "state": "expired"
+        },
+        "transfer": {
+          "answer_at": null,
+          "expires_at_ms": 1800003600000,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "expired"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-attempt-failed",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "code": "transfer_receiver_busy",
+          "expires_at_ms": 1800003600000,
+          "request_id": "00000000000000000000000000000001",
+          "state": "failed"
+        },
+        "transfer": {
+          "answer_at": null,
+          "expires_at_ms": 1800003600000,
+          "reason": "transfer_receiver_busy",
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": 1800003600000,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "failed"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-attempt-approved",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "expires_at_ms": 1800003599999,
+          "request_id": "00000000000000000000000000000001",
+          "state": "approved"
+        },
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "approved"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-attempt-committing",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "expires_at_ms": 1800003599999,
+          "request_id": "00000000000000000000000000000001",
+          "state": "committing"
+        },
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "committing"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "cancel-committing",
+    "reply": {
+      "result": {
+        "result": "committing",
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "committing"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_cancel",
+      "params": {
+        "request_id": "00000000000000000000000000000001"
+      }
+    }
+  },
+  {
+    "case": "status-attempt-imported",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "expires_at_ms": 1800003599999,
+          "request_id": "00000000000000000000000000000001",
+          "state": "stored"
+        },
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": null,
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "imported"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-attempt-unfinished",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "code": "recovery_change_unfinished",
+          "expires_at_ms": 1800003599999,
+          "request_id": "00000000000000000000000000000001",
+          "state": "unfinished"
+        },
+        "transfer": {
+          "answer_at": {
+            "local_desktop": true,
+            "phone": true
+          },
+          "expires_at_ms": 1800003599999,
+          "reason": "recovery_change_unfinished",
+          "receiver": {
+            "computer": "fed-computer:72cd6e8422c407fb6d098690f1130b7d",
+            "machine_id": "11111111111111111111111111111111",
+            "name": "Home"
+          },
+          "recovery_key_id": "722e18889b236d69f708473b0d224a18",
+          "request_id": "00000000000000000000000000000001",
+          "retry_at_ms": null,
+          "sender": {
+            "computer": "fed-computer:222222222222222222222222f1130b7d",
+            "machine_id": "22222222222222222222222222222222",
+            "name": "Studio"
+          },
+          "state": "unfinished"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-giving-requesting",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [
+          {
+            "expires_at_ms": 1800003600000,
+            "receiver": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            },
+            "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+            "request_id": "00000000000000000000000000000001",
+            "state": "requesting"
+          }
+        ],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-giving-waiting",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [
+          {
+            "expires_at_ms": 1800003600000,
+            "receiver": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            },
+            "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+            "request_id": "00000000000000000000000000000001",
+            "state": "waiting"
+          }
+        ],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-giving-approved",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [
+          {
+            "expires_at_ms": 1800003600000,
+            "receiver": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            },
+            "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+            "request_id": "00000000000000000000000000000001",
+            "state": "approved"
+          }
+        ],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-giving-delivered",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [
+          {
+            "expires_at_ms": 1800003600000,
+            "receiver": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            },
+            "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+            "request_id": "00000000000000000000000000000001",
+            "state": "delivered"
+          }
+        ],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-giving-declined",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [
+          {
+            "expires_at_ms": 1800003600000,
+            "receiver": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            },
+            "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+            "request_id": "00000000000000000000000000000001",
+            "state": "declined"
+          }
+        ],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-giving-expired",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [
+          {
+            "expires_at_ms": 1800003600000,
+            "receiver": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            },
+            "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+            "request_id": "00000000000000000000000000000001",
+            "state": "expired"
+          }
+        ],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-giving-cancelled",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [
+          {
+            "expires_at_ms": 1800003600000,
+            "receiver": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            },
+            "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+            "request_id": "00000000000000000000000000000001",
+            "state": "cancelled"
+          }
+        ],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-giving-failed",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [
+          {
+            "expires_at_ms": 1800003600000,
+            "receiver": {
+              "computer": "fed-computer:222222222222222222222222f1130b7d",
+              "machine_id": "22222222222222222222222222222222",
+              "name": "Studio"
+            },
+            "recovery_key_id": "4d5d578aa9195f3990824af3d21554a6",
+            "request_id": "00000000000000000000000000000001",
+            "state": "failed"
+          }
+        ],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": null,
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-reopened-interrupted",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "code": "recovery_transfer_interrupted",
+          "expires_at_ms": 1800003600000,
+          "request_id": "00000000000000000000000000000001",
+          "state": "interrupted"
+        },
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "status-reopened-unfinished",
+    "reply": {
+      "result": {
+        "boot_id": "42424242424242424242424242424242",
+        "conflict": false,
+        "giving": [],
+        "known": false,
+        "offers": [],
+        "offers_reason": "unknown",
+        "progress": {
+          "code": "recovery_change_unfinished",
+          "expires_at_ms": 1800003600000,
+          "request_id": "00000000000000000000000000000001",
+          "state": "unfinished"
+        },
+        "transfer": null
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_status",
+      "params": {}
+    }
+  },
+  {
+    "case": "start-vault-locked",
+    "reply": {
+      "result": {
+        "error": {
+          "class": "transient",
+          "code": "vault_locked"
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "acacacacacacacacacacacacacacacac",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "01010101010101010101010101010101"
+      }
+    }
+  }
+]

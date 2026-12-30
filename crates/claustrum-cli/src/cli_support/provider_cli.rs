@@ -699,6 +699,7 @@ mod provider_cli_tests {
     fn special_login_two_op_helper_uses_the_preflighted_key_without_resolving_again() {
         let root = credentials_core::test_support::TestTempDir::new("special-provider-key");
         let global = GlobalArgs {
+            custody: crate::custody_for(&root.join("vault")),
             data_dir: root.join("vault"),
             key_source: KeySource::OperatorPath {
                 path: root.join("absent-master.key"),
@@ -741,6 +742,7 @@ mod provider_cli_tests {
                 vec![restarting_catalog(DRAINING), DRAINING.as_bytes().to_vec()],
             );
             let global = GlobalArgs {
+                custody: crate::custody_for(&data_dir),
                 data_dir,
                 key_source: KeySource::OperatorPath {
                     path: root.join("absent-master.key"),

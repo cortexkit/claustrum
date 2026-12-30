@@ -20,6 +20,8 @@ pub fn children(path: &str) -> &'static [&'static str] {
         "secret" => &[
             "put",
             "list",
+            "copies-check",
+            "copies",
             "grants",
             "delete",
             "revoke",

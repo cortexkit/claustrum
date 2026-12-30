@@ -128,6 +128,44 @@ fn windows_roaming_cli_refuses_the_default_vault_with_move_help() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_recover_refuses_scoped_moves_before_checking_roaming() {
+    use credentials_core::resolver::{encode_key_source_v2, KeyScope};
+
+    let home = Home::new();
+    let roaming = home.0.join("appdata/cortexkit/claustrum");
+    let local = home.0.join("localappdata/cortexkit/claustrum");
+    std::fs::create_dir_all(&roaming).unwrap();
+    std::fs::File::create(roaming.join("store.db")).unwrap();
+    std::fs::create_dir_all(&local).unwrap();
+    let recover = || {
+        let mut command = dev_command(ckdev_binary(AUTH));
+        isolated_cli::isolate_in(&mut command, &home.0)
+            .env_remove("XDG_DATA_HOME")
+            .env_remove(subc_protocol::SUBC_MODULE_ID_ENV)
+            .args(["recover", "--set-aside"])
+            .output()
+            .unwrap()
+    };
+
+    // With no local key record, the same request reports the old Roaming vault.
+    let output = recover();
+    assert_eq!(output.status.code(), Some(41), "{output:?}");
+
+    let record = encode_key_source_v2(KeyScope::from_bytes([0x42; 16]), None).unwrap();
+    std::fs::write(local.join("key-source"), record).unwrap();
+    let output = recover();
+    assert_eq!(output.status.code(), Some(54), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(
+        stderr.contains("recover into another empty folder instead"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Roaming"), "{stderr}");
+}
+
 fn paths(home: &Home) -> Vec<String> {
     fn walk(path: String, paths: &mut Vec<String>) {
         for child in command_paths::children(&path) {
@@ -214,6 +252,41 @@ fn every_command_path_has_its_own_offline_help() {
         checked_help(home.run(AUTH, &args), &args, "ck auth put");
         home.assert_empty(&args);
     }
+}
+
+#[test]
+fn help_names_the_refusals_of_a_vault_with_its_own_key_name() {
+    let home = Home::new();
+    for (verb, move_flag) in [("bootstrap", "--replace-empty"), ("recover", "--set-aside")] {
+        let args = [verb, "--help"];
+        let output = home.run(AUTH, &args);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let page = String::from_utf8(output.stdout).unwrap();
+        let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(page.contains("vault that Keep both set up"), "{page}");
+        assert!(
+            page.contains("refuses --key-path and CK_MASTER_KEY_PATH"),
+            "{page}"
+        );
+        assert!(page.contains(&format!("{move_flag} exits 54")), "{page}");
+        if verb == "recover" {
+            assert!(page.contains("into such a vault is refused"), "{page}");
+            assert!(page.contains("another empty folder"), "{page}");
+        }
+        home.assert_empty(&args);
+    }
+    let args = ["key", "password", "--help"];
+    let output = home.run(AUTH, &args);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        page.contains("vault that Keep both set up")
+            && page.contains("cannot move its key from another source"),
+        "{page}"
+    );
+    home.assert_empty(&args);
 }
 
 /// A person revokes a permission but removes a thing such as a key.
@@ -348,6 +421,18 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                 assert!(output.stdout.is_empty(), "{path}: {output:?}");
                 assert!(
                     stderr.contains("needs --provider") && !stderr.contains("--json"),
+                    "{path} refused the flag: {output:?}"
+                );
+            }
+            "secret copies-check" | "secret copies" => {
+                // --json selects the answer's form. Without an id the command refuses on
+                // that, never on the flag.
+                let output = home.run(AUTH, &args);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{path}: {output:?}");
+                assert!(output.stdout.is_empty(), "{path}: {output:?}");
+                assert!(
+                    stderr.contains("once with 32") && !stderr.contains("--json"),
                     "{path} refused the flag: {output:?}"
                 );
             }

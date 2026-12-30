@@ -598,6 +598,7 @@ mod tests {
             token_url: "https://example.invalid/token".to_string(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         }

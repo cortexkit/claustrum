@@ -119,6 +119,7 @@ where
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn start(
     store: Arc<EncryptedStore>,
     outbound: OutboundClient,
@@ -126,12 +127,24 @@ pub(crate) fn start(
     fleet_recovery: Arc<hub_recovery_key::FleetRecovery>,
     sync_outgoing: Arc<sync_status::OutgoingObservations>,
 ) -> [AbortOnDrop; 2] {
+    start_observing(store, outbound, hub, fleet_recovery, sync_outgoing, None)
+}
+
+pub(crate) fn start_observing(
+    store: Arc<EncryptedStore>,
+    outbound: OutboundClient,
+    hub: impl Future<Output = Option<Arc<dyn Hub>>> + Send + 'static,
+    fleet_recovery: Arc<hub_recovery_key::FleetRecovery>,
+    sync_outgoing: Arc<sync_status::OutgoingObservations>,
+    transfer: Option<Arc<crate::recovery_transfer::PeerEvidence>>,
+) -> [AbortOnDrop; 2] {
     // Pairing reconciliation serves paths that don't use the hub, so start it immediately.
     let (pairings_tx, pairings_rx) = watch::channel(None);
-    let sharing = tokio::spawn(sharing::run_with_pairing_snapshots(
+    let sharing = tokio::spawn(sharing::run_observing(
         Arc::clone(&store),
         outbound.clone(),
         Some(pairings_tx),
+        transfer.clone(),
     ));
     let tasks = tokio::spawn(async move {
         // A confirmed unpair removes automatic copies whether or not the hub ever
@@ -149,7 +162,13 @@ pub(crate) fn start(
         // In particular the home writer retains pending work across replacement.
         tokio::join!(
             track_hub_identity(&store, hub.as_ref()),
-            hub_binding::run_binding_feed(hub.box_id(), outbound, pairings_rx.clone(), joined_tx),
+            hub_binding::run_binding_feed_observing(
+                hub.box_id(),
+                outbound,
+                pairings_rx.clone(),
+                joined_tx,
+                transfer.as_deref()
+            ),
             hub_home_writer::run(Arc::clone(&store), Arc::clone(&hub), joined_rx.clone()),
             sync_writer::run(
                 Arc::clone(&store),
@@ -165,11 +184,12 @@ pub(crate) fn start(
                 pairings_rx.clone(),
             ),
             hub_recovery_key::publish(Arc::clone(&store), Arc::clone(&hub), recovery_reset_rx),
-            hub_recovery_key::collect(
+            hub_recovery_key::collect_observing(
                 Arc::clone(&hub),
                 joined_rx.clone(),
                 fleet_recovery,
                 recovery_resets,
+                transfer.as_deref(),
             ),
         );
     });

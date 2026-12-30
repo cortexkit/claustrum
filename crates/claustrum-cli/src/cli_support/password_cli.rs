@@ -14,9 +14,10 @@ use credentials_core::{
 };
 
 use super::{
-    descriptor, descriptor_for, keys_cli, open_sqlite, resolve_globals, resolver, resolver_config,
-    store_path, CliError, GlobalArgs, KeySource, MasterKeyError, ParsedOptions, StoreError,
+    descriptor, descriptor_for, keys_cli, open_sqlite, resolver, resolver_config, store_path,
+    CliError, GlobalArgs, KeySource, MasterKeyError, ParsedOptions, StoreError,
 };
+use std::path::PathBuf;
 
 /// The longest line that `--password-stdin` accepts, without its line ending.
 const MAX_PASSWORD_LINE_BYTES: usize = 4096;
@@ -45,6 +46,8 @@ pub(super) const KEY_PASSWORD_HELP: &str = "ck auth key password [--password-std
     Set or change the vault's password. A vault that keeps its key another way\n\
     moves to a password: the key is sealed, checked, and then deleted from its\n\
     old place. Stop the vault first for a move (ck module stop claustrum).\n\
+    A vault that Keep both set up can change its password if it already uses\n\
+    one, but this command cannot move its key from another source.\n\
     Changing a password works while the vault runs, and leaves it open.\n\
     Exit 51: the new password has fewer than 12 characters. Exit 52: the current\n\
     password is wrong. In both cases nothing was changed. Only on Linux.";
@@ -180,7 +183,10 @@ pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result
             place(&global.key_source)
         )));
     }
-    let store = PasswordStore::system();
+    let store = global
+        .custody
+        .password_store()
+        .map_err(CliError::MasterKey)?;
     let dir = &global.data_dir;
     let expected = sealed_under(global)?;
     if store.is_locked(dir).map_err(CliError::MasterKey)? {
@@ -194,11 +200,10 @@ pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result
     }
     // Open means that the key is really there: a damaged file is an error here.
     let config = resolver_config(global);
-    match expected {
-        Some(id) => resolver::resolve_for_db_read_only(&config, id),
-        None => resolver::resolve_read_only(&config),
-    }
-    .map_err(CliError::MasterKey)?;
+    global
+        .custody
+        .resolve_read_only(&config, expected)
+        .map_err(CliError::MasterKey)?;
     println!("The vault is already open.");
     Ok(())
 }
@@ -209,9 +214,23 @@ pub(super) fn cmd_bootstrap(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
-    require_linux(std::env::consts::OS)?;
+    let (data_dir, custody) = keys_cli::bootstrap_custody(globals, options)?;
     let key_paths = keys_cli::named_key_files(globals);
-    if let Some(empty) = keys_cli::vault_to_replace(globals, options, &key_paths)? {
+    let key_path = globals.optional("--key-path").map(PathBuf::from);
+    if custody.scope().is_some() {
+        custody
+            .validate_scoped_setup(key_path.as_deref())
+            .map_err(CliError::MasterKey)?;
+        require_linux(std::env::consts::OS)?;
+        return keys_cli::cmd_scoped_bootstrap(
+            &custody,
+            key_path.as_deref(),
+            options,
+            Some(&|| Input::from(options)?.new_password()),
+        );
+    }
+    require_linux(std::env::consts::OS)?;
+    if let Some(empty) = keys_cli::vault_to_replace(&data_dir, options, &key_paths)? {
         if !key_paths.is_empty() {
             return Err(key_file_or_password());
         }
@@ -222,39 +241,48 @@ pub(super) fn cmd_bootstrap(
             .map_err(CliError::MasterKey)?;
         empty.set_aside()?;
         let _store = open_sqlite(&descriptor_for(&empty.data_dir)).map_err(lease_error)?;
+        let custody = crate::custody_for(&empty.data_dir);
+        custody
+            .require_legacy(false, resolver::CustodyOperation::Normal)
+            .map_err(CliError::MasterKey)?;
+        let store = custody.password_store().map_err(CliError::MasterKey)?;
         let key = store
             .bootstrap_tried(&empty.data_dir, &new)
             .map_err(CliError::MasterKey)?;
         print_provisioned(&key);
         return Ok(());
     }
-    let global = &resolve_globals(globals)?;
-    let recorded = resolver::read_key_source(&global.data_dir).map_err(CliError::MasterKey)?;
-    if let Some(other) = recorded
-        .as_ref()
-        .filter(|source| **source != KeySource::Password)
-    {
-        return Err(CliError::Io(format!(
-            "this vault already keeps its key in {}; to put it behind a password, run \
+    custody
+        .require_legacy(!key_paths.is_empty(), resolver::CustodyOperation::Normal)
+        .map_err(CliError::MasterKey)?;
+    let source = custody
+        .select_source(key_path.as_deref())
+        .map_err(CliError::MasterKey)?;
+    if let resolver::CustodyState::Selected(other) = custody.state() {
+        if *other != KeySource::Password {
+            return Err(CliError::Io(format!(
+                "this vault already keeps its key in {}; to put it behind a password, run \
              `ck auth key password`",
-            place(other)
-        )));
+                place(other)
+            )));
+        }
     }
-    if recorded.is_none() && matches!(global.key_source, KeySource::OperatorPath { .. }) {
+    if matches!(source, KeySource::OperatorPath { .. }) {
         return Err(key_file_or_password());
     }
     // Read and check the password first, so a short one leaves nothing behind.
     let password = Input::from(options)?.new_password()?;
-    let _store = open_sqlite(&descriptor(global)).map_err(lease_error)?;
-    match PasswordStore::system().bootstrap(&global.data_dir, &password) {
+    let _store = open_sqlite(&descriptor_for(&data_dir)).map_err(lease_error)?;
+    let store = custody.password_store().map_err(CliError::MasterKey)?;
+    match store.bootstrap(&data_dir, &password) {
         Ok(key) => print_provisioned(&key),
         Err(MasterKeyError::KeyAlreadyProvisioned(_)) => {
             // A first setup that stopped early has its key but no record yet.
             let config = resolver::ResolverConfig {
-                data_dir: global.data_dir.clone(),
+                data_dir,
                 source: KeySource::Password,
             };
-            match resolver::resolve(&config, None) {
+            match custody.resolve(&config, None) {
                 Ok(key) => println!(
                     "already provisioned (key_id {}); nothing to do",
                     key.key_id().to_hex()
@@ -276,7 +304,7 @@ fn key_file_or_password() -> CliError {
     )
 }
 
-fn print_provisioned(key: &MasterKey) {
+pub(super) fn print_provisioned(key: &MasterKey) {
     println!(
         "provisioned a new master key (key_id {})\n\
          After each restart of this computer, open the vault with `ck auth unlock`.",
@@ -289,9 +317,12 @@ pub(super) fn cmd_key_password(
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
     require_linux(std::env::consts::OS)?;
-    let store = PasswordStore::system();
     let dir = &global.data_dir;
     if global.key_source == KeySource::Password {
+        let store = global
+            .custody
+            .password_store()
+            .map_err(CliError::MasterKey)?;
         let mut input = Input::from(options)?;
         let old = input.existing("Current vault password (hidden)")?;
         let new = input.new_password()?;
@@ -303,6 +334,14 @@ pub(super) fn cmd_key_password(
         println!("The vault's password is changed.");
         return Ok(());
     }
+    global
+        .custody
+        .require_legacy(false, resolver::CustodyOperation::Normal)
+        .map_err(CliError::MasterKey)?;
+    let store = global
+        .custody
+        .password_store()
+        .map_err(CliError::MasterKey)?;
     require_vault(global)?;
     // A rotation of the master key must not run during the move.
     let _lease = acquire_store_lease(&descriptor(global)).map_err(lease_error)?;
@@ -354,8 +393,18 @@ fn place(source: &KeySource) -> String {
 /// Custody for a recovery when this computer has no key store of its own. It asks for a new
 /// password at the terminal, before the recovery changes anything.
 pub(super) fn recovery_custody(data_dir: &Path) -> Result<resolver::RecoveryCustody, CliError> {
+    crate::guard_custody(data_dir, None, resolver::CustodyOperation::Recovery)
+        .map_err(CliError::MasterKey)?;
     let password = prompt_new_password()?;
     resolver::RecoveryCustody::with_new_password(data_dir, &password).map_err(CliError::MasterKey)
+}
+
+pub(super) fn set_recovery_password(
+    custody: &mut resolver::RecoveryCustody,
+) -> Result<(), CliError> {
+    custody
+        .set_new_password(&prompt_new_password()?)
+        .map_err(CliError::MasterKey)
 }
 
 #[cfg(test)]

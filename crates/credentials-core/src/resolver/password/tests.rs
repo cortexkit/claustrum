@@ -420,7 +420,7 @@ fn a_password_change_stopped_at_any_point_leaves_one_password_that_opens() {
 fn a_finished_password_change_forgets_the_old_key_and_a_wrong_password_changes_nothing() {
     let (vault, key) = Vault::bootstrapped("change");
     let store = PasswordStore::system();
-    let service = KeychainCli::service_for(&vault.dir).unwrap();
+    let service = KeychainCli::service_for(&vault.dir, None).unwrap();
     let old_name = read_file(&vault.dir)
         .unwrap()
         .unwrap()
@@ -604,7 +604,7 @@ fn a_recovery_under_a_new_password_keeps_the_replaced_file_aside() {
     assert_eq!(std::fs::read(vault.file()).unwrap(), forgotten);
     custody.install_current(&key).unwrap();
     custody.replace_source_record().unwrap();
-    let aside = vault.file().with_file_name(REPLACED_FILE_NAME);
+    let aside = vault.file().with_file_name("sealed-key.replaced.json");
     assert_eq!(std::fs::read(aside).unwrap(), forgotten);
     assert!(vault.opens_with(SECOND, &key));
     // Open and with the right key: a second recovery has nothing to ask.
@@ -650,7 +650,8 @@ fn a_missing_or_empty_password_file_is_a_fault_and_not_a_locked_vault() {
 fn set_aside(vault: &Vault) -> Result<PathBuf, MasterKeyError> {
     let stores = Stores::new(&[]);
     let lease = acquire_store_lease(&descriptor(&vault.dir)).unwrap();
-    set_vault_aside_with(&vault.dir, "2026-12-24", lease, true, "linux", &|source| {
+    let custody = Custody::read(&vault.dir, &vault.root);
+    set_vault_aside_with(&custody, "2026-12-24", lease, true, "linux", &|source| {
         stores.backend(source)
     })
 }
@@ -701,7 +702,8 @@ fn a_sealed_file_that_a_stopped_move_left_behind_is_removed_later_and_no_other_f
     std::fs::remove_dir(&vault.dir).unwrap();
     let finish = || {
         let stores = Stores::new(&[]);
-        finish_setting_aside_with(&vault.dir, "linux", &|source| stores.backend(source)).unwrap();
+        let custody = Custody::read(&vault.dir, &vault.root);
+        finish_setting_aside_with(&custody, "linux", &|source| stores.backend(source)).unwrap();
     };
     finish();
     assert!(!vault.file().parent().unwrap().exists());
@@ -762,12 +764,122 @@ impl KeyMemory for Kept {
 }
 
 #[test]
+fn scoped_password_unlock_change_and_rotation_leave_legacy_file_and_memory_alone() {
+    use crate::resolver::{encode_key_source_v2, Custody, KeyScope};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let vault = Vault::new("scoped-password");
+    let dir = &vault.dir;
+    let keys = Arc::<Mutex<HashMap<_, _>>>::default();
+    let memory = || {
+        Box::new(Kept {
+            keys: keys.clone(),
+            reads: true,
+        })
+    };
+    let legacy = PasswordStore {
+        memory: memory(),
+        names: SlotNames::default(),
+    };
+    let old_key = MasterKey::from_bytes([9; 32]);
+    let first = NewPassword::with_cost(&password(FIRST), CHEAP).unwrap();
+    let publish = |store: &PasswordStore, key: &MasterKey| {
+        let lock = FolderLock::take(dir).unwrap();
+        store
+            .publish(dir, &lock, &first, [Some(key), None], &mut |_| {})
+            .unwrap();
+    };
+    publish(&legacy, &old_key);
+    let legacy_memory = first
+        .kdf
+        .memory_name(&crate::contract::keychain_service_for(dir).unwrap())
+        .unwrap();
+    let snapshot = |path: &Path| {
+        let metadata = fs::metadata(path).unwrap();
+        (
+            fs::read(path).unwrap(),
+            metadata.permissions().mode(),
+            metadata.modified().unwrap(),
+        )
+    };
+    let before: Vec<_> = fs::read_dir(vault.file().parent().unwrap())
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = snapshot(&path);
+            (path, bytes)
+        })
+        .collect();
+
+    let scope = KeyScope::from_bytes([0x3c; 16]);
+    let record = dir.join("key-source");
+    fs::write(
+        &record,
+        encode_key_source_v2(scope, Some(&KeySource::Password)).unwrap(),
+    )
+    .unwrap();
+    let custody = Custody::read(dir, &vault.root);
+    let store = PasswordStore {
+        memory: memory(),
+        names: custody.names(),
+    };
+    assert!(!store.has_entry(dir, KeySlot::Current).unwrap());
+    assert!(!store.is_locked(dir).unwrap());
+    let current = MasterKey::from_bytes([21; 32]);
+    publish(&store, &current);
+    assert!(vault
+        .file()
+        .with_file_name(format!("sealed-key-{scope}.json"))
+        .is_file());
+    // Both files deliberately use the same salt. Only the service keeps the memory
+    // names apart, so a scoped lock must not make the legacy wrapping key disappear.
+    store.restart_computer_for_test(dir);
+    assert!(keys.lock().unwrap().contains_key(&legacy_memory));
+    assert!(store.is_locked(dir).unwrap());
+    assert!(store.has_entry(dir, KeySlot::Current).unwrap());
+    assert!(!store.has_entry(dir, KeySlot::Next).unwrap());
+    store
+        .unlock(dir, &password(FIRST), Some(current.key_id()))
+        .unwrap();
+    store
+        .change_password_with(dir, &password(FIRST), &password(SECOND), CHEAP, &mut |_| {})
+        .unwrap();
+    store.restart_computer_for_test(dir);
+    assert!(matches!(
+        store.unlock(dir, &password(FIRST), None),
+        Err(MasterKeyError::WrongPassword(_))
+    ));
+    store
+        .unlock(dir, &password(SECOND), Some(current.key_id()))
+        .unwrap();
+    let next = MasterKey::from_bytes([22; 32]);
+    store.store_slot(dir, KeySlot::Next, &next).unwrap();
+    resolver::promote_slots(dir, &store).unwrap();
+    assert_eq!(
+        store
+            .load_slot(dir, KeySlot::Current)
+            .unwrap()
+            .unwrap()
+            .key_id(),
+        next.key_id()
+    );
+    assert!(!store.has_entry(dir, KeySlot::Next).unwrap());
+    store.clear_slot(dir, KeySlot::Current).unwrap();
+    assert!(!store.has_entry(dir, KeySlot::Current).unwrap());
+    assert!(keys.lock().unwrap().contains_key(&legacy_memory));
+    for (path, original) in before {
+        assert!(snapshot(&path) == original, "legacy password file changed");
+    }
+}
+
+#[test]
 fn a_new_password_is_tried_out_without_leaving_anything_behind() {
     let (vault, key) = Vault::bootstrapped("trial");
     let before = std::fs::read(vault.file()).unwrap();
     for reads in [true, false] {
         let keys = Arc::<Mutex<HashMap<_, _>>>::default();
         let store = PasswordStore {
+            names: SlotNames::default(),
             memory: Box::new(Kept {
                 keys: keys.clone(),
                 reads,

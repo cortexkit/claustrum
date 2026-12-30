@@ -23,6 +23,14 @@ pub fn is_custody_tombstone(value: &str) -> bool {
     value.starts_with(CUSTODY_TOMBSTONE_PREFIX)
 }
 
+/// A dynamically registered MCP client's confidential token endpoint auth method.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTokenAuth {
+    ClientSecretBasic,
+    ClientSecretPost,
+}
+
 /// A canonical OAuth credential: the provider-agnostic fields a refresh exchange
 /// needs, plus the current tokens. Importers map each source format into this;
 /// refresh adapters read and update it.
@@ -48,6 +56,10 @@ pub struct OAuthCredential {
     /// the tokens; never part of a consumer read or non-secret metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<SecretString>,
+    /// Sealed with the credentials. An absent value preserves public-client
+    /// behavior for old generic MCP logins, even if they received a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_token_auth: Option<McpTokenAuth>,
     /// The name that an MCP server gives itself, in its own spelling. The OAuth
     /// `resource` parameter carries it on every refresh, because the authorization
     /// server compares it with the name it knows. Present only when it differs from the
@@ -160,6 +172,7 @@ impl OAuthCredential {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         })
@@ -196,6 +209,7 @@ impl OAuthCredential {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         })
@@ -293,6 +307,7 @@ pub fn import_antigravity_account(
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         },
@@ -477,6 +492,7 @@ mod tests {
             token_url: "https://example.test/oauth/token".into(),
             client_id: Some("client-1".into()),
             client_secret: Some("test-client-secret".to_string().into()),
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec!["a".into(), "b".into()],
         }

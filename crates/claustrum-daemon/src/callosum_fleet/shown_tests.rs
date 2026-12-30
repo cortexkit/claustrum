@@ -719,18 +719,18 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
         // before delivering the signed records, which also need the carrier lock.
     }
     let mut submitted = BTreeMap::new();
-    for _ in offers {
-        let request = requests
-            .try_recv()
-            .expect("one outbox request per reviewed grant");
+    while let Ok(request) = requests.try_recv() {
         let record = request["record"].clone();
         let id = record["cancels"][0]["grant_id"]
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(submitted.insert(id, record).is_none());
+        // The next pass may have begun and repeated a request, but never with another record.
+        if let Some(first) = submitted.insert(id, record.clone()) {
+            assert_eq!(first, record);
+        }
     }
-    assert!(requests.try_recv().is_err());
+    assert_eq!(submitted.len(), offers.len());
     assert_key_released(&use_key().await);
 
     let mut cancellations = Vec::new();

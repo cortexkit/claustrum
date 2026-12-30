@@ -73,12 +73,13 @@ mod migrations;
 #[path = "store_sync.rs"]
 mod sync;
 pub use sync::{
-    present_sync_items, valid_sync_items, KeepHereReach, OtherComputerSecret, ReservedSyncWrite,
-    SyncAbandonOutcome, SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict,
-    SyncFeedback, SyncHeldRow, SyncInventory, SyncItem, SyncOff, SyncPeerStatus, SyncReadContext,
-    SyncRejection, SyncRemovalTarget, SyncResolve, SyncResolveCandidate, SyncRestoreFeedback,
-    SyncRestoreOutcome, SyncRowInventory, SyncStatus, SyncTransportCondition, SyncWrite,
-    SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
+    present_sync_items, valid_sync_items, CopiesEvidence, CopiesItem, CopiesListAccess,
+    CopiesListCaller, KeepHereReach, OtherComputerSecret, ReservedSyncWrite, SyncAbandonOutcome,
+    SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow,
+    SyncInventory, SyncItem, SyncOff, SyncPeerStatus, SyncReadContext, SyncRejection,
+    SyncRemovalTarget, SyncResolve, SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome,
+    SyncRowInventory, SyncStatus, SyncTransportCondition, SyncWrite, SyncWriteTarget,
+    SYNC_HANDOVER_UNAVAILABLE,
 };
 #[path = "store_sync_local.rs"]
 mod sync_local;
@@ -2303,6 +2304,12 @@ pub mod push_keys;
 mod bot_grants_view;
 #[path = "store_fleet_records.rs"]
 pub mod fleet_records;
+#[path = "store_recovery_transfer.rs"]
+mod recovery_transfer_store;
+pub use recovery_transfer_store::{
+    RecoveryTransferProgress, RecoveryTransferProgressCode, RecoveryTransferProgressState,
+    RecoveryTransferWithdrawal, RecoveryTransferWithdrawalError,
+};
 #[path = "store_grant_revoke.rs"]
 pub mod grant_revoke;
 pub use bot_grants_view::{BotGrantBinding, BotGrantsSnapshot};
@@ -2479,6 +2486,12 @@ impl EncryptedStore {
         encrypted.start_sync_store()?;
         encrypted.sweep_pending_enrollments_on_open(now_ms())?;
         Ok(encrypted)
+    }
+
+    /// Refresh the name record using the custody that opened this writer. This is
+    /// best effort: the selected key-source already lets the vault serve.
+    pub fn refresh_key_name_record(&self, custody: &crate::resolver::Custody) {
+        let _ = custody.republish_key_name(&self.store);
     }
 
     /// Validate an offline recovery-key command's store before reading the configured key source.
@@ -2889,9 +2902,29 @@ impl EncryptedStore {
         on_heal_error: impl FnOnce(RecoveryHealError),
         after_stage: impl FnOnce() -> std::io::Result<()>,
     ) -> Result<RecoveryRotationReport, RecoveryRotationError> {
+        self.rotate_master_key_with_custody(config, None, new_key, on_heal_error, after_stage)
+    }
+
+    /// Rotate using the same custody snapshot that opened the store.
+    pub fn rotate_master_key_with_custody(
+        &mut self,
+        config: &ResolverConfig,
+        custody: Option<&crate::resolver::Custody>,
+        new_key: MasterKey,
+        on_heal_error: impl FnOnce(RecoveryHealError),
+        after_stage: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<RecoveryRotationReport, RecoveryRotationError> {
+        if let Some(custody) = custody {
+            custody
+                .backend(&config.source)
+                .map_err(RecoveryRotationError::Custody)?;
+        } else {
+            crate::resolver::read_key_source(&config.data_dir)
+                .map_err(RecoveryRotationError::Custody)?;
+        }
         let recovery_key =
             recovery::prepare_rotation(&config.data_dir, self, &self.key, on_heal_error)?;
-        recovery::rotate_prepared(config, self, new_key, recovery_key, after_stage)
+        recovery::rotate_prepared(config, custody, self, new_key, recovery_key, after_stage)
     }
 
     /// Commit the database portion of rotation and report new quarantines separately from

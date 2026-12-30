@@ -52,7 +52,9 @@ impl Place {
     }
 
     fn file(&self, slot: KeySlot) -> PathBuf {
-        self.root.join("vault-key").join(file_name(slot))
+        self.root
+            .join("vault-key")
+            .join(file_name(&self.store.names, slot))
     }
 
     fn id(&self, slot: KeySlot) -> Option<crate::KeyId> {
@@ -111,6 +113,95 @@ fn system_credential_keeps_both_slots_in_private_files_beside_the_vault() {
 }
 
 #[test]
+fn scoped_system_credentials_rotate_beside_legacy_files_without_touching_them() {
+    use crate::resolver::{encode_key_source_v2, Custody, KeyScope};
+
+    let place = Place::new("scoped-slots");
+    let dir = place.vault();
+    place.put(KeySlot::Current, 11);
+    place.put(KeySlot::Next, 22);
+    let legacy = place.root.join("vault-key");
+    let snapshot = |path: &Path| {
+        let metadata = fs::metadata(path).unwrap();
+        (
+            fs::read(path).unwrap(),
+            metadata.permissions().mode(),
+            metadata.modified().unwrap(),
+        )
+    };
+    let before: Vec<_> = fs::read_dir(&legacy)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = snapshot(&path);
+            (path, bytes)
+        })
+        .collect();
+    let source = KeySource::SystemCredential;
+    let scope = KeyScope::from_bytes([0x3c; 16]);
+    fs::write(
+        dir.join("key-source"),
+        encode_key_source_v2(scope, Some(&source)).unwrap(),
+    )
+    .unwrap();
+    let custody = Custody::read(&dir, &place.root);
+    let mut store = SystemCredential::with_program(&place.store.program, CALL_LIMIT);
+    store.names = custody.names();
+
+    // Both legacy slots exist, but the new names are empty until explicitly written.
+    let config = ResolverConfig {
+        data_dir: dir.clone(),
+        source,
+    };
+    for slot in [KeySlot::Current, KeySlot::Next] {
+        assert!(!store.has_entry(&dir, slot).unwrap());
+    }
+    let first = MasterKey::from_bytes([33; 32]);
+    let next = MasterKey::from_bytes([44; 32]);
+    store.store_slot(&dir, KeySlot::Current, &first).unwrap();
+    store.store_slot(&dir, KeySlot::Next, &next).unwrap();
+    assert!(legacy.join(format!("master-key-{scope}.cred")).is_file());
+    assert!(legacy
+        .join(format!("master-key-next-{scope}.cred"))
+        .is_file());
+    let expected_service = format!(
+        "{}-{scope}",
+        crate::contract::keychain_service_for(&dir).unwrap()
+    )
+    .replace(':', "-");
+    assert_eq!(
+        credential_name(&store.names, &dir, KeySlot::Next).unwrap(),
+        format!("{expected_service}.master-key-next")
+    );
+    assert_eq!(
+        store
+            .load_slot(&dir, KeySlot::Current)
+            .unwrap()
+            .unwrap()
+            .key_id(),
+        first.key_id()
+    );
+    crate::resolver::promote_slots(&config.data_dir, &store).unwrap();
+    assert_eq!(
+        store
+            .load_slot(&dir, KeySlot::Current)
+            .unwrap()
+            .unwrap()
+            .key_id(),
+        next.key_id()
+    );
+    assert!(!store.has_entry(&dir, KeySlot::Next).unwrap());
+    store.clear_slot(&dir, KeySlot::Current).unwrap();
+    assert_eq!(fs::read_dir(&legacy).unwrap().count(), before.len());
+    for (path, original) in before {
+        assert!(
+            snapshot(&path) == original,
+            "legacy credential file changed"
+        );
+    }
+}
+
+#[test]
 fn system_credential_passes_the_key_through_pipes_only() {
     let place = Place::new("pipes");
     let key = MasterKey::from_bytes([0xa7; 32]);
@@ -132,7 +223,7 @@ fn system_credential_passes_the_key_through_pipes_only() {
     assert_eq!(streams.lines().count(), 3);
     assert!(streams.lines().all(|line| line == "pipes"));
 
-    let name = credential_name(&place.vault(), KeySlot::Current).unwrap();
+    let name = credential_name(&place.store.names, &place.vault(), KeySlot::Current).unwrap();
     // systemd refuses a colon in the name of a credential.
     assert!(name.starts_with("cortexkit-credentials-") && !name.contains(':'));
     assert!(name.ends_with(".master-key"));
@@ -326,7 +417,7 @@ fn system_credential_keeps_two_vaults_of_one_account_apart() {
     let others_file = place
         .root
         .join("other-key")
-        .join(file_name(KeySlot::Current));
+        .join(file_name(&place.store.names, KeySlot::Current));
     fs::copy(others_file, place.file(KeySlot::Current)).unwrap();
     for mode in ["ok", "any-name"] {
         place.mode(mode);

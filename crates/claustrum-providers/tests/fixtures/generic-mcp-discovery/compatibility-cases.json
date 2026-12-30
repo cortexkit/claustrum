@@ -1,0 +1,56 @@
+{
+  "aws": {
+    "address": "https://aws-mcp.us-east-1.api.aws/mcp?oauth=initialize",
+    "protected_resource": {
+      "resource": "https://aws-mcp.us-east-1.api.aws/mcp",
+      "authorization_servers": ["https://identity.example.test/team"]
+    }
+  },
+  "raindrop": {
+    "address": "https://server.example.test/rest/v2/ai/mcp",
+    "protected_resource": {
+      "resource": "https://server.example.test/rest/v2",
+      "authorization_servers": ["https://identity.example.test/team"]
+    }
+  },
+  "confidence": {
+    "address": "https://server.example.test/mcp/flags",
+    "challenge": "Bearer resource_metadata=\"http://server.example.test/.well-known/oauth-protected-resource\"",
+    "protected_resource": {
+      "resource": "https://server.example.test/mcp",
+      "authorization_servers": ["https://identity.example.test/team"]
+    }
+  },
+  "you": {
+    "challenge": "Bearer resource_metadata=\"https://server.example.test/hint.json\" scope=\"read write\""
+  },
+  "profound": {
+    "protected_resource": {
+      "resource": "https://server.example.test/team/mcp",
+      "authorization_servers": ["https://auth.tryprofound.com/"]
+    },
+    "issuer": "https://auth.tryprofound.com"
+  },
+  "adobe": {
+    "issuer": "https://aa-mcp.adobe.io",
+    "authorization_endpoint": "https://ims-na1.adobelogin.com/authorize",
+    "token_endpoint": "https://ims-na1.adobelogin.com/token",
+    "registration_endpoint": "https://aa-mcp.adobe.io/register",
+    "code_challenge_methods_supported": ["S256"]
+  },
+  "fathom": {
+    "issuer": "https://api.fathom.ai",
+    "authorization_endpoint": "https://fathom.video/authorize",
+    "token_endpoint": "https://api.fathom.ai/token",
+    "registration_endpoint": "https://api.fathom.ai/register",
+    "code_challenge_methods_supported": ["S256"]
+  },
+  "delegated": {
+    "issuer": "https://identity.example.test/team",
+    "authorization_endpoint": "https://honest.test/authorize",
+    "token_endpoint": "https://honest.test/token",
+    "registration_endpoint": "https://honest.test/register",
+    "code_challenge_methods_supported": ["S256"],
+    "client_id_metadata_document_supported": true
+  }
+}

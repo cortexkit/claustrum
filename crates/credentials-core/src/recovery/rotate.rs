@@ -5,7 +5,7 @@ use super::{
     RecoveryRowError,
 };
 use crate::{
-    resolver::{self, MasterKeyError, ResolverConfig},
+    resolver::{self, Custody, MasterKeyError, ResolverConfig},
     store::{EncryptedStore, KeyRotationReport, StoreOpError},
     usable::open_store_read_only,
     MasterKey,
@@ -80,6 +80,7 @@ pub(crate) fn prepare_rotation(
 
 pub(crate) fn rotate_prepared(
     config: &ResolverConfig,
+    custody: Option<&Custody>,
     store: &mut EncryptedStore,
     new_key: MasterKey,
     recovery_key: Option<RecoveryKey>,
@@ -89,9 +90,23 @@ pub(crate) fn rotate_prepared(
     let new_id = new_key.key_id();
     // Next can still hold the database's key after an interrupted rotation. Only
     // promote it once recovery preflight has passed, but before overwriting Next.
-    resolver::heal_pending_rotation(config, old_id).map_err(RecoveryRotationError::Custody)?;
-    resolver::stage_next(config, &new_key).map_err(RecoveryRotationError::Custody)?;
+    if let Some(custody) = custody {
+        custody
+            .heal_pending_rotation(config, old_id)
+            .map_err(RecoveryRotationError::Custody)?;
+        custody
+            .stage_next(config, &new_key)
+            .map_err(RecoveryRotationError::Custody)?;
+    } else {
+        resolver::heal_pending_rotation(config, old_id).map_err(RecoveryRotationError::Custody)?;
+        resolver::stage_next(config, &new_key).map_err(RecoveryRotationError::Custody)?;
+    }
     after_stage().map_err(RecoveryRotationError::StageHook)?;
+    if let Some(custody) = custody {
+        custody
+            .recheck(&config.data_dir)
+            .map_err(RecoveryRotationError::Custody)?;
+    }
     if let Some(key) = &recovery_key {
         // Backups whose database has the new id must already have a durable wrap
         // for it. Even a publish error after rename must leave the database old.
@@ -100,7 +115,11 @@ pub(crate) fn rotate_prepared(
     let rotation = store
         .rotate_master_key_with_report(new_key)
         .map_err(RecoveryRotationError::Store)?;
-    resolver::promote_next(config).map_err(RecoveryRotationError::Custody)?;
+    match custody {
+        Some(custody) => custody.promote_next(config),
+        None => resolver::promote_next(config),
+    }
+    .map_err(RecoveryRotationError::Custody)?;
 
     let wrap_cleanup_failed =
         recovery_key.is_some() && !prune_wraps(&config.data_dir, old_id, new_id);

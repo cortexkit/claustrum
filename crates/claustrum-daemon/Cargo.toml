@@ -18,7 +18,7 @@ ring = { workspace = true }
 base64 = { workspace = true }
 claustrum-outbound = { path = "../claustrum-outbound" }
 credentials-core = { path = "../credentials-core" }
-cortexkit-restore = "=0.1.4"
+cortexkit-restore = "=0.1.16"
 cortexkit-role-agent-data = "=0.5.1"
 subc-protocol = { workspace = true }
 subc-transport = { workspace = true }

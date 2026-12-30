@@ -42,7 +42,7 @@ use super::{
 };
 
 pub(super) const RUN: &str = "rr_9da95001c17845e88500869270afb3ab";
-pub(super) const MACHINE: &str = "synthetic-here-machine";
+pub(super) const MACHINE: &str = "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b";
 pub(super) const ACCOUNT: &str = "synthetic-restore-account";
 pub(super) const NAMESPACE: &str = "synthetic-restore-namespace";
 pub(super) const BACKUP_DEVICE: &str = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d";
@@ -253,7 +253,7 @@ impl Fixture {
         Self::build(damaged, seed_records, |_| {})
     }
 
-    fn build(
+    pub(super) fn build(
         damaged: bool,
         seed_records: impl FnOnce(&EncryptedStore),
         edit_seed: impl FnOnce(&Connection),
@@ -363,14 +363,19 @@ impl Fixture {
     }
 
     fn write_handoff(&mut self) {
-        Handoff::new(MODULE_ID, self.entries.clone())
-            .with_restore_run(RUN)
-            .with_computer(Computer {
-                machine_id: Some(OLD_MACHINE.into()),
+        self.write_handoff_from(Some(OLD_MACHINE), false);
+    }
+
+    pub(super) fn write_handoff_from(&mut self, machine: Option<&str>, this_computer: bool) {
+        let mut handoff = Handoff::new(MODULE_ID, self.entries.clone()).with_restore_run(RUN);
+        if let Some(machine) = machine {
+            handoff = handoff.with_computer(Computer {
+                machine_id: Some(machine.into()),
                 ..Computer::default()
-            })
-            .write(&self.prepared)
-            .unwrap();
+            });
+        }
+        handoff.this_computer = this_computer;
+        handoff.write(&self.prepared).unwrap();
         self.document_digest = format!(
             "{:x}",
             Sha256::digest(fs::read(self.prepared.join(DOCUMENT_NAME)).unwrap())
@@ -401,6 +406,14 @@ impl Fixture {
         plan.modules.push(other);
         plan.secrets
             .insert("synthetic-other".into(), vec!["other.".into()]);
+        reply.plan_sha256 = Some(plan.canonical_digest().unwrap());
+        reply
+    }
+
+    pub(super) fn same_computer_reply(&self, phase: Phase) -> RestoreRunReply {
+        let mut reply = self.reply(phase, &self.live);
+        let plan = reply.plan.as_mut().unwrap();
+        plan.this_computer = true;
         reply.plan_sha256 = Some(plan.canonical_digest().unwrap());
         reply
     }
@@ -471,7 +484,7 @@ impl Fixture {
     }
 }
 
-fn fixture_source_key() -> MasterKey {
+pub(super) fn fixture_source_key() -> MasterKey {
     MasterKey::from_bytes([61; 32])
 }
 

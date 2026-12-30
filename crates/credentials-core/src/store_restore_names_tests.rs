@@ -303,6 +303,25 @@ fn held_live_conflicting_and_unreadable_peer_names_win_in_each_sync_domain() {
 }
 
 #[test]
+fn a_held_local_program_address_reserves_only_its_own_computers_name() {
+    let (_root, store) = rig("restore-local-program-name", 207);
+    sql(&store, |conn| {
+        for name in [local_programs::address("sudo", HERE), "plain".to_owned()] {
+            conn.execute(
+                "INSERT INTO sync_held_rows VALUES ('secret', ?1, ?2, 'pair')",
+                params![name, PEER],
+            )?;
+        }
+        let names = RestoreNames::read(conn, &store.key).unwrap();
+        assert!(names.local_program_taken("sudo", HERE).unwrap());
+        assert!(!names.local_program_taken("sudo", PEER).unwrap());
+        assert!(names.local_program_taken("plain", HERE).unwrap());
+        assert!(!names.local_program_taken("free", HERE).unwrap());
+        Ok(())
+    });
+}
+
+#[test]
 fn unreadable_backing_is_taken_but_local_and_peer_deletions_leave_names_free() {
     let (_source_root, source) = rig("restore-deleted-names-source", 205);
     let (_dest_root, destination) = rig("restore-deleted-names-dest", 206);

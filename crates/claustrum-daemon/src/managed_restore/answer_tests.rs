@@ -34,17 +34,14 @@ fn zero_counts_still_produce_one_credentials_row_and_no_tasks() {
     let summary = fixture.run(RestoreMode::Apply).summary;
 
     let (answer, wire) = round_trip(&would_place(&summary, 0), true, 0);
-    assert_success(&answer, &wire, AnswerResult::WouldPlace, 0, Some(0));
-    assert_eq!(
-        answer.sentence,
-        "The restore would bring back 0 credentials."
-    );
+    assert_success(&answer, &wire, AnswerResult::Nothing, 0, None);
+    assert_eq!(answer.sentence, "There are no credentials to bring back.");
     assert!(answer.todo.is_empty());
     assert!(wire.get("todo").is_none());
 
     let (answer, wire) = round_trip(&placed(&summary).unwrap(), false, 0);
-    assert_success(&answer, &wire, AnswerResult::Placed, 0, None);
-    assert_eq!(answer.sentence, "The restore brought back 0 credentials.");
+    assert_success(&answer, &wire, AnswerResult::Nothing, 0, None);
+    assert_eq!(answer.sentence, "There were no credentials to bring back.");
     assert!(answer.todo.is_empty());
     assert!(wire.get("todo").is_none());
 }
@@ -54,10 +51,10 @@ fn check_names_one_damaged_item_in_the_sentence_only() {
     let fixture = SummaryFixture::new(1, false);
     let summary = fixture.run(RestoreMode::Check).summary;
     let (answer, wire) = round_trip(&would_place(&summary, 37), true, 0);
-    assert_success(&answer, &wire, AnswerResult::WouldPlace, 0, Some(37));
+    assert_success(&answer, &wire, AnswerResult::Nothing, 0, None);
     assert_eq!(
         answer.sentence,
-        "The restore would bring back 0 credentials. The backup contains 1 damaged item."
+        "There are no credentials to bring back. The backup contains 1 damaged item."
     );
     assert!(answer.todo.is_empty());
     assert!(wire.get("todo").is_none());

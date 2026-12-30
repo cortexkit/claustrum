@@ -169,13 +169,20 @@ fn valid_prefix(bytes: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte))
 }
 
-/// Opaque validated context for one authorized restore. The plan, document and machine
-/// fields are retained only through the receipt binding, not as separate cleartext values.
+/// Opaque validated context for one authorized restore. Only the same-computer case
+/// retains a machine ID, to check ownership of machine-bound items.
 #[derive(Debug)]
 pub struct RestoreRunContext {
     run_id: RestoreRunId,
     module_prefixes: RestoreModulePrefixes,
     binding: Secret<[u8; 32]>,
+    this_computer: Option<RestoreMachineId>,
+}
+
+enum Source {
+    Another(RestoreMachineId),
+    Unknown,
+    ThisComputer,
 }
 
 impl RestoreRunContext {
@@ -193,17 +200,55 @@ impl RestoreRunContext {
         {
             return Err(RestoreContextError::SameMachine);
         }
+        Ok(Self::bind(
+            run_id,
+            plan_digest,
+            document_digest,
+            source_machine.map_or(Source::Unknown, Source::Another),
+            target_machine,
+            module_prefixes,
+        ))
+    }
+
+    /// The caller must verify that the backup was made on this machine.
+    pub fn for_this_computer(
+        run_id: RestoreRunId,
+        plan_digest: RestorePlanDigest,
+        document_digest: RestoreDocumentDigest,
+        machine: RestoreMachineId,
+        module_prefixes: RestoreModulePrefixes,
+    ) -> Self {
+        Self::bind(
+            run_id,
+            plan_digest,
+            document_digest,
+            Source::ThisComputer,
+            machine,
+            module_prefixes,
+        )
+    }
+
+    fn bind(
+        run_id: RestoreRunId,
+        plan_digest: RestorePlanDigest,
+        document_digest: RestoreDocumentDigest,
+        source: Source,
+        target_machine: RestoreMachineId,
+        module_prefixes: RestoreModulePrefixes,
+    ) -> Self {
         let mut hash = Sha256::new();
         hash_field(&mut hash, RECEIPT_BINDING_DOMAIN);
         hash_field(&mut hash, run_id.0.expose().as_bytes());
         hash_field(&mut hash, plan_digest.0.expose());
         hash_field(&mut hash, document_digest.0.expose());
-        // A length of zero cannot represent a valid machine id. Keep the existing
-        // framing for known sources so their receipts still replay byte for byte.
-        let source = source_machine
-            .as_ref()
-            .map_or("", |id| id.0.expose().as_str());
-        hash_field(&mut hash, source.as_bytes());
+        // Keep the existing framing: an empty source means unknown, and an equal
+        // pair could not have been written for a restore from another computer.
+        let source_id = match &source {
+            Source::Another(id) => id.0.expose().as_str(),
+            Source::Unknown => "",
+            Source::ThisComputer => target_machine.0.expose(),
+        };
+        hash_field(&mut hash, source_id.as_bytes());
         hash_field(&mut hash, target_machine.0.expose().as_bytes());
 
         // Lengths separate adjacent fields. Counts separate each module's prefix list
@@ -217,11 +262,16 @@ impl RestoreRunContext {
             }
         }
 
-        Ok(Self {
+        Self {
             run_id,
             module_prefixes,
             binding: Secret::new(hash.finalize().into()),
-        })
+            this_computer: matches!(source, Source::ThisComputer).then_some(target_machine),
+        }
+    }
+
+    pub(crate) fn this_computer_machine_id(&self) -> Option<&str> {
+        self.this_computer.as_ref().map(|id| id.0.expose().as_str())
     }
 
     pub(crate) fn restore_run_id(&self) -> &str {

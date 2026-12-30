@@ -44,15 +44,22 @@ impl VerifiedHandoff {
         if handoff.document_sha256()? != step.document_sha256() {
             return Err(Refusal::binding_changed());
         }
-        if handoff.restore_run.as_deref() != Some(step.run())
-            || handoff
+        if handoff.restore_run.as_deref() != Some(step.run()) {
+            return Err(Refusal::invalid_handoff());
+        }
+        handoff.check_source(step.plan())?;
+        if step.plan().this_computer {
+            let machine = handoff
                 .computer
                 .as_ref()
-                .and_then(|computer| computer.machine_id.as_deref())
-                != plan.source_machine()
-            || handoff.this_computer != step.plan().this_computer
-        {
-            return Err(Refusal::invalid_handoff());
+                .and_then(|computer| computer.machine_id.as_deref());
+            // A confirmed same-computer plan alone does not establish where the
+            // folder was made. Its own ID must agree with the live destination.
+            if machine != Some(step.plan().here.machine_id.as_str())
+                || machine != Some(step.destination().machine_id())
+            {
+                return Err(Refusal::invalid_handoff());
+            }
         }
 
         let planned: HashSet<_> = plan.entries().iter().map(String::as_str).collect();

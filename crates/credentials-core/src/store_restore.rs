@@ -6,7 +6,7 @@ mod writer;
 use super::{
     restore_items::{
         module_items::{visit_restore_module_items, RestoreModulePlaces},
-        saved_secrets::visit_restore_saved_secrets,
+        saved_secrets::{visit_restore_saved_secrets, RestoreLocalPrograms},
         RestoreItemPreparation, RestoreItemReadError, RestoreItemRow,
     },
     restore_keys::{visit_restore_keys, RestoreKeyKind, RestoreKeyRow},
@@ -149,7 +149,8 @@ impl EncryptedStore {
             });
         }
 
-        self.with_restore_source(source, wrap, recovery_key, |source| {
+        let this_computer = context.this_computer_machine_id().is_some();
+        self.with_restore_source(source, wrap, recovery_key, this_computer, |source| {
             // Use the same lock order as placement. The preview may classify a
             // pending replacement, but must never persist anything to do so.
             let order = self.replacement.write_order.lock().unwrap();
@@ -322,28 +323,34 @@ impl EncryptedStore {
             Ok(summary.record(item_type, position, outcome, reason, detail)?)
         })?;
 
-        visit_restore_saved_secrets(source, |position, row| -> Result<(), RestoreError> {
-            let (outcome, reason) = match row {
-                RestoreItemRow::Decided {
-                    outcome, reason, ..
-                } => (outcome, Some(reason)),
-                RestoreItemRow::Candidate(candidate) => {
-                    preparation_decision(candidate.prepare(self, &names)?, |secret| {
-                        if let Some(writer) = writer.as_deref_mut() {
-                            writer.saved_secret(source, secret)?;
-                        }
-                        Ok(())
-                    })?
-                }
-            };
-            Ok(summary.record(
-                RestoreItemType::SavedSecret,
-                position,
-                outcome,
-                reason,
-                RestoreEntryDetail::None,
-            )?)
-        })?;
+        let local_programs =
+            RestoreLocalPrograms::read(source, context.this_computer_machine_id())?;
+        visit_restore_saved_secrets(
+            source,
+            &local_programs,
+            |position, row| -> Result<(), RestoreError> {
+                let (outcome, reason) = match row {
+                    RestoreItemRow::Decided {
+                        outcome, reason, ..
+                    } => (outcome, Some(reason)),
+                    RestoreItemRow::Candidate(candidate) => {
+                        preparation_decision(candidate.prepare(self, &names)?, |secret| {
+                            if let Some(writer) = writer.as_deref_mut() {
+                                writer.saved_secret(source, &local_programs, secret)?;
+                            }
+                            Ok(())
+                        })?
+                    }
+                };
+                Ok(summary.record(
+                    RestoreItemType::SavedSecret,
+                    position,
+                    outcome,
+                    reason,
+                    RestoreEntryDetail::None,
+                )?)
+            },
+        )?;
 
         visit_restore_module_items(
             source,

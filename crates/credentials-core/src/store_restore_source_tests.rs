@@ -186,12 +186,15 @@ impl Source {
         let changes = destination.changes();
         let watch = destination.store.subscribe_writes();
         let mut visited = false;
-        let result =
-            destination
-                .store
-                .with_restore_source(&self.descriptor, wrap, recovery_key, |_| {
-                    visited = true;
-                });
+        let result = destination.store.with_restore_source(
+            &self.descriptor,
+            wrap,
+            recovery_key,
+            false,
+            |_| {
+                visited = true;
+            },
+        );
         assert_eq!(result, Err(expected));
         assert!(!visited, "a refused source must not reach the visitor");
         assert_eq!(destination.changes(), changes);
@@ -276,24 +279,30 @@ fn opens_v0_5_0_and_current_copies_with_or_without_the_inherited_fence() {
             );
             destination
                 .store
-                .with_restore_source(&source.descriptor, &source.wrap(), &recovery_key, |view| {
-                    assert_eq!(
-                        read_recorded_schema_version(view.conn).unwrap(),
-                        i64::from(current_schema)
-                    );
-                    assert_eq!(view.key.key_id(), source_key.key_id());
-                    assert_eq!(credential_state(view.conn), "active");
-                    assert!(open_fixture_credential(&view));
-                    for table in ["agent_secrets", "module_secrets"] {
-                        let count: i64 = view
-                            .conn
-                            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                                row.get(0)
-                            })
-                            .unwrap();
-                        assert_eq!(count, 0);
-                    }
-                })
+                .with_restore_source(
+                    &source.descriptor,
+                    &source.wrap(),
+                    &recovery_key,
+                    false,
+                    |view| {
+                        assert_eq!(
+                            read_recorded_schema_version(view.conn).unwrap(),
+                            i64::from(current_schema)
+                        );
+                        assert_eq!(view.key.key_id(), source_key.key_id());
+                        assert_eq!(credential_state(view.conn), "active");
+                        assert!(open_fixture_credential(&view));
+                        for table in ["agent_secrets", "module_secrets"] {
+                            let count: i64 = view
+                                .conn
+                                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                                    row.get(0)
+                                })
+                                .unwrap();
+                            assert_eq!(count, 0);
+                        }
+                    },
+                )
                 .unwrap();
             assert_ne!(source.fence_epoch(), INHERITED_EPOCH);
             assert_eq!(
@@ -479,13 +488,19 @@ fn missing_fence_table_is_empty_but_a_failed_reset_refuses() {
         .unwrap();
     destination
         .store
-        .with_restore_source(&source.descriptor, &source.wrap(), &recovery_key, |view| {
-            assert_eq!(
-                read_recorded_schema_version(view.conn).unwrap(),
-                i64::from(newest_migration_version())
-            );
-            assert!(open_fixture_credential(&view));
-        })
+        .with_restore_source(
+            &source.descriptor,
+            &source.wrap(),
+            &recovery_key,
+            false,
+            |view| {
+                assert_eq!(
+                    read_recorded_schema_version(view.conn).unwrap(),
+                    i64::from(newest_migration_version())
+                );
+                assert!(open_fixture_credential(&view));
+            },
+        )
         .unwrap();
 }
 
@@ -560,27 +575,33 @@ fn source_rereads_use_one_read_only_snapshot_without_quarantining_a_damaged_row(
         .unwrap();
     destination
         .store
-        .with_restore_source(&source.descriptor, &source.wrap(), &recovery_key, |view| {
-            assert!(!open_fixture_credential(&view));
-            assert_eq!(credential_state(view.conn), "active");
-            let writer = source.working();
-            // Deliberately bypass the working-copy lease to exercise snapshot isolation.
-            writer
-                .execute(
-                    "UPDATE credentials SET state = 'retired' WHERE credential_id = ?1",
-                    [CREDENTIAL_ID],
-                )
-                .unwrap();
-            assert_eq!(credential_state(&writer), "retired");
-            assert_eq!(credential_state(view.conn), "active");
-            assert_eq!(
-                view.conn
-                    .execute("UPDATE credentials SET state = 'corrupt'", [])
-                    .unwrap_err()
-                    .sqlite_error_code(),
-                Some(rusqlite::ErrorCode::ReadOnly)
-            );
-        })
+        .with_restore_source(
+            &source.descriptor,
+            &source.wrap(),
+            &recovery_key,
+            false,
+            |view| {
+                assert!(!open_fixture_credential(&view));
+                assert_eq!(credential_state(view.conn), "active");
+                let writer = source.working();
+                // Deliberately bypass the working-copy lease to exercise snapshot isolation.
+                writer
+                    .execute(
+                        "UPDATE credentials SET state = 'retired' WHERE credential_id = ?1",
+                        [CREDENTIAL_ID],
+                    )
+                    .unwrap();
+                assert_eq!(credential_state(&writer), "retired");
+                assert_eq!(credential_state(view.conn), "active");
+                assert_eq!(
+                    view.conn
+                        .execute("UPDATE credentials SET state = 'corrupt'", [])
+                        .unwrap_err()
+                        .sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::ReadOnly)
+                );
+            },
+        )
         .unwrap();
     assert_eq!(credential_state(&source.working()), "retired");
 }

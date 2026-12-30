@@ -53,6 +53,7 @@ crates/claustrum-daemon/src/github_app_admin_tests.rs INLINE_006 hooks.cortexkit
 crates/claustrum-daemon/src/github_installations_tests.rs INLINE_001 hooks.cortexkit.io
 crates/claustrum-daemon/src/list_scoped_vectors_tests.rs INLINE_001 api.openai.com
 crates/claustrum-daemon/src/manage_phone_tests.rs INLINE_001 gateway.example.com
+crates/claustrum-daemon/src/managed_restore/success_tests.rs SITE_ORIGIN restore.example
 crates/claustrum-daemon/src/phone_connect_tests.rs INLINE_001 example.test
 crates/claustrum-daemon/src/phone_connect_tests.rs INLINE_002 example.test
 crates/claustrum-daemon/src/phone_connect_tests.rs INLINE_003 mcp.notion.com

@@ -186,25 +186,29 @@ fn saved_secret_scopes_material_and_mark_are_prepared_on_single_and_home() {
             sql(&destination, |conn| {
                 let names = RestoreNames::read(conn, &destination.key).unwrap();
                 let mut seen = 0;
-                visit_restore_saved_secrets::<RestoreItemReadError>(source, |position, row| {
-                    seen += 1;
-                    let (name, scope, material, marked) = &cases[seen - 1];
-                    assert_eq!(position, seen as u64);
-                    let RestoreItemRow::Candidate(candidate) = row else {
-                        panic!("expected a candidate")
-                    };
-                    assert_eq!(candidate.name, *name);
-                    let RestoreItemPreparation::Ready(prepared) =
-                        candidate.prepare(&destination, &names)?
-                    else {
-                        panic!("expected a prepared secret")
-                    };
-                    assert_eq!(prepared.name, *name);
-                    assert!(prepared.scope == *scope);
-                    assert!(prepared.material == *material);
-                    assert_eq!(prepared.this_computer_only, *marked);
-                    Ok(())
-                })
+                visit_restore_saved_secrets::<RestoreItemReadError>(
+                    source,
+                    &RestoreLocalPrograms::default(),
+                    |position, row| {
+                        seen += 1;
+                        let (name, scope, material, marked) = &cases[seen - 1];
+                        assert_eq!(position, seen as u64);
+                        let RestoreItemRow::Candidate(candidate) = row else {
+                            panic!("expected a candidate")
+                        };
+                        assert_eq!(candidate.name, *name);
+                        let RestoreItemPreparation::Ready(prepared) =
+                            candidate.prepare(&destination, &names)?
+                        else {
+                            panic!("expected a prepared secret")
+                        };
+                        assert_eq!(prepared.name, *name);
+                        assert!(prepared.scope == *scope);
+                        assert!(prepared.material == *material);
+                        assert_eq!(prepared.this_computer_only, *marked);
+                        Ok(())
+                    },
+                )
                 .unwrap();
                 assert_eq!(seen, cases.len());
                 assert_eq!(
@@ -284,23 +288,27 @@ fn remote_roles_do_not_hide_excluded_damaged_or_taken_saved_secrets() {
             sql(dest, |conn| {
                 let names = RestoreNames::read(conn, &dest.key).unwrap();
                 let mut decisions = Vec::new();
-                visit_restore_saved_secrets::<RestoreItemReadError>(source, |position, row| {
-                    let (status, reason) = match row {
-                        RestoreItemRow::Decided {
-                            outcome,
-                            reason,
-                            owner,
-                        } => {
-                            assert!(owner.is_none());
-                            (outcome, Some(reason))
-                        }
-                        RestoreItemRow::Candidate(candidate) => {
-                            outcome(candidate.prepare(dest, &names)?)
-                        }
-                    };
-                    decisions.push((position, status, reason));
-                    Ok(())
-                })
+                visit_restore_saved_secrets::<RestoreItemReadError>(
+                    source,
+                    &RestoreLocalPrograms::default(),
+                    |position, row| {
+                        let (status, reason) = match row {
+                            RestoreItemRow::Decided {
+                                outcome,
+                                reason,
+                                owner,
+                            } => {
+                                assert!(owner.is_none());
+                                (outcome, Some(reason))
+                            }
+                            RestoreItemRow::Candidate(candidate) => {
+                                outcome(candidate.prepare(dest, &names)?)
+                            }
+                        };
+                        decisions.push((position, status, reason));
+                        Ok(())
+                    },
+                )
                 .unwrap();
                 assert_eq!(
                     decisions,
@@ -388,7 +396,8 @@ fn saved_secret_settings_fail_closed_on_the_destination_snapshot() {
             let names = RestoreNames::read(&tx, &dest.key).unwrap();
             let classify = |name| {
                 let RestoreItemRow::Candidate(candidate) =
-                    reread_restore_saved_secret(source, name).unwrap()
+                    reread_restore_saved_secret(source, &RestoreLocalPrograms::default(), name)
+                        .unwrap()
                 else {
                     panic!("expected a candidate")
                 };
@@ -420,7 +429,7 @@ fn saved_secret_settings_fail_closed_on_the_destination_snapshot() {
             )?;
             assert_eq!(classify("flat"), Err(Storage));
             assert!(matches!(
-                reread_restore_saved_secret(source, "missing"),
+                reread_restore_saved_secret(source, &RestoreLocalPrograms::default(), "missing"),
                 Err(Storage)
             ));
             Ok(())

@@ -530,6 +530,27 @@ fn a_separate_database_with_the_live_master_key_is_not_a_replacement() {
     assert_refuses_after_copy(&fixture, "plan_changed");
 }
 
+#[test]
+fn same_computer_folder_cannot_use_the_live_store_as_its_source() {
+    let mut fixture = Fixture::new();
+    fixture.use_same_master_key();
+    let live_db = fixture.live.root().join("store.db");
+    fs::remove_file(&fixture.database).unwrap();
+    fs::hard_link(live_db, &fixture.database).unwrap();
+    fixture.refresh_required_entries(&fixture.wrap.clone());
+    fixture.write_handoff_from(Some(super::test_support::MACHINE), true);
+    let check = fixture.call(Phase::Check);
+    let reply = fixture.same_computer_reply(Phase::Check);
+    assert_check_refuses(
+        &fixture,
+        &check,
+        &reply,
+        Some(&fixture.scratch),
+        "folder_unreadable",
+        &[],
+    );
+}
+
 fn assert_refuses_after_copy(fixture: &Fixture, code: &str) {
     let call = fixture.call(Phase::Check);
     let reply = fixture.reply(Phase::Check, &fixture.live);

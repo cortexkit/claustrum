@@ -4350,12 +4350,10 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             transfer_local::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
-            // Connected Devices also delivers the vault's grants and revokes that name only
-            // other computers. The vault keeps them as copies for the Secrets page.
+            // The Secrets page keeps copies of grants and revokes for other computers.
             "fleet-guard-others/v1".to_owned(),
             callosum_fleet::SHOWN_CAPABILITY.to_owned(),
-            // Accepts one device signature over a list of digests, in fleet record
-            // containers and on `secret.approve`.
+            // One device signature can cover several fleet records or `secret.approve` items.
             "signature-list/v1".to_owned(),
             // Secret rules may name a port or an IP address.
             credentials_core::agent_secret::PORT_RULE_CAPABILITY.to_owned(),
@@ -4367,6 +4365,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             cortexkit_role_agent_data::PROVIDES.to_owned(),
             "secret-delete-elsewhere/v1".to_owned(),
             secret_copies::CAPABILITY.to_owned(),
+            credentials_core::sync_seal::SECRET_EDIT_CAPABILITY.to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -5365,6 +5364,7 @@ mod tests {
                 "agent-data/v1",
                 "secret-delete-elsewhere/v1",
                 "secret-copies/v1",
+                "secret-edit/v1",
             ]
         );
     }

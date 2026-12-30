@@ -1,0 +1,37 @@
+{
+  "confirmation": {
+    "kind": "operation",
+    "op": "operator.confirm",
+    "operation": "secret.deposit",
+    "route_channel": 9,
+    "route_epoch": 3,
+    "summary": "Edit deploy-key: replace the value."
+  },
+  "method": "secret.deposit",
+  "params": {
+    "ciphertext_b64url": "<opaque>",
+    "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+    "enc_b64url": "<opaque>",
+    "host": "x.test",
+    "kind": "agent_api_key",
+    "location": "authorization_bearer",
+    "member_id": "fed-computer:9a2db2e23f1504cd056606553ac049c5",
+    "name": "deploy-key",
+    "replaces": {
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "revision": 1
+    }
+  },
+  "repeat": {
+    "result": {
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "revision": 2,
+      "status": "already_edited"
+    }
+  },
+  "result": {
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "revision": 2,
+    "status": "edited"
+  }
+}

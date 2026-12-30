@@ -946,6 +946,7 @@ fn no_prompt(stand: &StandIn) {
 mod secret_edits {
     use super::*;
     use credentials_core::admin_ops::SecretEditArgs;
+    use credentials_core::test_support::secret_page::record_secret_edit_sample;
 
     const ID: &str = "01HF7YAT000000000000000001";
     const NEXT_ID: &str = "01HF7YAT000000000000000002";
@@ -1034,11 +1035,12 @@ mod secret_edits {
         assert_eq!(serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap(), json!({
             "op":"operator.confirm", "summary":prompt, "route_channel":DESKTOP_CHANNEL, "route_epoch":CONFIRM_EPOCH,
         }));
-        let stale = operator(&rig, {
+        let changed = {
             let mut request = edit.clone();
             request["edit_id"] = json!(NEXT_ID);
             request
-        }).await;
+        };
+        let stale = operator(&rig, changed.clone()).await;
         assert_eq!(stale["error"]["code"], "row_changed");
         assert_eq!(stale["error"]["class"], "permanent");
         assert_eq!(stale["error"]["row"], saved_row(&rig).await);
@@ -1050,7 +1052,13 @@ mod secret_edits {
         assert_eq!((actor.as_str(), count), ("operator_app:alfonso-desktop", 1));
         remove(&rig);
         let before = snapshot(&rig);
-        assert_eq!(operator(&rig, edit.clone()).await, json!({"status":"already_edited","incarnation":row["incarnation"],"revision":2}));
+        let repeat = operator(&rig, edit.clone()).await;
+        assert_eq!(repeat, json!({"status":"already_edited","incarnation":row["incarnation"],"revision":2}));
+        let confirmation = serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap();
+        record_secret_edit_sample("desktop-value.json", json!({
+            "method":"operator.op", "params":edit, "confirmation":confirmation, "result":edited,
+            "stale":{"params":changed, "result":stale}, "repeat":{"result":repeat},
+        }));
         let mut null_scope = edit.clone();
         null_scope["scope"] = Value::Null;
         assert_eq!(operator(&rig, null_scope).await["error"]["code"], "invalid_params");
@@ -1074,8 +1082,13 @@ mod secret_edits {
         let mut edit = request(&row, ID);
         edit["scope"] = json!({"rules":[{"host":host,"path_prefix":"/two"},{"host":host,"path_prefix":"/one"}]});
         let before = snapshot(&rig);
-        assert_eq!(operator(&rig, edit.clone()).await, json!({"status":"edited","incarnation":row["incarnation"],"revision":1}));
-        assert_eq!(operator(&rig, edit.clone()).await["status"], "already_edited");
+        let unchanged = operator(&rig, edit.clone()).await;
+        assert_eq!(unchanged, json!({"status":"edited","incarnation":row["incarnation"],"revision":1}));
+        let repeat = operator(&rig, edit.clone()).await;
+        assert_eq!(repeat["status"], "already_edited");
+        record_secret_edit_sample("no-change.json", json!({
+            "method":"operator.op", "params":edit, "result":unchanged, "repeat":{"result":repeat},
+        }));
         assert_eq!(snapshot(&rig), before);
         edit["edit_id"] = json!(NEXT_ID);
         for field in ["kind", "location", "unknown"] {
@@ -1095,6 +1108,17 @@ mod secret_edits {
         assert_eq!(operator(&rig, edit).await["error"]["code"], "limit_exceeded");
         assert_eq!(snapshot(&rig), before);
         no_prompt(&stand);
+        let mut edit = request(&row, NEXT_ID);
+        edit["scope"] = json!({"rules":[{"host":host,"path_prefix":"/one"},{"host":host,"path_prefix":"/three"}]});
+        let edited = operator(&rig, edit.clone()).await;
+        assert_eq!(edited["status"], "edited");
+        let confirmation = serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap();
+        let after = saved_row(&rig).await;
+        record_secret_edit_sample("desktop-scope.json", json!({
+            "method":"operator.op", "params":edit, "confirmation":confirmation, "result":edited,
+            "before":{"method":"secret.list","params":{},"row":row},
+            "after":{"method":"secret.list","params":{},"row":after},
+        }));
     }
 
     #[tokio::test]
@@ -1105,7 +1129,7 @@ mod secret_edits {
         let mut edit = request(&row, ID);
         edit["scope"] = json!({"rules":[{"host":api_host(),"path_prefix":"/one"},{"host":api_host(),"path_prefix":"/two"}]});
         multi(&rig, true);
-        let call = operator(&rig, edit);
+        let call = operator(&rig, edit.clone());
         tokio::pin!(call);
         let answer = tokio::select! {
             answer = prompts.recv() => answer.unwrap(),
@@ -1116,18 +1140,23 @@ mod secret_edits {
         multi(&rig, false);
         let before = snapshot(&rig);
         answer.send(()).unwrap();
-        assert_eq!(call.await["error"]["code"], "secret_multi_host_disabled");
+        let reply = call.await;
+        assert_eq!(reply["error"]["code"], "secret_multi_host_disabled");
+        let confirmation = serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap();
+        record_secret_edit_sample("desktop-scope-gate-changed.json", json!({
+            "method":"operator.op", "params":edit, "confirmation":confirmation, "result":reply,
+        }));
         assert_eq!(snapshot(&rig), before);
     }
 
     #[tokio::test]
     async fn desktop_secret_edit_refuses_a_lost_row_after_the_question() {
         let rig = unasked_rig(true, true).await;
-        let (_, mut prompts) = StandIn::hold(&rig.admin);
+        let (stand, mut prompts) = StandIn::hold(&rig.admin);
         let row = save(&rig, "authorization_bearer").await;
         let mut edit = request(&row, ID);
         edit["material_b64url"] = json!(material(b"replacement-fixture-key"));
-        let call = operator(&rig, edit);
+        let call = operator(&rig, edit.clone());
         tokio::pin!(call);
         let answer = tokio::select! {
             answer = prompts.recv() => answer.unwrap(),
@@ -1140,17 +1169,21 @@ mod secret_edits {
         assert_eq!(reply["error"]["code"], "row_changed");
         assert_eq!(reply["error"]["class"], "permanent");
         assert!(reply["error"].get("row").is_none());
+        let confirmation = serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap();
+        record_secret_edit_sample("desktop-row-lost.json", json!({
+            "method":"operator.op", "params":edit, "confirmation":confirmation, "result":reply,
+        }));
         assert_eq!(snapshot(&rig), before);
     }
 
     #[tokio::test]
     async fn desktop_secret_edit_refuses_a_changed_mark_after_the_question() {
         let rig = unasked_rig(true, false).await;
-        let (_, mut prompts) = StandIn::hold(&rig.admin);
+        let (stand, mut prompts) = StandIn::hold(&rig.admin);
         let row = save(&rig, "authorization_bearer").await;
         let mut edit = request(&row, ID);
         edit["material_b64url"] = json!(material(b"replacement-fixture-key"));
-        let call = operator(&rig, edit);
+        let call = operator(&rig, edit.clone());
         tokio::pin!(call);
         let answer = tokio::select! {
             answer = prompts.recv() => answer.unwrap(),
@@ -1171,6 +1204,10 @@ mod secret_edits {
         assert_eq!(reply["error"]["row"]["this_computer_only"], true);
         assert_eq!(reply["error"]["row"]["revision"], 1);
         assert_eq!(reply["error"]["row"], saved_row(&rig).await);
+        let confirmation = serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap();
+        record_secret_edit_sample("desktop-mark-changed.json", json!({
+            "method":"operator.op", "params":edit, "confirmation":confirmation, "result":reply,
+        }));
         assert_eq!(snapshot(&rig), before);
     }
 

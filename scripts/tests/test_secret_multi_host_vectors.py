@@ -44,19 +44,23 @@ class MultiHostVectors(unittest.TestCase):
         cls.scope = {row["case"]: row for row in cls.documents["secret-scope-match-v1.json"]["cases"]}
         cls.deposits = {row["case"]: row for row in cls.documents["secret-deposit-v2.json"]["cases"]}
 
-    def test_corpus_is_byte_pinned_and_manifest_covers_exactly_five_files(self):
+    def test_corpus_is_byte_pinned_and_manifests_cover_both_versions(self):
         result = subprocess.run([sys.executable, str(SCRIPT), "--check"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("checked 6 byte-identical multi-host files", result.stdout)
+        self.assertIn("checked 8 byte-identical multi-host files", result.stdout)
         expected = {"secret-scope-match-v1.json", "secret-approval-v3.json", "secret-flow-approval-v3.json",
                     "secret-deposit-v2.json", "secret-list-v2.json", "SHA256SUMS"}
-        self.assertEqual({path.name for path in GEN.OUTPUT.iterdir()}, expected)
+        self.assertEqual({path.name for path in GEN.OUTPUT.iterdir() if path.is_file()}, expected)
         sums = (GEN.OUTPUT / "SHA256SUMS").read_text().splitlines()
         self.assertEqual(len(sums), 5)
         self.assertEqual([line[66:] for line in sums], sorted(expected - {"SHA256SUMS"}))
         for line in sums:
             digest, name = line.split("  ")
             self.assertEqual(hashlib.sha256((GEN.OUTPUT / name).read_bytes()).hexdigest(), digest)
+        current = GEN.OUTPUT / "secret-edit-v1"
+        name = "secret-flow-approval-v4.json"
+        self.assertEqual((current / "SHA256SUMS").read_text(),
+                         hashlib.sha256((current / name).read_bytes()).hexdigest() + "  " + name + "\n")
 
     def test_jcs_bytes_have_independent_literal_and_utf16_order_controls(self):
         self.assertEqual(GEN.jcs({"z": [True, False, None], "a": 'é\n"'}),
@@ -185,7 +189,7 @@ class MultiHostVectors(unittest.TestCase):
                 statement = row["statement"]
                 if row["expect"] == {"status": "approval_required"}:
                     self.assertEqual(statement.get("asking_member_id", ""), row["setup"]["pending_asking_member_id"])
-                if "flow" in statement and statement["secret"]["kind"] == "agent_api_key":
+                if name.startswith("secret-edit-v1/") and statement["secret"]["kind"] == "agent_api_key":
                     continue
                 self.assertEqual(statement["v"], "ck-secret-flow-statement/v3" if "flow" in statement
                                  else "ck-secret-use-statement/v3")
@@ -193,10 +197,10 @@ class MultiHostVectors(unittest.TestCase):
                 self.assertFalse({"host", "path_prefix", "origin"} & set(use))
                 for rule in use.get("rules", []):
                     self.assertEqual(set(rule), {"host", "path_prefix"})
-        self.assertEqual(statements, 22)
+        self.assertEqual(statements, 33)
 
     def test_api_flow_statements_pin_only_the_requested_destination_and_methods(self):
-        cases = self.documents["secret-flow-approval-v3.json"]["cases"]
+        cases = self.documents["secret-edit-v1/secret-flow-approval-v4.json"]["cases"]
         examples = {
             "eight-rules": ("api7.x.test", "/v1/reports", "/v1/reports", ["GET", "POST"]),
             "lone-wildcard-no-prefix": ("a.x.test", "/", "", ["GET"]),

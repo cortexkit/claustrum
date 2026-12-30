@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 #[path = "store_sync_edit_backfill_tests.rs"]
 mod tests;
 
-pub(in crate::store) const SECRET_EDIT_CAPABILITY: &str = "secret-edit/v1";
+pub(in crate::store) use crate::sync_seal::SECRET_EDIT_CAPABILITY;
 
 #[derive(Default)]
 pub(in crate::store) struct LegacyBacking<'a> {

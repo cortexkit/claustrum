@@ -2579,7 +2579,7 @@ mod tests {
             assert_eq!(
                 body,
                 json!({"box":A,"machine_id":A,
-                    "capabilities":["secret-rule-port/v1", "sync-account-id/v1", "sync-credential-lineage/v1", "sync-item-hold/v1",
+                    "capabilities":["secret-edit/v1", "secret-rule-port/v1", "sync-account-id/v1", "sync-credential-lineage/v1", "sync-item-hold/v1",
                         "sync-local-program/v1"]})
             );
             let rounds = rig.rounds();
@@ -2588,7 +2588,7 @@ mod tests {
             assert_eq!(rig.rounds(), rounds, "its own entry started another round");
             assert_eq!(rig.writes(&own), 1);
 
-            // The peer declares nothing yet. Its entry alone starts a round, which reads it.
+            // The peer had no features entry. Publishing it starts a round that reads it.
             let peer = format!("{B}.features");
             let reads = rig.reads(&peer);
             let declared = super::super::sign_features(B, &signing_pem(32)).unwrap();

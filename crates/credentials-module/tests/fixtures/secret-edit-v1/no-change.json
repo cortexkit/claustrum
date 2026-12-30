@@ -1,0 +1,35 @@
+{
+  "method": "operator.op",
+  "params": {
+    "edit_id": "01HF7YAT000000000000000001",
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "name": "operations-key",
+    "op": "admin.secret_edit",
+    "revision": 1,
+    "scope": {
+      "rules": [
+        {
+          "host": "x.test",
+          "path_prefix": "/two"
+        },
+        {
+          "host": "x.test",
+          "path_prefix": "/one"
+        }
+      ]
+    },
+    "v": 1
+  },
+  "repeat": {
+    "result": {
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "revision": 1,
+      "status": "already_edited"
+    }
+  },
+  "result": {
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "revision": 1,
+    "status": "edited"
+  }
+}

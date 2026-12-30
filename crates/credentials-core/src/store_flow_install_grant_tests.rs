@@ -275,6 +275,16 @@ fn bindings_show_only_the_requested_rule_and_a_login_has_no_methods() {
         json!({"host":"first.test","path_prefix":"/v1","location":"header:X-Api-Key"})
     );
     assert_eq!(reply["binding"]["methods"], json!(["GET"]));
+    let payload = decoded(&reply, "payload_b64url");
+    crate::test_support::secret_page::record_secret_edit_sample(
+        "flow-signed-row.json",
+        json!({
+            "method":"secret.request_flow_approval",
+            "params":{"name":api.name,"flow":api.flow,"target":{"scheme":"https","host":"first.test","path":"/v1"},
+                "methods":["GET"], "client_features":["flow-install-grants"]},
+            "row":payload["rows"][0], "binding":reply["binding"],
+        }),
+    );
     let target = |path: &str| UseTarget::ApiKey {
         scheme: "https".into(),
         query: None,

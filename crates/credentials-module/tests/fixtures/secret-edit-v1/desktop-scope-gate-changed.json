@@ -1,0 +1,36 @@
+{
+  "confirmation": {
+    "op": "operator.confirm",
+    "route_channel": 212,
+    "route_epoch": 17,
+    "summary": "Edit operations-key: add x.test/one and x.test/two; remove 1 website rule."
+  },
+  "method": "operator.op",
+  "params": {
+    "edit_id": "01HF7YAT000000000000000001",
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "name": "operations-key",
+    "op": "admin.secret_edit",
+    "revision": 1,
+    "scope": {
+      "rules": [
+        {
+          "host": "x.test",
+          "path_prefix": "/one"
+        },
+        {
+          "host": "x.test",
+          "path_prefix": "/two"
+        }
+      ]
+    },
+    "v": 1
+  },
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "secret_multi_host_disabled",
+      "message": "The vault refused the operation."
+    }
+  }
+}

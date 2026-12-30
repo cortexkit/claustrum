@@ -270,6 +270,7 @@ fn saved_secret_lists_show_the_signed_flow_destination_and_no_uncovered_rules() 
     };
     assert_eq!(status()["items"][0]["state"], "granted");
     assert!(status()["items"][0].get("covers").is_none());
+    let before = row.clone();
 
     // Missing coverage data must not look like permission for the entire live list.
     store
@@ -288,6 +289,13 @@ fn saved_secret_lists_show_the_signed_flow_destination_and_no_uncovered_rules() 
     let status = status();
     assert_eq!(status["items"][0]["state"], "ended");
     assert_eq!(status["items"][0]["covers"], empty);
+    crate::test_support::secret_page::record_secret_edit_sample(
+        "flow-coverage.json",
+        json!({
+            "list":{"method":"secret.list","before":before,"after":row},
+            "status":{"method":"secret.flow_install_status","result":status},
+        }),
+    );
 }
 
 #[tokio::test]
@@ -342,6 +350,49 @@ async fn saved_secret_lists_only_project_remote_coverage_for_the_same_item() {
             "rules":[{"host":"a.test","path_prefix":"/reports"}],
             "unconfirmed":{"rules":[{"host":"b.test","path_prefix":"/reports"}]}
         })
+    );
+    let signed = crate::agent_secret::SecretScope::from_input(
+        "agent_api_key",
+        &json!({"host":"b.test","path_prefix":"/reports"}),
+        Some("header:X-Api-Key"),
+    )
+    .unwrap();
+    let input = crate::test_support::secret_page::flow_grant_input(
+        &"55".repeat(16),
+        OTHER,
+        "sample",
+        &signed,
+        &versioned("reporting", 1).flow,
+        Some(vec!["GET".into()]),
+    );
+    let flow = keep_copy(&guard, &store, input, 1).await;
+    let reading = page(
+        &store,
+        &reports(&[(
+            OTHER,
+            &flow,
+            GrantStateReport {
+                sync: Some(json!({"items":[{"item_id":shared_id,"version":1,"in_use":true}]})),
+                ..report(ReportedGrantState::Live, PAGE_NOW)
+            },
+        )]),
+    );
+    let other = &reading["other_computers"][0];
+    let grant = other["secrets"][0]["fleet_grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["covers"]["methods"] == json!(["GET"]))
+        .unwrap();
+    assert_eq!(
+        grant["covers"]["unconfirmed"]["rules"],
+        json!([{"host":"b.test","path_prefix":"/reports"}])
+    );
+    crate::test_support::secret_page::record_secret_edit_sample(
+        "flow-remote-coverage.json",
+        json!({
+            "method":"secret.list", "flow_grant":grant, "legacy_agent_grant":listed(shared_id),
+        }),
     );
 }
 

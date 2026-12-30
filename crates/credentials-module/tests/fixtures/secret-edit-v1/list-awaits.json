@@ -1,0 +1,37 @@
+{
+  "after": {
+    "edit_keeps": {
+      "at_least": true,
+      "automations": 0,
+      "permissions": 1
+    },
+    "kind": "agent_api_key",
+    "name": "reports",
+    "revision": 2
+  },
+  "before": {
+    "edit_keeps": {
+      "at_least": true,
+      "automations": 0,
+      "permissions": 1
+    },
+    "kind": "agent_api_key",
+    "name": "reports",
+    "revision": 1
+  },
+  "method": "secret.list",
+  "waiting": {
+    "awaits": {
+      "computer": "fed-computer:00000000000000000000000000000008",
+      "name": "Travel vault"
+    },
+    "edit_keeps": {
+      "at_least": true,
+      "automations": 0,
+      "permissions": 1
+    },
+    "kind": "agent_api_key",
+    "name": "reports",
+    "revision": 1
+  }
+}

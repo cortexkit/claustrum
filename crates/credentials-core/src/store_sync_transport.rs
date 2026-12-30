@@ -1069,6 +1069,13 @@ mod tests {
             assert_eq!(item["value"]["lineage"], expected);
             assert_eq!(item["value"]["rule_ids"], json!([null]));
         }
+        let current: Value = serde_json::from_slice(enriched.plaintext()).unwrap();
+        crate::test_support::secret_page::record_secret_edit_sample(
+            "sync-items.json",
+            json!({
+                "older_peer":before["items"][0],"capable_peer":current["items"][0],
+            }),
+        );
         assert_eq!(
             store
                 .with_raw_conn(|conn| conn.query_row(

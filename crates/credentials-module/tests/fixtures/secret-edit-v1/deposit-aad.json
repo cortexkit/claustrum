@@ -1,0 +1,76 @@
+[
+  {
+    "aad_b64url": "IwAAAAAAAABjbGF1c3RydW0vc2VjcmV0LWRlcG9zaXQtcmVwbGFjZS92MRgAAAAAAAAAY2stc2VjcmV0LWRlcG9zaXQtYWFkL3YxGgAAAAAAAAAwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMS0AAAAAAAAAZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyCwAAAAAAAAByZXBvcnRzLWtleQ0AAAAAAAAAYWdlbnRfYXBpX2tleQYAAAAAAAAAeC50ZXN0CAAAAAAAAAAvcmVwb3J0cxQAAAAAAAAAYXV0aG9yaXphdGlvbl9iZWFyZXIgAAAAAAAAADAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmAQAAAAAAAAA3AQAAAAAAAAAw",
+    "fields": [
+      "claustrum/secret-deposit-replace/v1",
+      "ck-secret-deposit-aad/v1",
+      "01HF7YAT000000000000000001",
+      "fed-computer:22222222222222222222222222222222",
+      "reports-key",
+      "agent_api_key",
+      "x.test",
+      "/reports",
+      "authorization_bearer",
+      "0123456789abcdef0123456789abcdef",
+      "7",
+      "0"
+    ],
+    "params": {
+      "deposit_id": "01HF7YAT000000000000000001",
+      "host": "x.test",
+      "kind": "agent_api_key",
+      "location": "authorization_bearer",
+      "member_id": "fed-computer:22222222222222222222222222222222",
+      "name": "reports-key",
+      "path_prefix": "/reports",
+      "replaces": {
+        "incarnation": "0123456789abcdef0123456789abcdef",
+        "revision": 7
+      }
+    }
+  },
+  {
+    "aad_b64url": "IwAAAAAAAABjbGF1c3RydW0vc2VjcmV0LWRlcG9zaXQtcmVwbGFjZS92MRgAAAAAAAAAY2stc2VjcmV0LWRlcG9zaXQtYWFkL3YxGgAAAAAAAAAwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMS0AAAAAAAAAZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyCwAAAAAAAAByZXBvcnRzLWtleQ0AAAAAAAAAYWdlbnRfYXBpX2tleQYAAAAAAAAAeC50ZXN0CAAAAAAAAAAvcmVwb3J0cxQAAAAAAAAAYXV0aG9yaXphdGlvbl9iZWFyZXIgAAAAAAAAADAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmAQAAAAAAAAA3AQAAAAAAAAAyIAAAAAAAAABhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQEAAAAAAAAAMyAAAAAAAAAAYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmICAAAAAAAAADE5",
+    "fields": [
+      "claustrum/secret-deposit-replace/v1",
+      "ck-secret-deposit-aad/v1",
+      "01HF7YAT000000000000000001",
+      "fed-computer:22222222222222222222222222222222",
+      "reports-key",
+      "agent_api_key",
+      "x.test",
+      "/reports",
+      "authorization_bearer",
+      "0123456789abcdef0123456789abcdef",
+      "7",
+      "2",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "3",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "19"
+    ],
+    "params": {
+      "deposit_id": "01HF7YAT000000000000000001",
+      "host": "x.test",
+      "kind": "agent_api_key",
+      "location": "authorization_bearer",
+      "member_id": "fed-computer:22222222222222222222222222222222",
+      "name": "reports-key",
+      "path_prefix": "/reports",
+      "replaces": {
+        "incarnation": "0123456789abcdef0123456789abcdef",
+        "items": [
+          {
+            "item_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "version": 19
+          },
+          {
+            "item_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": 3
+          }
+        ],
+        "revision": 7
+      }
+    }
+  }
+]

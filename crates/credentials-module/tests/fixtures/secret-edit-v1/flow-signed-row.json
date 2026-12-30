@@ -1,0 +1,78 @@
+{
+  "binding": {
+    "destination": {
+      "kind": "agent_api_key",
+      "use": {
+        "host": "first.test",
+        "location": "header:X-Api-Key",
+        "path_prefix": "/v1"
+      }
+    },
+    "holder": {
+      "code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "flow_id": "release watcher",
+      "install_id": "install-one",
+      "kind": "flow",
+      "machine_id": "deadbeef100000000000000000000000",
+      "version": 3
+    },
+    "methods": [
+      "GET"
+    ],
+    "name": "two-rules"
+  },
+  "method": "secret.request_flow_approval",
+  "params": {
+    "client_features": [
+      "flow-install-grants"
+    ],
+    "flow": {
+      "code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "flow_id": "release watcher",
+      "install_id": "install-one",
+      "version": 3
+    },
+    "methods": [
+      "GET"
+    ],
+    "name": "two-rules",
+    "target": {
+      "host": "first.test",
+      "path": "/v1",
+      "scheme": "https"
+    }
+  },
+  "row": {
+    "actions": [
+      {
+        "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+        "effect": "send",
+        "id": "use",
+        "label": "Use this secret"
+      }
+    ],
+    "holder": {
+      "code_hash": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "flow_id": "release watcher",
+      "install_id": "install-one",
+      "kind": "flow",
+      "machine_id": "deadbeef100000000000000000000000",
+      "version": 3
+    },
+    "methods": [
+      "GET"
+    ],
+    "subject": {
+      "destination": {
+        "kind": "agent_api_key",
+        "use": {
+          "host": "first.test",
+          "location": "header:X-Api-Key",
+          "path_prefix": "/v1"
+        }
+      },
+      "id": "two-rules",
+      "kind": "secret"
+    }
+  }
+}

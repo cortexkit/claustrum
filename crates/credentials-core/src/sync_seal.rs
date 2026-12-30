@@ -157,6 +157,9 @@ pub const ACCOUNT_ID_CAPABILITY: &str = "sync-account-id/v1";
 /// The vault reads the `lineage` member of a synced credential.
 pub const CREDENTIAL_LINEAGE_CAPABILITY: &str = "sync-credential-lineage/v1";
 
+/// The vault supports editing saved secrets and reads their continuity metadata.
+pub const SECRET_EDIT_CAPABILITY: &str = "secret-edit/v1";
+
 /// Declared by a vault that keeps a single item it can't read and applies the rest of the
 /// list. Nothing reads it yet: a later version can tell from it which vaults refuse a whole
 /// list for one item.
@@ -190,6 +193,7 @@ impl FeaturesEntry {
             box_id: box_id.into(),
             machine_id: box_id.into(),
             capabilities: vec![
+                SECRET_EDIT_CAPABILITY.into(),
                 crate::agent_secret::PORT_RULE_CAPABILITY.into(),
                 ACCOUNT_ID_CAPABILITY.into(),
                 CREDENTIAL_LINEAGE_CAPABILITY.into(),

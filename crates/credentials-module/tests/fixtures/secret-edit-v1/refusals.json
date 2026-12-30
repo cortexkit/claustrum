@@ -1,0 +1,201 @@
+{
+  "basic_sign_in_off": {
+    "error": {
+      "class": "permanent",
+      "code": "secret_basic_auth_disabled",
+      "message": "The vault refused the operation."
+    }
+  },
+  "cannot_show_every_added_rule": {
+    "error": {
+      "class": "permanent",
+      "code": "limit_exceeded",
+      "message": "The vault refused the operation."
+    }
+  },
+  "confirmation_unavailable": {
+    "error": {
+      "class": "transient",
+      "code": "approval_unavailable",
+      "reason": "timeout"
+    }
+  },
+  "conflicting_live_values": {
+    "error": {
+      "class": "permanent",
+      "code": "sync_conflict_unresolved",
+      "message": "Resolve the different synced values before making this change."
+    }
+  },
+  "declined": {
+    "error": {
+      "class": "permanent",
+      "code": "approval_declined",
+      "reason": "person"
+    }
+  },
+  "deposit_id_in_use": {
+    "error": {
+      "class": "permanent",
+      "code": "deposit_conflict"
+    }
+  },
+  "home_elsewhere": {
+    "error": {
+      "class": "permanent",
+      "code": "secret_home_elsewhere",
+      "message": "The vault refused the operation."
+    }
+  },
+  "home_setup_incomplete": {
+    "error": {
+      "class": "permanent",
+      "code": "secret_remote_setup_incomplete",
+      "message": "The vault refused the operation."
+    }
+  },
+  "invalid_edit": {
+    "error": {
+      "class": "permanent",
+      "code": "invalid_params",
+      "message": "The operation parameters are invalid."
+    }
+  },
+  "key_is_placeholder": {
+    "error": {
+      "class": "permanent",
+      "code": "secret_key_unusable",
+      "reason": "placeholder_text"
+    }
+  },
+  "key_too_short": {
+    "error": {
+      "class": "permanent",
+      "code": "secret_key_unusable",
+      "min_length": 16,
+      "reason": "too_short"
+    }
+  },
+  "missing_reviewed_items": {
+    "error": {
+      "class": "permanent",
+      "code": "statement_outdated",
+      "message": "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."
+    }
+  },
+  "multi_host_off": {
+    "error": {
+      "class": "permanent",
+      "code": "secret_multi_host_disabled",
+      "message": "The vault refused the operation."
+    }
+  },
+  "pairing_lookup_unavailable": {
+    "error": {
+      "class": "transient",
+      "code": "pairing_unavailable"
+    }
+  },
+  "phone_not_paired": {
+    "error": {
+      "class": "permanent",
+      "code": "phone_not_registered"
+    }
+  },
+  "phone_not_production": {
+    "error": {
+      "class": "permanent",
+      "code": "phone_not_attested"
+    }
+  },
+  "port_or_address_unsupported": {
+    "error": {
+      "class": "permanent",
+      "code": "secret_port_unsupported",
+      "message": "The vault refused the operation."
+    }
+  },
+  "route_lost": null,
+  "stale_admission": {
+    "error": {
+      "class": "transient",
+      "code": "approval_stale",
+      "message": "The vault refused the operation."
+    }
+  },
+  "stale_reviewed_items": {
+    "error": {
+      "class": "permanent",
+      "code": "not_found",
+      "message": "The requested item was not found."
+    }
+  },
+  "store_failure": {
+    "error": {
+      "class": "transient",
+      "code": "store_error",
+      "message": "The vault could not complete the operation."
+    }
+  },
+  "unknown_or_corrupt_row": {
+    "error": {
+      "class": "permanent",
+      "code": "not_found",
+      "message": "The requested item was not found."
+    }
+  },
+  "unreadable_sync_item": {
+    "error": {
+      "class": "permanent",
+      "code": "sync_update_needed",
+      "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
+    }
+  },
+  "unsendable_key": {
+    "error": {
+      "class": "permanent",
+      "code": "secret_key_unusable",
+      "reason": "unsendable_character"
+    }
+  },
+  "unsupported_op_version": {
+    "error": {
+      "class": "permanent",
+      "code": "op_version_unsupported",
+      "message": "This vault does not support that operation version."
+    }
+  },
+  "waiting_admin_set_this_computer_only": {
+    "error": {
+      "class": "transient",
+      "code": "sync_replacement_pending",
+      "computer": {
+        "computer": "fed-computer:22222222222222222222222222222222",
+        "name": "Travel vault"
+      },
+      "message": "This secret is waiting for its replacement from another computer."
+    }
+  },
+  "waiting_edit": {
+    "error": {
+      "class": "transient",
+      "code": "sync_replacement_pending",
+      "computer": {
+        "computer": "fed-computer:22222222222222222222222222222222",
+        "name": "Travel vault"
+      },
+      "message": "This secret is waiting for its replacement from another computer."
+    }
+  },
+  "waiting_manage_set_this_computer_only": {
+    "error": {
+      "class": "transient",
+      "code": "sync_replacement_pending",
+      "computer": {
+        "computer": "fed-computer:22222222222222222222222222222222",
+        "name": "Travel vault"
+      },
+      "message": "This secret is waiting for its replacement from another computer."
+    }
+  }
+}

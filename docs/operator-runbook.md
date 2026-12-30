@@ -1056,10 +1056,14 @@ installing. The App is hidden from other modules until this step finishes;
 install the App later, the running vault notices it by itself: it looks every minute in the
 first hour after the creation, every ten minutes in the first day and every hour in the first
 week. After that it looks once at each start. A start also finds an installed App whose Fonso
-has no GitHub identity yet, and records it. To check at once, re-run the same command for the same Fonso. It won't create a
-second App. Both the vault and the command also record the installed App as the
-Fonso's GitHub identity in Agents and Projects, and try again if that isn't reachable. A failure there does not undo the
-installation.
+has no GitHub identity yet, and records it. To check at once, run
+`ck auth github-app create --agent <id> --continue <slug>` with the slug shown by
+`ck auth list`. This finishes installation or retries the identity write only for
+the saved App with that exact slug. If the vault has no such bot for this Fonso,
+nothing is created at GitHub. Do not combine `--continue` with `--org`, `--name`
+or `--no-relay`. Both the vault and the command try again to record the Fonso's
+GitHub identity if Agents and Projects isn't reachable. A failure there does not
+undo the installation.
 
 A new App can take the place of the Fonso's earlier one, for example after you removed
 its key or deleted it at GitHub. Before the browser opens, the command says whose place
@@ -1083,7 +1087,7 @@ without webhook delivery to this vault.
 
 If create loses its daemon reply and reports that the App may be saved, check
 `ck auth list`. Do not resubmit the manifest code. If the App is listed, re-run
-the same creation command to finish installing it. For a transient failure
+with `--continue <slug>` to finish installing it. For a transient failure
 registering the relay slot, use `ck auth github-app relay-retry --slug <slug>`.
 Relay retry never opens another slot. If registration fails permanently (for
 example, the slot expired or belongs to another App), the App stays installed,
@@ -1098,8 +1102,10 @@ repeated `PUT` is not guaranteed to preserve that grace period.
 #### For an app: `create --json`
 
 An app can run `ck auth github-app create --agent <id> [--org <login>] --json` and show the
-steps itself. No other flag of `create` works together with `--json`. The command writes one
-JSON object per line to stdout, each as soon as the step happens, and nothing else:
+steps itself. For Continue, run `ck auth github-app create --agent <id> --continue <slug> --json`
+with the saved slug, without `--org`. No other flag of `create` works together with
+`--json`. The command writes one JSON object per line to stdout, each as soon as the
+step happens, and nothing else:
 
 | Line | Meaning |
 | --- | --- |
@@ -1115,8 +1121,8 @@ What a `refused` line means for the bot; the first row that fits counts:
 | The run had | State |
 | --- | --- |
 | the code `github_app_unsaved` | The App exists at GitHub, but not in the vault. `slug` names it if GitHub said it. |
-| the code `not_found` | The App was removed from the vault during the run. |
-| a `slug` on the `refused` line | The App is saved here. The same command goes on with it and makes no second one. |
+| the code `not_found` | The App was removed from the vault during the run, or `--continue` found no App with that slug for the Fonso. |
+| a `slug` on the `refused` line | The App is saved here. Use `--continue` with this slug to go on without starting a new App. |
 | an `open` line for `create` | The App may exist at GitHub. Check there and in `ck auth list` first. |
 | no line before | This run didn't open GitHub. An App from an earlier run may still exist. |
 
@@ -1128,8 +1134,10 @@ code 1 and asks the vault for nothing more. If it ends without a last line, the 
 known: check `ck auth list` and GitHub before you start again. A flag that `ck auth` doesn't
 know, or one with a value given twice, is refused on stderr only.
 
-The [samples](../crates/credentials-module/tests/fixtures/github-bot-create-json-v1/README.md)
-show the outcomes and list the codes.
+The [v1 samples](../crates/credentials-module/tests/fixtures/github-bot-create-json-v1/README.md)
+show the outcomes and list the codes. The
+[v1.1 samples](../crates/credentials-module/tests/fixtures/github-bot-create-json-v1.1/README.md)
+also show the outcomes for `--continue`.
 
 ### Fonso secrets: keys a Fonso uses without seeing them
 

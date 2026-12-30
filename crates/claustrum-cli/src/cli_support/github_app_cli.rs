@@ -38,6 +38,7 @@ const INSTALL_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 struct CreateArgs {
     agent: String,
+    continue_slug: Option<String>,
     org: Option<String>,
     name: Option<String>,
     no_relay: bool,
@@ -266,11 +267,18 @@ fn valid_org(org: &str) -> bool {
         && org.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-const CREATE_VALUE_FLAGS: &[&str] = &["--agent", "--org", "--name", "--approve-on", "--browser"];
+const CREATE_VALUE_FLAGS: &[&str] = &[
+    "--agent",
+    "--continue",
+    "--org",
+    "--name",
+    "--approve-on",
+    "--browser",
+];
 const JSON_FLAG: &str = "--json";
 const CREATE_SWITCHES: &[&str] = &["--no-relay", "--no-browser", JSON_FLAG];
 /// The flags of `create` that `--json` allows beside itself.
-const JSON_VALUE_FLAGS: &[&str] = &["--agent", "--org"];
+const JSON_VALUE_FLAGS: &[&str] = &["--agent", "--org", "--continue"];
 
 pub(crate) fn flag_spec(verb: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match verb {
@@ -305,9 +313,25 @@ fn create_args(args: &[String]) -> Result<CreateArgs, CliError> {
             _ => return Err(usage("unexpected argument for github-app create")),
         }
     }
+    let continue_slug = values.get("--continue").copied();
+    if let Some(slug) = continue_slug {
+        if !valid_app_slug(slug) {
+            return Err(usage("--continue requires a valid GitHub App slug"));
+        }
+        if values.contains_key("--org")
+            || values.contains_key("--name")
+            || switches.contains("--no-relay")
+        {
+            return Err(usage(
+                "--continue cannot be used with --org, --name or --no-relay",
+            ));
+        }
+    }
     let json = switches.contains(JSON_FLAG);
     if json && (switches.len() > 1 || values.keys().any(|flag| !JSON_VALUE_FLAGS.contains(flag))) {
-        return Err(usage("--json works only with --agent and --org"));
+        return Err(usage(
+            "--json works only with --agent and optionally --org or --continue",
+        ));
     }
     match values.get("--approve-on").copied() {
         None | Some("this") => {}
@@ -342,6 +366,7 @@ fn create_args(args: &[String]) -> Result<CreateArgs, CliError> {
     }
     Ok(CreateArgs {
         agent: agent.into(),
+        continue_slug: continue_slug.map(str::to_owned),
         org: org.map(str::to_owned),
         name: name.map(str::to_owned),
         no_relay: switches.contains("--no-relay"),
@@ -567,6 +592,19 @@ fn create(
     };
     let prepared: Prepared =
         serde_json::from_value(result(commit(prepare()))?).map_err(|_| bad_reply())?;
+    if args.continue_slug.as_ref().is_some_and(|expected| {
+        !matches!(&prepared, Prepared::Pending { slug } | Prepared::Installed { slug }
+            if slug == expected)
+    }) {
+        return Err(Refused::new(
+            "not_found",
+            CliError::Io(
+                "The vault has no such bot for this Fonso, and nothing was created at GitHub. \
+                 Run the command without `--continue` to create a new bot."
+                    .into(),
+            ),
+        ));
+    }
     let (default_permissions, default_events, replaces) = match prepared {
         Prepared::Absent {
             default_permissions,
@@ -684,10 +722,13 @@ fn create(
     if matches!(completion, RouteCommit::Indeterminate(_)) {
         let guidance = match result(commit(prepare())).ok().and_then(|reply| serde_json::from_value(reply).ok()) {
             Some(Prepared::Pending { slug } | Prepared::Installed { slug }) => {
-                if valid_app_slug(&slug) {
+                let rerun = if valid_app_slug(&slug) {
                     tell(Progress::AlreadySaved(&slug))?;
-                }
-                format!("The vault could not confirm whether this request attempted a write. An App is saved for this Fonso. Check GitHub and `ck auth list`, then re-run `ck auth github-app create --agent {}`.", args.agent)
+                    format!("ck auth github-app create --agent {} --continue {slug}", args.agent)
+                } else {
+                    format!("ck auth github-app create --agent {}", args.agent)
+                };
+                format!("The vault could not confirm whether this request attempted a write. An App is saved for this Fonso. Check GitHub and `ck auth list`, then re-run `{rerun}`.")
             }
             _ => format!("github_app_conversion_unknown: The vault could not confirm whether it attempted a write. Check GitHub for the App named {name:?} and check `ck auth list` before starting again."),
         };
@@ -871,7 +912,10 @@ fn wait_for_install(
 ) -> Result<(), Refused> {
     let deadline = Instant::now() + budget;
     let mut showed_install = false;
-    let rerun = format!("ck auth github-app create --agent {}", args.agent);
+    let rerun = format!(
+        "ck auth github-app create --agent {} --continue {slug}",
+        args.agent
+    );
     loop {
         if show_install && !showed_install {
             let url = format!("{GITHUB_ORIGIN}/apps/{slug}/installations/new");
@@ -1011,8 +1055,12 @@ pub(super) fn help(verb: &str) -> &'static str {
         "github-app create" => {
             "ck auth github-app create --agent <id> [--org <login>] [--name <name>]\n\
             \x20 [--no-relay] [--browser open|copy|show] [--no-browser] [--approve-on this]\n\
-            ck auth github-app create --agent <id> [--org <login>] --json\n\n\
+            ck auth github-app create --agent <id> --continue <slug>\n\
+            \x20 [--browser open|copy|show] [--no-browser] [--approve-on this]\n\
+            ck auth github-app create --agent <id> [--org <login> | --continue <slug>]\n\
+            \x20 --json\n\n\
             \x20 --agent <id>        registry ID of your Fonso\n\
+            \x20 --continue <slug>   finish only the saved App with this exact slug\n\
             \x20 --org <login>       register the App in a GitHub organization\n\
             \x20 --name <name>       override the default <fonso-name>-alfonso\n\
             \x20 --no-relay          create without webhook relay delivery\n\
@@ -1020,7 +1068,8 @@ pub(super) fn help(verb: &str) -> &'static str {
             \x20 --no-browser        show the URL without opening a browser\n\
             \x20 --approve-on this   approve on this computer (the only supported place)\n\
             \x20 --json              print one JSON object per line for an app that opens\n\
-            \x20                     the links itself; only with --agent and --org\n\n\
+            \x20                     the links itself; only with --agent and optionally\n\
+            \x20                     --org or --continue\n\n\
             NOTES\n\
             Create a private GitHub App for a Fonso (your long-lived AI partner).\n\
             If the Fonso's name has no ASCII letters or digits, the default is\n\
@@ -1036,8 +1085,9 @@ pub(super) fn help(verb: &str) -> &'static str {
             mint limited GitHub tokens for this bot.\n\
             Install the App on GitHub. It stays hidden from consumers until GitHub\n\
             confirms the install; the vault then records the Fonso's GitHub identity.\n\
-            Re-run for the same Fonso to finish installation or retry the identity\n\
-            write. No second App is created.\n\
+            Use --continue <slug> to finish installation or retry the identity write.\n\
+            If the vault has no App with that slug for the Fonso, nothing is created.\n\
+            Do not combine --continue with --org, --name or --no-relay.\n\
             If the key of the Fonso's earlier bot is no longer in the vault, the new bot\n\
             takes its place. The Fonso must live on this computer.\n\
             With --json the command opens, copies and reads nothing. Each line has an\n\
@@ -1061,7 +1111,7 @@ pub(super) fn help(verb: &str) -> &'static str {
         }
         _ => {
             "ck auth github-app <command> [flags]\n\n\
-            \x20 create                 Create and install a private App for a Fonso.\n\
+            \x20 create                 Create or continue a private App for a Fonso.\n\
             \x20 relay-retry            Retry registration of a saved App's relay slot.\n\
             \x20 rotate-webhook-secret  Rotate or resume rotation of the webhook secret.\n\n\
             Run `ck auth help github-app <command>` for details."
@@ -1358,7 +1408,7 @@ mod tests {
         assert!(message.contains("App is saved") && message.contains("waiting for install"));
         assert!(message.contains("The running vault goes on looking for the installation"));
         assert!(message.contains(&format!(
-            "Re-run `ck auth github-app create --agent {AGENT}`"
+            "Re-run `ck auth github-app create --agent {AGENT} --continue created-app`"
         )));
     }
 
@@ -1697,6 +1747,84 @@ mod tests {
     }
 
     #[test]
+    fn github_app_continue_refuses_without_side_effects_if_no_app_matches() {
+        for reply in [
+            prepared(),
+            RouteCommit::Committed(json!({"status": "pending", "slug": "saved-app-extra"})),
+            RouteCommit::Committed(json!({"status": "installed", "slug": "other-app"})),
+        ] {
+            let args =
+                create_args(&strings(&["--agent", AGENT, "--continue", "saved-app"])).unwrap();
+            let mut commits = vec![];
+            let mut lookups = 0;
+            let mut polls = 0;
+            let mut presentations = 0;
+            let mut lines = vec![];
+            let mut reply = Some(reply);
+            let error = run_create(
+                args,
+                |op| {
+                    commits.push(op.op_name());
+                    reply
+                        .take()
+                        .unwrap_or_else(|| RouteCommit::Refused("not_found/permanent".into()))
+                },
+                |_| {
+                    lookups += 1;
+                    Ok("Mira".into())
+                },
+                |_, _| {
+                    polls += 1;
+                    None
+                },
+                || panic!("must not open a manifest callback listener"),
+                |_, _| presentations += 1,
+                || panic!("must not read the relay connection status"),
+                |line| lines.push(line.to_owned()),
+            )
+            .unwrap_err();
+            assert_eq!(commits, ["admin.github_app_manifest_prepare"]);
+            assert_eq!((lookups, polls, presentations), (0, 0, 0));
+            assert!(lines.is_empty());
+            assert_eq!(
+                error.to_string(),
+                "The vault has no such bot for this Fonso, and nothing was created at GitHub. \
+                 Run the command without `--continue` to create a new bot."
+            );
+        }
+    }
+
+    #[test]
+    fn github_app_continue_accepts_browser_flags_but_not_new_app_options() {
+        let parse = |slug, extra: &[&str]| {
+            let mut args = strings(&["--agent", AGENT, "--continue", slug]);
+            args.extend(strings(extra));
+            create_args(&args)
+        };
+        for (flags, browser) in [
+            (&["--no-browser"][..], BrowserAction::Show),
+            (&["--browser", "copy"], BrowserAction::Copy),
+        ] {
+            let args = parse("saved-app", flags).unwrap();
+            assert_eq!(args.continue_slug.as_deref(), Some("saved-app"));
+            assert_eq!(args.browser, browser);
+        }
+        for flags in [&["--org", "acme"][..], &["--name", "Mira"], &["--no-relay"]] {
+            for json in [&[][..], &["--json"][..]] {
+                let extra: Vec<_> = flags.iter().chain(json).copied().collect();
+                assert!(matches!(
+                    parse("saved-app", &extra),
+                    Err(CliError::Usage(_))
+                ));
+            }
+        }
+        for slug in ["", "Saved-App", "saved/app"] {
+            assert!(matches!(parse(slug, &[]), Err(CliError::Usage(_))));
+            assert!(matches!(parse(slug, &["--json"]), Err(CliError::Usage(_))));
+        }
+    }
+
+    #[test]
     fn github_app_identity_refusals_explain_what_to_do_without_undoing_install() {
         for (code, guidance) in [
             ("gone", "retired or merged"),
@@ -1846,7 +1974,9 @@ mod tests {
             if saved {
                 assert!(
                     error.contains("ck auth list")
-                        && error.contains("ck auth github-app create --agent")
+                        && error.contains(&format!(
+                            "ck auth github-app create --agent {AGENT} --continue saved-app"
+                        ))
                 );
             } else {
                 assert!(error.contains("github_app_conversion_unknown"));

@@ -225,6 +225,45 @@ fn checked_help(output: Output, args: &[&str], synopsis_for: &str) {
 }
 
 #[test]
+fn github_app_continue_help_and_json_argument_refusals_work_offline() {
+    let home = Home::new();
+    let help_args = ["github-app", "create", "--help"];
+    let help = home.run(AUTH, &help_args);
+    assert!(std::str::from_utf8(&help.stdout)
+        .unwrap()
+        .contains("--continue <slug>"));
+    checked_help(help, &help_args, "ck auth github-app create");
+
+    let base = [
+        "github-app",
+        "create",
+        "--agent",
+        "agent_0123456789abcdef",
+        "--json",
+    ];
+    for (flags, code) in [
+        (&["--continue", "saved-app"][..], "vault_unavailable"),
+        (&["--continue", "Saved-App"], "invalid_params"),
+        (
+            &["--continue", "saved-app", "--org", "acme"],
+            "invalid_params",
+        ),
+        (
+            &["--continue", "saved-app", "--name", "Mira"],
+            "invalid_params",
+        ),
+        (&["--continue", "saved-app", "--no-relay"], "invalid_params"),
+    ] {
+        let output = home.run(AUTH, &[base.as_slice(), flags].concat());
+        assert_eq!(output.status.code(), Some(1), "{flags:?}: {output:?}");
+        assert!(output.stderr.is_empty(), "{flags:?}: {output:?}");
+        let line: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(line["event"], "refused", "{flags:?}");
+        assert_eq!(line["code"], code, "{flags:?}");
+    }
+}
+
+#[test]
 fn every_command_path_has_its_own_offline_help() {
     let home = Home::new();
     for path in paths(&home) {

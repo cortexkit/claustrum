@@ -105,6 +105,7 @@ fn resumed(status: &str) -> Vec<(&'static str, RouteCommit)> {
 struct Case {
     name: &'static str,
     org: Option<&'static str>,
+    continue_slug: Option<&'static str>,
     replies: Vec<(&'static str, RouteCommit)>,
     /// Answers about the installation. `None` stands for the end of the waiting time.
     polls: Vec<Option<RouteCommit>>,
@@ -124,6 +125,7 @@ impl Case {
         Self {
             name,
             org: None,
+            continue_slug: None,
             replies,
             polls,
             notices: Some(true),
@@ -135,6 +137,11 @@ impl Case {
     fn args(&self) -> Vec<String> {
         let mut args = vec!["--agent", AGENT];
         args.extend(self.org.iter().flat_map(|org| ["--org", org]));
+        args.extend(
+            self.continue_slug
+                .iter()
+                .flat_map(|slug| ["--continue", slug]),
+        );
         args.push("--json");
         args.into_iter().map(str::to_owned).collect()
     }
@@ -446,52 +453,108 @@ fn sample(name: &str, args: &[String], exit: u8, lines: &[String]) -> String {
 
 #[test]
 fn github_bot_create_json_v1_pins_the_lines_of_every_outcome() {
-    let mut samples = Vec::new();
-    for case in cases() {
-        let (name, args, exit) = (case.name, case.args(), case.exit);
-        let run = run(case, None);
-        assert_eq!((run.replies_left, run.polls_left), (0, 0), "{name}");
-        match &run.result {
-            Ok(()) => assert_eq!(exit, 0, "{name}"),
-            // Nothing more is printed for this error, so stderr stays empty.
-            Err(error) => assert!(
-                matches!(error, CliError::Reported(code) if *code == ExitCode::from(exit)),
-                "{name}: {error:?}"
-            ),
-        }
-        let output = run.lines.join("\n");
-        assert!(
-            PRIVATE.iter().all(|text| !output.contains(text)),
-            "{name}: {output}"
-        );
-        let last: Value = serde_json::from_str(run.lines.last().unwrap()).unwrap();
-        assert_eq!(
-            last["event"],
-            if exit == 0 { "done" } else { "refused" },
-            "{name}"
-        );
-        samples.push(sample(name, &args, exit, &run.lines));
-    }
-
+    let mut samples: Vec<_> = cases().into_iter().map(recorded_case).collect();
     let args = ["--agent", AGENT, "--json", "--no-relay"].map(str::to_owned);
-    let reader = Reader::default();
-    let error = create_args(&args).err().unwrap();
-    let error = refuse(reader.clone(), Refused::new("invalid_params", error));
-    assert!(matches!(error, CliError::Reported(code) if code == ExitCode::FAILURE));
-    samples.push(sample(
-        "refused-invalid-request",
-        &args,
-        1,
-        &reader.0.borrow().lines,
-    ));
-
-    pin_samples(&format!("[\n{}\n]\n", samples.join(",\n")));
+    samples.push(recorded_invalid_case("refused-invalid-request", &args));
+    pin_samples("github-bot-create-json-v1", &samples);
 }
 
-fn pin_samples(bytes: &str) {
+#[test]
+fn github_bot_create_json_v1_1_pins_continue_outcomes() {
+    let cases = [
+        (
+            SLUG,
+            Case::new(
+                "continue-pending",
+                resumed("pending"),
+                vec![installed(Value::Null)],
+                0,
+            ),
+        ),
+        (
+            SLUG,
+            Case::new(
+                "continue-installed",
+                resumed("installed"),
+                vec![installed(Value::Null)],
+                0,
+            ),
+        ),
+        (
+            SLUG,
+            Case::new(
+                "continue-missing",
+                vec![(PREPARE, prepared(json!({})))],
+                vec![],
+                1,
+            ),
+        ),
+        (
+            "fern-bot",
+            Case::new("continue-other-slug", resumed("pending"), vec![], 1),
+        ),
+    ];
+    let mut samples: Vec<_> = cases
+        .into_iter()
+        .map(|(slug, mut case)| {
+            case.continue_slug = Some(slug);
+            recorded_case(case)
+        })
+        .collect();
+    let args = [
+        "--agent",
+        AGENT,
+        "--org",
+        "acme",
+        "--continue",
+        SLUG,
+        "--json",
+    ]
+    .map(str::to_owned);
+    samples.push(recorded_invalid_case("continue-with-org", &args));
+    pin_samples("github-bot-create-json-v1.1", &samples);
+}
+
+fn recorded_case(case: Case) -> String {
+    let (name, args, exit) = (case.name, case.args(), case.exit);
+    let run = run(case, None);
+    assert_eq!((run.replies_left, run.polls_left), (0, 0), "{name}");
+    match &run.result {
+        Ok(()) => assert_eq!(exit, 0, "{name}"),
+        // Nothing more is printed for this error, so stderr stays empty.
+        Err(error) => assert!(
+            matches!(error, CliError::Reported(code) if *code == ExitCode::from(exit)),
+            "{name}: {error:?}"
+        ),
+    }
+    let output = run.lines.join("\n");
+    assert!(
+        PRIVATE.iter().all(|text| !output.contains(text)),
+        "{name}: {output}"
+    );
+    let last: Value = serde_json::from_str(run.lines.last().unwrap()).unwrap();
+    assert_eq!(
+        last["event"],
+        if exit == 0 { "done" } else { "refused" },
+        "{name}"
+    );
+    sample(name, &args, exit, &run.lines)
+}
+
+fn recorded_invalid_case(name: &str, args: &[String]) -> String {
+    let reader = Reader::default();
+    let error = create_args(args).err().unwrap();
+    let error = refuse(reader.clone(), Refused::new("invalid_params", error));
+    assert!(matches!(error, CliError::Reported(code) if code == ExitCode::FAILURE));
+    let lines = &reader.0.borrow().lines;
+    sample(name, args, 1, lines)
+}
+
+fn pin_samples(fixture: &str, recordings: &[String]) {
     use std::{fs, path::Path};
-    let samples: Vec<Value> = serde_json::from_str(bytes).unwrap();
-    assert_eq!(samples.len(), cases().len() + 1);
+    let bytes = format!("[\n{}\n]\n", recordings.join(",\n"));
+    let samples: Vec<Value> = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(samples.len(), recordings.len());
     // The examples publish the arguments as well as the command's output.
     for sample in &samples {
         assert_eq!(sample["args"][0], "--agent");
@@ -499,8 +562,9 @@ fn pin_samples(bytes: &str) {
     }
     let dir = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../credentials-module/tests/fixtures/github-bot-create-json-v1"
-    ));
+        "/../credentials-module/tests/fixtures"
+    ))
+    .join(fixture);
     let digest: String = ring::digest::digest(&ring::digest::SHA256, bytes.as_bytes())
         .as_ref()
         .iter()
@@ -534,7 +598,7 @@ fn every_refusal_code_is_in_the_samples_readme_and_its_sentence_names_no_command
 }
 
 #[test]
-fn create_json_works_only_with_the_agent_and_the_organization() {
+fn create_json_works_only_with_the_agent_and_optionally_org_or_continue() {
     let parse = |extra: &[&str]| {
         let args: Vec<String> = ["--agent", AGENT, "--json"]
             .iter()
@@ -548,6 +612,13 @@ fn create_json_works_only_with_the_agent_and_the_organization() {
         parse(&["--org", "acme"]).unwrap().org.as_deref(),
         Some("acme")
     );
+    assert_eq!(
+        parse(&["--continue", SLUG])
+            .unwrap()
+            .continue_slug
+            .as_deref(),
+        Some(SLUG)
+    );
     for refused in [
         &["--name", "other-name"][..],
         &["--no-relay"],
@@ -560,7 +631,7 @@ fn create_json_works_only_with_the_agent_and_the_organization() {
         let error = parse(refused).err().expect("refused beside --json");
         assert_eq!(
             error.to_string(),
-            "--json works only with --agent and --org",
+            "--json works only with --agent and optionally --org or --continue",
             "{refused:?}"
         );
     }

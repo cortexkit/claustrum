@@ -315,7 +315,7 @@ impl<W: Write> JsonLines<W> {
             return CliError::Reported(exit);
         }
         let (place, saved) = match &self.stage {
-            // The App was removed from the vault while this run waited for its installation.
+            // The requested App was missing at the start or removed during installation.
             _ if code == "not_found" => ("Check GitHub before you start again.", None),
             Stage::BeforeGitHub => ("GitHub wasn't opened.", None),
             Stage::AtGitHub => (

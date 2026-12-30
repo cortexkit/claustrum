@@ -1,0 +1,45 @@
+[
+  {
+    "case": "continue-pending",
+    "args": ["--agent","agent_0123456789abcdef","--continue","mira-alfonso","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":null}
+    ]
+  },
+  {
+    "case": "continue-installed",
+    "args": ["--agent","agent_0123456789abcdef","--continue","mira-alfonso","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":null}
+    ]
+  },
+  {
+    "case": "continue-missing",
+    "args": ["--agent","agent_0123456789abcdef","--continue","mira-alfonso","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"not_found","message":"The vault no longer has this bot. Check GitHub before you start again."}
+    ]
+  },
+  {
+    "case": "continue-other-slug",
+    "args": ["--agent","agent_0123456789abcdef","--continue","fern-bot","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"not_found","message":"The vault no longer has this bot. Check GitHub before you start again."}
+    ]
+  },
+  {
+    "case": "continue-with-org",
+    "args": ["--agent","agent_0123456789abcdef","--org","acme","--continue","mira-alfonso","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"invalid_params","message":"The request isn't valid. GitHub wasn't opened."}
+    ]
+  }
+]

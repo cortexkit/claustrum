@@ -10,7 +10,8 @@ use std::{
 use serde_json::{json, Value};
 
 use super::super::{
-    create_args, remaining_install_time, INSTALL_WAIT_LIMIT, JSON_INSTALL_WAIT_LIMIT,
+    create_args, maintenance_slug, remaining_install_time, run_maintenance, run_retry_json,
+    INSTALL_WAIT_LIMIT, JSON_INSTALL_WAIT_LIMIT,
 };
 use super::*;
 use crate::login_listener::ManifestListener;
@@ -585,8 +586,17 @@ fn every_refusal_code_is_in_the_samples_readme_and_its_sentence_names_no_command
     let readme = include_str!(
         "../../../credentials-module/tests/fixtures/github-bot-create-json-v1/README.md"
     );
+    let retry_readme = include_str!(
+        "../../../credentials-module/tests/fixtures/github-bot-relay-retry-json-v1/README.md"
+    );
     for (code, sentence) in REFUSALS {
-        assert!(readme.contains(&format!("| `{code}` |")), "{code}");
+        let documentation =
+            if matches!(*code, "github_app_no_relay" | "github_app_rotation_pending") {
+                retry_readme
+            } else {
+                readme
+            };
+        assert!(documentation.contains(&format!("| `{code}` |")), "{code}");
         assert!(
             sentence.ends_with('.')
                 && ["`", " ck ", "http", "--"]
@@ -725,5 +735,164 @@ fn create_json_opens_only_the_page_of_its_own_listener() {
         let mut lines = JsonLines::new(reader.clone());
         assert!(lines.show(Progress::OpenCreate(other)).is_err());
         assert!(reader.0.borrow().lines.is_empty());
+    }
+}
+
+#[test]
+fn github_app_relay_retry_json_has_one_line_no_remote_text_and_matching_exit() {
+    let args = ["--json", "--slug", SLUG].map(str::to_owned);
+    for (code, expected) in [
+        (
+            "relay_unavailable",
+            "A service that the vault needs didn't answer.",
+        ),
+        (
+            "relay_slot_expired",
+            "The place for this bot's notices ran out.",
+        ),
+        ("not_found", "The vault no longer has this bot."),
+        (
+            "github_app_no_relay",
+            "This bot has no place for its notices.",
+        ),
+        (
+            "github_app_rotation_pending",
+            "The bot's webhook secret is still being changed.",
+        ),
+        ("unrecognized", "The bot couldn't be finished."),
+    ] {
+        let reply = || RouteCommit::Refused(format!("{code}/raw-text-canary"));
+        let mut bytes = Vec::new();
+        let json_error = run_retry_json(&args, |_| reply(), &mut bytes).unwrap_err();
+        let terminal_error = run_maintenance("relay-retry", SLUG, |_| reply(), |_| {}).unwrap_err();
+        assert_eq!(json_error.exit_code(), terminal_error.exit_code());
+        let known = if code == "unrecognized" {
+            UNNAMED_FAILURE
+        } else {
+            code
+        };
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!("{{\"event\":\"refused\",\"code\":\"{known}\",\"message\":\"{expected}\"}}\n")
+        );
+    }
+    let mut bytes = Vec::new();
+    run_retry_json(&args, |_| ok(json!({"slug": SLUG})), &mut bytes).unwrap();
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!("{{\"event\":\"done\",\"slug\":\"{SLUG}\"}}\n")
+    );
+    let reply = || RouteCommit::VaultRestarting("raw-text-canary".into());
+    let mut bytes = Vec::new();
+    let json_error = run_retry_json(&args, |_| reply(), &mut bytes).unwrap_err();
+    let terminal_error = run_maintenance("relay-retry", SLUG, |_| reply(), |_| {}).unwrap_err();
+    assert_eq!(json_error.exit_code(), ExitCode::from(3));
+    assert_eq!(json_error.exit_code(), terminal_error.exit_code());
+    assert_eq!(bytes, b"{\"event\":\"refused\",\"code\":\"vault_unavailable\",\"message\":\"The vault didn't answer or can't work right now.\"}\n");
+}
+
+#[test]
+fn github_app_relay_retry_json_args_and_terminal_output_are_unchanged() {
+    for args in [
+        vec!["--json"],
+        vec!["--json", "--slug", "Bad Slug"],
+        vec!["--json", "--json", "--slug", SLUG],
+    ] {
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        let mut bytes = Vec::new();
+        let error = run_retry_json(
+            &args,
+            |_| panic!("invalid arguments reached vault"),
+            &mut bytes,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.exit_code(),
+            maintenance_slug(&args, true).unwrap_err().exit_code()
+        );
+        assert_eq!(bytes, b"{\"event\":\"refused\",\"code\":\"invalid_params\",\"message\":\"The request isn't valid.\"}\n");
+    }
+    let rotate = ["--slug", SLUG, "--json"].map(str::to_owned);
+    assert!(maintenance_slug(&rotate, false).is_err());
+    assert!(!super::super::flag_spec("rotate-webhook-secret")
+        .1
+        .contains(&"--json"));
+    for args in [
+        vec!["relay-retry", "--slug", SLUG, "--other", "--json"],
+        vec!["relay-retry", "--slug", "--json"],
+        vec!["rotate-webhook-secret", "--slug", SLUG, "--json"],
+    ] {
+        let args: Vec<_> = args.into_iter().map(str::to_owned).collect();
+        assert!(crate::reject_unknown_args("github-app", &args).is_err());
+    }
+    let mut output = Vec::new();
+    run_maintenance(
+        "relay-retry",
+        SLUG,
+        |_| ok(json!({"slug": SLUG})),
+        |line| output.push(format!("{line}\n")),
+    )
+    .unwrap();
+    assert_eq!(output.concat(), "mira-alfonso\n");
+}
+
+#[test]
+fn github_app_relay_retry_json_v1_records_command_output() {
+    use std::{fs, path::PathBuf};
+    let args = ["--slug", SLUG, "--json"].map(str::to_owned);
+    let mut recordings = Vec::new();
+    for (name, code) in [
+        ("success", None),
+        ("relay-unavailable", Some("relay_unavailable")),
+        ("relay-slot-expired", Some("relay_slot_expired")),
+        ("not-found", Some("not_found")),
+        ("invalid-params", Some("invalid_params")),
+    ] {
+        let case_args = if code == Some("invalid_params") {
+            vec!["--json".to_owned()]
+        } else {
+            args.to_vec()
+        };
+        let mut out = Vec::new();
+        let result = run_retry_json(
+            &case_args,
+            |_| match code {
+                None => ok(json!({"slug": SLUG})),
+                Some(code) => RouteCommit::Refused(format!("{code}/raw-text-canary")),
+            },
+            &mut out,
+        );
+        let exit = if result.is_ok() { 0 } else { 1 };
+        if let Err(error) = result {
+            assert_eq!(error.exit_code(), ExitCode::FAILURE);
+        }
+        let output = String::from_utf8(out).unwrap();
+        assert!(output.ends_with('\n'));
+        let lines: Vec<_> = output.lines().map(str::to_owned).collect();
+        assert_eq!(lines.len(), 1);
+        recordings.push(sample(name, &case_args, exit, &lines));
+    }
+    let bytes = format!("[\n{}\n]\n", recordings.join(",\n"));
+    let digest: String = ring::digest::digest(&ring::digest::SHA256, bytes.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let sums = format!("{digest}  samples.json\n");
+    let dir = std::env::var_os("CK_RETRY_RECORD_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../credentials-module/tests/fixtures/github-bot-relay-retry-json-v1"
+            ))
+        });
+    if std::env::var_os("CK_RETRY_RECORD_DIR").is_some() {
+        fs::write(dir.join("samples.json"), &bytes).unwrap();
+        fs::write(dir.join("SHA256SUMS"), &sums).unwrap();
+        println!("samples.json:\n{bytes}SHA256SUMS:\n{sums}");
+    } else {
+        assert_eq!(fs::read_to_string(dir.join("samples.json")).unwrap(), bytes);
+        assert_eq!(fs::read_to_string(dir.join("SHA256SUMS")).unwrap(), sums);
     }
 }

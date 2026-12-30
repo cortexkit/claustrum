@@ -451,6 +451,48 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                 assert!(output.stdout.is_empty(), "{output:?}");
                 assert!(String::from_utf8_lossy(&output.stderr).contains("key path"));
             }
+            "github-app relay-retry" => {
+                let output = home.run(AUTH, &args);
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(output.stderr.is_empty(), "{output:?}");
+                assert_eq!(output.stdout, b"{\"event\":\"refused\",\"code\":\"invalid_params\",\"message\":\"The request isn't valid.\"}\n");
+
+                let invalid = home.run(
+                    AUTH,
+                    &["github-app", "relay-retry", "--slug", "Bad Slug", "--json"],
+                );
+                assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+                assert!(invalid.stderr.is_empty(), "{invalid:?}");
+                assert_eq!(invalid.stdout, output.stdout);
+
+                let unusable = [args.as_slice(), &["--key-path", ""]].concat();
+                let output = home.run(AUTH, &unusable);
+                assert_eq!(output.status.code(), Some(4), "{output:?}");
+                assert!(output.stderr.is_empty(), "{output:?}");
+                assert_eq!(output.stdout, b"{\"event\":\"refused\",\"code\":\"vault_unavailable\",\"message\":\"The vault didn't answer or can't work right now.\"}\n");
+
+                let plain = home.run(AUTH, &["github-app", "relay-retry"]);
+                assert_eq!(plain.status.code(), Some(1), "{plain:?}");
+                assert!(plain.stdout.is_empty(), "{plain:?}");
+                assert!(String::from_utf8_lossy(&plain.stderr).contains("expected --slug <slug>"));
+
+                for bad in [
+                    vec!["github-app", "relay-retry", "--slug", "--json"],
+                    vec!["github-app", "relay-retry", "--unknown", "--json"],
+                    vec![
+                        "github-app",
+                        "rotate-webhook-secret",
+                        "--slug",
+                        "mira-alfonso",
+                        "--json",
+                    ],
+                ] {
+                    let output = home.run(AUTH, &bad);
+                    assert!(!output.status.success(), "{output:?}");
+                    assert!(output.stdout.is_empty(), "{output:?}");
+                    assert!(!output.stderr.is_empty(), "{output:?}");
+                }
+            }
             "login" => {
                 // --json selects the sign-in's JSON reply. Without a terminal, login
                 // still needs --provider, so it refuses on that, never on the flag.

@@ -1,0 +1,42 @@
+[
+  {
+    "case": "success",
+    "args": ["--slug","mira-alfonso","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"done","slug":"mira-alfonso"}
+    ]
+  },
+  {
+    "case": "relay-unavailable",
+    "args": ["--slug","mira-alfonso","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"relay_unavailable","message":"A service that the vault needs didn't answer."}
+    ]
+  },
+  {
+    "case": "relay-slot-expired",
+    "args": ["--slug","mira-alfonso","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"relay_slot_expired","message":"The place for this bot's notices ran out."}
+    ]
+  },
+  {
+    "case": "not-found",
+    "args": ["--slug","mira-alfonso","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"not_found","message":"The vault no longer has this bot."}
+    ]
+  },
+  {
+    "case": "invalid-params",
+    "args": ["--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"invalid_params","message":"The request isn't valid."}
+    ]
+  }
+]

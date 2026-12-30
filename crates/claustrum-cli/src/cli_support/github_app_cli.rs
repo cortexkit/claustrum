@@ -283,7 +283,8 @@ const JSON_VALUE_FLAGS: &[&str] = &["--agent", "--org", "--continue"];
 pub(crate) fn flag_spec(verb: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match verb {
         "create" => (CREATE_VALUE_FLAGS, CREATE_SWITCHES),
-        "relay-retry" | "rotate-webhook-secret" => (&["--slug"], &[]),
+        "relay-retry" => (&["--slug"], &[JSON_FLAG]),
+        "rotate-webhook-secret" => (&["--slug"], &[]),
         _ => (&[], &[]),
     }
 }
@@ -389,11 +390,14 @@ fn wants_json(args: &[String]) -> bool {
 }
 
 /// A failure before the command itself starts, such as a vault folder that can't be used.
-/// `create --json` reports it on its one line; every other form keeps the error.
+/// JSON creation and relay retry report it on stdout; other forms keep the error.
 pub(super) fn could_not_start(args: &[String], error: CliError) -> CliError {
     match args.split_first() {
         Some((verb, args)) if verb == "create" && wants_json(args) => {
             json_lines::refuse(std::io::stdout(), Refused::new("vault_unavailable", error))
+        }
+        Some((verb, args)) if verb == "relay-retry" && wants_json(args) => {
+            json_lines::refuse_retry(std::io::stdout(), Refused::new("vault_unavailable", error))
         }
         _ => error,
     }
@@ -484,24 +488,62 @@ pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
             )
         }
         "relay-retry" | "rotate-webhook-secret" => {
-            let [flag, slug] = args else {
-                return Err(usage("expected --slug <slug>"));
-            };
-            if flag != "--slug" || !valid_app_slug(slug) {
-                return Err(usage("expected --slug with a valid GitHub App slug"));
+            let json = verb == "relay-retry" && wants_json(args);
+            if json {
+                return run_retry_json(args, commit, std::io::stdout());
             }
+            let slug = maintenance_slug(args, false)?;
             run_maintenance(verb, slug, commit, |line| println!("{line}"))
         }
         _ => Err(usage(help("github-app"))),
     }
 }
 
+fn run_retry_json(
+    args: &[String],
+    commit: impl FnOnce(AdminOpBody) -> RouteCommit,
+    mut out: impl std::io::Write,
+) -> Result<(), CliError> {
+    let slug = maintenance_slug(args, true).map_err(|error| {
+        json_lines::refuse_retry(&mut out, Refused::new("invalid_params", error))
+    })?;
+    run_maintenance_refused("relay-retry", slug, commit, |_| {})
+        .map_err(|refused| json_lines::refuse_retry(&mut out, refused))?;
+    json_lines::retry_done(&mut out, slug)
+}
+
+fn maintenance_slug(args: &[String], json: bool) -> Result<&str, CliError> {
+    if json && args.iter().filter(|arg| arg.as_str() == JSON_FLAG).count() != 1 {
+        return Err(usage("--json must not be repeated"));
+    }
+    let args: Vec<_> = args
+        .iter()
+        .filter(|arg| !json || arg.as_str() != JSON_FLAG)
+        .collect();
+    let [flag, slug] = args.as_slice() else {
+        return Err(usage("expected --slug <slug>"));
+    };
+    if flag.as_str() != "--slug" || !valid_app_slug(slug) {
+        return Err(usage("expected --slug with a valid GitHub App slug"));
+    }
+    Ok(slug)
+}
+
 fn run_maintenance(
     verb: &str,
     slug: &str,
     commit: impl FnOnce(AdminOpBody) -> RouteCommit,
-    mut emit: impl FnMut(&str),
+    emit: impl FnMut(&str),
 ) -> Result<(), CliError> {
+    run_maintenance_refused(verb, slug, commit, emit).map_err(Into::into)
+}
+
+fn run_maintenance_refused(
+    verb: &str,
+    slug: &str,
+    commit: impl FnOnce(AdminOpBody) -> RouteCommit,
+    mut emit: impl FnMut(&str),
+) -> Result<(), Refused> {
     let rotate = verb == "rotate-webhook-secret";
     let result = result(commit(if rotate {
         AdminOpBody::GitHubAppWebhookRotate {
@@ -515,7 +557,7 @@ fn run_maintenance(
         }
     }))?;
     if result["slug"].as_str() != Some(slug) {
-        return Err(bad_reply().into());
+        return Err(bad_reply());
     }
     if rotate && result["repeated_put"].as_bool().ok_or_else(bad_reply)? {
         emit("Warning: the relay accepts the old secret for only 10 minutes from its first acceptance of the candidate.");
@@ -1096,8 +1138,9 @@ pub(super) fn help(verb: &str) -> &'static str {
             show it or save it."
         }
         "github-app relay-retry" => {
-            "ck auth github-app relay-retry --slug <slug>\n\n\
-            \x20 --slug <slug>  GitHub App slug\n\n\
+            "ck auth github-app relay-retry --slug <slug> [--json]\n\n\
+            \x20 --slug <slug>  GitHub App slug\n\
+            \x20 --json         print one JSON result for an app\n\n\
             NOTES\n\
             Complete an existing slot using the saved App and its current secret.\n\
             No new slot is opened. Resume a pending rotation before retrying."

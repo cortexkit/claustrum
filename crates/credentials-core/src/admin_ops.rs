@@ -2390,9 +2390,10 @@ impl AdminOpBody {
             | AdminOpBody::TransferAccept { .. }
             | AdminOpBody::RemoteAdd { .. }
             | AdminOpBody::MemberGrant { .. } => true,
+            // The question is asked by the running vault only.
+            AdminOpBody::ModuleSecretSetAside { .. } => true,
             // The switch's readiness checks read Approvals, Connected Devices, Agents and
             // Projects and the sync writer's view of each outgoing stream.
-            AdminOpBody::ModuleSecretSetAside { .. } => true,
             AdminOpBody::SecretEdit(_)
             | AdminOpBody::SecretSwitchDryRun(_)
             | AdminOpBody::SecretSwitchStart(_)

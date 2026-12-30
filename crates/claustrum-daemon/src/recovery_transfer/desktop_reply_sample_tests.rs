@@ -859,7 +859,6 @@ async fn reopened(record: &mut Recorder) {
     }
 }
 
-#[cfg(unix)]
 pub(crate) async fn locked_sample_replies(channel: u16, requests: Vec<Value>) -> Vec<Frame> {
     use crate::{federation::outbound::RegistrationClaims, startup_frames::LockedFrames};
     use credentials_core::{
@@ -945,7 +944,6 @@ pub(crate) async fn locked_sample_replies(channel: u16, requests: Vec<Value>) ->
     frames
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn recovery_transfer_desktop_replies_are_recorded_and_pinned() {
     let mut record = Recorder::default();

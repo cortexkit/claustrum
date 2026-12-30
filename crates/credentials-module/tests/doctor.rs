@@ -26,6 +26,7 @@ mod isolated_cli;
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ck-claustrum");
 const CRASH_FIXTURE_DIR: &str = "CLAUSTRUM_DOCTOR_CRASH_FIXTURE_DIR";
 const MACHINE: &str = "0123456789abcdef0123456789abcdef";
+#[cfg(unix)]
 const OTHER_MACHINE: &str = "fedcba9876543210fedcba9876543210";
 const CUSTODY_SCOPE: resolver::KeyScope = resolver::KeyScope::from_bytes([0x12; 16]);
 

@@ -25,6 +25,8 @@ use crate::{
 
 use super::*;
 
+// The recorded replies include a locked vault, whose key folder Windows doesn't have.
+#[cfg(unix)]
 #[path = "desktop_reply_sample_tests.rs"]
 pub(in crate::recovery_transfer) mod desktop_reply_samples;
 

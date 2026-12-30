@@ -42,6 +42,9 @@ impl Setup {
                 "UPDATE secret_permission_state SET mode='fleet';
                  INSERT INTO settings (name,value,updated_at_ms) VALUES ('fleet.current','0000000000000000000000000000000f',0);",
             )).unwrap();
+            store
+                .fleet_records_caught_up("0000000000000000000000000000000f", 0)
+                .unwrap();
         }
         let incarnation = tests::save_program_key(&store);
         let scope = tests::scope();

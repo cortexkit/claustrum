@@ -522,6 +522,7 @@ mod filing_tests;
 mod tests {
     use super::*;
     use crate::{
+        audit::{AuditCtx, AuditOp},
         secret::Secret,
         store::taxonomy_tests::{reopen, rig},
     };
@@ -599,8 +600,6 @@ mod tests {
     const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     fn setup_program_pause(store: &EncryptedStore, fleet: bool) {
-        use crate::audit::{AuditCtx, AuditOp};
-
         store.fleet_name_current(FLEET).unwrap();
         store
             .set_secret_local_programs_audited(
@@ -1191,37 +1190,419 @@ mod tests {
     }
 
     #[test]
-    fn cleaning_up_a_filed_request_also_clears_its_open_start() {
-        let (_root, store) = rig("program-open-cleanup", 95);
-        store
-            .fenced_write(|tx| file_test_request(tx, "fleet"))
-            .unwrap();
-        store
-            .sweep_agent_card_filings(DEADLINE + 31 * 86_400_000, false)
-            .unwrap();
-        store
-            .with_raw_conn(|conn| {
-                for table in ["secret_filed_requests", "secret_program_open_starts"] {
-                    assert_eq!(
-                        conn.query_row::<i64, _, _>(
-                            &format!("SELECT count(*) FROM {table}"),
-                            [],
-                            |row| row.get(0),
-                        )?,
-                        0,
-                        "{table}"
-                    );
-                }
-                Ok(())
-            })
-            .unwrap();
-    }
-
-    #[test]
     fn a_new_confirmation_changes_the_release_binding_for_the_same_call() {
         let target = target();
         let bind =
             |confirmation| target.binding_digest("key", "incarnation", 1, "place", confirmation);
         assert_ne!(bind("first-confirmation"), bind("second-confirmation"));
+    }
+
+    const NOW: i64 = 1_000;
+
+    fn enable_program_requests(store: &EncryptedStore) {
+        store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn file_inspected_program(
+        store: &EncryptedStore,
+        target: &ProgramInputTarget,
+        inspection: &ProgramInputInspection,
+    ) -> String {
+        store
+            .set_federation_self_member_audited(
+                "fed-computer:22222222222222222222222222222222",
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        enable_program_requests(store);
+        let scope = scope();
+        let (start, key) = store
+            .preflight_program_start("key", Some("machine"), &scope, target, NOW)
+            .unwrap();
+        assert_eq!(start, ProgramStart::Unknown);
+        match store
+            .file_program_input(
+                &ProgramInputFiling {
+                    scope: &scope,
+                    agent_id: "archive-fixture",
+                    key: &key,
+                    target,
+                    inspection,
+                    expected_request: None,
+                    ready_to_file: true,
+                },
+                || NOW,
+            )
+            .unwrap()
+        {
+            ProgramInputFilingOutcome::FleetCard(card) => card.request_id,
+            ProgramInputFilingOutcome::Reply(reply) => {
+                assert_eq!(reply["status"], "approval_required");
+                reply["request_id"].as_str().unwrap().to_owned()
+            }
+            _ => panic!("the inspected program should file a new approval request"),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn record_forwarded_program_yes(store: &EncryptedStore, id: &str) {
+        let consumed = store
+            .fenced_write(|tx| {
+                filing::claim_program_input(tx, id, NOW)?;
+                tx.execute(
+                    "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
+                    [id],
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            consumed, 1,
+            "the phone's yes must consume its pending request"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn program_input_binds_the_first_place_and_reconfirmation_ends_its_unused_yes() {
+        use super::super::secret_program_places::SecretProgramFile;
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+
+        let (root, store) = rig("program-input-bound", 95);
+        let store = Arc::new(store);
+        let owner = SecretProgramPlaceOwner {
+            name: "key",
+            incarnation: save_program_key(&store),
+            machine_id: Some("machine"),
+        };
+        let dir = root.canonicalize().unwrap();
+        let file = dir.join("tool");
+        #[cfg(target_os = "linux")]
+        let bytes = b"\x7fELF synthetic program";
+        #[cfg(target_os = "macos")]
+        let bytes = b"\xcf\xfa\xed\xfe synthetic program";
+        let other_bytes = [bytes.as_slice(), b"changed"].concat();
+        let facts = |data: &[u8]| SecretProgramFile {
+            file: file.to_str().unwrap().into(),
+            size: data.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(data)),
+        };
+        fs::write(&file, bytes).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        let [one, two] = ["alias-one", "alias-two"].map(|entry| {
+            let alias = dir.join(entry);
+            symlink(&file, &alias).unwrap();
+            store
+                .add_secret_program_place(owner, alias.to_str().unwrap(), &facts(bytes), 1000)
+                .unwrap()
+                .place
+        });
+        let (smaller, larger) = if one.place_id < two.place_id {
+            (one, two)
+        } else {
+            (two, one)
+        };
+        let mut target = target();
+        target.written = facts(bytes).file;
+        target.program.clone_from(&target.written);
+        target.sha256 = facts(bytes).sha256;
+        let key = || {
+            store
+                .preflight_program_start("key", owner.machine_id, &scope(), &target, 1000)
+                .unwrap()
+                .1
+        };
+
+        let first = store
+            .check_program_input_file(key(), &target, ProgramInputRead::First)
+            .await
+            .unwrap();
+        assert_eq!(first.place.place_id, smaller.place_id);
+        assert_eq!(first.place.confirmation_id, smaller.confirmation_id);
+        let id = file_inspected_program(&store, &target, &first);
+        record_forwarded_program_yes(&store, &id);
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::Repeat(&first))
+                .await
+                .unwrap()
+                .place,
+            first.place
+        );
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::Release(&first.place))
+                .await
+                .unwrap()
+                .place,
+            first.place
+        );
+
+        // Confirm the changed bytes in the bound place, then restore the original
+        // bytes. Only a new start may use the other place's still-valid confirmation.
+        fs::write(&file, &other_bytes).unwrap();
+        store
+            .confirm_secret_program_place(
+                owner,
+                &smaller.place_id,
+                &smaller.confirmation_id,
+                &facts(&other_bytes),
+                1000,
+            )
+            .unwrap();
+        assert!(
+            store
+                .program_input_open_inspection(&id, &target)
+                .unwrap()
+                .is_none(),
+            "confirming a changed file must end the unused yes for the previous confirmation"
+        );
+        fs::write(&file, bytes).unwrap();
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::First)
+                .await
+                .unwrap()
+                .place
+                .place_id,
+            larger.place_id
+        );
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::Repeat(&first))
+                .await
+                .unwrap_err(),
+            ProgramInputError::Changed
+        );
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::Release(&first.place))
+                .await
+                .unwrap_err(),
+            ProgramInputError::Changed
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn file_program_request_at_a_place(
+        store: &EncryptedStore,
+    ) -> (
+        SecretProgramPlaceOwner<'static>,
+        super::super::secret_program_places::SecretProgramPlace,
+        String,
+    ) {
+        use super::super::secret_program_places::SecretProgramFile;
+        use crate::program_place_reading::ProgramFileIdentity;
+
+        let owner = SecretProgramPlaceOwner {
+            name: "key",
+            incarnation: save_program_key(store),
+            machine_id: Some("machine"),
+        };
+        let target = target();
+        let file = SecretProgramFile {
+            file: target.program.clone(),
+            size: 12,
+            sha256: target.sha256.clone(),
+        };
+        let place = store
+            .add_secret_program_place(owner, &target.written, &file, NOW)
+            .unwrap()
+            .place;
+        // The store receives the result of a successful file inspection, not an open file.
+        let inspection = ProgramInputInspection {
+            place: ProgramInputPlace {
+                place_id: place.place_id.clone(),
+                confirmation_id: place.confirmation_id.clone(),
+            },
+            written: target.written.clone(),
+            observation: ProgramReading {
+                file: Some(file.file),
+                identity: Some(ProgramFileIdentity {
+                    device: 1,
+                    inode: 1,
+                    size: file.size,
+                    ctime: 1,
+                    ctime_nsec: 0,
+                }),
+                sha256: Some(file.sha256),
+                rule_version: 1,
+                refusal: None,
+            },
+            release_read: false,
+        };
+        let id = file_inspected_program(store, &target, &inspection);
+        (owner, place, id)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn removing_a_program_place_ends_its_unused_yes() {
+        let (_root, store) = rig("removed-program-place", 95);
+        let (owner, place, id) = file_program_request_at_a_place(&store);
+        record_forwarded_program_yes(&store, &id);
+        assert!(store
+            .remove_secret_program_place(owner, &place.place_id)
+            .unwrap());
+        assert!(
+            store
+                .program_input_open_inspection(&id, &target())
+                .unwrap()
+                .is_none(),
+            "removing the place must end its unused approval even if the caller never retries"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn deleting_a_saved_key_ends_its_unused_program_yes() {
+        let (_root, store) = rig("deleted-program-key", 95);
+        let (_, _, id) = file_program_request_at_a_place(&store);
+        record_forwarded_program_yes(&store, &id);
+        assert_eq!(
+            store
+                .secret_operator_delete_audited("key", "fixture")
+                .unwrap(),
+            json!({"status":"deleted"})
+        );
+        assert!(
+            store
+                .program_input_open_inspection(&id, &target())
+                .unwrap()
+                .is_none(),
+            "deleting the key must retire its unused approval, not just hide it from name lookup"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn cancelling_a_program_request_stops_polling_for_its_fleet_card() {
+        let (_root, store) = rig("cancel-program-fleet-card", 95);
+        crate::test_support::secret_page::switched(
+            &store,
+            "22222222222222222222222222222222",
+            true,
+        );
+        file_program_request_at_a_place(&store);
+        let needs_feed = || store.access_feed_needed(|| NOW).unwrap();
+        assert!(needs_feed(), "the live card needs the Approvals feed");
+        assert!(store.cancel_program_start(&scope(), START, NOW).unwrap());
+        assert!(
+            !needs_feed(),
+            "a cancelled request must not keep the Approvals feed polling for its card"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn cancelling_a_program_request_takes_it_out_of_the_phone_pending_queue() {
+        let (_root, store) = rig("cancel-program-phone-request", 95);
+        let (_, _, id) = file_program_request_at_a_place(&store);
+        let consumed = || {
+            store
+                .with_raw_conn(|conn| {
+                    conn.query_row(
+                        "SELECT consumed FROM secret_pending_requests WHERE request_id=?1",
+                        [&id],
+                        |row| row.get::<_, bool>(0),
+                    )
+                })
+                .unwrap()
+        };
+        assert!(
+            !consumed(),
+            "the phone request starts out waiting for an answer"
+        );
+        assert!(store.cancel_program_start(&scope(), START, NOW).unwrap());
+        assert!(consumed(), "a cancelled request must stop counting as a pending approval while retaining its statement");
+    }
+
+    #[test]
+    fn a_file_refusal_does_not_hide_that_the_saved_key_was_deleted_during_the_read() {
+        let (_root, store) = rig("file-refusal-deleted-key", 95);
+        save_program_key(&store);
+        enable_program_requests(&store);
+        let scope = scope();
+        let target = target();
+        let preflight =
+            || store.preflight_program_start("key", Some("machine"), &scope, &target, NOW);
+        let (start, key) = preflight().unwrap();
+        assert_eq!(start, ProgramStart::Unknown);
+        let finish = || store.finish_program_file_refusal(&scope, &key, &target, None, || NOW);
+        assert_eq!(
+            finish(),
+            Ok(ProgramFileRefusal::Apply),
+            "the current key may report its file refusal"
+        );
+
+        store
+            .secret_operator_delete_audited("key", "fixture")
+            .unwrap();
+        assert_eq!(
+            finish(),
+            Ok(ProgramFileRefusal::Retry),
+            "the caller must recheck the key instead of seeing a file error for a deleted key"
+        );
+        assert_eq!(preflight().err(), Some(SecretError::NotFound));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn sweep_ends_a_program_request_at_its_deadline_without_waiting_for_a_retry() {
+        use std::time::Duration;
+
+        let (_root, store) = rig("program-open-cleanup", 95);
+        let (_, _, id) = file_program_request_at_a_place(&store);
+        record_forwarded_program_yes(&store, &id);
+        let started = tokio::time::Instant::now();
+        let now = || NOW + i64::try_from(started.elapsed().as_millis()).unwrap();
+        let count = |table: &str| {
+            store
+                .with_raw_conn(|conn| {
+                    conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                })
+                .unwrap()
+        };
+        tokio::time::advance(Duration::from_millis(
+            u64::try_from(DEADLINE - NOW - 1).unwrap(),
+        ))
+        .await;
+        store.sweep_agent_card_filings(now(), false).unwrap();
+        assert_eq!(
+            count("secret_program_open_starts"),
+            1,
+            "the caller still has time to use the request"
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        store.sweep_agent_card_filings(now(), false).unwrap();
+        assert_eq!(
+            count("secret_program_open_starts"),
+            0,
+            "the sweep must retire the expired request even if the caller never retries"
+        );
+        assert_eq!(
+            count("secret_filed_requests"),
+            1,
+            "the filed statement is retained to recognize late answers"
+        );
+
+        tokio::time::advance(Duration::from_secs(31 * 86_400)).await;
+        store.sweep_agent_card_filings(now(), false).unwrap();
+        assert_eq!(
+            count("secret_filed_requests"),
+            0,
+            "the retained statement can be cleaned up later"
+        );
+        assert_eq!(count("secret_program_open_starts"), 0);
     }
 }

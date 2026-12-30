@@ -36,6 +36,8 @@ A service key you save for a Fonso with `ck auth secret put` must have at least 
 
 The key's service may answer on another port or have only an IP address, as in many home and company networks: `--host nas.home.example:8443`, `--host 192.0.2.10` or `--host '[2001:db8::1]:8443'`. It must use `https` with a certificate this computer trusts. If a private authority issued the certificate, install that authority on the computer first. A service on this computer itself can't have a saved key.
 
+**Edit a saved key or site login.** Change its websites or replace its value without deleting it. A new value keeps existing permissions, including for automations. Adding a website doesn't give an existing permission access to it; removing one ends access there. The vault asks you to verify it's you before it makes a change. If the key syncs, Fonsos on other computers may have to ask again. When the vault can't verify the key's history after syncing, it warns that they have to ask again here too. See [Edit a saved key or login](../operator-runbook.md#edit-a-saved-key-or-login) for the `ck auth secret edit` options.
+
 **Connect a plugin.** A plugin running outside CortexKit, such as a sign-in plugin for OpenCode or Pi, asks for access. The request shows up in the Alfonso app, where you approve it. In the terminal, list the waiting requests, and approve one with its id:
 
 ```sh

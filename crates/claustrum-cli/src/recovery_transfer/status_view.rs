@@ -28,6 +28,7 @@ pub(crate) fn read(global: &GlobalArgs) -> Option<View> {
     let admin_client::RouteCommit::Committed(value) = admin_client::commit(
         &global.data_dir,
         &resolver_config(global),
+        &global.custody,
         connection,
         &status(None, None),
         None,

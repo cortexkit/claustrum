@@ -204,10 +204,7 @@ pub(super) fn secret_copies(
         Ok(request),
         None,
         &mut None,
-        |id| {
-            resolver::resolve_for_db_read_only(&crate::resolver_config(global), id)
-                .map_err(signing_key_failure)
-        },
+        |id| resolve_signing_key(&crate::resolver_config(global), &global.custody, id),
     ))
 }
 
@@ -395,6 +392,7 @@ async fn commit_prepared(
 /// terminal for local confirmation; status reads can run alongside that question.
 pub(super) async fn transfer_call(
     config: &ResolverConfig,
+    custody: &resolver::Custody,
     conn_path: &std::path::Path,
     op: &AdminOpBody,
     preflighted_key: Option<&MasterKey>,
@@ -415,7 +413,7 @@ pub(super) async fn transfer_call(
         prepared.bytes,
         preflighted_key,
         resolved_key,
-        |key_id| resolve_signing_key(config, key_id),
+        |key_id| resolve_signing_key(config, custody, key_id),
         RouteOptions {
             timeout: prepared.timeout,
             transfer: true,

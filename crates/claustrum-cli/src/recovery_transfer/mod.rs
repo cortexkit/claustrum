@@ -7,8 +7,8 @@ mod words;
 
 use super::{
     admin_client::{self, RouteCommit, APPROVAL_RPC_MAX_WAIT},
-    resolve_data_dir, resolve_subc_connection, resolver, tokio_block_on, CliError, MasterKey,
-    ParsedOptions, ResolverConfig,
+    custody_for, resolve_data_dir, resolve_subc_connection, resolver, tokio_block_on, CliError,
+    MasterKey, ParsedOptions, ResolverConfig,
 };
 use crate::cli_support::report::requiredln;
 use claustrum_outbound::outbound::ADMIN_OP_BUDGET;
@@ -70,6 +70,7 @@ trait Rpc {
 
 struct Route {
     config: ResolverConfig,
+    custody: resolver::Custody,
     connection: PathBuf,
     key: OnceCell<MasterKey>,
 }
@@ -80,10 +81,13 @@ impl Route {
         let connection =
             resolve_subc_connection(globals, explicit).ok_or_else(Failure::not_running)?;
         let key_path = globals.optional("--key-path").map(PathBuf::from);
-        let source = resolver::key_source_without_store(&data_dir, key_path.as_deref())
+        let custody = custody_for(&data_dir);
+        let source = custody
+            .select_source(key_path.as_deref())
             .map_err(local_failure)?;
         Ok(Self {
             config: ResolverConfig { data_dir, source },
+            custody,
             connection,
             key: OnceCell::new(),
         })
@@ -95,6 +99,7 @@ impl Rpc for Route {
         let mut resolved = None;
         let result = admin_client::transfer_call(
             &self.config,
+            &self.custody,
             &self.connection,
             &op,
             self.key.get(),

@@ -985,13 +985,13 @@ async fn the_vaults_own_step_gets_the_key_only_for_the_confirmed_run_of_the_pick
 
     let held = Ok(Some(([0x42; 32], BACKUP.to_owned())));
     assert_eq!(step(&rig, ACCOUNT, Some(&running)), held);
+    rig.set_run(Some(running.clone()));
     // From here on the key belongs to this run: it no longer opens the list of backups, and
     // it doesn't end with the half hour for choosing one.
     assert_eq!(
         code(&rig.fetch(json!({"purpose":PURPOSE})).await),
         "plan_changed"
     );
-    rig.set_run(Some(running.clone()));
     tokio::time::advance(state::PREVIEW_TIME).await;
     assert_eq!(step(&rig, ACCOUNT, Some(&running)), held);
     // Another account on this computer drops it.

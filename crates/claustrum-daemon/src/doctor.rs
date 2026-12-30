@@ -679,3 +679,26 @@ fn row_evidence(conn: &Connection, kind: Rows) -> rusqlite::Result<Option<Vec<Ev
     }
     Ok((!evidence.is_empty()).then_some(evidence))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_doctor_check_cannot_infer_key_state_when_the_store_cannot_open() {
+        use credentials_core::test_support::TestTempDir;
+
+        let dir = TestTempDir::new("ck-doctor-store-open");
+        let store = dir.join("store.db");
+        // A store can disappear after doctor checks it exists but before SQLite opens it.
+        let (findings, state) = inspect_store(
+            store.to_str().unwrap(),
+            Mode::Full,
+            Instant::now() + Duration::from_secs(30),
+            true,
+        )
+        .unwrap_or_else(|_| panic!("a full check must report the failed open"));
+        assert_eq!(findings.len(), 1);
+        assert!(matches!(state, StoreKeyState::Unverified));
+    }
+}

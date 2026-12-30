@@ -405,6 +405,19 @@ mod tests {
     }
 
     #[test]
+    fn secret_edit_only_selects_active_rows() {
+        for list in ["secrets", "program_secrets"] {
+            let mut page = json!({"secrets": [], "program_secrets": []});
+            page[list] = json!([{"name": "fixture", "state": "corrupt"}]);
+            let error = listed_row(&page, "fixture").unwrap_err();
+            assert!(error.to_string().contains("not_found/permanent"));
+
+            page[list][0]["state"] = json!("active");
+            assert_eq!(listed_row(&page, "fixture").unwrap(), &page[list][0]);
+        }
+    }
+
+    #[test]
     fn secret_edit_plans_repeated_whole_rules_and_keeps_other_rules() {
         let live = listed_scope(&json!({"kind":"agent_api_key", "location":"header:X-Key",
             "rules":[{"host":"2001:db8::1", "path_prefix":"", "port":8443},

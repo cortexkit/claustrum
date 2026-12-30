@@ -834,6 +834,25 @@ pub(crate) mod tests {
 
     use super::*;
 
+    #[test]
+    fn secret_edit_uses_the_approval_wait_without_a_preview() {
+        use credentials_core::admin_ops::SecretEditArgs;
+
+        let op = AdminOpBody::SecretEdit(SecretEditArgs {
+            v: 1,
+            edit_id: "1".repeat(32),
+            name: "fixture".into(),
+            incarnation: "2".repeat(32),
+            revision: 1,
+            scope: None,
+            material_b64url: Some("Zml4dHVyZQ".into()),
+            items: None,
+        });
+        let prepared = PreparedOp::encode(&op).unwrap_or_else(|_| panic!("encode secret edit"));
+        assert!(prepared.preview.is_none());
+        assert_eq!(prepared.timeout, APPROVAL_RPC_MAX_WAIT);
+    }
+
     #[tokio::test]
     async fn malformed_admin_body_is_written_verbatim_and_the_refusal_is_preserved() {
         // The inner JSON is malformed, but the outer frame must carry the exact

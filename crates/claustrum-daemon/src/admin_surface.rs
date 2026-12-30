@@ -3705,26 +3705,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn terminal_secret_edit_does_not_write_after_a_rebind() {
+    async fn terminal_secret_edit_refuses_invalid_bodies_without_echoing_them_or_asking() {
         use crate::operator_confirmation::StandIn;
-        let rig = rig(205);
+
+        let rig = rig(204);
         let edit = terminal_edit_fixture(&rig, false).await;
         let before = rig.store.audit_tip().unwrap();
-        let (_, mut prompts) = StandIn::hold(&rig.admin);
-        let op = AdminOpBody::SecretEdit(edit);
-        let call = execute_direct(&rig, &op);
-        tokio::pin!(call);
-        let answer = tokio::select! {
-            answer = prompts.recv() => answer.unwrap(),
-            _ = &mut call => panic!("terminal edit ended before the question"),
-        };
-        rig.admin.record_bind_at(5, 1, Principal::Direct, "admin");
-        answer.send(()).unwrap();
-        assert_eq!(
-            approval_refusal(call.await),
-            "approval_unavailable/transient: reason=route_closed"
-        );
+        let (stand, mut prompts) = StandIn::hold(&rig.admin);
+        let valid: serde_json::Value =
+            serde_json::from_slice(&AdminOpBody::SecretEdit(edit).to_bytes().unwrap()).unwrap();
+        let mut malformed = valid.clone();
+        malformed["revision"] = serde_json::json!("not a revision");
+        let mut future_version = valid;
+        future_version["v"] = serde_json::json!(2);
+
+        for body in [malformed, future_version] {
+            let body = body.to_string();
+            let (tag, _) = challenge_and_sign(&rig, 5, &body);
+            let outcome = tokio::select! {
+                _ = prompts.recv() => panic!("an invalid edit asked for approval"),
+                outcome = rig.admin.execute(5, body.as_bytes(), &tag) => outcome,
+            };
+            let AdminOutcome::Ok(reply) = outcome else {
+                panic!("expected a typed invalid edit refusal");
+            };
+            assert!(
+                reply == refusal("invalid_params", "permanent"),
+                "expected a generic refusal with no supplied data"
+            );
+        }
+        assert!(stand.requests.lock().unwrap().is_empty());
         assert_eq!(rig.store.audit_tip().unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn terminal_secret_edit_does_not_write_after_a_rebind() {
+        use crate::operator_confirmation::StandIn;
+        for (epoch, principal) in [(1, Principal::Direct), (0, Principal::Unverified)] {
+            let rig = rig(205);
+            let edit = terminal_edit_fixture(&rig, false).await;
+            let before = rig.store.audit_tip().unwrap();
+            let (_, mut prompts) = StandIn::hold(&rig.admin);
+            let op = AdminOpBody::SecretEdit(edit);
+            let call = execute_direct(&rig, &op);
+            tokio::pin!(call);
+            let answer = tokio::select! {
+                answer = prompts.recv() => answer.unwrap(),
+                _ = &mut call => panic!("terminal edit ended before the question"),
+            };
+            rig.admin.record_bind_at(5, epoch, principal, "admin");
+            answer.send(()).unwrap();
+            assert_eq!(
+                approval_refusal(call.await),
+                "approval_unavailable/transient: reason=route_closed"
+            );
+            assert_eq!(rig.store.audit_tip().unwrap(), before);
+        }
     }
 
     #[test]

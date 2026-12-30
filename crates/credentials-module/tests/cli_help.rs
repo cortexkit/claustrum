@@ -128,6 +128,44 @@ fn windows_roaming_cli_refuses_the_default_vault_with_move_help() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_recover_refuses_scoped_moves_before_checking_roaming() {
+    use credentials_core::resolver::{encode_key_source_v2, KeyScope};
+
+    let home = Home::new();
+    let roaming = home.0.join("appdata/cortexkit/claustrum");
+    let local = home.0.join("localappdata/cortexkit/claustrum");
+    std::fs::create_dir_all(&roaming).unwrap();
+    std::fs::File::create(roaming.join("store.db")).unwrap();
+    std::fs::create_dir_all(&local).unwrap();
+    let recover = || {
+        let mut command = dev_command(ckdev_binary(AUTH));
+        isolated_cli::isolate_in(&mut command, &home.0)
+            .env_remove("XDG_DATA_HOME")
+            .env_remove(subc_protocol::SUBC_MODULE_ID_ENV)
+            .args(["recover", "--set-aside"])
+            .output()
+            .unwrap()
+    };
+
+    // With no local key record, the same request reports the old Roaming vault.
+    let output = recover();
+    assert_eq!(output.status.code(), Some(41), "{output:?}");
+
+    let record = encode_key_source_v2(KeyScope::from_bytes([0x42; 16]), None).unwrap();
+    std::fs::write(local.join("key-source"), record).unwrap();
+    let output = recover();
+    assert_eq!(output.status.code(), Some(54), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(
+        stderr.contains("recover into another empty folder instead"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Roaming"), "{stderr}");
+}
+
 fn paths(home: &Home) -> Vec<String> {
     fn walk(path: String, paths: &mut Vec<String>) {
         for child in command_paths::children(&path) {

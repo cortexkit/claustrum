@@ -1882,6 +1882,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "test_access.rs",
         "doctor.rs",
         "copied.rs",
+        "copied_separate.rs",
         "agent_move.rs",
         "agent_move_door.rs",
         "agent_move_recordings.rs",

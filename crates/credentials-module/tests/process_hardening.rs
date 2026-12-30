@@ -191,17 +191,33 @@ fn ck_auth_hardens_immediately_after_tls_setup() {
 fn the_offline_copy_check_protects_the_process_before_accessing_a_key() {
     let source = include_str!("../../claustrum-daemon/src/copied.rs");
     let body = main_body(source, "pub(super) fn run(args: &[OsString]) -> ExitCode {");
+    let (dispatch, access) = body
+        .split_once("let home = effective_data_home();")
+        .unwrap();
     assert_eq!(
-        body.lines().take(6).map(str::trim).collect::<Vec<_>>(),
-        [
-            "if args != [\"--check\", \"--json\"] {",
-            "return ExitCode::from(2);",
-            "}",
-            "if subc_os::protect_current_thread().is_err() || credentials_core::harden_process().is_err() {",
-            "return ExitCode::FAILURE;",
-            "}",
-        ]
+        dispatch.split_whitespace().collect::<Vec<_>>(),
+        r#"
+        let separate = match args {
+            [check, json] if check == "--check" && json == "--json" => None,
+            [separate, folder, record, file, machine_id, id, json]
+                if separate == "--separate"
+                    && record == "--record"
+                    && machine_id == "--machine-id"
+                    && json == "--json" =>
+            {
+                Some((folder, file, id))
+            }
+            _ => return ExitCode::from(2),
+        };
+        if subc_os::protect_current_thread().is_err() || credentials_core::harden_process().is_err() {
+            return ExitCode::FAILURE;
+        }
+        if let Some((folder, file, id)) = separate {
+            return separate::run(folder, file, id);
+        }
+        "#.split_whitespace().collect::<Vec<_>>(),
     );
+    assert!(access.trim_start().starts_with("if !home.is_absolute() {"));
 }
 
 #[test]

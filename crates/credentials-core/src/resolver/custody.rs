@@ -13,7 +13,12 @@ use std::{
     },
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod prepare;
 mod republish;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use prepare::prepare_separate_vault;
 
 const KEY_SOURCE: &str = "key-source";
 const KEY_NAME: &str = "vault-key-name";

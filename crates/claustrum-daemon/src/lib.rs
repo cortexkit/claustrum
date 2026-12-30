@@ -25135,6 +25135,7 @@ mod tests {
     ///             names and titles), before any connection exists; no store is read
     ///   writeln!  startup thread protection failed; reports only the OS error
     ///   writeln!  offline copy check: fixed status, reason and possible remedies only
+    ///   writeln!  offline preparation: fixed success and optional operator-file advice only
     ///   eprintln! launch refusal: the offending argument text and fixed usage words
     ///             only, before any connection exists; never store or secret bytes
     ///   eprintln! the logger failed to install (no request has been read yet)
@@ -25357,6 +25358,7 @@ mod tests {
             include_str!("startup_frames.rs"),
             include_str!("new_vault_mode.rs"),
             include_str!("copied.rs"),
+            include_str!("copied_separate.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -25385,7 +25387,7 @@ mod tests {
         );
         assert_eq!(
             observed,
-            (0, 4, 2, 78, 0, 0, 2, 2),
+            (0, 4, 3, 78, 0, 0, 2, 2),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, print, other, reports, required). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -25420,6 +25422,10 @@ mod tests {
         }
         assert_eq!(
             output_site_arguments(include_str!("copied.rs"), &shapes),
+            vec![("writeln".into(), "output, \"{answer}\"".into())]
+        );
+        assert_eq!(
+            output_site_arguments(include_str!("copied_separate.rs"), &shapes),
             vec![("writeln".into(), "output, \"{answer}\"".into())]
         );
         assert_eq!(

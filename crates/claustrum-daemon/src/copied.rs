@@ -1,17 +1,31 @@
-//! Before a copy can take the original computer's place in the account, prove that
-//! this computer can open the copied vault. `ck machine` asks only after the person
-//! chooses that option. No module is running yet. macOS may ask for Keychain access.
+//! Offline commands for a copied computer. Checking whether the vault opens may
+//! ask for Keychain access on macOS; preparing a separate vault never opens a key.
 
 use credentials_core::{contract::MODULE_ID, resolver};
 use serde_json::{json, Value};
 use std::{env, ffi::OsString, io::Write, path::PathBuf, process::ExitCode};
 
+#[path = "copied_separate.rs"]
+mod separate;
+
 pub(super) fn run(args: &[OsString]) -> ExitCode {
-    if args != ["--check", "--json"] {
-        return ExitCode::from(2);
-    }
+    let separate = match args {
+        [check, json] if check == "--check" && json == "--json" => None,
+        [separate, folder, record, file, machine_id, id, json]
+            if separate == "--separate"
+                && record == "--record"
+                && machine_id == "--machine-id"
+                && json == "--json" =>
+        {
+            Some((folder, file, id))
+        }
+        _ => return ExitCode::from(2),
+    };
     if subc_os::protect_current_thread().is_err() || credentials_core::harden_process().is_err() {
         return ExitCode::FAILURE;
+    }
+    if let Some((folder, file, id)) = separate {
+        return separate::run(folder, file, id);
     }
     let home = effective_data_home();
     if !home.is_absolute() {

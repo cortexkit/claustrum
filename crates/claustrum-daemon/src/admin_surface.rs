@@ -1914,9 +1914,6 @@ impl AdminSurface {
             Ok(Err(error)) => return refusal(error),
             Err(_) => return refusal(ModuleSecretError::Store),
         };
-        if self.while_direct(channel, epoch, || ()).is_none() {
-            return approval_unavailable("route_closed");
-        }
         // Use the terminal confirmation carrier so a headless vault can ask on
         // the command's terminal. Leave the confirmation kind unset so no safety
         // level can skip the question as routine.
@@ -5313,6 +5310,66 @@ mod tests {
                     .any(|entry| entry.op == "module_secret_set_aside"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn module_secret_set_aside_writes_nothing_after_the_command_was_cancelled() {
+        use crate::operator_confirmation::StandIn;
+        use crate::read_surface::confirmed_account_token::Requests;
+        use credentials_core::store::module_secrets::ModuleSecretOwner;
+        use subc_protocol::{Frame, FrameType};
+
+        let r = rig(219);
+        r.admin.record_bind_at(5, 1, Principal::Direct, "ck-auth");
+        let owner = ModuleSecretOwner::new("callosum").unwrap();
+        r.store
+            .put_module_secret(&owner, "identity", b"synthetic identity", None, Some(true))
+            .unwrap();
+        let before = r.store.audit_tip().unwrap();
+        let (_stand, mut held) = StandIn::hold(&r.admin);
+        let body = AdminOpBody::ModuleSecretSetAside {
+            v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
+            module: "callosum".into(),
+            name: "identity".into(),
+            expected_version: 1,
+        }
+        .to_bytes()
+        .unwrap();
+        let AdminOutcome::Challenge { nonce_hex, .. } =
+            r.admin.challenge_as(5, 1, Some(&Principal::Direct))
+        else {
+            panic!("challenge refused")
+        };
+        let tag = sign_challenge(&r, nonce_hex, std::str::from_utf8(&body).unwrap()).0;
+        let flags = crate::control_flags();
+        let header = Frame::build(FrameType::Request, flags, 5, 1, 10, Vec::new())
+            .unwrap()
+            .header;
+        let requests = Requests::default();
+        let mut operation = std::pin::pin!(r.admin.execute_as_with_recovery(
+            5,
+            1,
+            Some(&Principal::Direct),
+            &body,
+            &tag,
+            requests.register(header),
+            |_| async { panic!("unexpected recovery") },
+        ));
+        let answer = tokio::select! {
+            answer = held.recv() => answer.unwrap(),
+            _ = operation.as_mut() => panic!("set-aside did not wait for the person"),
+        };
+        {
+            // The command has its yes and waits to write when the cancellation arrives.
+            let _write_fence = r.admin.binds.lock_changes();
+            answer.send(()).unwrap();
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(operation.as_mut().poll(&mut cx).is_pending());
+            requests.cancel(header);
+        }
+        assert!(approval_refusal(operation.await).starts_with("approval_unavailable/transient"));
+        assert_eq!(r.store.audit_tip().unwrap(), before);
+        assert!(r.store.get_module_secret(&owner, "identity").is_ok());
     }
 
     #[tokio::test]

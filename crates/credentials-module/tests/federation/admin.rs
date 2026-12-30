@@ -1888,6 +1888,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "recovery_change_lock.rs",
         "operation_titles.rs",
         "operator_admission.rs",
+        "secret_edit_admin.rs",
         "manage_phone.rs",
         "manage_phone_tests.rs",
         "manage_desktop_tests.rs",

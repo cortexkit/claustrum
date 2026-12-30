@@ -150,6 +150,7 @@ impl SecretEdit<'_> {
             self.name,
             self.incarnation,
             self.revision,
+            self.scope.is_some(),
             self.scope,
             self.items,
         ))

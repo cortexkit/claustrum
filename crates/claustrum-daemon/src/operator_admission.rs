@@ -9,7 +9,7 @@
 //! the function validates and applies one op without acquiring another lock.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use credentials_core::admin_ops::AdminOpBody;
 use credentials_core::shared_copy::SharedCopy;
@@ -25,6 +25,7 @@ use crate::admin_surface::{
     AdminPreparationFailure, AdminSurface, MAX_OP_BODY_LEN,
 };
 use crate::desktop_confirm::{require_confirmation, AdminConfirmRefusal};
+use crate::read_surface::confirmed_account_token::Pending;
 
 pub(crate) const DESKTOP_APP: &str = "alfonso-desktop";
 pub type RouteEpochMap = Mutex<HashMap<u16, u32>>;
@@ -105,12 +106,13 @@ pub(crate) fn admitted_bind<'a>(
 
 /// Check the captured bind before interpreting params as an op. `None` means
 /// the caller was not admitted or the epoch was retired before hand-off.
-pub async fn execute_operator_op(
+pub(crate) async fn execute_operator_op(
     admin: &AdminSurface,
     bind: Option<&OperatorBind>,
-    epochs: &RouteEpochMap,
+    epochs: &Arc<RouteEpochMap>,
     header: EnvelopeHeader,
     params: Value,
+    pending: Option<Pending>,
 ) -> Option<Value> {
     let bind = admitted_bind(bind, epochs, header, &params)?;
     let op = match decode_op(params) {
@@ -119,6 +121,17 @@ pub async fn execute_operator_op(
     };
     if !allowed_op(&op) {
         return Some(refusal("operator_op_not_allowed", "permanent"));
+    }
+    if matches!(op, AdminOpBody::SecretEdit(_)) {
+        if let Err(error) = validate_op(&op) {
+            return Some(apply_refusal(&error));
+        }
+        let AdminOpBody::SecretEdit(edit) = op else {
+            unreachable!()
+        };
+        return admin
+            .edit_secret_from_desktop(edit, bind.actor(), header, epochs, pending)
+            .await;
     }
     if op.validate_sync_items().is_err() {
         return Some(refusal("invalid_params", "permanent"));
@@ -330,6 +343,7 @@ fn allowed_op(op: &AdminOpBody) -> bool {
             | AdminOpBody::EnrollDeny { .. }
             | AdminOpBody::EnrollRevoke { .. }
             | AdminOpBody::SecretPut { .. }
+            | AdminOpBody::SecretEdit(_)
             | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::SecretRevokeGrant { .. }
             | AdminOpBody::LoginMove { .. }

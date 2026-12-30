@@ -256,6 +256,8 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | SecretSwitchDryRun(_)
         | SecretSwitchStatus(_)
         | SecretSwitchStart(_)
+        // The daemon reviews and confirms edits directly, regardless of terminal safety settings.
+        | SecretEdit(_)
         | ModuleSecretList { .. }
         | RemoteList { .. }
         | MemberList { .. }
@@ -557,7 +559,7 @@ impl AdminOpBody {
                     header.value.zeroize();
                 }
             }
-            ApprovalPreview { .. } => return None,
+            ApprovalPreview { .. } | SecretEdit(_) => return None,
             Status { .. }
             | SigningPublicKey { .. }
             | PolicyRootShow { .. }

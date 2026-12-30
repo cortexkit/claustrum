@@ -536,6 +536,12 @@ mod secret_home_vectors {
         let pinned = dir.join(format!("{name}.json"));
         let emit = std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some();
         let with_sums = matches!(folder, "desktop-secrets-v1" | "secret-home-desktop-v1" | "secret-key-unusable-v1");
+        if folder == "desktop-secrets-v1" && name == "list.result" {
+            crate::test_support::project_legacy_secret_list(&mut sample["reply"]["result"]);
+            let bytes = serde_json::to_vec(&sample["reply"]).unwrap();
+            sample["reply_b64url"] = json!(URL_SAFE_NO_PAD.encode(&bytes));
+            sample["reply_sha256"] = json!(hex_of(&bytes));
+        }
         if (folder == "desktop-secrets-v1" && name.starts_with("put.") || folder == "secret-key-unusable-v1")
             && name.ends_with(".stored") {
             // Each put mints a fresh incarnation. Keep the recorded one so the
@@ -946,14 +952,26 @@ mod secret_home_vectors {
         }
     }
 
+    fn pin_list_incarnation(db: &rusqlite::Connection, name: &str, incarnation: &str) {
+        // The list does not open the value. Fix its nondeterministic incarnation and
+        // keep the rule metadata attached so the fixture still obeys its foreign key.
+        let tx = db.unchecked_transaction().unwrap();
+        tx.execute_batch("PRAGMA defer_foreign_keys=ON").unwrap();
+        assert_eq!(tx.execute(
+            "UPDATE agent_secret_rules SET incarnation=?1 WHERE incarnation=(SELECT incarnation FROM agent_secrets WHERE name=?2)",
+            [incarnation, name],
+        ).unwrap(), 1);
+        assert_eq!(tx.execute("UPDATE agent_secrets SET incarnation=?1 WHERE name=?2", [incarnation, name]).unwrap(), 1);
+        tx.commit().unwrap();
+    }
+
     #[tokio::test]
     async fn desktop_secrets_list_matches_phone_and_emits_samples() {
         let rig = Rig::new(229).await;
         rig.bind_direct(Some(DESKTOP_APP)).await;
         let put = rig.put_desktop_key().await;
         pin_secrets_case("put.stored", OP_OPERATOR_OP, put_params(), &put);
-        assert_eq!(rig.db().execute("UPDATE agent_secrets SET incarnation=?1 WHERE name=?2",
-            [DESKTOP_INCARNATION, DESKTOP_SECRET_NAME]).unwrap(), 1);
+        pin_list_incarnation(&rig.db(), DESKTOP_SECRET_NAME, DESKTOP_INCARNATION);
         rig.add_desktop_grant();
         use credentials_core::{agent_secret::{deposit_plaintext, SecretMaterial}, secret::Secret};
         let login_material = deposit_plaintext(&SecretMaterial::SiteLogin {
@@ -965,8 +983,7 @@ mod secret_home_vectors {
             "origin":"https://x.test","material_b64url":URL_SAFE_NO_PAD.encode(login_material.expose())});
         let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, login).await;
         assert_eq!(result(&reply)["status"], "stored");
-        assert_eq!(rig.db().execute("UPDATE agent_secrets SET incarnation=?1 WHERE name='desktop-login'",
-            ["fedcba9876543210fedcba9876543210"]).unwrap(), 1);
+        pin_list_incarnation(&rig.db(), "desktop-login", "fedcba9876543210fedcba9876543210");
 
         let method = secret_phone::LIST_OP;
         let params = json!({});

@@ -201,6 +201,55 @@ pub struct SecretSwitchStatusArgs {
     pub v: u32,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretEditArgs {
+    pub v: u32,
+    pub edit_id: String,
+    pub name: String,
+    pub incarnation: String,
+    pub revision: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_scope_value"
+    )]
+    pub scope: Option<serde_json::Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_string"
+    )]
+    pub material_b64url: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::store::present_sync_items"
+    )]
+    pub items: Option<Vec<crate::store::SyncResolveCandidate>>,
+}
+
+impl SecretEditArgs {
+    pub fn edit(&self) -> crate::store::SecretEdit<'_> {
+        crate::store::SecretEdit {
+            edit_id: &self.edit_id,
+            name: &self.name,
+            incarnation: &self.incarnation,
+            revision: self.revision,
+            scope: self.scope.as_ref(),
+            material_b64url: self.material_b64url.as_deref(),
+            items: self.items.as_deref(),
+        }
+    }
+}
+
+impl Drop for SecretEditArgs {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.material_b64url.zeroize();
+    }
+}
+
 /// One authenticated admin operation. `#[serde(tag = "op")]` so the discriminator
 /// is an `op` string inside the same object the transcript covers.
 #[derive(Clone, Serialize, Deserialize)]
@@ -781,6 +830,8 @@ pub enum AdminOpBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         this_computer_only: Option<bool>,
     },
+    #[serde(rename = "admin.secret_edit")]
+    SecretEdit(SecretEditArgs),
     /// `ck auth secret this-computer-only`: keep an agent secret on this computer only,
     /// or let it sync again. Setting the mark deletes the secret from the person's other
     /// computers, with the same review and refusals as `admin.set_this_computer_only`
@@ -1448,6 +1499,7 @@ impl std::fmt::Debug for AdminOpBody {
             // derived Debug could put a live password in a crash report — and the scope
             // fields stay visible because they are non-secret metadata an operator
             // diagnosing a bad put needs to see.
+            AdminOpBody::SecretEdit(_) => f.write_str("SecretEdit(..)"),
             AdminOpBody::SecretPut {
                 v,
                 kind,
@@ -1719,6 +1771,7 @@ impl AdminOpBody {
             | AdminOpBody::SecretLocalProgramsSet { v, .. }
             | AdminOpBody::SecretDesktopConfirmSet { v, .. }
             | AdminOpBody::SecretPut { v, .. }
+            | AdminOpBody::SecretEdit(SecretEditArgs { v, .. })
             | AdminOpBody::SecretSetThisComputerOnly { v, .. }
             | AdminOpBody::SecretDelete { v, .. }
             | AdminOpBody::ModuleSecretList { v, .. }
@@ -1859,6 +1912,7 @@ impl AdminOpBody {
             | AdminOpBody::OperatorSign { .. }
             | AdminOpBody::SetThisComputerOnly { .. }
             | AdminOpBody::SecretSetThisComputerOnly { .. }
+            | AdminOpBody::SecretEdit(_)
             | AdminOpBody::StoreWithIdentityPolicy { .. }
             | AdminOpBody::SetIdentity { .. }
             | AdminOpBody::Invalidate { .. }
@@ -2040,6 +2094,7 @@ impl AdminOpBody {
             | AdminOpBody::SecretLocalProgramsSet { .. }
             | AdminOpBody::SecretDesktopConfirmSet { .. }
             | AdminOpBody::SecretPut { .. }
+            | AdminOpBody::SecretEdit(_)
             | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::SecretDelete { .. }
             | AdminOpBody::ModuleSecretList { .. }
@@ -2165,6 +2220,7 @@ impl AdminOpBody {
             AdminOpBody::SecretLocalProgramsSet { .. } => "admin.secret_local_programs_set",
             AdminOpBody::SecretDesktopConfirmSet { .. } => "admin.secret_desktop_confirm_set",
             AdminOpBody::SecretPut { .. } => "admin.secret_put",
+            AdminOpBody::SecretEdit(_) => "admin.secret_edit",
             AdminOpBody::SecretSetThisComputerOnly { .. } => "admin.secret_set_this_computer_only",
             AdminOpBody::SecretDelete { .. } => "admin.secret_delete",
             AdminOpBody::ModuleSecretList { .. } => "admin.module_secret_list",
@@ -2298,7 +2354,8 @@ impl AdminOpBody {
             | AdminOpBody::MemberGrant { .. } => true,
             // The switch's readiness checks read Approvals, Connected Devices, Agents and
             // Projects and the sync writer's view of each outgoing stream.
-            AdminOpBody::SecretSwitchDryRun(_)
+            AdminOpBody::SecretEdit(_)
+            | AdminOpBody::SecretSwitchDryRun(_)
             | AdminOpBody::SecretSwitchStart(_)
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
@@ -3869,6 +3926,7 @@ fn apply_op(
         }
         // Refused above, before any write: these need the live daemon.
         op @ (AdminOpBody::GitHubAppRelaySlotOpen { .. }
+        | AdminOpBody::SecretEdit(_)
         | AdminOpBody::SecretSwitchDryRun(_)
         | AdminOpBody::SecretSwitchStart(_)
         | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }

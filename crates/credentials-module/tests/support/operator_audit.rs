@@ -127,7 +127,7 @@ async fn operator_op_extends_historical_audit_and_cli_shows_both_actors() {
         StandIn::attach(&admin, Ok(confirmed()), None);
         admin.record_desktop_bind_for_test(CHANNEL, EPOCH);
         let bind = admin.capture_operator_bind(CHANNEL, EPOCH).unwrap();
-        let epochs = RouteEpochMap::new([(CHANNEL, EPOCH)].into());
+        let epochs = Arc::new(RouteEpochMap::new([(CHANNEL, EPOCH)].into()));
         let header = Frame::build_with_version(
             PROTOCOL_VERSION,
             FrameType::Request,

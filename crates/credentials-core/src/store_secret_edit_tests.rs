@@ -153,7 +153,7 @@ fn replacement_reseals_and_spends_forwarded_release_receipts_in_the_sync_write()
 
 #[test]
 fn canonical_noop_records_only_a_caller_bound_receipt_that_survives_deletion() {
-    let (_root, store) = rig("edit-noop", 38);
+    let (root, store) = rig("edit-noop", 38);
     let scope = api(json!({"rules":[{"host":"api.test"},{"host":"x.test"}]}));
     let incarnation = put(&store, &scope, &new_material(), true);
     let same = json!({"rules":[{"host":"x.test"},{"host":"api.test"}]});
@@ -185,6 +185,8 @@ fn canonical_noop_records_only_a_caller_bound_receipt_that_survives_deletion() {
 
     store.secret_operator_delete_audited(NAME, CALLER).unwrap();
     let audit = store.read_audit(None).unwrap();
+    drop(store);
+    let store = crate::store::taxonomy_tests::reopen(&root, 38);
     assert_eq!(
         complete(&store, &edit),
         SecretEditReply {

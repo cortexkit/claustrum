@@ -504,7 +504,7 @@ struct Egress {
 /// Error frame (only the daemon's relay emits `unknown_channel`), because erroring
 /// would inject into the slot's NEW binding's corr space.
 struct RouteEpochs(
-    operator_admission::RouteEpochMap,
+    Arc<operator_admission::RouteEpochMap>,
     /// `(channel, epoch)` pairs already reported as dropped, so a repeat is bounded by
     /// its absence from the log rather than adding another line.
     std::sync::Mutex<std::collections::HashSet<(u16, u32)>>,
@@ -2826,7 +2826,15 @@ async fn serve_operator(
     }
     let store = surface.store();
     let result = if method == OP_OPERATOR_OP {
-        operator_admission::execute_operator_op(admin, bind, &routes.0, header, params).await
+        operator_admission::execute_operator_op(
+            admin,
+            bind,
+            &routes.0,
+            header,
+            params,
+            request.pending_confirmation,
+        )
+        .await
     } else if method == federation::sync_resolve::OP {
         // The trusted bind is independent of the body; there is no bearer form.
         let Some(bind) =

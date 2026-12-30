@@ -941,6 +941,276 @@ fn no_prompt(stand: &StandIn) {
     assert!(stand.requests.lock().unwrap().is_empty());
 }
 
+mod secret_edits {
+    use super::*;
+
+    const ID: &str = "01HF7YAT000000000000000001";
+    const NEXT_ID: &str = "01HF7YAT000000000000000002";
+
+    fn material(text: &[u8]) -> String {
+        let value = SecretMaterial::ApiKey(text.to_vec().into());
+        sc_b64(agent_secret::deposit_plaintext(&value).expose())
+    }
+
+    async fn operator(rig: &Rig, params: Value) -> Value {
+        result(&route(rig, "operator.op", params).await)
+    }
+
+    async fn saved_row(rig: &Rig) -> Value {
+        result(&route(rig, "secret.list", json!({})).await)["secrets"][0].clone()
+    }
+
+    async fn save(rig: &Rig, location: &str) -> Value {
+        assert_eq!(operator(rig, json!({
+            "op":"admin.secret_put", "v":2, "kind":"agent_api_key", "name":NAME,
+            "host":api_host(), "location":location, "material_b64url":material(b"initial-fixture-key"),
+        })).await["status"], "stored");
+        saved_row(rig).await
+    }
+
+    fn request(row: &Value, id: &str) -> Value {
+        json!({"op":"admin.secret_edit", "v":1, "edit_id":id, "name":NAME,
+            "incarnation":row["incarnation"], "revision":row["revision"]})
+    }
+
+    fn multi(rig: &Rig, enabled: bool) {
+        rig.store.set_secret_multi_host_audited(enabled, AuditCtx::admin(AuditOp::SecretMultiHostSet)).unwrap();
+    }
+
+    fn basic(rig: &Rig, enabled: bool) {
+        rig.store.set_secret_basic_auth_audited(enabled, AuditCtx::admin(AuditOp::SecretBasicAuthSet)).unwrap();
+    }
+
+    fn remove(rig: &Rig) {
+        credentials_core::admin_ops::apply(
+            &rig.store,
+            AdminOpBody::SecretDelete { v: 2, name: NAME.into(), computer: None, items: None },
+            "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        ).unwrap();
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_requires_presence_and_replays_without_the_row() {
+        let (rig, stand) = setup(true, false, confirmed()).await;
+        let row = save(&rig, "authorization_bearer").await;
+        assert_eq!(row["revision"], 1);
+        let mut edit = request(&row, ID);
+        edit["material_b64url"] = json!(material(b"replacement-fixture-key"));
+        let edited = operator(&rig, edit.clone()).await;
+        assert_eq!(edited, json!({"status":"edited","incarnation":row["incarnation"],"revision":2}));
+        let prompt = one_summary(&stand);
+        assert_eq!(prompt, format!("Edit {NAME}: replace the value."));
+        assert_eq!(serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap(), json!({
+            "op":"operator.confirm", "summary":prompt, "route_channel":DESKTOP_CHANNEL, "route_epoch":CONFIRM_EPOCH,
+        }));
+        let stale = operator(&rig, {
+            let mut request = edit.clone();
+            request["edit_id"] = json!(NEXT_ID);
+            request
+        }).await;
+        assert_eq!(stale["error"]["code"], "row_changed");
+        assert_eq!(stale["error"]["class"], "permanent");
+        assert_eq!(stale["error"]["row"], saved_row(&rig).await);
+        assert_eq!(one_summary(&stand), prompt);
+
+        let (actor, count): (String, u32) = db(&rig).query_row(
+            "SELECT actor, COUNT(*) FROM audit_log WHERE op='secret_edit'", [], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!((actor.as_str(), count), ("operator_app:alfonso-desktop", 1));
+        remove(&rig);
+        let before = snapshot(&rig);
+        assert_eq!(operator(&rig, edit.clone()).await, json!({"status":"already_edited","incarnation":row["incarnation"],"revision":2}));
+        let mut null_scope = edit.clone();
+        null_scope["scope"] = Value::Null;
+        assert_eq!(operator(&rig, null_scope).await["error"]["code"], "invalid_params");
+        edit["material_b64url"] = json!(material(b"different-fixture-key"));
+        assert_eq!(operator(&rig, edit).await["error"]["code"], "invalid_params");
+        assert_eq!(one_summary(&stand), prompt);
+        assert_eq!(snapshot(&rig), before);
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_noop_and_preflight_refusals_do_not_ask() {
+        let (rig, stand) = setup(true, true, confirmed()).await;
+        let host = api_host();
+        multi(&rig, true);
+        assert_eq!(operator(&rig, json!({
+            "op":"admin.secret_put", "v":2, "kind":"agent_api_key", "name":NAME,
+            "rules":[{"host":host,"path_prefix":"/one"},{"host":host,"path_prefix":"/two"}],
+            "location":"authorization_bearer", "material_b64url":material(b"initial-fixture-key"),
+        })).await["status"], "stored");
+        let row = saved_row(&rig).await;
+        let mut edit = request(&row, ID);
+        edit["scope"] = json!({"rules":[{"host":host,"path_prefix":"/two"},{"host":host,"path_prefix":"/one"}]});
+        let before = snapshot(&rig);
+        assert_eq!(operator(&rig, edit.clone()).await, json!({"status":"edited","incarnation":row["incarnation"],"revision":1}));
+        assert_eq!(operator(&rig, edit.clone()).await["status"], "already_edited");
+        assert_eq!(snapshot(&rig), before);
+        edit["edit_id"] = json!(NEXT_ID);
+        for field in ["kind", "location", "unknown"] {
+            edit["scope"] = json!({"host":api_host()});
+            edit["scope"][field] = json!("fixture");
+            assert_eq!(operator(&rig, edit.clone()).await["error"]["code"], "invalid_params");
+        }
+        edit["scope"] = json!({"rules":[{"host":host,"path_prefix":"/one"},{"host":host,"path_prefix":"/three"}]});
+        multi(&rig, false);
+        assert_eq!(operator(&rig, edit.clone()).await["error"]["code"], "secret_multi_host_disabled");
+        multi(&rig, true);
+        let rules = ["a", "b", "c", "d", "e", "f"].map(|part| {
+            json!({"host":host, "path_prefix":format!("/{}", part.repeat(32))})
+        });
+        edit["scope"] = json!({"rules":rules});
+        let before = snapshot(&rig);
+        assert_eq!(operator(&rig, edit).await["error"]["code"], "limit_exceeded");
+        assert_eq!(snapshot(&rig), before);
+        no_prompt(&stand);
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_rechecks_features_after_the_question() {
+        let rig = unasked_rig(true, false).await;
+        let (stand, mut prompts) = StandIn::hold(&rig.admin);
+        let row = save(&rig, "authorization_bearer").await;
+        let mut edit = request(&row, ID);
+        edit["scope"] = json!({"rules":[{"host":api_host(),"path_prefix":"/one"},{"host":api_host(),"path_prefix":"/two"}]});
+        multi(&rig, true);
+        let call = operator(&rig, edit);
+        tokio::pin!(call);
+        let answer = tokio::select! {
+            answer = prompts.recv() => answer.unwrap(),
+            reply = &mut call => panic!("edit ended before the question: {reply}"),
+        };
+        assert_eq!(one_summary(&stand), format!("Edit {NAME}: add {}/one and {}/two; remove 1 website rule.", api_host(), api_host()));
+        // This takes the store's writer lock while the question is open.
+        multi(&rig, false);
+        let before = snapshot(&rig);
+        answer.send(()).unwrap();
+        assert_eq!(call.await["error"]["code"], "secret_multi_host_disabled");
+        assert_eq!(snapshot(&rig), before);
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_refuses_a_lost_row_after_the_question() {
+        let rig = unasked_rig(true, true).await;
+        let (_, mut prompts) = StandIn::hold(&rig.admin);
+        let row = save(&rig, "authorization_bearer").await;
+        let mut edit = request(&row, ID);
+        edit["material_b64url"] = json!(material(b"replacement-fixture-key"));
+        let call = operator(&rig, edit);
+        tokio::pin!(call);
+        let answer = tokio::select! {
+            answer = prompts.recv() => answer.unwrap(),
+            reply = &mut call => panic!("edit ended before the question: {reply}"),
+        };
+        remove(&rig);
+        let before = snapshot(&rig);
+        answer.send(()).unwrap();
+        let reply = call.await;
+        assert_eq!(reply["error"]["code"], "row_changed");
+        assert_eq!(reply["error"]["class"], "permanent");
+        assert!(reply["error"].get("row").is_none());
+        assert_eq!(snapshot(&rig), before);
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_refuses_a_changed_mark_after_the_question() {
+        let rig = unasked_rig(true, false).await;
+        let (_, mut prompts) = StandIn::hold(&rig.admin);
+        let row = save(&rig, "authorization_bearer").await;
+        let mut edit = request(&row, ID);
+        edit["material_b64url"] = json!(material(b"replacement-fixture-key"));
+        let call = operator(&rig, edit);
+        tokio::pin!(call);
+        let answer = tokio::select! {
+            answer = prompts.recv() => answer.unwrap(),
+            reply = &mut call => panic!("edit ended before the question: {reply}"),
+        };
+        credentials_core::admin_ops::apply(
+            &rig.store,
+            AdminOpBody::SecretSetThisComputerOnly {
+                v: 1, name: NAME.into(), this_computer_only: true, incarnation: None, items: None,
+            },
+            "test",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        ).unwrap();
+        let before = snapshot(&rig);
+        answer.send(()).unwrap();
+        let reply = call.await;
+        assert_eq!(reply["error"]["code"], "row_changed");
+        assert_eq!(reply["error"]["row"]["this_computer_only"], true);
+        assert_eq!(reply["error"]["row"]["revision"], 1);
+        assert_eq!(reply["error"]["row"], saved_row(&rig).await);
+        assert_eq!(snapshot(&rig), before);
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_allows_value_change_and_removal_with_the_creation_switches_off() {
+        let (rig, stand) = setup(true, false, confirmed()).await;
+        let host = api_host();
+        multi(&rig, true);
+        basic(&rig, true);
+        assert_eq!(operator(&rig, json!({
+            "op":"admin.secret_put", "v":2, "kind":"agent_api_key", "name":NAME,
+            "rules":[{"host":host,"path_prefix":"/one"},{"host":host,"path_prefix":"/two"}],
+            "location":"authorization_basic:fixture", "material_b64url":material(b"initial-fixture-key"),
+        })).await["status"], "stored");
+        multi(&rig, false);
+        basic(&rig, false);
+        let mut edit = request(&saved_row(&rig).await, ID);
+        edit["scope"] = json!({"host":host,"path_prefix":"/one"});
+        edit["material_b64url"] = json!(material(b"replacement-fixture-key"));
+        assert_eq!(operator(&rig, edit).await["status"], "edited");
+        assert_eq!(one_summary(&stand), format!("Edit {NAME}: replace the value; remove 1 website rule."));
+        let row = saved_row(&rig).await;
+        assert_eq!(row["location"], "authorization_basic:fixture");
+        assert_eq!(row["path_prefix"], "/one");
+        let mut edit = request(&row, NEXT_ID);
+        edit["scope"] = json!({"host":host,"path_prefix":"/other"});
+        assert_eq!(operator(&rig, edit).await["error"]["code"], "secret_basic_auth_disabled");
+        assert_eq!(stand.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_route_rebind_withdraws_the_question() {
+        let rig = unasked_rig(true, false).await;
+        let (_, mut prompts) = StandIn::hold(&rig.admin);
+        let row = save(&rig, "authorization_bearer").await;
+        let mut edit = request(&row, ID);
+        edit["material_b64url"] = json!(material(b"replacement-fixture-key"));
+        let call = operator(&rig, edit);
+        tokio::pin!(call);
+        let mut answer = tokio::select! {
+            answer = prompts.recv() => answer.unwrap(),
+            reply = &mut call => panic!("edit ended before the question: {reply}"),
+        };
+        let before = snapshot(&rig);
+        rig.bind_direct_at(Some(DESKTOP_APP), CONFIRM_EPOCH + 1).await;
+        answer.closed().await;
+        assert!(answer.send(()).is_err());
+        assert_eq!(snapshot(&rig), before);
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_is_inert_when_presence_fails() {
+        let (rig, stand) = setup(true, false, confirmed()).await;
+        let row = save(&rig, "authorization_bearer").await;
+        let mut edit = request(&row, ID);
+        edit["material_b64url"] = json!(material(b"replacement-fixture-key"));
+        let before = snapshot(&rig);
+        for (answer, code) in [
+            (Ok(refused("operator_declined", json!({"reason":"person"}))), "approval_declined"),
+            (Err("timeout"), "approval_unavailable"),
+        ] {
+            stand.set_reply(answer);
+            assert_eq!(operator(&rig, edit.clone()).await["error"]["code"], code);
+            one_summary(&stand);
+            stand.requests.lock().unwrap().clear();
+            assert_eq!(snapshot(&rig), before);
+        }
+    }
+}
+
 #[tokio::test]
 async fn flow_entry_approval_checks_admission_and_grammar_before_resolving_a_provider() {
     use crate::secret_use::{serve_flow_approval, UseAnswer};

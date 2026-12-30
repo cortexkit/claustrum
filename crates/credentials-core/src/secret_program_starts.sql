@@ -50,14 +50,13 @@ BEGIN
     DELETE FROM secret_program_open_starts WHERE request_id = OLD.request_id AND approved_at_ms IS NULL;
 END;
 
--- A program card has no website destination. Keep it across edits that change
--- only websites, but still close it if the kind, incarnation or state changes.
+-- Website edits end only the reviews of the websites that they remove. A program card
+-- has no website destination, so a change of the key's place in a website request
+-- doesn't close it, either; a change of the kind, incarnation or state does.
 DROP TRIGGER secret_agent_card_destination_changed;
 CREATE TRIGGER secret_agent_card_destination_changed AFTER UPDATE ON agent_secrets
 WHEN OLD.incarnation IS NOT NEW.incarnation OR OLD.kind IS NOT NEW.kind
-    OR OLD.host IS NOT NEW.host OR OLD.path_prefix IS NOT NEW.path_prefix
-    OR OLD.location IS NOT NEW.location OR OLD.origin IS NOT NEW.origin
-    OR OLD.scope_json IS NOT NEW.scope_json OR OLD.state IS NOT NEW.state
+    OR OLD.location IS NOT NEW.location OR OLD.state IS NOT NEW.state
 BEGIN
     UPDATE secret_agent_cards SET active = 0
         WHERE secret_name = OLD.name AND incarnation = OLD.incarnation AND active = 1

@@ -593,6 +593,11 @@ async fn secret_use_credential_samples_release_only_the_granted_entry() {
             SHARED_BOUND_ID, &record("replacement-fixture-key"), AuditCtx::admin(AuditOp::Overwrite),
         )
         .unwrap();
+    let kept = rig.route(SHARED_FLOW_CHANNEL, "secret.use", params.clone()).await;
+    assert!(sc_unb64(result(&kept)["key_b64url"].as_str().unwrap()) == b"replacement-fixture-key");
+    // Only another key under the same id ends the permission.
+    rig.store.remove_audited(SHARED_BOUND_ID, AuditCtx::admin(AuditOp::Remove)).unwrap();
+    rig.store.create(SHARED_BOUND_ID, &record(STATIC_KEY)).unwrap();
     let replaced = rig.route(SHARED_FLOW_CHANNEL, "secret.use", params.clone()).await;
     assert!(result(&replaced) == permanent("credential_replaced"));
 

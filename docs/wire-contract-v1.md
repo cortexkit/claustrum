@@ -4230,7 +4230,7 @@ member-grant checks run before the params are parsed, as for `federation.secret_
 
 <!-- golden:federation.secret_request_flow_approval.request -->
 ```json
-{"name":"key","flow":{"flow_id":"daily-fetch","version":7,"code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","install_id":"install-A"},"target":{"scheme":"https","host":"x.test","port":443,"path":"/repos/a/issues/1"},"methods":["GET"]}
+{"name":"key","flow":{"flow_id":"daily-fetch","version":7,"code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","install_id":"install-A"},"target":{"scheme":"https","host":"x.test","port":443,"path":"/repos/a"},"methods":["GET"]}
 ```
 
 <!-- golden:federation.secret_request_flow_approval.result -->
@@ -7899,6 +7899,19 @@ no Fonso name. An automation reaches services on port 443 only: a target without
 contains a `port`, and an IP address stands in it only if the automation asked for exactly
 that address. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules).
 
+For a named `agent_api_key`, the approval shows only the requested HTTPS host, path prefix
+and methods, even if the key allows more. A wildcard host, a port other than 443, a query,
+or a path that isn't a valid prefix (for example `/demo/`) is `invalid_params`. The vault
+doesn't trim the path. `/` signs the empty prefix and means all paths on that host. A valid
+destination outside the saved key's rules is `not_found`. For example, GET `/reports`
+allows `/reports/x` but not `/reports2`, another host, or another method.
+
+Each asking computer, whole flow identity and key name has one reviewed destination. An
+identical open request returns the same id and bytes. A new destination or set of methods
+takes back that request, but the accepted permission serves until the new approval replaces
+it. Neither action changes requests or permissions on another computer. An automation that
+needs two destinations needs two saved keys. Existing permissions keep what they covered.
+
 An optional `client_features` lists what the caller can read: at most 16 distinct strings
 of at most 64 bytes each (`null`, a repeat or an oversize list is `invalid_params`).
 `flow-install-grants` says the caller can put signed grant rows on its install card.
@@ -7909,7 +7922,7 @@ otherwise ignores it.
 
 <!-- golden:request_flow_approval.request.api_key -->
 ```json
-{"name":"key","flow":{"flow_id":"daily-fetch","version":7,"code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","install_id":"install-A"},"target":{"scheme":"https","host":"x.test","port":443,"path":"/repos/a/issues/1"},"methods":["GET"]}
+{"name":"key","flow":{"flow_id":"daily-fetch","version":7,"code_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","install_id":"install-A"},"target":{"scheme":"https","host":"x.test","port":443,"path":"/repos/a"},"methods":["GET"]}
 ```
 
 The same ask for a site login, which has no `methods`:
@@ -7935,7 +7948,7 @@ shape `secret.use` answers in the same case:
 | 2 | name, flow identity or target grammar invalid; `methods` missing, forbidden or malformed; unknown or missing key | `invalid_params` Error frame |
 | 2 | a name over its limit | `limit_exceeded` (`context_overflow`) |
 | 3 | unknown name, `corrupt` record, sealed-scope mismatch, or target mismatch | uniform `not_found` |
-| 4 | an identical (incarnation, flow identity, methods) request is still live | the same request id and bytes |
+| 4 | an identical (asking computer, key name, incarnation, flow identity, methods, and for a named API key the destination) request is still live | the same request id and bytes |
 | 4 | 16 live flow requests for this `flow_install_id`, or 256 flow requests in total, counted separately from Fonso requests. A Sign-ins & keys request that can't be approved any more doesn't count (see [the states](#secretflow_install_status)) | `pending_limit` (`transient`) |
 | 4 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
 | 4 | otherwise | `approval_required` with a new request |
@@ -8743,10 +8756,14 @@ and `SiteLogin` fields stay unchanged; extended scopes use new variants.
 
 #### Statements, approval and listings
 
-Extended scopes emit `ck-secret-use-statement/v3` or `ck-secret-flow-statement/v3`,
-for both local and forwarded requests. The object retains every v1 field, replacing
-`use` with `{rules: [{host, path_prefix}, …], location}` or `{origins: […]}`.
-Flow API-key `use` also carries the existing sorted `methods` beside `rules`.
+Fonso requests for extended scopes emit `ck-secret-use-statement/v3` for both local and
+forwarded requests. Extended login scopes emit `ck-secret-flow-statement/v3` for automation
+requests. These objects retain every v1 field, replacing `use` with
+`{rules: [{host, path_prefix}, …], location}` or `{origins: […]}`.
+New named API-key flow statements use v1 locally and v2 when forwarded: `use` has exactly
+one host, path prefix and location, plus the sorted `methods`. The fleet `grant` row signs
+the same destination and methods that its reply's `binding` shows. Older flow statements
+with `rules` remain readable as v3.
 `asking_member_id` is present exactly for forwarded requests, with the asking member's
 id, as in v2. Statements are RFC 8785 (JCS) bytes. Approval envelopes and signatures
 are unchanged. Legacy local requests still use v1 and legacy forwarded requests v2.
@@ -8759,9 +8776,9 @@ row, and compares `use` rebuilt from storage. A flow approve rebuilds and compar
 the entire expected statement bytes with the row's v1/v2/v3 builder. Other cases
 refuse the item `approval_invalid`.
 
-For extended secrets a flow_id equal to **either v3 statement tag** is
-`invalid_params`, local or forwarded. Request-time prechecks run before encoding,
-so this is not `store_error`; commit repeats the check. The existing v2-tag rule
+When asking for an extended secret, a flow_id equal to **either v3 statement tag** is
+`invalid_params`, local or forwarded. The check runs before encoding, so this is not
+`store_error`; commit repeats it for a v3 statement. The existing v2-tag rule
 remains for every secret: a forwarded flow_id equal to either v2 tag is refused at
 request and commit, while a local flow_id equal to a v2 tag remains accepted.
 
@@ -8956,14 +8973,13 @@ permission already covers goes on. The offline command line can't ask and refuse
 A vault with fleet permissions refuses in the same way while the `cingulate-grant` version it
 was built with can't sign such a rule: a key that can be saved but never used helps nobody.
 
-**Automations.** An automation names a host and a path and always means port 443. For
-`secret.request_flow_approval` and a flow-run `secret.use`, rules with a port don't exist. If
-only a rule with a port covers the host, the answer is the refusal for a destination that the
-secret doesn't cover. An IP address stands in a statement or a signed row only if the
-automation asked for exactly that address. A vault in forwarded mode doesn't record which
-address an approval showed, so there an automation can use an IP address only if it is the
-key's one host on port 443. What remains is written as any scope: one exact rule flat, more
-in `rules`.
+**Automations.** An automation names an HTTPS host and a path prefix and always means port
+443. An approval request for another port is `invalid_params`. If only a rule with a port
+covers the host, a request for port 443 is `not_found`. The review shows one exact rule,
+and only the live rules that supported that destination at review time can keep its
+permission. An IP address stands in the review only if the automation asked for exactly
+that address. For an older unsigned permission that didn't record which address was shown,
+an address counts only if it was the key's one host on port 443.
 
 **Stored rows.** A row whose address isn't allowed any more stays in every list, can't be
 used and can be deleted. `secret.list` gives `unusable_reason: "address_refused"`, and

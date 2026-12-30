@@ -236,6 +236,23 @@ impl FleetRecordGuard {
         else {
             return Ok(invalid());
         };
+        let named_destination = if credential.is_none()
+            && matches!(call.target, UseTarget::ApiKey { .. })
+        {
+            use crate::store::secret_coverage;
+            if secret_coverage::validate_flow_destination(&call.target).is_err() {
+                return Ok(invalid());
+            }
+            let Some((incarnation, scope)) = tx.current_secret_scope(&call.name)? else {
+                return Ok(not_found());
+            };
+            let Some(destination) = secret_coverage::flow_destination(&scope, &call.target) else {
+                return Ok(not_found());
+            };
+            Some((incarnation, destination))
+        } else {
+            None
+        };
         let provider_key = credential.map(|(_, provider)| provider);
         let machine = Some(self.machine_id());
         retire_stale_flow_preparations(tx, machine, Some(&call.flow.install_id), now_unsigned)?;
@@ -324,17 +341,19 @@ impl FleetRecordGuard {
                 SecretPin::Credential(pin),
             )
         } else {
-            let Some((incarnation, scope)) = tx.current_secret_scope(&call.name)? else {
-                return Ok(not_found());
-            };
-            if !agent_secret::SecretSender::Basal.admits(&scope) {
-                return Ok(not_found());
-            }
-            let Some(scope) = scope
-                .for_automation(call.target.address())
-                .filter(|scope| call.target.matches(scope))
-            else {
-                return Ok(not_found());
+            let (incarnation, scope) = match named_destination {
+                Some(named) => named,
+                None => {
+                    let Some((incarnation, scope)) = tx.current_secret_scope(&call.name)? else {
+                        return Ok(not_found());
+                    };
+                    if !agent_secret::SecretSender::Basal.admits(&scope)
+                        || !call.target.matches(&scope)
+                    {
+                        return Ok(not_found());
+                    }
+                    (incarnation, scope)
+                }
             };
             if tx.port_rule_unsupported(&scope)? {
                 return Ok(Err(SecretError::SecretPortUnsupported.into()));

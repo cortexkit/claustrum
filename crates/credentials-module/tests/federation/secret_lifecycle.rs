@@ -821,6 +821,62 @@ async fn local_and_forwarded_flow_approvals_enforce_the_flow_id_grammar() {
 }
 
 #[tokio::test]
+async fn named_api_flow_approval_rejects_malformed_destinations_before_filing() {
+    let rig = Rig::new("secret-flow-destination-grammar").await;
+    let basal = Principal::Reserved {
+        module_id: "basal".into(),
+    };
+    let now = rig.vaults.a.clock.wall_ms();
+    let valid = golden("request_flow_approval.request.api_key");
+    for (field, value) in [
+        ("scheme", json!("http")),
+        ("host", json!("*.x.test")),
+        ("port", json!(8443)),
+        ("query", json!("q=demo")),
+        ("path", json!("/repos/a/")),
+    ] {
+        let mut malformed = valid.clone();
+        malformed["target"][field] = value;
+        assert!(
+            matches!(
+                claustrum_daemon::test_access::secret_use::serve_flow_approval(
+                    &rig.a.store,
+                    Some(&basal),
+                    &malformed,
+                    || now
+                ),
+                claustrum_daemon::test_access::secret_use::UseAnswer::InvalidParams
+            ),
+            "{field}"
+        );
+        let call = claustrum_daemon::test_access::secret_use::sender_call(
+            "secret.request_flow_approval",
+            Some(&basal),
+            &malformed,
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                rig.reader.route_secret_call(call).await,
+                SecretRoute::Answer(SecretForwardAnswer::InvalidParams)
+            ),
+            "{field}"
+        );
+    }
+    let mut unmatched = valid;
+    unmatched["target"]["path"] = json!("/outside");
+    assert_eq!(
+        rig.on_b("basal", "secret.request_flow_approval", &unmatched)
+            .await,
+        not_found()
+    );
+    assert_eq!(
+        count(&rig, "SELECT COUNT(*) FROM secret_pending_requests"),
+        0
+    );
+}
+
+#[tokio::test]
 async fn a_forwarded_flow_is_approved_and_revoked_only_for_its_asking_computer() {
     let rig = Rig::new("secret-flow-lifecycle").await;
     let c = rig.other_asker().await;
@@ -832,7 +888,8 @@ async fn a_forwarded_flow_is_approved_and_revoked_only_for_its_asking_computer()
         asker_public: Vec::new(),
     };
     route_to_home(&c.callosum, OP_SECRET_REQUEST_FLOW_APPROVAL, &c_line);
-    let approval = golden("request_flow_approval.request.api_key");
+    let mut approval = golden("request_flow_approval.request.api_key");
+    approval["target"]["path"] = json!("/repos/a/issues");
     let run = golden("use.request.flow.api_key");
     let asked = rig
         .on_b("basal", "secret.request_flow_approval", &approval)
@@ -841,11 +898,16 @@ async fn a_forwarded_flow_is_approved_and_revoked_only_for_its_asking_computer()
     assert_eq!(s["v"], "ck-secret-flow-statement/v2");
     assert_eq!(s["member_id"], rig.home_id());
     assert_eq!(s["asking_member_id"], rig.requester());
+    assert_eq!(s["use"]["path_prefix"], "/repos/a/issues");
+    assert_eq!(s["use"]["methods"], json!(["GET"]));
     rig.grant(&asked, "version");
     let released = rig.use_on_b("basal", &run).await;
     assert_eq!(released["status"], "released", "{released}");
     assert_eq!(released["key_b64url"], b64url(API_KEY));
-    let receipt_params = last_use_params(&rig.vaults.callosum);
+    let old_receipt = last_use_params(&rig.vaults.callosum);
+    let mut sibling = run.clone();
+    sibling["target"]["path"] = json!("/repos/a/issues2");
+    assert_eq!(rig.use_on_b("basal", &sibling).await, not_found());
     assert_eq!(
         ask_through(&c.reader, "basal", "secret.use", &run).await,
         not_found()
@@ -884,6 +946,32 @@ async fn a_forwarded_flow_is_approved_and_revoked_only_for_its_asking_computer()
     );
     assert_eq!(rig.use_on_home("basal", &run)["status"], "released");
 
+    // A changed target takes back B's open request, not the grants already accepted
+    // for B, C or the home. Only the answer to B's new request replaces B's grant.
+    approval["target"]["path"] = json!("/repos/a/reports");
+    let op = "secret.request_flow_approval";
+    let c_pending = ask_through(&c.reader, "basal", op, &approval).await;
+    let first = rig.on_b("basal", op, &approval).await;
+    approval["methods"] = json!(["POST"]);
+    let second = rig.on_b("basal", op, &approval).await;
+    assert_ne!(first["request_id"], second["request_id"]);
+    assert_eq!(rig.on_b("basal", op, &approval).await, second);
+    assert_eq!(rig.use_on_b("basal", &run).await["status"], "released");
+    assert_eq!(count(&rig, "SELECT COUNT(*) FROM secret_flow_grants"), 3);
+    rig.grant(&second, "version");
+    approval["methods"] = json!(["GET"]);
+    assert_eq!(
+        ask_through(&c.reader, "basal", op, &approval).await,
+        c_pending
+    );
+    assert_eq!(rig.use_on_b("basal", &run).await, not_found());
+    assert_eq!(retry(&rig, &old_receipt).await, not_found());
+    let mut new_run = run.clone();
+    new_run["target"]["path"] = json!("/repos/a/reports/q1");
+    new_run["method"] = json!("POST");
+    assert_eq!(rig.use_on_b("basal", &new_run).await["status"], "released");
+    let receipt_params = last_use_params(&rig.vaults.callosum);
+
     let revoked = rig
         .on_b(
             "basal",
@@ -895,6 +983,7 @@ async fn a_forwarded_flow_is_approved_and_revoked_only_for_its_asking_computer()
     assert_eq!(count(&rig, "SELECT COUNT(*) FROM secret_flow_grants"), 2);
     assert_eq!(retry(&rig, &receipt_params).await, not_found());
     assert_eq!(rig.use_on_b("basal", &run).await, not_found());
+    assert_eq!(rig.use_on_b("basal", &new_run).await, not_found());
     assert_eq!(
         ask_through(&c.reader, "basal", "secret.use", &run).await["status"],
         "released"

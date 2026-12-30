@@ -115,14 +115,14 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
         row.push(unproved.clone());
     }
     for row in flow_grants {
-        row.push(Value::Null);
+        row.extend([Value::Null, Value::Null]);
     }
     for row in entry_grants {
         // `bound_at_request`: nothing in an old row says that it was.
         row.push(Value::Integer(0));
     }
     for row in pending {
-        row.extend([Value::Null, Value::Null]);
+        row.extend([Value::Null, Value::Null, Value::Null]);
     }
     intents[0].extend([
         Value::Text("local".into()),
@@ -281,6 +281,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             }
             if with_provenance && table == "secret_switch_runs" {
                 expected.push("card_key");
+            }
+            if with_provenance && table == "retired_secret_flow_grants" {
+                expected.push("destination");
             }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?

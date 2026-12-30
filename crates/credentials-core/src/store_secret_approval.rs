@@ -82,6 +82,7 @@ struct Pending {
     asking_member: String,
     local_use: Option<String>,
     sudo_start_id: Option<String>,
+    flow_destination: Option<String>,
 }
 
 enum ItemMode<'a, 'tx> {
@@ -980,7 +981,7 @@ impl EncryptedStore {
         now: i64,
         sync_refusal: &mut Option<SecretError>,
     ) -> rusqlite::Result<bool> {
-        let pending = conn.query_row("SELECT request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,flow_id,flow_version,flow_code_hash,flow_install_id,methods,asking_member_id,local_use,sudo_start_id FROM secret_pending_requests WHERE request_id=?1",[&item.request_id],|r| Ok(Pending {kind:r.get(0)?,name:r.get(1)?,incarnation:r.get(2)?,member:r.get(3)?,owner:r.get(4)?,scope_kind:r.get(5)?,scope_ref:r.get(6)?,epoch:super::get_sql_optional_uint(r, 7)?,coverage:r.get(8)?,agent_id:r.get(9)?,bytes:r.get(10)?,digest:r.get(11)?,expiry:r.get(12)?,consumed:r.get(13)?,flow_id:r.get(14)?,flow_version:super::get_sql_optional_uint(r, 15)?,flow_code_hash:r.get(16)?,flow_install_id:r.get(17)?,methods:r.get(18)?,asking_member:r.get(19)?,local_use:r.get(20)?,sudo_start_id:r.get(21)?})).optional()?;
+        let pending = conn.query_row("SELECT request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,consumed,flow_id,flow_version,flow_code_hash,flow_install_id,methods,asking_member_id,local_use,sudo_start_id,flow_destination FROM secret_pending_requests WHERE request_id=?1",[&item.request_id],|r| Ok(Pending {kind:r.get(0)?,name:r.get(1)?,incarnation:r.get(2)?,member:r.get(3)?,owner:r.get(4)?,scope_kind:r.get(5)?,scope_ref:r.get(6)?,epoch:super::get_sql_optional_uint(r, 7)?,coverage:r.get(8)?,agent_id:r.get(9)?,bytes:r.get(10)?,digest:r.get(11)?,expiry:r.get(12)?,consumed:r.get(13)?,flow_id:r.get(14)?,flow_version:super::get_sql_optional_uint(r, 15)?,flow_code_hash:r.get(16)?,flow_install_id:r.get(17)?,methods:r.get(18)?,asking_member:r.get(19)?,local_use:r.get(20)?,sudo_start_id:r.get(21)?,flow_destination:r.get(22)?})).optional()?;
         let Some(p) = pending else {
             return Ok(false);
         };
@@ -1538,6 +1539,15 @@ impl EncryptedStore {
                 return Ok(false);
             }
         }
+        let destination = p.flow_destination.as_deref();
+        if destination.is_some_and(|destination| {
+            !matches!(scope, agent_secret::SecretScope::ApiKey { .. })
+                || crate::store::secret_coverage::parse_local_destination(scope.kind(), destination)
+                    .as_ref()
+                    != Some(scope)
+        }) {
+            return Ok(false);
+        }
         let expected = match agent_secret::flow_approval_statement_for_asker(
             &item.request_id,
             &p.member,
@@ -1570,7 +1580,15 @@ impl EncryptedStore {
             "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
             [&item.request_id],
         )?;
-        tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,card_ref,asking_member_id,provenance,covered) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'card',(SELECT covered FROM secret_pending_requests WHERE request_id = ?13))",rusqlite::params![id,p.name,p.incarnation,flow.flow_id,super::sql_i64(flow.version)?,flow.code_hash,flow.install_id,p.methods,now,envelope_hash,card_ref,p.asking_member,item.request_id])?;
+        let version = super::sql_i64(flow.version)?;
+        if destination.is_some() {
+            tx.execute(
+                "DELETE FROM secret_flow_grants WHERE secret_name=?1 AND flow_id=?2 AND flow_version=?3
+                 AND flow_code_hash=?4 AND flow_install_id=?5 AND asking_member_id=?6",
+                rusqlite::params![p.name, flow.flow_id, version, flow.code_hash, flow.install_id, p.asking_member],
+            )?;
+        }
+        tx.execute("INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,card_ref,asking_member_id,provenance,covered,destination) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'card',(SELECT covered FROM secret_pending_requests WHERE request_id = ?13),?14)",rusqlite::params![id,p.name,p.incarnation,flow.flow_id,version,flow.code_hash,flow.install_id,p.methods,now,envelope_hash,card_ref,p.asking_member,item.request_id,destination])?;
         envelope_audit(
             tx,
             &self.audit_key,
@@ -1880,14 +1898,19 @@ fn reviewed_permission_label(
 /// name and kind. `methods` describes how an API key may be used, so a site login, which
 /// has no method at all, omits the key rather than sending an empty list.
 fn flow_permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Value>> {
-    conn.prepare("SELECT g.grant_id,g.flow_id,g.flow_version,g.flow_install_id,s.name,s.kind,s.host,s.path_prefix,COALESCE(s.origin,''),g.methods,g.granted_at_ms,g.card_ref,s.location,s.scope_json,g.covered FROM secret_flow_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name ORDER BY g.grant_id")?
+    conn.prepare("SELECT g.grant_id,g.flow_id,g.flow_version,g.flow_install_id,s.name,s.kind,s.host,s.path_prefix,COALESCE(s.origin,''),g.methods,g.granted_at_ms,g.card_ref,s.location,s.scope_json,g.covered,g.destination FROM secret_flow_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name ORDER BY g.grant_id")?
         .query_map([], |r| {
             let name: String = r.get(4)?;
             let kind: String = r.get(5)?;
             let api_key = kind == "agent_api_key";
             let covered = crate::store::secret_coverage::covered_column(r, 14)?;
-            let label = if let Some(label) = reviewed_permission_label(conn, &name, covered.as_deref(), None, false)? {
+            let destination: Option<String> = r.get(15)?;
+            let label = if let Some(label) = reviewed_permission_label(conn, &name, covered.as_deref(), destination.as_deref(), false)? {
                 label
+            } else if let Some(destination) = destination {
+                crate::store::secret_coverage::parse_local_destination(&kind, &destination)
+                    .and_then(|scope| crate::fleet_record_guard::secret_scope_label(&name, &scope))
+                    .unwrap_or_else(|| format!("use {name}"))
             } else if let Some(raw) = r.get::<_,Option<String>>(13)? {
                 let location: Option<String> = r.get(12)?;
                 extended_permission_scope_label(&name, &kind, location.as_deref(), &raw, true)?
@@ -3810,7 +3833,7 @@ console.log('2 Node Ed25519 verification checks passed');
         }
 
         #[test]
-        fn v3_agent_and_flow_approvals_release_both_kinds_for_local_and_forwarded_askers() {
+        fn website_approvals_release_both_kinds_for_local_and_forwarded_askers() {
             for login in [false, true] {
                 for flow in [false, true] {
                     for asker in ["", V2_ASKER] {
@@ -3819,12 +3842,25 @@ console.log('2 Node Ed25519 verification checks passed');
                         let signed = statement(&request);
                         assert_eq!(
                             signed["v"],
-                            if flow {
+                            if flow && !login && asker.is_empty() {
+                                "ck-secret-flow-statement/v1"
+                            } else if flow && !login {
+                                agent_secret::FLOW_STATEMENT_V2
+                            } else if flow {
                                 agent_secret::FLOW_STATEMENT_V3
                             } else {
                                 agent_secret::USE_STATEMENT_V3
                             }
                         );
+                        if flow && !login {
+                            assert_eq!(
+                                signed["use"],
+                                json!({
+                                    "host":"x.test", "path_prefix":"/repos/a",
+                                    "location":"header:X-Api-Key", "methods":["GET"]
+                                })
+                            );
+                        }
                         assert_eq!(
                             signed.get("asking_member_id").cloned(),
                             if asker.is_empty() {
@@ -3933,7 +3969,7 @@ console.log('2 Node Ed25519 verification checks passed');
         }
 
         #[test]
-        fn v3_approvals_compare_stored_use_and_the_whole_flow_statement() {
+        fn approvals_compare_stored_use_and_the_whole_flow_statement() {
             for login in [false, true] {
                 for flow in [false, true] {
                     for asker in ["", V2_ASKER] {
@@ -3948,6 +3984,8 @@ console.log('2 Node Ed25519 verification checks passed');
                                 signed["unsigned_extension"] = json!(true);
                             } else if login {
                                 signed["use"]["origins"][1] = json!("https://z.test");
+                            } else if flow {
+                                signed["use"]["path_prefix"] = json!("/repos/a/narrower");
                             } else {
                                 signed["use"]["rules"][1]["host"] = json!("z.test");
                             }
@@ -3975,7 +4013,14 @@ console.log('2 Node Ed25519 verification checks passed');
                         let result = v2_flow_request_from(&store, &call, asker);
                         if tag.ends_with("/v2") && asker.is_empty() {
                             let request = result.unwrap().reply;
-                            assert_eq!(statement(&request)["v"], agent_secret::FLOW_STATEMENT_V3);
+                            let expected = if login {
+                                agent_secret::FLOW_STATEMENT_V3
+                            } else if asker.is_empty() {
+                                "ck-secret-flow-statement/v1"
+                            } else {
+                                agent_secret::FLOW_STATEMENT_V2
+                            };
+                            assert_eq!(statement(&request)["v"], expected);
                             assert_eq!(
                                 v2_approve(&store, &request, "version")["results"][0]["outcome"],
                                 "granted"
@@ -4003,7 +4048,9 @@ console.log('2 Node Ed25519 verification checks passed');
                         agent_secret::USE_STATEMENT_V2,
                         agent_secret::FLOW_STATEMENT_V2,
                     ] {
-                        if asker.is_empty() && tag.ends_with("/v2") {
+                        if (asker.is_empty() && tag.ends_with("/v2"))
+                            || (!login && tag.ends_with("/v3"))
+                        {
                             continue;
                         }
                         let (_root, store) = setup(login);

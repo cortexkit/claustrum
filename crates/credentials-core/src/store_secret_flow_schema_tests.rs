@@ -509,6 +509,10 @@ fn migration_30_keeps_every_secret_row_and_marks_it_local() {
         }
         // The vault has not been opened with its key to record the rules each grant covers.
         expected.push(SqlValue::Null);
+        // A stored flow from before destination reviews keeps its original coverage.
+        if matches!(table, "secret_flow_grants" | "secret_pending_requests") {
+            expected.push(SqlValue::Null);
+        }
         assert_eq!(after[0], expected, "{table}");
     }
     let listing = list_agent_secrets_read_only(&store_file(&root))

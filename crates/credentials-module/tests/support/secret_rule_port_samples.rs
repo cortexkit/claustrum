@@ -411,16 +411,22 @@ async fn record() -> BTreeMap<&'static str, Value> {
     files.insert("use.json", json!(uses));
 
     let nas = |port: Option<u16>| cases[0].target(port);
-    let mut flows = vec![
+    let flows = vec![
         installed(&mut rig, "name-and-port", "only-a-rule-with-a-port", &nas(None)),
-        installed(&mut rig, "mixed", "the-rules-for-443-alone", &nas(None)),
+        installed(&mut rig, "mixed", "only-the-requested-destination", &nas(None)),
         installed(&mut rig, "mixed", "a-target-with-a-port", &nas(Some(8443))),
         installed(&mut rig, "ipv4", "an-address-as-the-only-host", &cases[1].target(None)),
         installed(&mut rig, "mixed", "an-address-among-other-hosts", &cases[1].target(None)),
     ];
-    for flow in &mut flows {
-        let refused = flow["reply"]["error"]["code"] == "not_found";
-        assert_eq!(refused, flow.get("statement").is_none(), "{flow}");
+    assert_eq!(flows[0]["reply"]["error"]["code"], "not_found");
+    assert_eq!(flows[2]["reply"]["error"], "invalid_params");
+    for (index, host) in [(1, "nas.home.example"), (3, "192.0.2.10"), (4, "192.0.2.10")] {
+        assert_eq!(flows[index]["statement"]["v"], "ck-secret-flow-statement/v1");
+        let fields = &flows[index]["statement"]["use"];
+        assert_eq!(fields["host"], host);
+        assert_eq!(fields["path_prefix"], "/status");
+        assert_eq!(fields["methods"], json!(["GET"]));
+        assert!(fields.get("rules").is_none());
     }
     files.insert("flow.json", json!(flows));
 

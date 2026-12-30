@@ -351,11 +351,18 @@ async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
 }
 
 #[tokio::test]
-async fn fleet_named_flow_checks_signed_methods_after_cleanup_and_restart() {
+async fn fleet_named_flow_checks_signed_destination_and_methods_after_restart() {
     let (_dir, descriptor, store) = secret_rig();
     set_scope(&store, "header:X-Api-Key");
     let guard = FleetRecordGuard::new(MACHINE.into());
-    let approval = flow_call();
+    let mut approval = flow_call();
+    let path = |target: &mut UseTarget, value: &str| {
+        let UseTarget::ApiKey { path, .. } = target else {
+            unreachable!()
+        };
+        *path = value.into();
+    };
+    path(&mut approval.target, "/repos/a/reports");
     let first = guard
         .prepare_local_fleet_permission(&store, 1, SecretPreparation::FlowSecret(&approval))
         .unwrap();
@@ -380,6 +387,10 @@ async fn fleet_named_flow_checks_signed_methods_after_cleanup_and_restart() {
     assert_eq!(run(&call, 3), Err(SecretError::NotFound));
     assert_eq!(row_state(&store, &old), (false, None));
     call.method = Some("GET".into());
+    path(&mut call.target, "/repos/a/reports2");
+    assert_eq!(run(&call, 3), Err(SecretError::NotFound));
+    assert_eq!(row_state(&store, &old), (false, None));
+    path(&mut call.target, "/repos/a/reports/q1");
     assert_eq!(run(&call, 4).unwrap()["status"], "released");
 
     set_scope(&store, "header:X-Changed");

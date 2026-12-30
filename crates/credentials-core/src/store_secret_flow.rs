@@ -1,6 +1,7 @@
 use super::*;
 use crate::store::{
-    flow_entries::clean_flow_requests, read_schema_version, SECRET_EDIT_SCHEMA_VERSION,
+    flow_entries::clean_flow_requests, read_schema_version, secret_coverage,
+    SECRET_EDIT_SCHEMA_VERSION, SECRET_FLOW_DESTINATION_SCHEMA_VERSION,
 };
 use agent_secret::{SecretFlowApproval, SecretFlowUse, FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS};
 
@@ -48,6 +49,7 @@ impl EncryptedStore {
             return Err(SecretError::InvalidParams);
         }
         call.target.validate()?;
+        secret_coverage::validate_flow_destination(&call.target)?;
         let methods = agent_secret::validate_flow_methods(&call.target, call.methods.as_deref())?;
         let methods = methods
             .map(|m| serde_json::to_string(&m))
@@ -73,13 +75,15 @@ impl EncryptedStore {
                         return Ok(Ok(Err(SecretError::InvalidParams)));
                     }
                 }
-                let record = match self.check_automation_target(tx, &call.name, &call.target)? {
+                let record = match self.check_secret_target(
+                    tx,
+                    &call.name,
+                    SecretSender::Basal,
+                    &call.target,
+                )? {
                     Ok(record) => record,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
-                if self.port_rule_unsupported(tx, &record.scope)? {
-                    return Ok(Ok(Err(SecretError::SecretPortUnsupported)));
-                }
                 let now = clock();
                 let methods = methods.as_deref();
                 flow_pending(self, tx, call, asking_member, &record, methods, now).map(Ok)
@@ -474,6 +478,22 @@ fn flow_pending(
     methods: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<Result<SecretUseOutcome, SecretError>> {
+    let destination = if matches!(call.target, agent_secret::UseTarget::ApiKey { .. }) {
+        let Some(destination) = secret_coverage::flow_destination(&record.scope, &call.target)
+        else {
+            return Ok(Err(SecretError::NotFound));
+        };
+        Some(destination)
+    } else {
+        None
+    };
+    let reviewed = destination.as_ref().unwrap_or(&record.scope);
+    if store.port_rule_unsupported(tx, reviewed)? {
+        return Ok(Err(SecretError::SecretPortUnsupported));
+    }
+    let encoded = destination
+        .as_ref()
+        .map(|scope| scope.use_fields().to_string());
     let member = match phone::self_member(tx) {
         Ok(member) => member,
         Err(SecretError::StoreError) => return Err(rusqlite_err("member lookup failed")),
@@ -484,7 +504,7 @@ fn flow_pending(
     clean_flow_requests(tx, &member, now)?;
     // Reused only for the same asker: the same flow identity on another computer gets
     // its own approval request.
-    let mut stmt = tx.prepare("SELECT request_id,statement_bytes,request_expires_at_ms,covered FROM secret_pending_requests WHERE request_kind='approve' AND incarnation=?1 AND flow_id=?2 AND flow_version=?3 AND flow_code_hash=?4 AND flow_install_id=?5 AND methods IS ?6 AND mapped_owner IS NULL AND mapped_kind IS NULL AND mapped_ref IS NULL AND mapped_epoch IS NULL AND coverage IS NULL AND agent_id IS NULL AND asking_member_id=?7 ORDER BY request_id")?;
+    let mut stmt = tx.prepare("SELECT request_id,statement_bytes,request_expires_at_ms,covered FROM secret_pending_requests WHERE request_kind='approve' AND incarnation=?1 AND flow_id=?2 AND flow_version=?3 AND flow_code_hash=?4 AND flow_install_id=?5 AND methods IS ?6 AND mapped_owner IS NULL AND mapped_kind IS NULL AND mapped_ref IS NULL AND mapped_epoch IS NULL AND coverage IS NULL AND agent_id IS NULL AND asking_member_id=?7 AND flow_destination IS ?8 AND secret_name=?9 ORDER BY request_id")?;
     let mut requests = stmt.query(rusqlite::params![
         record.incarnation,
         call.flow.flow_id,
@@ -492,15 +512,17 @@ fn flow_pending(
         call.flow.code_hash,
         call.flow.install_id,
         methods,
-        asking_member
+        asking_member,
+        encoded,
+        call.name
     ])?;
     while let Some(row) = requests.next()? {
-        let covered = crate::store::secret_coverage::covered_column(row, 3)?;
-        if crate::store::secret_coverage::check(
+        let covered = secret_coverage::covered_column(row, 3)?;
+        if secret_coverage::check(
             tx,
             &record.incarnation,
             &record.scope,
-            None,
+            destination.as_ref(),
             covered.as_deref(),
             Some(&call.target),
         )?
@@ -510,6 +532,23 @@ fn flow_pending(
             let bytes: Vec<u8> = row.get(1)?;
             return Ok(Ok(approval_reply(&id, &bytes, row.get(2)?)));
         }
+    }
+    if destination.is_some() {
+        // Take back only this computer's open request for the same flow and name. The
+        // accepted permission stays live until the replacement request is approved.
+        tx.execute(
+            "DELETE FROM secret_pending_requests WHERE request_kind='approve' AND consumed=0
+             AND secret_name=?1 AND flow_id=?2 AND flow_version=?3 AND flow_code_hash=?4
+             AND flow_install_id=?5 AND asking_member_id=?6",
+            rusqlite::params![
+                call.name,
+                call.flow.flow_id,
+                super::sql_i64(call.flow.version)?,
+                call.flow.code_hash,
+                call.flow.install_id,
+                asking_member
+            ],
+        )?;
     }
     // The per-install limit counts this asker's requests only, like the agent path's
     // per-scope limit.
@@ -526,7 +565,7 @@ fn flow_pending(
         &record.incarnation,
         &call.name,
         &call.flow,
-        &record.scope,
+        reviewed,
         call.methods.as_deref(),
         expiry,
         asking_member,
@@ -536,8 +575,8 @@ fn flow_pending(
         serde_json::to_vec(&statement).map_err(|_| rusqlite_err("statement encoding failed"))?;
     let digest = phone::hex(&payload_hash(&bytes));
     let covered =
-        crate::store::secret_coverage::snapshot(tx, &record.incarnation, &record.scope, None)?;
-    tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,flow_id,flow_version,flow_code_hash,flow_install_id,methods,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,covered) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)", rusqlite::params![id, call.name, record.incarnation, member, call.flow.flow_id, super::sql_i64(call.flow.version)?, call.flow.code_hash, call.flow.install_id, methods, bytes, digest, expiry, asking_member, covered])?;
+        secret_coverage::snapshot(tx, &record.incarnation, &record.scope, destination.as_ref())?;
+    tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,flow_id,flow_version,flow_code_hash,flow_install_id,methods,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,covered,flow_destination) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)", rusqlite::params![id, call.name, record.incarnation, member, call.flow.flow_id, super::sql_i64(call.flow.version)?, call.flow.code_hash, call.flow.install_id, methods, bytes, digest, expiry, asking_member, covered, encoded])?;
     Ok(Ok(approval_reply(&id, &bytes, expiry)))
 }
 
@@ -561,7 +600,13 @@ fn choose_flow_grant(
         "'operator'"
     };
     let coverage_column = if has_coverage { "covered" } else { "NULL" };
-    let mut stmt = conn.prepare(&format!("SELECT grant_id,first_released,methods,{provenance},{coverage_column} FROM secret_flow_grants WHERE secret_name=?1 AND incarnation=?2 AND flow_id=?3 AND flow_version=?4 AND flow_code_hash=?5 AND flow_install_id=?6 AND asking_member_id=?7 ORDER BY granted_at_ms,grant_id"))?;
+    let destination_column = if read_schema_version(conn)? >= SECRET_FLOW_DESTINATION_SCHEMA_VERSION
+    {
+        "destination"
+    } else {
+        "NULL"
+    };
+    let mut stmt = conn.prepare(&format!("SELECT grant_id,first_released,methods,{provenance},{coverage_column},{destination_column} FROM secret_flow_grants WHERE secret_name=?1 AND incarnation=?2 AND flow_id=?3 AND flow_version=?4 AND flow_code_hash=?5 AND flow_install_id=?6 AND asking_member_id=?7 ORDER BY granted_at_ms,grant_id"))?;
     let rows = stmt.query_map(
         rusqlite::params![
             call.name,
@@ -578,20 +623,21 @@ fn choose_flow_grant(
                 r.get::<_, bool>(1)?,
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, String>(3)?,
-                crate::store::secret_coverage::covered_column(r, 4)?,
+                secret_coverage::covered_column(r, 4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         },
     )?;
     let mut detail = "flow_no_grant";
     let mut gated = false;
     for row in rows {
-        let (id, first, methods, provenance, covered) = row?;
+        let (id, first, methods, provenance, covered, destination) = row?;
         if has_coverage
-            && !crate::store::secret_coverage::check(
+            && !secret_coverage::check_local(
                 conn,
                 &record.incarnation,
                 &record.scope,
-                None,
+                destination.as_deref(),
                 covered.as_deref(),
                 Some(&call.target),
             )?

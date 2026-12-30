@@ -1,0 +1,25 @@
+{
+  "confirmation": {
+    "op": "operator.confirm",
+    "route_channel": 212,
+    "route_epoch": 17,
+    "summary": "Edit operations-key: replace the value."
+  },
+  "method": "operator.op",
+  "params": {
+    "edit_id": "01HF7YAT000000000000000001",
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEXAAAAAAAAAHJlcGxhY2VtZW50LWZpeHR1cmUta2V5",
+    "name": "operations-key",
+    "op": "admin.secret_edit",
+    "revision": 1,
+    "v": 1
+  },
+  "result": {
+    "error": {
+      "class": "permanent",
+      "code": "row_changed",
+      "message": "The item changed since it was shown. Refresh and try again."
+    }
+  }
+}

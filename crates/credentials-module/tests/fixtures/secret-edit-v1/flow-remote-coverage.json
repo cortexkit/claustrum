@@ -1,0 +1,59 @@
+{
+  "flow_grant": {
+    "covers": {
+      "methods": [
+        "GET"
+      ],
+      "rules": [],
+      "unconfirmed": {
+        "rules": [
+          {
+            "host": "b.test",
+            "path_prefix": "/reports"
+          }
+        ]
+      }
+    },
+    "duration": "version",
+    "grant_id": "55555555555555555555555555555555",
+    "holder": {
+      "flow_id": "release-flow",
+      "install_id": "install-one",
+      "kind": "flow",
+      "version": 1
+    },
+    "methods": [
+      "GET"
+    ],
+    "record_digest": "1e97e69528744f967e95874fd75f5b7d33b78ac1d3e7c9ef52b2d2c79daf3af8",
+    "state": "live"
+  },
+  "legacy_agent_grant": {
+    "covers": {
+      "rules": [
+        {
+          "host": "a.test",
+          "path_prefix": "/reports"
+        }
+      ],
+      "unconfirmed": {
+        "rules": [
+          {
+            "host": "b.test",
+            "path_prefix": "/reports"
+          }
+        ]
+      }
+    },
+    "duration": "permanent",
+    "grant_id": "08080808080808080808080808080808",
+    "holder": {
+      "agent_id": "agent_example_a",
+      "kind": "agent",
+      "workers": false
+    },
+    "record_digest": "2e75a4fb14ac11970d59f6c089ddee421247ea39e6afee67b98421b5da52543a",
+    "state": "live"
+  },
+  "method": "secret.list"
+}

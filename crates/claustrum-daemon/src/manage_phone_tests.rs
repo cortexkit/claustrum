@@ -1174,14 +1174,16 @@ mod phone_value_deposits {
 
     #[tokio::test]
     async fn stores_one_edit_and_returns_the_original_receipt_even_after_deletion() {
+        use credentials_core::test_support::secret_page::record_secret_edit_sample;
         const SEED: u8 = 196;
         let rig = rig(SEED);
         let sender = register(&rig);
         let incarnation = secret(&rig.store, SECRET);
         let initial_audit = audit_len(&rig.store);
         let body = seal(&rig, &sender, SECRET, Some(&incarnation));
+        let edited = replace(&rig, &phone(), roster(), &body).await.unwrap();
         assert_eq!(
-            replace(&rig, &phone(), roster(), &body).await.unwrap(),
+            edited,
             json!({
                 "status":"edited","incarnation":incarnation,"revision":2,
             })
@@ -1244,8 +1246,9 @@ mod phone_value_deposits {
             .secret_operator_delete_audited(SECRET, "fixture")
             .unwrap();
         let before_retry = audit_len(&rig.store);
+        let repeat = replace(&rig, &phone(), roster(), &body).await.unwrap();
         assert_eq!(
-            replace(&rig, &phone(), roster(), &body).await.unwrap(),
+            repeat,
             json!({
                 "status":"already_edited","incarnation":incarnation,"revision":2,
             })
@@ -1253,6 +1256,19 @@ mod phone_value_deposits {
         assert_eq!(audit_len(&rig.store), before_retry);
         assert_eq!(requests(&rig).len(), 1);
         assert_eq!(deposit_state(&rig), (1, 1, 0));
+        // The envelope changes on each seal. The deposit fixture pins the associated data.
+        let mut params = body;
+        for field in ["enc_b64url", "ciphertext_b64url"] {
+            assert!(params[field].is_string());
+            params[field] = json!("<opaque>");
+        }
+        record_secret_edit_sample(
+            "phone-value.json",
+            json!({
+                "method":DEPOSIT_OP, "params":params, "confirmation":prompts[0],
+                "result":edited, "repeat":{"result":repeat},
+            }),
+        );
     }
 
     #[tokio::test]
@@ -1456,6 +1472,7 @@ mod phone_website_edits {
 
     #[tokio::test]
     async fn asks_once_at_every_level_and_shows_the_whole_added_rule() {
+        use credentials_core::test_support::secret_page::record_secret_edit_sample;
         for (i, level) in LEVELS.into_iter().enumerate() {
             let rig = rig(185 + i as u8);
             level.apply(&rig.store);
@@ -1479,6 +1496,15 @@ mod phone_website_edits {
             assert_eq!(last.op, "secret_edit");
             assert_eq!(last.actor, format!("operator_device:fed-phone:{PHONE}"));
             assert!(!format!("{last:?}").contains(std::str::from_utf8(KEY_CANARY).unwrap()));
+            if i == 0 {
+                record_secret_edit_sample(
+                    "phone-scope.json",
+                    json!({
+                        "method":SECRET_EDIT, "params":body(&incarnation),
+                        "confirmation":requests[0], "result":reply,
+                    }),
+                );
+            }
         }
     }
 

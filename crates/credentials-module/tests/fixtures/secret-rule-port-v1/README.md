@@ -41,7 +41,7 @@ after it.
 | `deposit.json` | A phone's `secret.deposit` for each key. `keys` and `ephemeral_ikm_hex` are fixed, so a phone can compare its own `enc` and `ciphertext` byte for byte; `aad_hex` is the framed associated data. The last case is refused, because a port stands beside `host` instead of in `rules` |
 | `list.json` | `secret.list` on the phone route. `rule_ports: true` says that a deposit with a port or an IP address would be taken now; without the member it would be refused, so don't offer a port. The cases: each form, a vault that would refuse a port, a key that another computer doesn't have yet, and one whose address isn't allowed any more |
 | `use.json` | For each key: `secret.use` without a permission, the statement, the phone's approval, the released key, and the refusal for the same address on another port |
-| `flow.json` | `secret.request_flow_approval`. The statement shows only the requested host, prefix and methods. Port 443 is implicit; another port is refused. An address can be requested directly even when the key also has other rules |
+| `flow.json` | `secret.request_flow_approval`. An automation always means port 443, so a statement for it never has a `port`, and an IP address stands in it only if the automation asked for it |
 | `targets.json` | `secret.targets`, for Agent Foundational Toolkit |
 | `sync-features.json` | The signed entry on the hub that tells a person's other vaults what this one can read |
 

@@ -252,15 +252,24 @@ fn multi_host_statement_vectors_use_real_builders_and_pin_jcs_and_digest() {
     assert_eq!(FLOW_STATEMENT_V3_TAG, FLOW_STATEMENT_V3.as_bytes());
     let mut statements = 0;
     let mut refusals = 0;
-    for (flow_case, corpus) in [
+    for (flow_case, named_destination, corpus) in [
         (
+            false,
             false,
             include_str!("../../credentials-core/tests/vectors/multi-host/secret-approval-v3.json"),
         ),
         (
             true,
+            false,
             include_str!(
                 "../../credentials-core/tests/vectors/multi-host/secret-flow-approval-v3.json"
+            ),
+        ),
+        (
+            true,
+            true,
+            include_str!(
+                "../../credentials-core/tests/vectors/multi-host/secret-edit-v1/secret-flow-approval-v4.json"
             ),
         ),
     ] {
@@ -288,8 +297,7 @@ fn multi_host_statement_vectors_use_real_builders_and_pin_jcs_and_digest() {
                 .unwrap();
             let mut statement = if flow_case {
                 let request = case.get("params").or_else(|| setup.get("pending_request"));
-                let (flow, methods) = if kind == "agent_api_key" {
-                    let request = request.unwrap();
+                let (flow, methods) = if let Some(request) = request {
                     (
                         serde_json::from_value(request["flow"].clone()).unwrap(),
                         Some(
@@ -305,11 +313,11 @@ fn multi_host_statement_vectors_use_real_builders_and_pin_jcs_and_digest() {
                             code_hash: "0123456789abcdef".repeat(4),
                             install_id: "install-A".into(),
                         },
-                        None,
+                        (kind == "agent_api_key").then(|| vec!["GET".into(), "POST".into()]),
                     )
                 };
                 // The reserved-tag refusal is based on the stored scope, before narrowing.
-                let reviewed = if kind == "agent_api_key" && case.get("statement").is_some() {
+                let reviewed = if named_destination && kind == "agent_api_key" && case.get("statement").is_some() {
                     Some(requested_api_flow_scope(
                         &scope,
                         &request.unwrap()["target"],
@@ -396,8 +404,8 @@ fn multi_host_statement_vectors_use_real_builders_and_pin_jcs_and_digest() {
             statements += 1;
         }
     }
-    assert_eq!(statements, 22);
-    assert_eq!(refusals, 4);
+    assert_eq!(statements, 33);
+    assert_eq!(refusals, 8);
 }
 
 fn requested_api_flow_scope(stored: &SecretScope, target: &Value, location: &str) -> SecretScope {

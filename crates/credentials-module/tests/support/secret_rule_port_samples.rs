@@ -527,6 +527,7 @@ fn check_published_features(recorded: &[u8]) {
 #[tokio::test]
 async fn secret_rule_port_samples_are_recorded_from_the_real_handlers() {
     let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module")).join(SAMPLES);
+    let current = dir.with_file_name("secret-rule-port-v1.1");
     let mut files: BTreeMap<String, Vec<u8>> = record()
         .await
         .into_iter()
@@ -535,17 +536,29 @@ async fn secret_rule_port_samples_are_recorded_from_the_real_handlers() {
             (name.to_owned(), text.into_bytes())
         })
         .collect();
+    let flow = files.remove("flow.json").unwrap();
+    let released_flow = std::fs::read(dir.join("flow.json")).unwrap();
+    check_released_flow(&released_flow);
+    files.insert("flow.json".into(), released_flow);
     files.insert("README.md".into(), std::fs::read(dir.join("README.md")).unwrap());
     // The signed features entry names only what the vault read when this set was published.
     let features = std::fs::read(dir.join("sync-features.json")).unwrap();
     check_published_features(&features);
     files.insert("sync-features.json".into(), features);
+    check_samples(&dir, files, false);
+    check_samples(&current, BTreeMap::from([
+        ("README.md".into(), std::fs::read(current.join("README.md")).unwrap()),
+        ("flow.json".into(), flow),
+    ]), std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1"));
+}
+
+fn check_samples(dir: &std::path::Path, mut files: BTreeMap<String, Vec<u8>>, emit: bool) {
     let sums: String = files
         .iter()
         .map(|(name, bytes)| format!("{}  {name}\n", sc_sha256_hex(bytes)))
         .collect();
     files.insert("SHA256SUMS".into(), sums.into_bytes());
-    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+    if emit {
         for (name, bytes) in files.iter().filter(|(name, _)| *name != "README.md") {
             std::fs::write(dir.join(name), bytes).unwrap();
         }
@@ -554,4 +567,37 @@ async fn secret_rule_port_samples_are_recorded_from_the_real_handlers() {
         let committed = std::fs::read(dir.join(name)).unwrap();
         assert!(&committed == bytes, "{name} differs from what the vault answers");
     }
+}
+
+fn check_released_flow(bytes: &[u8]) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let rows: Vec<Value> = serde_json::from_slice(bytes).unwrap();
+    let mut statements = 0;
+    for row in rows {
+        let Some(encoded) = row["reply"]["statement_b64url"].as_str() else { continue };
+        let bytes = URL_SAFE_NO_PAD.decode(encoded).unwrap();
+        let statement: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(statement, row["statement"]);
+        let secret = &statement["secret"];
+        let mut destination = statement["use"].clone();
+        let methods: Vec<String> = serde_json::from_value(
+            destination.as_object_mut().unwrap().remove("methods").unwrap(),
+        ).unwrap();
+        let scope = SecretScope::from_use(secret["kind"].as_str().unwrap(), &destination).unwrap();
+        let rebuilt = agent_secret::flow_approval_statement_for_asker(
+            statement["request_id"].as_str().unwrap(),
+            statement["member_id"].as_str().unwrap(),
+            secret["incarnation"].as_str().unwrap(),
+            secret["name"].as_str().unwrap(),
+            &serde_json::from_value(statement["flow"].clone()).unwrap(),
+            &scope,
+            Some(&methods),
+            statement["request_expires_at_ms"].as_i64().unwrap(),
+            "",
+        ).unwrap();
+        assert_eq!(serde_json::to_vec(&rebuilt).unwrap(), bytes);
+        statements += 1;
+    }
+    assert_eq!(statements, 2);
 }

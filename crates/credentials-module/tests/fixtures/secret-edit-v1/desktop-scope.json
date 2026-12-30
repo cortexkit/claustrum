@@ -1,0 +1,92 @@
+{
+  "after": {
+    "method": "secret.list",
+    "params": {},
+    "row": {
+      "edit_keeps": {
+        "automations": 0,
+        "permissions": 0
+      },
+      "flow_grants": [],
+      "grants": [],
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "kind": "agent_api_key",
+      "location": "authorization_bearer",
+      "name": "operations-key",
+      "programs": [],
+      "revision": 2,
+      "rules": [
+        {
+          "host": "x.test",
+          "path_prefix": "/one"
+        },
+        {
+          "host": "x.test",
+          "path_prefix": "/three"
+        }
+      ],
+      "state": "active"
+    }
+  },
+  "before": {
+    "method": "secret.list",
+    "params": {},
+    "row": {
+      "edit_keeps": {
+        "automations": 0,
+        "permissions": 0
+      },
+      "flow_grants": [],
+      "grants": [],
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "kind": "agent_api_key",
+      "location": "authorization_bearer",
+      "name": "operations-key",
+      "programs": [],
+      "revision": 1,
+      "rules": [
+        {
+          "host": "x.test",
+          "path_prefix": "/one"
+        },
+        {
+          "host": "x.test",
+          "path_prefix": "/two"
+        }
+      ],
+      "state": "active"
+    }
+  },
+  "confirmation": {
+    "op": "operator.confirm",
+    "route_channel": 212,
+    "route_epoch": 17,
+    "summary": "Edit operations-key: add x.test/three; remove 1 website rule."
+  },
+  "method": "operator.op",
+  "params": {
+    "edit_id": "01HF7YAT000000000000000002",
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "name": "operations-key",
+    "op": "admin.secret_edit",
+    "revision": 1,
+    "scope": {
+      "rules": [
+        {
+          "host": "x.test",
+          "path_prefix": "/one"
+        },
+        {
+          "host": "x.test",
+          "path_prefix": "/three"
+        }
+      ]
+    },
+    "v": 1
+  },
+  "result": {
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "revision": 2,
+    "status": "edited"
+  }
+}

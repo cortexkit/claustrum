@@ -1,0 +1,26 @@
+{
+  "confirmation": {
+    "kind": "operation",
+    "op": "operator.confirm",
+    "operation": "manage.secret_edit",
+    "route_channel": 9,
+    "route_epoch": 3,
+    "summary": "Edit deploy-key: add x.test/reports; remove 1 website rule."
+  },
+  "method": "manage.secret_edit",
+  "params": {
+    "edit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "name": "deploy-key",
+    "revision": 1,
+    "scope": {
+      "host": "x.test",
+      "path_prefix": "/reports"
+    }
+  },
+  "result": {
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "revision": 2,
+    "status": "edited"
+  }
+}

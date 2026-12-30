@@ -1,0 +1,107 @@
+{
+  "list": {
+    "after": {
+      "edit_keeps": {
+        "automations": 0,
+        "permissions": 0
+      },
+      "fleet_grants": [
+        {
+          "covers": {
+            "methods": [
+              "GET"
+            ],
+            "rules": []
+          },
+          "duration": "version",
+          "grant_id": "55555555555555555555555555555555",
+          "holder": {
+            "flow_id": "release-flow",
+            "install_id": "install-one",
+            "kind": "flow",
+            "version": 1
+          },
+          "methods": [
+            "GET"
+          ],
+          "record_digest": "97db7a69d47c64b700b1ae21b4c2a326cc83c761c86ffb2130e7e032c0f2ccc6",
+          "state": "held"
+        }
+      ],
+      "flow_grants": [],
+      "grants": [],
+      "host": "x.test",
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "kind": "agent_api_key",
+      "location": "header:X-Api-Key",
+      "name": "reporting",
+      "programs": [],
+      "revision": 1,
+      "state": "active"
+    },
+    "before": {
+      "edit_keeps": {
+        "automations": 1,
+        "permissions": 0
+      },
+      "fleet_grants": [
+        {
+          "covers": {
+            "methods": [
+              "GET"
+            ],
+            "rules": [
+              {
+                "host": "x.test",
+                "path_prefix": "/reports"
+              }
+            ]
+          },
+          "duration": "version",
+          "grant_id": "55555555555555555555555555555555",
+          "holder": {
+            "flow_id": "release-flow",
+            "install_id": "install-one",
+            "kind": "flow",
+            "version": 1
+          },
+          "methods": [
+            "GET"
+          ],
+          "record_digest": "97db7a69d47c64b700b1ae21b4c2a326cc83c761c86ffb2130e7e032c0f2ccc6",
+          "state": "live"
+        }
+      ],
+      "flow_grants": [],
+      "grants": [],
+      "host": "x.test",
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "kind": "agent_api_key",
+      "location": "header:X-Api-Key",
+      "name": "reporting",
+      "programs": [],
+      "revision": 1,
+      "state": "active"
+    },
+    "method": "secret.list"
+  },
+  "status": {
+    "method": "secret.flow_install_status",
+    "result": {
+      "items": [
+        {
+          "covers": {
+            "methods": [
+              "GET"
+            ],
+            "rules": []
+          },
+          "kind": "grant",
+          "name": "reporting",
+          "record_id": "55555555555555555555555555555555",
+          "state": "ended"
+        }
+      ]
+    }
+  }
+}

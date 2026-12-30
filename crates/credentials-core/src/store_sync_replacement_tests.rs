@@ -111,8 +111,17 @@ fn saved_secret_lists_show_the_successor_while_waiting_and_the_new_revision_afte
     let (_root, store) = rig("replacement-list-status", SEED);
     seed(&store);
     let row = || store.secret_desktop_list(|| 1000).unwrap()["secrets"][0].clone();
-    assert!(row().get("awaits").is_none());
-    apply_list(&store, PEER, 2, &former(2));
+    let before = row();
+    assert!(before.get("awaits").is_none());
+    let continuation = former(2);
+    assert_eq!(
+        continuation["continued"][0]["by"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    apply_list(&store, PEER, 2, &continuation);
     let paired = [(OTHER.to_owned(), THIRD.to_owned())].into_iter().collect();
     let member = format!("fed-computer:{THIRD}");
     store
@@ -142,6 +151,22 @@ fn saved_secret_lists_show_the_successor_while_waiting_and_the_new_revision_afte
     let replaced = row();
     assert!(replaced.get("awaits").is_none());
     assert_eq!(replaced["revision"], 2);
+    let projected = |row: &Value| {
+        let mut row = row.clone();
+        row.as_object_mut().unwrap().retain(|field, _| {
+            ["name", "kind", "revision", "edit_keeps", "awaits"].contains(&field.as_str())
+        });
+        row
+    };
+    use crate::test_support::secret_page::record_secret_edit_sample;
+    record_secret_edit_sample("sync-continued.json", continuation);
+    record_secret_edit_sample(
+        "list-awaits.json",
+        json!({
+            "method":"secret.list", "before":projected(&before), "waiting":projected(&waiting),
+            "after":projected(&replaced),
+        }),
+    );
 }
 
 #[test]
@@ -180,15 +205,29 @@ fn saved_secret_lists_show_behind_until_feedback_holds_the_owned_version() {
         .unwrap();
     let row = || store.secret_desktop_list(|| 1000).unwrap()["secrets"][0].clone();
     let behind = json!([{"computer":format!("fed-computer:{PEER}")}]);
-    assert_eq!(row()["behind"], behind);
+    let before = row();
+    assert_eq!(before["behind"], behind);
     apply_list(&store, PEER, 1, &wire(1, &[]));
     assert_eq!(row()["behind"], behind);
     let mut feedback = wire(2, &[]);
     feedback["for_you"]["held"] =
         json!([{"item_id":initial["item_id"],"version":initial["version"]}]);
     apply_list(&store, PEER, 2, &feedback);
-    assert!(row().get("behind").is_none());
-    assert_eq!(row()["edit_keeps"]["at_least"], true);
+    let after = row();
+    assert!(after.get("behind").is_none());
+    assert_eq!(after["edit_keeps"]["at_least"], true);
+    let projected = |mut row: Value| {
+        row.as_object_mut().unwrap().retain(|field, _| {
+            ["name", "kind", "revision", "edit_keeps", "behind"].contains(&field.as_str())
+        });
+        row
+    };
+    crate::test_support::secret_page::record_secret_edit_sample(
+        "list-behind.json",
+        json!({
+            "method":"secret.list", "before":projected(before), "after":projected(after),
+        }),
+    );
 }
 
 #[test]

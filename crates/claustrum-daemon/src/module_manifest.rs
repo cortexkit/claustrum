@@ -143,6 +143,7 @@ pub(super) fn manifest(
             cortexkit_role_agent_data::PROVIDES.to_owned(),
             "secret-delete-elsewhere/v1".to_owned(),
             secret_copies::CAPABILITY.to_owned(),
+            credentials_core::sync_seal::SECRET_EDIT_CAPABILITY.to_owned(),
             module_secret::SET_ASIDE_CAPABILITY.to_owned(),
         ],
         requires: Vec::new(),

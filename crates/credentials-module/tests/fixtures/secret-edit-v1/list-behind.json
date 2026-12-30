@@ -1,0 +1,28 @@
+{
+  "after": {
+    "edit_keeps": {
+      "at_least": true,
+      "automations": 0,
+      "permissions": 0
+    },
+    "kind": "agent_api_key",
+    "name": "reports",
+    "revision": 1
+  },
+  "before": {
+    "behind": [
+      {
+        "computer": "fed-computer:00000000000000000000000000000002"
+      }
+    ],
+    "edit_keeps": {
+      "at_least": true,
+      "automations": 0,
+      "permissions": 0
+    },
+    "kind": "agent_api_key",
+    "name": "reports",
+    "revision": 1
+  },
+  "method": "secret.list"
+}

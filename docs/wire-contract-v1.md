@@ -2081,10 +2081,8 @@ Agent secrets (sync domain `secret`) take the same mark.
 | `admin.secret_put` | 2, 3 | as before; v3 adds `this_computer_only?` |
 | `admin.secret_put` | 4 | [Program-only API key](#keys-without-a-website) |
 
-The result is `{ "this_computer_only": true }` (or `false` when cleared). The
-setter has exactly the semantics of `admin.set_this_computer_only` v2 above.
-Setting the mark keeps the secret's row, incarnation, sealed value, grants and
-pending requests here, and does the sync bookkeeping of a synced delete for the
+The result is `{ "this_computer_only": true }` (or `false` when cleared). Setting
+the mark does the sync bookkeeping of a synced delete for the
 name, so every other computer deletes its copy together with its grants and
 pending requests there, as it does for a synced `admin.secret_delete`. On a
 computer that holds only a received copy, the copy stays here and the owner
@@ -2096,7 +2094,14 @@ items requires `operator.confirm` with the summary
 `Stop syncing secret <name> and delete it from all other computers`.
 A secret that never synced is only marked, with no notes and no prompt.
 Clearing the mark requires the same confirmation as clearing a key's mark and
-then publishes the secret again. `items` is accepted only when setting the mark;
+then publishes the secret again. Setting the mark on a secret
+[waiting for a replacement](#waiting-for-a-secret-replacement) refuses with
+`sync_replacement_pending/transient` and `error.computer`, both before asking and
+at commit. Otherwise the value stays here: a proven row keeps its incarnation,
+local rule ids, grants and open approvals, but gets a fresh random lineage, resets
+its sync rule ids to `null` and stops holding a synced item version. An unproven
+row is renewed with a fresh incarnation instead, ending its permissions and open
+approvals here. `items` is accepted only when setting the mark;
 otherwise it is `invalid_params/permanent`. A missing name, or an
 `incarnation` that does not match, is `not_found/permanent`. A corrupt secret
 cannot be compared with other copies and refuses
@@ -4777,7 +4782,7 @@ versions](#vaults-of-different-versions) is the way for everything else.
 
 * `capabilities` is a sorted array of distinct strings, at most **32**, each at most
   **64 bytes**. A reader ignores the ones it doesn't know. A vault declares
-  `program-input/v1`, `secret-rule-port/v1`, `sync-account-id/v1`,
+  `program-input/v1`, `secret-edit/v1`, `secret-rule-port/v1`, `sync-account-id/v1`,
   `sync-credential-lineage/v1`, `sync-item-hold/v1` and
   `sync-local-program/v1`. `sync-item-hold/v1` says that
   this vault keeps a single item that it can't read and applies the rest of the list; nothing
@@ -4999,7 +5004,7 @@ doesn't help. It sets neither `update_needed` nor the member, and its row can be
 
 The plaintext is UTF-8 JSON with one of two shapes:
 
-* `{kind: "list", generation, abandon_id?, items, notes, for_you}`. Its
+* `{kind: "list", generation, abandon_id?, items, notes, for_you, continued?}`. Its
   `generation` must equal the authenticated AAD generation. `items` and `notes`
   are arrays, present even when empty.
 * `{"kind":"ended"}`. It uses the same signed and sealed envelope,
@@ -5037,7 +5042,8 @@ exact version the writer saw; `owner` is the box it saw and matching uses
 omitted for an ordinary note. It remains meaningful even when the item made
 during hand-over has been dropped or when the hand-over made only a note. The
 list carries only the writer's own items. Omission from the owner's latest
-valid list deletes the omitted item; no vault publishes or raises another
+valid list deletes the omitted item, but a reader may keep using a secret while
+[waiting for its replacement](#waiting-for-a-secret-replacement). No vault publishes or raises another
 owner's item. There is one writer per item id, not per name: after a hand-over
 or restore, one vault can own and publish several live items of the same name
 with different values, and they stay candidates until an edit or a resolve.
@@ -5138,11 +5144,105 @@ feedback is about the recipient, not a second list of values.
 `material` is base64 of the framed plaintext in [§ 15, Binary byte layouts](#binary-byte-layouts):
 the plaintext tag and either the key bytes, the username, password and
 optional `otpauth` URI, or the password for a local program. Scope and material must pass
-the local create validation. A removal or a change to
-kind, scope or material deletes the old row and its incarnation's grants and
-pending requests. A changed value is installed with a new incarnation. Switching
-the backing item without changing the value keeps the existing row, grants and
-pending requests.
+the local create validation.
+
+##### Continuity for a saved website key or login (`secret-edit/v1`)
+
+The daemon manifest advertises `secret-edit/v1` to callers. A vault also declares
+it in its signed sync features. Only a recipient that declares it gets the two
+optional `secret` value members `lineage` and `rule_ids`, or the optional list
+member `continued`. Those members are absent for an older recipient; the rest of
+the list stays readable. The first list sent after a peer declares the capability
+includes the metadata. A repeat declaration or an acknowledgement of that list
+does not itself cause another copy to be sent.
+
+* `lineage` is 32 random lower-case hex digits for a new key. For an older row it
+  is `<item_id>@<version>` of the item version the row held, fixed on first send
+  or, at the latest, on first edit (random if there was no held item).
+* `rule_ids` has one entry for each rule in canonical scope order. A rule from
+  creation is `null`. A rule added by an edit gets an id: 32 lower-case hex
+  digits, distinct from every other non-null id in the array.
+
+Both members must be present or both absent. A malformed pair makes just that
+item unreadable, not the list. The members are not part of value equality. Adding
+them to a version previously seen without them doesn't cause `history_regressed`.
+An edit, takeover, choice of a value, or hand-over preserves the chosen lineage
+and sync ids of retained rules. Local rule ids are never sent. A deleted and
+recreated key has a new lineage. Local-program secrets have neither member.
+
+A value continues a row if its lineage equals the row's, or if its lineage names
+exactly the item id and version the row holds. The reader handles the value in
+this order:
+
+1. If the row is corrupt or doesn't open, install a fresh row.
+2. With neither member, install a fresh row for changed content. Equal content
+   at the held version changes nothing. Equal content at another version or
+   item installs a fresh row if the row is waiting for replacement or if the
+   owner is known to declare `secret-edit/v1`. Otherwise keep the row, held
+   version and permissions, but mark it unproven.
+3. If both members are present but don't continue the row, install a fresh row
+   even for equal content or the same item and version. A fresh row has a fresh
+   incarnation and doesn't inherit permissions or open approvals.
+4. If the members continue the row, kind, location and machine must still
+   match, or the reader installs a fresh row. A rule stays only if its canonical
+   text and sync id both match (`null` equals `null`, including if the old row
+   had no sync ids). Any other old rule is removed, even if its text is added
+   again. Changed content or rules edit the row in place, raise its revision
+   once, reduce permission coverage and invalidate stored release replies.
+   Otherwise only continuity metadata and the held version change. Either way,
+   the row is proven again and takes the arriving item as its backing. An arriving
+   edit uses the usual sync audit and produces no own item or replace note.
+
+For a store being upgraded, the vault first records local rule ids, coverage sets
+and a held version where it can (its own item, or the kept received item if the
+value opens and matches). Before that transaction commits, the vault does not
+apply sync lists, accept records, admit edits, approvals or releases, or run the
+destination sweep, automatic permission switch or join keep preparation. A
+received row without the members starts as unproven if its owner already declares
+the capability. An unproven row never passes on its old lineage: a local edit,
+choice, hand-over or setting the local-only mark renews its incarnation and
+lineage, resets sync ids to `null`, and ends permissions here.
+
+Concurrent edits with different values still require a choice. The chosen value
+goes through the same continuation checks.
+
+##### Waiting for a secret replacement
+
+In its sync list, a former owner can send
+`continued: [{item_id, lineage, by: {owner, item_id}}]`. Each entry names one of
+its own replaced items for a row that still lives with that lineage. `by` has
+only `owner` and `item_id`: it identifies the direct successor and does not change
+when that successor is later replaced.
+
+A reader starts waiting only if the held item disappeared from its owner's
+list, no other value of that name can serve, and this item's continuation entry
+matches the row. A reader that already holds the successor doesn't wait. While
+waiting, the old copy is usable only under permissions that would otherwise
+allow the use; revocation, expiry, consumption of a Once permission, removal of
+a computer and local deletion still take effect. An edit or setting the local-only
+mark refuses while waiting.
+
+The wait persists across restarts without a time limit and does not follow a
+chain of successors. It remembers the held item, the direct successor and the
+former owner's and successor owner's streams at the start of the wait (the first
+list from the successor owner if none had been read). A different stream or a
+previously unseen `abandon_id` in that stream is a restart of that writer. At the
+start of the wait and after each applied list, the reader uses the first match:
+
+1. A value of the name is available: apply the continuation rules above,
+   regardless of the notes.
+2. End the row and revoke its permissions if an ordinary note targets `by` in a
+   retained list or deletion memory; if a list from `by.owner` has an ordinary
+   note for the held item but omits `by`; or if a later list from the former
+   owner omits both the continuation entry and any value of the name. The last
+   two do not count for a writer that started over during the wait, as long as
+   its lists have neither `by` nor a note for it.
+3. Otherwise keep waiting. A hand-over note, unreadable list, former owner
+   removal, or `ended` alone does not end the wait.
+
+If the direct successor is replaced before the reader sees it, the old
+permissions may end and the newest value then gets a fresh row. A local deletion
+during the wait also makes any later value start without the old permissions.
 
 ##### Secrets for local programs
 
@@ -6720,6 +6820,38 @@ transport error. Nothing is stored or audited as stored for a refused key, the n
 is not taken, and the same deposit id can be used again with a corrected key. The
 service-key rule does not apply to passwords or to existing or synced records.
 
+##### Replacing a value from a phone
+
+Add `replaces: {incarnation, revision, items?}` to `secret.deposit` to replace
+the value instead of creating a secret. The authenticated route must be a paired
+`fed-phone:` with `peer_build: "production"`; a `fed-app:` route is not admitted.
+Send the same kind, canonical scope and location as the live row (`row_changed`
+if any differs). A replacement never creates a key. The `deposit_id` is the edit id
+and the success is `edited` or `already_edited`, with `incarnation` and `revision`.
+The vault asks Verify it's you once on the same route and epoch, with
+`operation: "secret.deposit"`. A lost route, changed role or timeout commits
+nothing. The other edit checks and reply classes are as for
+[`admin.secret_edit`](#adminsecret_edit-edit-a-saved-secret).
+
+HPKE info is unchanged. For a replacement, construct its additional data by
+concatenating these `push_field` fields (an eight-byte little-endian length and
+then the field bytes):
+
+1. `claustrum/secret-deposit-replace/v1`.
+2. The entire normal create AAD for the same deposit fields, including its tag;
+   concatenate the existing fields directly, without wrapping them in another field.
+3. The incarnation as text, the revision as decimal ASCII, then the number of
+   reviewed items as decimal ASCII (`0` if `items` is absent).
+4. For each item in ascending `item_id` order, its id as text and its version as
+   decimal ASCII. An explicitly empty `items` array is `invalid_params`.
+
+Without `replaces`, the request, AAD and reply bytes are unchanged. The write
+transaction checks and reserves the id in the same permanent receipt table as
+creation and `key.deposit`. Only the same replacement envelope can replay; a
+different envelope or an id already used for a creation or provider key gives
+`deposit_conflict/permanent`. A creation or provider-key deposit cannot reuse a
+replacement id either. See the [replacement AAD samples](../crates/credentials-module/tests/fixtures/secret-edit-v1/deposit-aad.json).
+
 #### `key.deposit`
 
 Phone route only. Send the closed object
@@ -6971,7 +7103,7 @@ The trusted desktop route may call `secret.list` without pairing or registered p
 keys. It gets the same inventory and home-role refusals as the paired, registered phone.
 An unstamped direct route gets the desktop carrier refusal in § 20.
 
-Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, unusable_reason?, host?,
+Request `{}`. Reply `{secrets: [{name, kind, incarnation, revision, edit_keeps, awaits?, behind?, state, unusable_reason?, host?,
 path_prefix?, port?, location?, origin?, this_computer_only?, sync?, sync_conflict?, waiting_computers?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
 agent_id, expires_at_ms?, last_use_ms?, local_use?}], flow_grants: [{grant_id, flow: {flow_id,
 version, install_id}, duration, methods?, last_use_ms?}]}],
@@ -6981,6 +7113,29 @@ See [Program input](#program-input) for `programs` on API-key rows and the optio
 top-level `program_keys` and `program_secrets` members. Keys without a website are never
 in `secrets`.
 `port` stands beside `host` only when the rule names one ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)).
+
+* `revision` starts at 1 and changes on each in-place edit. Send it with the
+  incarnation when editing.
+* `edit_keeps: {permissions, automations, at_least?}` counts live permissions
+  and automations on this computer that a value-only edit keeps. An unproven
+  row counts zero for both. `at_least: true` means the key is synced with another
+  computer; the vault doesn't count that computer's permissions in these totals.
+* `awaits: {computer, name?}` is present while a row is waiting for its
+  [replacement](#waiting-for-a-secret-replacement). `behind: [{computer, name?}]`
+  appears on an owned item when another computer's last feedback doesn't hold
+  the current version. Here `computer` has the same form as in `programs_elsewhere`;
+  `name` is only a display label.
+* A permission that allows less than the key has `covers: {rules, methods?}` or
+  `covers: {origins}`. It shows the signed rules or destination that the remaining
+  covered rules still contain, with the signed methods if present. For example,
+  a flow's GET `/reports` permission under a key for all paths shows GET `/reports`,
+  not the key's all-paths rule. `permissions.list` uses the same coverage.
+* For a permission on another computer, this vault cannot read its coverage set.
+  It shows a signed destination as covered if a containing live rule has a null
+  sync id, under `covers.unconfirmed` if all containing live rules have non-null
+  ids, and leaves it out if no live rule contains it. This is not a prediction of
+  whether a use on that computer will be allowed.
+
 At the top of the reply, `rule_ports: true` says that this vault would take a `secret.deposit`
 with a port or an IP address right now, by the deposit's own checks: Approvals and
 Agent Foundational Toolkit on this computer read such rules, a vault with fleet permissions can sign them in a permission
@@ -8111,8 +8266,9 @@ no Fonso name. An automation reaches services on port 443 only: a target without
 contains a `port`, and an IP address stands in it only if the automation asked for exactly
 that address. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules).
 
-For a named `agent_api_key`, the approval shows only the requested HTTPS host, path prefix
-and methods, even if the key allows more. A wildcard host, a port other than 443, a query,
+For `agent_api_key` by name (without a provider, credential id or `connect_ref`),
+the approval shows only the requested HTTPS host, path prefix and methods, even
+if the key allows more. A scheme other than HTTPS, a wildcard host, a port other than 443, a query,
 or a path that isn't a valid prefix (for example `/demo/`) is `invalid_params`. The vault
 doesn't trim the path. `/` signs the empty prefix and means all paths on that host. A valid
 destination outside the saved key's rules is `not_found`. For example, GET `/reports`
@@ -8123,6 +8279,7 @@ identical open request returns the same id and bytes. A new destination or set o
 takes back that request, but the accepted permission serves until the new approval replaces
 it. Neither action changes requests or permissions on another computer. An automation that
 needs two destinations needs two saved keys. Existing permissions keep what they covered.
+Agents, site logins, local programs and provider-key requests do not change.
 
 An optional `client_features` lists what the caller can read: at most 16 distinct strings
 of at most 64 bytes each (`null`, a repeat or an oversize list is `invalid_params`).
@@ -8439,6 +8596,9 @@ omitted. An item can also carry `bound: true`, only for `kind: "connect"`.
 The vault omits `bound` rather than returning `false`. Items sort by kind, then id (no id first),
 then name. If more than 64 distinct pairs match, the vault returns `limit_exceeded`
 (`context_overflow`), not a truncated list.
+
+For a saved website key or login, `covers` has the same shape as in [`secret.list`](#secretlist)
+when the permission covers less than it originally signed.
 
 Each pair gets the first applicable state:
 
@@ -9097,7 +9257,13 @@ handling is unchanged. Help and the verb table must describe these forms.
 #### Conformance corpus and its single writer
 
 `scripts/secret-multi-host-vectors.py` is the **only writer** of
-`crates/credentials-core/tests/vectors/multi-host/` and its `SHA256SUMS`. Regenerate
+`crates/credentials-core/tests/vectors/multi-host/` and its manifests. The root
+contains the released corpus; `secret-edit-v1/secret-flow-approval-v4.json` and
+its own `SHA256SUMS` record the new single-destination API-key flow statements
+without changing the original files. The suffix `v4` versions the corpus, not
+the statement. For ports and addresses see also the
+[v1.1 recording](../crates/credentials-module/tests/fixtures/secret-rule-port-v1.1/README.md).
+Regenerate
 only with that generator and the claustrum repository owner's sign-off; never
 hand-edit generated files.
 The manifest lists the five JSON files in `shasum -a 256` format. Rust tests compare
@@ -9198,7 +9364,9 @@ used and can be deleted. `secret.list` gives `unusable_reason: "address_refused"
 more`. Any other damage is handled as before.
 
 `crates/credentials-module/tests/fixtures/secret-rule-port-v1/` holds recorded requests,
-replies and signed bytes. Approvals' cards for the same rules are vendored in
+replies and signed bytes. Its earlier flow recordings are superseded for new approvals by
+[`secret-rule-port-v1.1`](../crates/credentials-module/tests/fixtures/secret-rule-port-v1.1/README.md).
+Approvals' cards for the same rules are vendored in
 `crates/credentials-module/tests/fixtures/cingulate/secret-rule-port-v1/`.
 
 ### Basic sign-in and name-less web requests
@@ -13848,7 +14016,8 @@ still returns `invalid_credential_id`. The authenticated `admin.op` carrier keep
 its `admin_refused` Error frame, with `secret_key_unusable/permanent: reason=<reason>`
 in `message` and a ` min_length=16` suffix only for `too_short`.
 
-**`admin.secret_edit`: edit a saved secret.** Send the row's `incarnation` and
+<a id="adminsecret_edit-edit-a-saved-secret"></a>**`admin.secret_edit`: edit a saved secret.**
+A vault advertising `secret-edit/v1` accepts this operation at `v: 1`. Send the row's `incarnation` and
 `revision` from `secret.list`, a new ULID as `edit_id`, and at least one of
 `scope` or `material_b64url`. The revision starts at 1. The rules object is the
 whole new list: `host` with optional `path_prefix` and `port`, or `rules`, for
@@ -13859,27 +14028,95 @@ passwords are not editable. Use the same material encoding and scope limits
 as for `admin.secret_put`. Include `items` for a synced name as for
 `admin.secret_delete`; the edit does not choose between conflicting values.
 
-A change always asks Verify it's you and checks the edit again after the answer.
-The desktop asks on its `operator.op` route. The terminal uses the authenticated
-`admin.op` route and needs the running vault. The summary shows every added website in full.
-If the summary cannot fit in 200 characters, `limit_exceeded` is returned
-without asking. The settings for several websites, Basic sign-in, and reader
-support for ports or addresses gate additions that need them, not removals or
-value-only edits. The local-program setting does not gate an edit.
+After route admission and request decoding, the vault performs these checks in
+order; the first refusal wins. Codes in the table are `permanent` except where
+otherwise indicated.
 
-Success is `{"status":"edited","incarnation":…, "revision":…}`. With only a
-canonically unchanged scope, the revision stays the same and there is no
-question. Repeating a completed edit from the same caller returns `already_edited`
-with the recorded numbers and no question, even if the row no longer exists.
-Reusing its id with different members is `invalid_params`. A missing or corrupt
-row is `not_found` before a question. `row_changed` is permanent and includes
-the current `secret.list` row in `error.row`; the member is absent if the row
-disappeared or became corrupt while the question was open.
+| Step | Check | Result or refusal |
+|---|---|---|
+| 1 | This caller has a completed `edit_id`. | `already_edited` with the recorded incarnation and revision, regardless of the current row. A different request with the same id is `invalid_params`. No question, write or audit row. |
+| 2 | Read and open the live row, and compare the incarnation and revision. | `not_found` for a missing, corrupt or unopenable row; `row_changed` for another incarnation or revision. |
+| 3 | Is the row waiting for a replacement? | `sync_replacement_pending/transient`; `error.computer` is the same object as `awaits` in `secret.list`. |
+| 4 | Compare the reviewed sync item set as for deletion. | In order: `sync_update_needed` for an unreadable candidate, `statement_outdated` for a needed but missing set, `not_found` for a stale set, then `sync_conflict_unresolved` for different live values. |
+| 5 | Run the creation gates that apply to this edit. | `secret_home_elsewhere` or `secret_remote_setup_incomplete` for the home role; `secret_multi_host_disabled`, `secret_basic_auth_disabled`, `secret_port_unsupported` for an added rule that needs the setting or reader support; `secret_key_unusable` for a refused replacement key. An unreadable home role or other store failure is `store_error/transient`. |
+| 6 | Only `scope` was sent and is canonically unchanged. | `edited` with the present numbers. Only the edit id is recorded; no question, audit row or new revision. |
+
+The home role applies to every edit. The multi-host and Basic sign-in settings
+apply only if a rule is added and the new list needs them; reader support for a
+port or IP address applies only to added rules that name one. Only a new value
+is checked for service-key usability. The local-program setting never gates an
+edit. The caller is the authenticated phone route identity, this computer's
+desktop app, or the terminal, not the current connection. The stored receipt
+binds all the request members besides the id to that caller with a vault-keyed
+digest.
+
+All other edits ask Verify it's you (`operator.confirm`) even at the lowest
+safety level. The check is first done in a read; the question isn't held inside
+a transaction. The 1–200 character summary names the key and changes, never the
+value. Each added website is shown whole, including port and path. Only the key
+name and removed websites can be shortened or counted; if the additions cannot
+fit, the vault refuses `limit_exceeded/permanent` without asking. A synced key
+adds `Fonsos on other computers may have to ask again.` An unproven row also
+adds `Fonsos have to ask again here too.` There are no counts for other computers.
+
+After a yes, the write transaction checks again, including admission, role,
+gates and the reviewed items. Changed local-only or unproven state, changes to
+the additions or removals shown, or a now-missing or corrupt row give
+`row_changed/permanent`. `error.row` is the current row in the `secret.list`
+shape when available; the member is omitted if there is no readable row to
+show. Other failed checks use their original refusal codes. An unavailable or
+declined confirmation writes nothing, and a lost route may have no reply.
+
+Success is `{"status":"edited","incarnation":…, "revision":…}`. A committed
+change reseals the row and raises its revision without changing the incarnation,
+record version, creation time or local-only mark. An unproven row instead gets
+a new incarnation and fresh lineage and ends its permissions. The edit clears
+stored forwarded-release replies for the old value; a retry then refuses as for
+a swept reply. A local change records the receipt and one `secret_edit` audit row
+without the value or its digest. An owned item, replacement notes and the held
+version are written with the local change if it syncs. A secret marked this
+computer only publishes nothing until the mark is cleared.
+
+For websites, permissions and open approvals keep the local rule ids they were
+reviewed for. An unchanged rule keeps its id; an added or re-added rule has a
+fresh id. Removing a rule subtracts its id from every affected set. For a use,
+both a surviving reviewed rule and the signed destination must allow it and the
+holder, pin, kind, location and machine checks still apply. A permission that
+doesn't cover a use is skipped, including Once: it is neither consumed nor
+held merely because a different use was attempted. An uncovered agent at an
+allowed website gets a card; an uncovered automation gets `not_found`.
+
+An empty set after removal ends the permission in the same transaction, with
+one whole-grant revoke for a shared permission or deletion for an unsigned one.
+A missing or unreadable set refuses use without holding, ending or revoking the
+permission. Reaccepting a shared record uses its retained, reduced set. A
+local-program grant has no website set and stays valid for its original program,
+use, target and computer when only the password changes.
+
+A value change or a new website doesn't change the scope of any open approval.
+A removed reviewed rule takes back the card, pending requests and preparations;
+a late answer has no effect. An affected switch or join keep is prepared again
+with the remaining coverage, dropping empty entries and preserving the original
+deadline and any restrictions that applied while its card was open. A new
+request reuses an open card only when the reviewed set covers that request.
+
+Use the desktop's `operator.op`, the phone's [`manage.secret_edit`](#phone-changes-manage)
+for scope, or [`secret.deposit` with `replaces`](#replacing-a-value-from-a-phone)
+for a phone value edit. The terminal uses authenticated `admin.op` and needs
+the running vault. `ck auth secret edit --name N` accepts repeated `--add-host`
+and `--remove-host` rules, or `--add-origin` and `--remove-origin` origins, and
+optionally `--new-value`. A host rule is `<host>[:<port>][<path_prefix>]`, with
+IPv6 in brackets and no prefix meaning all paths. A removal must exactly name
+one listed rule; otherwise nothing changes and the command prints the current
+rules. The command reads the list and revision itself, takes the new value as
+`secret put` does (never as an argument), and prints the new list, never a value.
 
 For `admin.op`, an edit refusal is the typed result body (`{"error":{…}}`),
 including `error.row` or `error.computer` when applicable. A failed terminal
 confirmation stays an `admin_refused` Error frame, with `approval_declined/permanent`
 or `approval_unavailable/transient` and the usual detail in its message.
+The [recorded samples](../crates/credentials-module/tests/fixtures/secret-edit-v1/README.md)
+include both app routes, the questions, refusals, lists, and the sync and deposit bytes.
 
 <a id="adminsecret_revoke_grant-shown-form"></a>**`admin.secret_revoke_grant`: shown form.**
 

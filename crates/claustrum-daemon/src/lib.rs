@@ -4663,6 +4663,7 @@ mod tests {
                 "agent-data/v1",
                 "secret-delete-elsewhere/v1",
                 "secret-copies/v1",
+                "secret-edit/v1",
                 "module-secret-set-aside/v1",
             ]
         );

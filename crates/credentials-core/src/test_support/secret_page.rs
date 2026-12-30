@@ -16,6 +16,38 @@ use crate::record::{AgentSsh, AgentSshTarget, CredentialKind, VaultRecord};
 use crate::store::fleet_records::{RecordKey, StoredAction};
 use crate::EncryptedStore;
 
+/// Pin a producer's sample while replacing the incarnation and clock values allocated by the rig.
+pub fn record_secret_edit_sample(file: &str, mut value: Value) {
+    fn normalize(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                for (field, child) in fields {
+                    match field.as_str() {
+                        "incarnation" if child.is_string() => {
+                            *child = json!("0123456789abcdef0123456789abcdef");
+                        }
+                        "created_at_ms" if child.is_number() => *child = json!(1700000000000_i64),
+                        _ => normalize(child),
+                    }
+                }
+            }
+            Value::Array(values) => values.iter_mut().for_each(normalize),
+            _ => {}
+        }
+    }
+    normalize(&mut value);
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module/tests/fixtures/secret-edit-v1"
+    ))
+    .join(file);
+    let bytes = format!("{}\n", serde_json::to_string_pretty(&value).unwrap());
+    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), bytes, "{file}");
+}
+
 /// Preserve published samples from before secrets were editable and associated with programs.
 /// Check the live edit metadata before projecting the older wire shape.
 pub fn project_legacy_secret_list(result: &mut Value) {

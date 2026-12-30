@@ -271,6 +271,111 @@ pub(crate) fn apply_refusal(error: &AdminApplyError) -> Value {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn secret_edit_refusal_samples() {
+    use crate::desktop_confirm::DesktopConfirmRefusal as Confirm;
+    use credentials_core::agent_secret::{SecretError as Phone, UnusableKeyReason as BadKey};
+    use credentials_core::test_support::secret_page::record_secret_edit_sample;
+    use StoreOpError as E;
+
+    let waiting = E::SyncReplacementPending {
+        computer: "fed-computer:22222222222222222222222222222222".into(),
+        name: Some("Travel vault".into()),
+    };
+    let cases = [
+        ("invalid_edit", refusal("invalid_params", "permanent")),
+        (
+            "cannot_show_every_added_rule",
+            refusal("limit_exceeded", "permanent"),
+        ),
+        ("unknown_or_corrupt_row", store_refusal(&E::NotFound)),
+        (
+            "unsupported_op_version",
+            refusal("op_version_unsupported", "permanent"),
+        ),
+        ("waiting_edit", store_refusal(&waiting)),
+        (
+            "waiting_admin_set_this_computer_only",
+            store_refusal(&waiting),
+        ),
+        (
+            "waiting_manage_set_this_computer_only",
+            store_refusal(&waiting),
+        ),
+        ("stale_reviewed_items", store_refusal(&E::SyncChangeStale)),
+        (
+            "missing_reviewed_items",
+            store_refusal(&E::SyncChangeOutdated),
+        ),
+        ("unreadable_sync_item", store_refusal(&E::SyncUpdateNeeded)),
+        (
+            "conflicting_live_values",
+            store_refusal(&E::SyncConflictUnresolved { count: 1 }),
+        ),
+        (
+            "home_elsewhere",
+            store_refusal(&E::SecretHomeElsewhere {
+                home_member: "fed-computer:33333333333333333333333333333333".into(),
+            }),
+        ),
+        (
+            "home_setup_incomplete",
+            store_refusal(&E::SecretRemoteSetupIncomplete {
+                remedy_member: None,
+            }),
+        ),
+        ("multi_host_off", store_refusal(&E::SecretMultiHostDisabled)),
+        (
+            "basic_sign_in_off",
+            store_refusal(&E::SecretBasicAuthDisabled),
+        ),
+        (
+            "port_or_address_unsupported",
+            store_refusal(&E::SecretPortUnsupported),
+        ),
+        (
+            "key_too_short",
+            store_refusal(&E::SecretKeyUnusable(BadKey::TooShort)),
+        ),
+        (
+            "key_is_placeholder",
+            store_refusal(&E::SecretKeyUnusable(BadKey::PlaceholderText)),
+        ),
+        (
+            "unsendable_key",
+            store_refusal(&E::SecretKeyUnusable(BadKey::UnsendableCharacter)),
+        ),
+        ("stale_admission", store_refusal(&E::ApprovalStale)),
+        (
+            "store_failure",
+            store_refusal(&E::Store("synthetic store failure".into())),
+        ),
+        ("phone_not_paired", Phone::PhoneNotRegistered.body()),
+        (
+            "pairing_lookup_unavailable",
+            Phone::PairingUnavailable.body(),
+        ),
+        ("phone_not_production", Phone::PhoneNotAttested.body()),
+        ("deposit_id_in_use", Phone::DepositConflict.body()),
+        (
+            "declined",
+            Confirm::Declined {
+                reason: "person".into(),
+                retry_after_ms: None,
+            }
+            .body(),
+        ),
+        (
+            "confirmation_unavailable",
+            Confirm::Unavailable("timeout".into()).body(),
+        ),
+        ("route_lost", Value::Null),
+    ];
+    let result: std::collections::BTreeMap<_, _> = cases.into_iter().collect();
+    record_secret_edit_sample("refusals.json", json!(result));
+}
+
 /// The person declined, or could not be asked about, a change that needs confirmation.
 /// The charge basis wording predates the other operations and is kept as published.
 fn confirmation_refusal(error: &AdminConfirmRefusal, charge_basis: bool) -> Value {

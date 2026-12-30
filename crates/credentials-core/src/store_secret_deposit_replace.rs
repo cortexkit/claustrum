@@ -92,6 +92,66 @@ impl PhoneDepositReplacement {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn secret_edit_replacement_aad_sample() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use serde_json::{json, Value};
+
+    let rows = [
+        json!({"incarnation":"0123456789abcdef0123456789abcdef","revision":7}),
+        json!({"incarnation":"0123456789abcdef0123456789abcdef","revision":7,"items":[
+            {"item_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","version":19},
+            {"item_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","version":3},
+        ]}),
+    ].map(|replaces| {
+        let scope = json!({"host":"x.test","path_prefix":"/reports"});
+        let deposit = PhoneDeposit {
+            deposit_id: "01HF7YAT000000000000000001".into(),
+            member_id: "fed-computer:22222222222222222222222222222222".into(),
+            name: "reports-key".into(),
+            scope: SecretScope::from_input("agent_api_key", &scope, Some("authorization_bearer")).unwrap(),
+            enc: Vec::new(),
+            ciphertext: Vec::new(),
+        };
+        let params = json!({"deposit_id":deposit.deposit_id,"member_id":deposit.member_id,
+            "name":deposit.name,"kind":"agent_api_key","host":scope["host"],
+            "path_prefix":scope["path_prefix"],"location":"authorization_bearer","replaces":replaces});
+        let request = PhoneDepositReplacement::prepare(deposit, serde_json::from_value(replaces).unwrap()).unwrap();
+        let mut bytes = &request.aad[..];
+        let mut fields = Vec::new();
+        while !bytes.is_empty() {
+            let (len, rest) = bytes.split_at(8);
+            let size = usize::try_from(u64::from_le_bytes(len.try_into().unwrap())).unwrap();
+            let (field, rest) = rest.split_at(size);
+            fields.push(std::str::from_utf8(field).unwrap());
+            bytes = rest;
+        }
+        json!({"params":params,"aad_b64url":URL_SAFE_NO_PAD.encode(&request.aad),"fields":fields})
+    });
+    let tail = |row: &Value, offset| {
+        row["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(offset)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tail(&rows[0], 11), [json!("0")]);
+    assert_eq!(
+        tail(&rows[1], 11),
+        [
+            json!("2"),
+            json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            json!("3"),
+            json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            json!("19")
+        ]
+    );
+    crate::test_support::secret_page::record_secret_edit_sample("deposit-aad.json", json!(rows));
+}
+
 pub(super) struct DepositValue<'a> {
     request: &'a PhoneDepositReplacement,
     sender: Vec<u8>,

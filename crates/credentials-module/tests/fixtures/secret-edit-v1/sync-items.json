@@ -1,0 +1,44 @@
+{
+  "capable_peer": {
+    "created_at_ms": 1700000000000,
+    "item_id": "77889900aabbccdd112233445566eeff",
+    "name": {
+      "domain": "secret",
+      "id": "legacy"
+    },
+    "owner": "11111111111111111111111111111111",
+    "value": {
+      "kind": "agent_api_key",
+      "lineage": "77889900aabbccdd112233445566eeff@7",
+      "material": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjETAAAAAAAAAGZpeHR1cmUtZXhhbXBsZS1rZXk=",
+      "rule_ids": [
+        null
+      ],
+      "scope": {
+        "host": "example.com",
+        "location": "authorization_bearer",
+        "path_prefix": ""
+      }
+    },
+    "version": 7
+  },
+  "older_peer": {
+    "created_at_ms": 1700000000000,
+    "item_id": "77889900aabbccdd112233445566eeff",
+    "name": {
+      "domain": "secret",
+      "id": "legacy"
+    },
+    "owner": "11111111111111111111111111111111",
+    "value": {
+      "kind": "agent_api_key",
+      "material": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjETAAAAAAAAAGZpeHR1cmUtZXhhbXBsZS1rZXk=",
+      "scope": {
+        "host": "example.com",
+        "location": "authorization_bearer",
+        "path_prefix": ""
+      }
+    },
+    "version": 7
+  }
+}

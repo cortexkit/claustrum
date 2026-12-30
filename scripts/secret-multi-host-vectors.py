@@ -255,12 +255,14 @@ def statement_object(kind, scope, forwarded=False, flow=False, request=None):
         statement["flow"] = request["flow"] if request is not None else flow_identity()
         statement["durations"] = ["version"]
         if kind == API:
-            assert request is not None
-            target = request["target"]
-            statement["v"] = f"ck-secret-flow-statement/v{2 if forwarded else 1}"
-            statement["use"] = {"host": target["host"],
-                                "path_prefix": "" if target["path"] == "/" else target["path"],
-                                "location": scope["location"], "methods": sorted(request["methods"])}
+            if request is None:
+                statement["use"]["methods"] = ["GET", "POST"]
+            else:
+                target = request["target"]
+                statement["v"] = f"ck-secret-flow-statement/v{2 if forwarded else 1}"
+                statement["use"] = {"host": target["host"],
+                                    "path_prefix": "" if target["path"] == "/" else target["path"],
+                                    "location": scope["location"], "methods": sorted(request["methods"])}
     else:
         statement.update({"agent_id": "agent-A", "coverage": "scope",
                           "scope": {"owner": "reserved:prefrontal-core", "kind": "head", "ref": "H", "epoch": 7},
@@ -268,7 +270,7 @@ def statement_object(kind, scope, forwarded=False, flow=False, request=None):
     return statement
 
 
-def statement_corpus(flow=False):
+def statement_corpus(flow=False, named_destination=False):
     cases = []
     scopes = [("eight-rules", API, {"rules": EIGHT_RULES, "location": LOCATION}),
               ("lone-wildcard-no-prefix", API, {"rules": [{"host": "*.x.test"}], "location": LOCATION}),
@@ -279,7 +281,7 @@ def statement_corpus(flow=False):
         "lone-wildcard-no-prefix": flow_request(api_target(), ["GET"]),
     }
     for label, kind, scope in scopes:
-        request = requests.get(label) if flow else None
+        request = requests.get(label) if named_destination else None
         for forwarded in [False, True]:
             statement = statement_object(kind, scope, forwarded, flow, request)
             operation = "secret.request_flow_approval" if flow else "secret.use"
@@ -297,7 +299,7 @@ def statement_corpus(flow=False):
             })
     for forwarded, mutation in [(False, "added"), (True, "missing"), (True, "different")]:
         scope = {"rules": [{"host": "*.x.test"}], "location": LOCATION}
-        request = requests["lone-wildcard-no-prefix"] if flow else None
+        request = requests["lone-wildcard-no-prefix"] if named_destination else None
         statement = statement_object(API, scope, forwarded, flow, request)
         if mutation == "missing":
             del statement["asking_member_id"]
@@ -318,7 +320,10 @@ def statement_corpus(flow=False):
                                         "asking_member_id": ASKER if forwarded else ""},
                               "params": flow_request(api_target(), ["GET"], tag),
                               "expect": {"code": "invalid_params"}})
-    return {"v": "ck-secret-flow-approval/v3" if flow else "ck-secret-approval/v3", "cases": cases}
+    tag = "ck-secret-approval/v3"
+    if flow:
+        tag = "ck-secret-flow-approval/v4" if named_destination else "ck-secret-flow-approval/v3"
+    return {"v": tag, "cases": cases}
 
 
 def deposit_corpus():
@@ -451,32 +456,38 @@ def documents():
             "secret-approval-v3.json": statement_corpus(),
             "secret-flow-approval-v3.json": statement_corpus(flow=True),
             "secret-deposit-v2.json": deposit_corpus(),
-            "secret-list-v2.json": list_corpus()}
+            "secret-list-v2.json": list_corpus(),
+            "secret-edit-v1/secret-flow-approval-v4.json": statement_corpus(flow=True, named_destination=True)}
 
 
 def render():
     files = {name: (json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
              for name, value in documents().items()}
-    files["SHA256SUMS"] = "".join(
-        hashlib.sha256(files[name]).hexdigest() + "  " + name + "\n" for name in sorted(files)).encode("ascii")
+    names = sorted(files)
+    for folder in (Path("."), Path("secret-edit-v1")):
+        files[str(folder / "SHA256SUMS")] = "".join(
+            hashlib.sha256(files[name]).hexdigest() + "  " + Path(name).name + "\n"
+            for name in names if Path(name).parent == folder).encode("ascii")
     return files
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="compare all six files without writing")
+    parser.add_argument("--check", action="store_true", help="compare generated files without writing")
     args = parser.parse_args()
     files = render()
     if args.check:
         mismatched = [name for name, data in files.items()
                       if not (OUTPUT / name).is_file() or (OUTPUT / name).read_bytes() != data]
-        unexpected = sorted(path.name for path in OUTPUT.iterdir() if path.name not in files) if OUTPUT.exists() else []
+        unexpected = sorted(str(path.relative_to(OUTPUT)) for path in OUTPUT.rglob("*")
+                            if path.is_file() and str(path.relative_to(OUTPUT)) not in files)
         if mismatched or unexpected:
             parser.exit(1, f"multi-host corpus differs: {mismatched}; unexpected: {unexpected}\n")
         print(f"checked {len(files)} byte-identical multi-host files")
     else:
         OUTPUT.mkdir(parents=True, exist_ok=True)
         for name, data in files.items():
+            (OUTPUT / name).parent.mkdir(parents=True, exist_ok=True)
             (OUTPUT / name).write_bytes(data)
         print(f"generated {len(files)} multi-host files")
 

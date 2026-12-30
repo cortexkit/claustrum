@@ -42,6 +42,10 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             json!({"kind":"api_key","name":"fixture","material_b64url":"inert"}),
         ),
         (
+            "secret_edit",
+            json!({"edit_id":"a".repeat(32),"name":"fixture","incarnation":"b".repeat(32),"revision":1}),
+        ),
+        (
             "secret_set_this_computer_only",
             json!({"name":"fixture","this_computer_only":true}),
         ),

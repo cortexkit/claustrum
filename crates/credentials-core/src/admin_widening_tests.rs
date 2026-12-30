@@ -319,6 +319,7 @@ fn every_admin_variant_matches_the_widening_table() {
         (WideningClass::Never, "recovery.key_create_prepare recovery.password_file_create recovery.key_create_confirm"),
         (WideningClass::Never, "secret_switch_dry_run secret_switch_status secret_switch_start"),
         (WideningClass::Never, "sync_resolve sync_clear_condition"),
+        (WideningClass::Never, "secret_edit"),
         (WideningClass::Never, "set_this_computer_only"),
     ];
     let mut tested = BTreeSet::new();
@@ -360,6 +361,12 @@ fn every_admin_variant_matches_the_widening_table() {
                 "set_category" | "set_providers" => fields["mode"] = json!("add"),
                 "sync_resolve" => {
                     fields = json!({"id": format!("credential:{KEY}"), "keep": "a".repeat(32)});
+                }
+                "secret_edit" => {
+                    fields = json!({
+                        "edit_id": "a".repeat(32), "name": "fixture",
+                        "incarnation": "b".repeat(32), "revision": 1,
+                    });
                 }
                 "sync_clear_condition" => {
                     fields = json!({"peer": "b".repeat(32), "reason": "handover_unavailable"});

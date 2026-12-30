@@ -3804,7 +3804,10 @@ mod tests {
                 rig.admin.execute(5, body.as_bytes(), &tag).await
             }
         };
-        let path = rig._root.join("backup-tool");
+        // The confirmation question is capped at 200 characters. Use one short canonical path
+        // so macOS's temporary directory aliases don't put both paths in the question.
+        let program_dir = TestTempDir::new("p");
+        let path = program_dir.canonicalize().unwrap().join("p");
         #[cfg(target_os = "linux")]
         let bytes = b"\x7fELF synthetic program";
         #[cfg(target_os = "macos")]

@@ -4921,6 +4921,7 @@ mod deposit_cli_tests {
         use credentials_core::store::secret_program_places::{
             SecretProgramFile, SecretProgramPlaceOwner,
         };
+        use credentials_core::test_support::absolute_program_test_path;
 
         const HERE: &str = "0123456789abcdef0123456789abcdef";
         const AWAY: &str = "abcdef0123456789abcdef0123456789";
@@ -4972,8 +4973,11 @@ mod deposit_cli_tests {
                 .unwrap()
                 .place
         };
-        let home = place(HERE, "/local-backup-tool");
-        let away = place(AWAY, "/other-computers-backup-tool");
+        let home = place(HERE, &absolute_program_test_path("/local-backup-tool"));
+        let away = place(
+            AWAY,
+            &absolute_program_test_path("/other-computers-backup-tool"),
+        );
         let before = store.audit_tip().unwrap();
         drop(store);
 
@@ -4981,8 +4985,12 @@ mod deposit_cli_tests {
         assert!(list.contains(&home.body().to_string()));
         assert!(!list.contains(&away.place_id));
         assert!(success(&root, &["secret", "program", "list", "fixture"])
-            .contains("/local-backup-tool: ready"));
-        for (verb, target) in [("add", "/another-tool"), ("confirm", home.path.as_str())] {
+            .contains(&format!("{}: ready", home.path)));
+        let other_path = absolute_program_test_path("/another-tool");
+        for (verb, target) in [
+            ("add", other_path.as_str()),
+            ("confirm", home.path.as_str()),
+        ] {
             let stopped = invoke(&root, &["secret", "program", verb, "fixture", target]);
             assert_eq!(stopped.status.code(), Some(9));
             assert!(String::from_utf8_lossy(&stopped.stderr).contains("approval_requires_vault"));

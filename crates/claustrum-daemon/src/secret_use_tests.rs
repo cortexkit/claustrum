@@ -873,9 +873,12 @@ fn sudo_start_grammar_is_closed_before_persisting_requests_in_both_modes() {
 }
 
 fn program_input_params() -> Value {
+    use credentials_core::test_support::absolute_program_test_path;
     json!({"name":"key","stamp":stamp(ScopeKind::Head),"target":{
-        "use":"program_input", "program":"/opt/tools/archiver", "written":"/bin/archiver",
-        "sha256":"a".repeat(64), "args":["", "a b\"c"], "workdir":"/work/example",
+        "use":"program_input", "program":absolute_program_test_path("/opt/tools/archiver"),
+        "written":absolute_program_test_path("/bin/archiver"),
+        "sha256":"a".repeat(64), "args":["", "a b\"c"],
+        "workdir":absolute_program_test_path("/work/example"),
         "start_id":"0123456789abcdef0123456789abcdef", "purpose":"save an archive",
         "expects":"an archive", "undoable":"no"
     }})
@@ -1071,7 +1074,7 @@ fn program_input_checks_caller_shape_origin_platform_home_and_switch_in_order() 
     assert_eq!(run(Some(&aft), &call, true), result["no_fonso"]);
     call["stamp"] = json!(stamp(ScopeKind::Head));
     assert_eq!(run(Some(&aft), &call, true), invalid);
-    call["target"]["workdir"] = json!("/work/example");
+    call["target"]["workdir"] = program_input_params()["target"]["workdir"].clone();
     assert_eq!(
         run(Some(&aft), &call, true),
         invalid,
@@ -1572,6 +1575,9 @@ fn forwarded_secret_use_answers_without_a_reason() {
     }
 }
 
+// Windows refuses program input before it would compare arguments with a request
+// already waiting for approval.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn program_input_conflicting_arguments_cannot_take_or_end_the_original_request() {
     let (root, store) = rig("program-input-start-bound");

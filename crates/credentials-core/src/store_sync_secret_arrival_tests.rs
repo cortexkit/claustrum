@@ -760,6 +760,7 @@ fn arriving_key_with_a_different_location_ends_the_old_permission() {
 #[test]
 fn arriving_login_does_not_keep_the_program_key_row() {
     use crate::store::secret_program_places::{SecretProgramFile, SecretProgramPlaceOwner};
+    use crate::test_support::absolute_program_test_path;
 
     let (root, store) = store_through(
         "arrival-other-kind",
@@ -772,7 +773,7 @@ fn arriving_login_does_not_keep_the_program_key_row() {
     let before = snapshot(&store);
     assert_eq!(before.held, (ITEM.into(), 1));
     assert!(before.lineage.is_none());
-    let path = "/usr/local/bin/fixture";
+    let path = absolute_program_test_path("/usr/local/bin/fixture");
     store
         .add_secret_program_place(
             SecretProgramPlaceOwner {
@@ -780,9 +781,9 @@ fn arriving_login_does_not_keep_the_program_key_row() {
                 name: NAME,
                 incarnation: &before.incarnation,
             },
-            path,
+            &path,
             &SecretProgramFile {
-                file: path.into(),
+                file: path.clone(),
                 size: 37,
                 sha256: "1a".repeat(32),
             },

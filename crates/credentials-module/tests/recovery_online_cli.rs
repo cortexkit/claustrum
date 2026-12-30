@@ -933,11 +933,11 @@ async fn recovery_online_refusals_keep_their_exit_and_never_fall_back_offline() 
         ("request_unknown/permanent", 43, "refused: request_unknown"),
         ("file_limit_reached/permanent", 44, "refused: file_limit_reached"),
         ("recovery_key_changed/permanent", 48, "refused: recovery_key_changed"),
-        ("invalid_params/permanent", 1, "the running module refused the op: invalid_params/permanent"),
-        ("store_error/transient", 1, "the running module refused the op: store_error/transient"),
+        ("invalid_params/permanent", 1, "the vault refused this: invalid_params/permanent"),
+        ("store_error/transient", 1, "the vault refused this: store_error/transient"),
         ("admin op body not decodable: unknown variant `recovery.password_file_create`, expected ...", 47, "refused: vault_too_old"),
-        ("admin op body not decodable: unknown variant `another.op`, expected ...", 1, "the running module refused the op:"),
-        ("unsupported admin op schema version/variant pairing 2", 1, "the running module refused the op:"),
+        ("admin op body not decodable: unknown variant `another.op`, expected ...", 1, "the vault refused this:"),
+        ("unsupported admin op schema version/variant pairing 2", 1, "the vault refused this:"),
     ] {
         let output = script(&rig, rig.file_cli("export"), Ui::FilePassword, vec![
             Step::new(file_op(false), Answer::Refusal(message.into())),

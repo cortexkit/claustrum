@@ -81,7 +81,7 @@ mod tests {
         let other = CliError::route_refused("credential_id_is_local/permanent: x".into());
         assert_eq!(
             other.to_string(),
-            "the running module refused the op: credential_id_is_local/permanent: x"
+            "the vault refused this: credential_id_is_local/permanent: x"
         );
     }
 }

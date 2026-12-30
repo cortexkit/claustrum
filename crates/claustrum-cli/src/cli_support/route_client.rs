@@ -447,7 +447,7 @@ pub fn error_reason(body: &[u8]) -> String {
                 .and_then(Value::as_str)
                 .map(String::from)
         })
-        .unwrap_or_else(|| "module refused the operation".to_string())
+        .unwrap_or_else(|| "it gave no reason".to_string())
 }
 
 #[cfg(test)]
@@ -732,7 +732,7 @@ pub(crate) mod tests {
                 br#"{"code":"recovery:refused/explicit","message":"not the code"}"#.as_slice(),
                 "recovery:refused/explicit",
             ),
-            (b"not JSON".as_slice(), "module refused the operation"),
+            (b"not JSON".as_slice(), "it gave no reason"),
         ] {
             let (result, ()) = tokio::join!(
                 route.call("engram.recover", json!({}), RPC_TIMEOUT),

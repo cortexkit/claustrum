@@ -470,7 +470,7 @@ pub(super) fn missing_pending_request(request_id: &str) -> String {
 /// Refuse `label`, `revoke` or `reissue` for a name with no live enrollment.
 ///
 /// Without this the op reaches the store, which finds no row and reports it as a storage
-/// failure, so the operator reads "the running module refused the op: store error" for
+/// failure, so the operator reads "the vault refused this: store error" for
 /// what is really a typo or an already-revoked name. Checked here, the same way `approve`
 /// reads the pending request first. A name revoked between this read and the op still
 /// fails closed in the store.

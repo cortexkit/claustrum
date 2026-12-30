@@ -118,7 +118,7 @@ pub enum RouteCommit {
     /// fall back (the module is alive and said no).
     ///
     /// ONLY CONSTRUCT THIS WHEN THE MODULE ACTUALLY ANSWERED. Its Display says "the
-    /// running module refused the op", so using it for a client-side failure puts
+    /// vault refused this", so using it for a client-side failure puts
     /// words in the daemon's mouth and sends the operator to the wrong machine. Local
     /// failures use [`RouteCommit::LocalFailure`].
     Refused(String),
@@ -126,7 +126,7 @@ pub enum RouteCommit {
     /// `Refused` is — the offline path needs the same master key, so falling back
     /// would fail identically — but the cause is HERE, not on the module.
     ///
-    /// Without it, a locked keychain prints `the running module refused the op: cannot
+    /// Without it, a locked keychain prints `the vault refused this: cannot
     /// resolve the master key ...`, which reads as the daemon refusing. In fact the CLI
     /// could not resolve its own key to sign the admin plane's MAC, nothing was sent,
     /// and the remedy is local (unlock the keychain, or pass `--key-path`).

@@ -699,7 +699,7 @@ impl std::fmt::Display for CliError {
                 // This refusal is a text for the person; the code before it is for programs.
                 match m.strip_prefix("credential_id_is_remote/permanent: ") {
                     Some(text) => f.write_str(text),
-                    None => write!(f, "the running module refused the op: {m}"),
+                    None => write!(f, "the vault refused this: {m}"),
                 }
             }
             CliError::StatusReportInvalid(m) => {
@@ -4514,7 +4514,7 @@ mod tests {
             Ok(_) => panic!("a key path that does not exist must not resolve"),
         };
         assert!(
-            !rendered.contains("module refused"),
+            !rendered.contains("vault refused"),
             "a failure that never left this machine must not blame the daemon: {rendered}"
         );
         assert!(
@@ -4525,7 +4525,7 @@ mod tests {
 
         let remote = CliError::RouteRefused("gate 1: principal is not direct".into()).to_string();
         assert!(
-            remote.contains("module refused"),
+            remote.contains("vault refused"),
             "a real refusal must still name the module, or the distinction is lost the \
              other way: {remote}"
         );

@@ -9495,7 +9495,10 @@ fn provider_cli_live_count_refusal_and_deposit_add_order_use_the_route() {
         .status
         .success());
     let refusal = run(&["set-providers", "--id", "apikey:zai", "--add", "extra"]);
-    assert_eq!(String::from_utf8_lossy(&refusal.stderr), "error: the running module refused the op: invalid_provider_id/permanent: rule=count value=extra\n");
+    assert_eq!(
+        String::from_utf8_lossy(&refusal.stderr),
+        "error: the vault refused this: invalid_provider_id/permanent: rule=count value=extra\n"
+    );
     peer.observed.lock().unwrap().clear();
     let precheck = run(&["set-providers", "--id", "apikey:zai", "--add", "Bad"]);
     assert_eq!(

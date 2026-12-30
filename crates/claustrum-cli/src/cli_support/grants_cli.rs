@@ -1462,7 +1462,7 @@ mod tests {
     ///
     /// The same report arrives from the running module or from this CLI's own lease-free
     /// read, and in neither case did anything refuse: this side checked the report and
-    /// rejected it. "The running module refused the op" sent an operator to inspect a
+    /// rejected it. "The vault refused this" sent an operator to inspect a
     /// daemon that had answered correctly -- measured when an out-of-order grant listing
     /// printed that text on the offline path, with no module involved at all.
     #[test]

@@ -444,6 +444,19 @@ impl Carrier {
         ended.is_ok_and(|result| result.is_ok())
     }
 
+    /// Wait without a store or carrier lock. The caller must repeat admission after a book.
+    pub(crate) async fn wait_for_first_book(store: &EncryptedStore) -> bool {
+        let mut writes = store.subscribe_writes();
+        timeout(STARTUP_WAIT_LIMIT, async {
+            while store.fleet_guard_waiting_for_first_book() {
+                writes.changed().await?;
+            }
+            Ok::<_, watch::error::RecvError>(())
+        })
+        .await
+        .is_ok_and(|result| result.is_ok())
+    }
+
     /// A phone approval uses stored approval keys, which the first bookkeeping read may
     /// retire. A timeout does not allow the approval to proceed with the stale keys.
     pub(crate) async fn after_startup_phone_read(

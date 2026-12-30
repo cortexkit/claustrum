@@ -72,6 +72,21 @@ fn row_state(store: &EncryptedStore, key: &RecordKey) -> (bool, Option<i64>) {
     }).unwrap()
 }
 
+fn hold_shared_use(store: &EncryptedStore) {
+    submit_test_book(
+        store,
+        json!({"fleet_id": FLEET, "membership": "test", "hold": "use-held"}),
+    );
+    assert_eq!(
+        store.fleet_guard_hold_ack().unwrap().unwrap().hold,
+        "use-held"
+    );
+}
+
+fn catch_up_shared_use(store: &EncryptedStore) {
+    assert!(!store.test_answer_fleet_catch_up(FLEET, 10).unwrap());
+}
+
 #[tokio::test]
 async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
     let (_dir, descriptor, store) = secret_rig();
@@ -593,10 +608,53 @@ async fn fleet_token_release_rechecks_hold_after_mint_before_commit() {
         )
         .unwrap();
     let (key, _) = apply_prepared(&guard, &store, &built, None, NOW as u64 + 1).await;
-    let call = entry_call(
+    let mut call = entry_call(
         &approval,
         EntryFlowUseSelector::Credential(provider.default_id.into()),
     );
+    let cached = store
+        .use_flow_entry_on_machine(&call, PROVIDER_CATALOG, Some(MACHINE), || NOW + 2)
+        .await
+        .unwrap();
+    assert_eq!(cached["status"], "released");
+
+    // A different scope mints instead of taking the warm token. Publish the hold
+    // after signing and before the release transaction can record a use.
+    call.query = Some(crate::secret::SecretString::new("page=2".into()));
+    let during_mint = Arc::clone(&store);
+    store.before_token_commit(move || hold_shared_use(&during_mint));
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&call, PROVIDER_CATALOG, Some(MACHINE), || NOW + 3)
+            .await,
+        Err(EntryFlowError::GrantRevocationsPending)
+    );
+    assert_eq!(row_state(&store, &key), (false, Some(NOW + 2)));
+    call.query = None;
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&call, PROVIDER_CATALOG, Some(MACHINE), || NOW + 3)
+            .await,
+        Err(EntryFlowError::GrantRevocationsPending)
+    );
+    catch_up_shared_use(&store);
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&call, PROVIDER_CATALOG, Some(MACHINE), || NOW + 4)
+            .await
+            .unwrap(),
+        cached
+    );
+    call.query = Some(crate::secret::SecretString::new("page=2".into()));
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&call, PROVIDER_CATALOG, Some(MACHINE), || NOW + 4)
+            .await
+            .unwrap()["status"],
+        "released"
+    );
+
+    call.query = Some(crate::secret::SecretString::new("page=3".into()));
     let during_mint = Arc::clone(&store);
     let held = key.id.clone();
     store.before_token_commit(move || during_mint.with_fleet_record_transaction(|tx| {
@@ -605,11 +663,11 @@ async fn fleet_token_release_rechecks_hold_after_mint_before_commit() {
     }).unwrap());
     assert_eq!(
         store
-            .use_flow_entry_on_machine(&call, PROVIDER_CATALOG, Some(MACHINE), || NOW + 2)
+            .use_flow_entry_on_machine(&call, PROVIDER_CATALOG, Some(MACHINE), || NOW + 5)
             .await,
         Err(EntryFlowError::CredentialReplaced)
     );
-    assert_eq!(row_state(&store, &key), (true, None));
+    assert_eq!(row_state(&store, &key), (true, Some(NOW + 4)));
 }
 
 fn asked_cards(store: &EncryptedStore) -> i64 {
@@ -779,6 +837,12 @@ fn a_removed_computer_uses_no_permission_for_a_day_or_one_use_until_it_returns()
                 )
             })
             .unwrap();
+        if duration == "session" {
+            assert!(matches!(ask(40), Ok(FleetAgentUse::Released(_))));
+            hold_shared_use(&store);
+            assert!(matches!(ask(41), Ok(FleetAgentUse::Released(_))));
+            catch_up_shared_use(&store);
+        }
         store.record_removal_from_account(true).unwrap();
         assert_eq!(
             ask(50).err(),
@@ -885,6 +949,107 @@ fn a_card_saved_before_the_removal_is_sent_only_after_the_return() {
 }
 
 #[tokio::test]
+async fn waiting_fleet_card_does_not_release_or_get_replaced_during_a_hold() {
+    use crate::store::{FleetAgentUseAttempt, FleetCardMode};
+
+    let (_dir, _, store) = secret_rig();
+    set_scope(&store, ORIGINAL);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)",
+                [format!("fed-computer:{MACHINE}")],
+            )
+        })
+        .unwrap();
+    let asking = AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: "H".into(),
+        epoch: 1,
+    };
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &asking,
+        agent_id: Some(AGENT),
+    };
+    let call = SecretUseByTarget {
+        sender: SecretSender::Aft,
+        scope: asking.clone(),
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: Some(AGENT.into()),
+        target: flow_call().target,
+    }
+    .with_name("sample".into());
+    let Ok(FleetAgentUse::ApprovalRequired {
+        card: Some(card), ..
+    }) = ask_for_sample(&store, 1)
+    else {
+        panic!("expected a card before the hold");
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let built = guard
+        .prepare_local_fleet_permission(
+            &store,
+            2,
+            SecretPreparation::Agent {
+                name: &call.name,
+                stamp,
+                duration: AgentPermissionDuration::Permanent { workers: false },
+                request_id: &card.request_id,
+                generation: 1,
+            },
+        )
+        .unwrap();
+
+    let before = asked_cards(&store);
+    hold_shared_use(&store);
+    let paused = Some(SecretError::GrantRevocationsPending.into());
+    assert_eq!(ask_for_sample(&store, 3).err(), paused);
+    assert_eq!(
+        store
+            .fleet_agent_use_fresh_card(MACHINE, stamp, &asking, &call, || 3)
+            .err(),
+        paused
+    );
+    assert_eq!(asked_cards(&store), before);
+
+    let (key, _) = apply_prepared(&guard, &store, &built, Some(&card.request_id), 4).await;
+    assert_eq!(ask_for_sample(&store, 5).err(), paused);
+    let attempt = |fresh, now| {
+        store.fleet_agent_use_with_card_mode(
+            MACHINE,
+            stamp,
+            &asking,
+            &call,
+            fresh,
+            FleetCardMode::Old,
+            || now,
+        )
+    };
+    assert!(matches!(
+        attempt(false, 5),
+        Ok(FleetAgentUseAttempt::SharedPaused)
+    ));
+    assert_eq!(row_state(&store, &key), (false, None));
+    assert_eq!(asked_cards(&store), before);
+    catch_up_shared_use(&store);
+    assert!(matches!(
+        ask_for_sample(&store, 6),
+        Ok(FleetAgentUse::Released(_))
+    ));
+    assert_eq!(row_state(&store, &key), (false, Some(6)));
+    store.grant_revoke_barrier().arm();
+    assert_eq!(attempt(false, 7).err(), paused);
+    assert!(matches!(
+        attempt(true, 7),
+        Ok(FleetAgentUseAttempt::Done(
+            FleetAgentUse::ApprovalRequired { .. }
+        ))
+    ));
+}
+
+#[tokio::test]
 async fn a_removed_computer_gives_an_automation_neither_a_secret_nor_a_saved_key() {
     let (_dir, _, store) = secret_rig();
     set_scope(&store, "header:X-Api-Key");
@@ -962,4 +1127,33 @@ async fn a_removed_computer_gives_an_automation_neither_a_secret_nor_a_saved_key
             assert_eq!(entry.unwrap(), "released");
         }
     }
+
+    hold_shared_use(&store);
+    assert_eq!(
+        store
+            .secret_flow_use_on_machine(&secret_use, Some(MACHINE), || 6)
+            .err(),
+        Some(SecretError::GrantRevocationsPending),
+    );
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&entry_use, PROVIDER_CATALOG, Some(MACHINE), || 6)
+            .await,
+        Err(EntryFlowError::GrantRevocationsPending),
+    );
+    catch_up_shared_use(&store);
+    assert_eq!(
+        store
+            .secret_flow_use_on_machine(&secret_use, Some(MACHINE), || 7)
+            .unwrap()
+            .reply["status"],
+        "released"
+    );
+    assert_eq!(
+        store
+            .use_flow_entry_on_machine(&entry_use, PROVIDER_CATALOG, Some(MACHINE), || 7)
+            .await
+            .unwrap()["status"],
+        "released"
+    );
 }

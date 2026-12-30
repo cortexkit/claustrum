@@ -189,7 +189,7 @@ type Flight = watch::Receiver<Option<Mint>>;
 #[cfg(test)]
 type TestClock = Arc<dyn Fn() -> i64 + Send + Sync>;
 #[cfg(test)]
-type AfterHandoff = Box<dyn FnOnce() + Send>;
+type HandoffHook = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct Entry {
@@ -210,7 +210,9 @@ pub(crate) struct PolicyTokens {
     #[cfg(test)]
     pub(crate) joined: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     #[cfg(test)]
-    pub(crate) after_handoff: Mutex<Option<AfterHandoff>>,
+    pub(crate) before_handoff: Mutex<Option<HandoffHook>>,
+    #[cfg(test)]
+    pub(crate) after_handoff: Mutex<Option<HandoffHook>>,
 }
 
 impl PolicyTokens {
@@ -365,7 +367,7 @@ impl PolicyTokens {
                 .await
             {
                 Ok(candidate) => candidate,
-                Err(error) if !retry => {
+                Err(error) => {
                     let store = Arc::clone(store);
                     let module_id = Arc::clone(&module_id);
                     let request = Arc::clone(&request);
@@ -378,12 +380,21 @@ impl PolicyTokens {
                     .await;
                     match current {
                         Ok(Ok(current))
-                            if current.record.key != key.record
+                            if !retry
+                                && current.record.key != key.record
                                 && current.repositories == key.repositories
                                 && current.permissions == key.permissions =>
                         {
                             record = current.record;
                             continue;
+                        }
+                        Ok(Err(failure))
+                            if matches!(
+                                failure.error,
+                                PolicyTokenError::GrantPaused | PolicyTokenError::GrantNotInEffect
+                            ) =>
+                        {
+                            return Err(failure.into());
                         }
                         Ok(Err(failure))
                             if failure.mode.is_none()
@@ -398,8 +409,11 @@ impl PolicyTokens {
                         _ => return Err(error.in_mode(Some("grants"))),
                     }
                 }
-                Err(error) => return Err(error.in_mode(Some("grants"))),
             };
+            #[cfg(test)]
+            if let Some(probe) = self.before_handoff.lock().unwrap().take() {
+                probe();
+            }
             let decision = deadline.recheck(store.grant_revoke_barrier(), || async {
                 let store = Arc::clone(store);
                 let module_id = Arc::clone(&module_id);

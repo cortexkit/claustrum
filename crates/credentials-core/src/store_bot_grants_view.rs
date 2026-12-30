@@ -24,6 +24,8 @@ pub struct BotGrantsSnapshot {
     pub bindings: Vec<BotGrantBinding>,
     #[serde(skip)]
     pub next_expiry_ms: Option<u64>,
+    #[serde(skip)]
+    pub shared_paused: bool,
 }
 
 struct Recorded {
@@ -139,12 +141,13 @@ impl Projection {
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
     }
 
-    fn snapshot(self, generation: u64) -> BotGrantsSnapshot {
+    fn snapshot(self, generation: u64, shared_paused: bool) -> BotGrantsSnapshot {
         BotGrantsSnapshot {
             mode: "grants",
             generation,
             bindings: self.bindings,
             next_expiry_ms: self.next_expiry_ms,
+            shared_paused,
         }
     }
 }
@@ -206,7 +209,10 @@ impl EncryptedStore {
             } else {
                 recorded.generation
             };
-            Ok(Ok(Some(view.snapshot(generation))))
+            let records = FleetRecordTransaction::for_read(tx, self);
+            let fleet = records.current_fleet()?;
+            let shared_paused = !fleet.is_empty() && records.fleet_is_paused(&fleet)?;
+            Ok(Ok(Some(view.snapshot(generation, shared_paused))))
         };
         let read = self.store.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;

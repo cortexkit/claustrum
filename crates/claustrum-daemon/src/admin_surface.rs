@@ -678,7 +678,7 @@ impl AdminSurface {
         params: &serde_json::Value,
         fresh_card: bool,
         card: credentials_core::store::OwnCardLifetime,
-    ) -> Result<crate::secret_use::UseAnswer, crate::secret_use::NeedsCardLifetime> {
+    ) -> Result<crate::secret_use::AgentUseAnswer, crate::secret_use::NeedsCardLifetime> {
         crate::secret_use::serve_agent_use(
             self.engine.store(),
             self.fleet_machine.as_deref(),

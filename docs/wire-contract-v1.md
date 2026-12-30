@@ -9776,6 +9776,10 @@ version, sealed-record digest, repository set and permissions can share one mint
 and can reuse the result until five minutes before expiry.
 The shared mint has 30 seconds for installation discovery and token exchange
 together. It returns `github_unavailable` if the deadline passes.
+For shared credentials, the transaction that records use makes the final
+authorization check after provider work; a use committed before the hold
+acknowledgment belongs before that acknowledgment.
+
 No writer transaction is held during the GitHub call. Before handing out any
 token, the writer transaction rechecks the role, the caller’s exact grant, the
 fleet grant and scope, credential row and token expiry. The handoff commit decides

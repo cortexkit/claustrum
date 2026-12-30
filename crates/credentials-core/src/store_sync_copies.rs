@@ -120,6 +120,7 @@ impl EncryptedStore {
             let domain = apply::Domain::from_db(&row.get::<_, String>(0)?)?;
             let name: String = row.get(1)?;
             let backing: String = row.get(2)?;
+            // Writes normally discard local-only names from sync backing and retained lists.
             if local_only.contains(domain, &name)
                 || name.starts_with("signing:")
                 || name.starts_with("kem:")
@@ -131,6 +132,7 @@ impl EncryptedStore {
             let owned: Option<String> = row.get(3)?;
             let source_owner: Option<String> = row.get(4)?;
             let source_id: Option<String> = row.get(5)?;
+            // The schema requires a known version whenever a source owner is recorded.
             let source_version = row
                 .get::<_, Option<i64>>(6)?
                 .and_then(|v| u64::try_from(v).ok());

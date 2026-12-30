@@ -1,5 +1,7 @@
 use super::*;
-use crate::store::{CopiesEvidence, CopiesItem, CopiesListAccess, CopiesListCaller};
+use crate::store::{
+    CopiesEvidence, CopiesItem, CopiesListAccess, CopiesListCaller, SetCategoryMode, SyncWriteTarget,
+};
 
 const LOCAL: &str = "apikey:local";
 const THIRD: &str = "apikey:third";
@@ -82,6 +84,40 @@ fn copies_evidence_uses_only_the_chosen_peer_and_older_held_versions() {
     assert_eq!(text(&store, "SELECT CAST(total_changes() AS TEXT)"), before);
     assert_eq!(count(&store, "audit_log"), audit);
     assert!(!changes.has_changed().unwrap());
+
+    let moved_box = "dddddddddddddddddddddddddddddddd";
+    let public = peer.ensure_sync_key().unwrap();
+    let record_target = |stream_key| {
+        store
+            .record_verified_sync_target(
+                &SyncWriteTarget {
+                    fingerprint: A,
+                    stream_key,
+                    box_id: moved_box,
+                    key: &public,
+                },
+                None,
+                || true,
+            )
+            .unwrap();
+    };
+    let capture_at_new_box = |stream_key| {
+        store
+            .capture_copies_evidence(A, stream_key, moved_box, &access())
+            .unwrap()
+            .unwrap()
+    };
+
+    // A verified box move can reach the store before the next list. The old box's
+    // publications do not belong to the new box, but the held receipt still counts.
+    record_target("pair");
+    let moved = capture_at_new_box("pair").unwrap();
+    assert_eq!(credential_ids(&store, &moved), [LOCAL]);
+
+    // A key change closes the earlier stream before its retained list is replaced.
+    record_target("new-key");
+    assert!(capture_at_new_box("pair").is_none());
+    assert!(capture_at_new_box("new-key").is_none());
 }
 
 #[test]
@@ -201,6 +237,132 @@ fn copies_evidence_never_maps_a_peer_item_by_a_local_only_or_lent_name() {
     assert!(store.remote_record(LENT).unwrap().is_some());
     assert!(credential_ids(&store, &before).is_empty());
     assert!(credential_ids(&store, &capture(&store, A, "pair").unwrap()).is_empty());
+}
+
+#[test]
+fn copies_evidence_does_not_pin_a_credential_classified_as_runtime_at_check_time() {
+    let (_root, store) = rig("copies-runtime", 71);
+    let record = VaultRecord::new_static(CredentialKind::ApiKey, "local", b"own".to_vec(), None);
+    store.create(LOCAL, &record).unwrap();
+    let set_runtime = |mode| {
+        assert!(store
+            .set_categories_audited(
+                LOCAL,
+                mode,
+                &["module-runtime".to_owned()],
+                AuditCtx::admin(AuditOp::SetCategory),
+            )
+            .unwrap());
+    };
+    set_runtime(SetCategoryMode::Add);
+    let incarnation = store.credential_incarnation(LOCAL).unwrap();
+    let (own_item, version) = live_owned(&store, LOCAL);
+    let mut peer_list = list(1, &[credential(X, A, ID, 1, b"peer")], &[]);
+    peer_list["for_you"]["held"] = json!([{"item_id":own_item, "version":version}]);
+    assert_eq!(receive(&store, A, 1, &peer_list), SyncApplyOutcome::Applied);
+
+    let proof = capture(&store, A, "pair").unwrap();
+    assert_eq!(credential_ids(&store, &proof), [ID]);
+    set_runtime(SetCategoryMode::Remove);
+    assert_eq!(store.credential_incarnation(LOCAL).unwrap(), incarnation);
+    assert_eq!(
+        credential_ids(&store, &capture(&store, A, "pair").unwrap()),
+        [ID, LOCAL]
+    );
+    assert_eq!(credential_ids(&store, &proof), [ID]);
+}
+
+#[test]
+fn copies_evidence_omits_a_replaced_secret_with_the_same_name_and_kind() {
+    let (_root, store) = rig("copies-secret-replacement", 70);
+    let publish = |version, material: &[u8]| {
+        assert_eq!(
+            receive(
+                &store,
+                A,
+                version,
+                &list(version, &[secret(A, version, "", material)], &[]),
+            ),
+            SyncApplyOutcome::Applied
+        );
+    };
+    let list_evidence = |proof: &CopiesEvidence| {
+        store
+            .list_copies_evidence(proof, &access())
+            .unwrap()
+            .unwrap()
+    };
+    let assert_demo = |proof: &CopiesEvidence| {
+        assert!(matches!(
+            list_evidence(proof).as_slice(),
+            [CopiesItem::Secret { name, kind, .. }] if name == "demo" && kind == "agent_api_key"
+        ));
+    };
+
+    publish(1, b"original");
+    let proof = capture(&store, A, "pair").unwrap();
+    assert_demo(&proof);
+    publish(2, b"replacement");
+    assert_demo(&capture(&store, A, "pair").unwrap());
+    assert!(list_evidence(&proof).is_empty());
+}
+
+#[test]
+fn copies_evidence_cannot_be_listed_after_the_phone_registration_is_removed() {
+    use crate::{
+        agent_secret::SecretError,
+        federation::{ApproverClass, ApproverDevice, ApproverPairing, PhoneProof},
+    };
+
+    let (_root, store) = rig("copies-phone-registration", 72);
+    assert_eq!(
+        receive(&store, A, 1, &list(1, &[credential(X, A, ID, 1, b"peer")], &[])),
+        SyncApplyOutcome::Applied
+    );
+    let device = ApproverDevice {
+        class: ApproverClass::Phone,
+        fingerprint: B,
+    };
+    let pairing = ApproverPairing {
+        id: "phone-pair".into(),
+        approval_key_fingerprint: None,
+        phone_proof: PhoneProof::Unreported,
+    };
+    store.with_raw_conn(|conn| conn.execute(
+        "INSERT INTO secret_phone_keys (fingerprint, pairing_id, deposit_pub, approval_pub, created_at_ms)
+         VALUES (?1, ?2, zeroblob(32), zeroblob(65), 0)",
+        params![device.fingerprint, pairing.id],
+    )).unwrap();
+    let phone = |pairing| CopiesListAccess {
+        caller: CopiesListCaller::Phone(device, pairing),
+        ..access()
+    };
+    let registered = phone(Some(&pairing));
+    let proof = store
+        .capture_copies_evidence(A, "pair", A, &registered)
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let list_evidence =
+        |phone: &CopiesListAccess<'_>| store.list_copies_evidence(&proof, phone).unwrap();
+    assert!(matches!(
+        list_evidence(&registered).unwrap().as_slice(),
+        [CopiesItem::Credential { id, .. }] if id == ID
+    ));
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "DELETE FROM secret_phone_keys WHERE fingerprint = ?1 AND pairing_id = ?2",
+                params![device.fingerprint, pairing.id],
+            )
+        })
+        .unwrap();
+    for phone in [registered, phone(None)] {
+        assert_eq!(
+            list_evidence(&phone).err(),
+            Some(SecretError::PhoneNotRegistered.body())
+        );
+    }
 }
 
 #[test]

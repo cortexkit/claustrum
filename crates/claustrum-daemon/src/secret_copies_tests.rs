@@ -90,11 +90,14 @@ async fn copies_check_rejects_self_phones_duplicate_computers_and_unreadable_ros
     let self_fp = federation::sharing::decode_snapshot(&roster(json!([])))
         .unwrap()
         .own_fingerprint;
+    let self_device =
+        json!({"fingerprint":self_fp,"class":"computer","pairing_id":"self-pair","shares":[]});
     let computer = json!({"fingerprint":OTHER,"class":"computer","pairing_id":"p1","shares":[]});
     let phone = json!({"fingerprint":PHONE,"class":"phone","pairing_id":"p2","shares":[]});
     let deadline = Instant::now() + PHONE_OP_DEADLINE;
     for (body, fingerprint, reason) in [
         (roster(json!([])), self_fp.as_str(), "not_paired"),
+        (roster(json!([self_device])), self_fp.as_str(), "not_paired"),
         (roster(json!([phone])), PHONE, "not_paired"),
         (roster(json!([computer, computer])), OTHER, "not_paired"),
         (json!({"devices":"not an array"}), OTHER, "unknown"),
@@ -102,7 +105,8 @@ async fn copies_check_rejects_self_phones_duplicate_computers_and_unreadable_ros
     ] {
         assert!(
             matches!(source(None, deadline, body, fingerprint.to_owned(), None).await,
-            Source::Unavailable(actual) if actual == reason)
+            Source::Unavailable(actual) if actual == reason),
+            "expected {reason} for {fingerprint}"
         );
     }
 }

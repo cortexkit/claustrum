@@ -1139,6 +1139,13 @@ show the outcomes and list the codes. The
 [v1.1 samples](../crates/credentials-module/tests/fixtures/github-bot-create-json-v1.1/README.md)
 also show the outcomes for `--continue`.
 
+For a saved bot's notices, an app can run `ck auth github-app relay-retry --slug <slug> --json`.
+It prints exactly one JSON line: `done` with the slug on success, or `refused` with a code
+and a fixed message on failure. Exit codes are the same as without `--json`. The
+[relay retry samples](../crates/credentials-module/tests/fixtures/github-bot-relay-retry-json-v1/README.md)
+show examples. A missing `--slug` or an invalid slug returns `invalid_params` on stdout;
+an unknown flag or a flag without its value is refused on stderr before the command starts.
+
 ### Fonso secrets: keys a Fonso uses without seeing them
 
 Fonso secrets are a separate record kind that no credential id, handle, credential grant

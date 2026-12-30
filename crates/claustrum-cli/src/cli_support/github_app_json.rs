@@ -75,6 +75,14 @@ const REFUSALS: &[(&str, &str)] = &[
         "The bot is switched off in the vault.",
     ),
     (
+        "github_app_no_relay",
+        "This bot has no place for its notices.",
+    ),
+    (
+        "github_app_rotation_pending",
+        "The bot's webhook secret is still being changed.",
+    ),
+    (
         "github_app_install_mismatch",
         "GitHub reported a different bot.",
     ),
@@ -187,6 +195,10 @@ enum Line<'a> {
         notices: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         notice_issue: Option<&'static str>,
+    },
+    #[serde(rename = "done")]
+    RetryDone {
+        slug: &'a str,
     },
     Refused {
         code: &'static str,
@@ -355,6 +367,26 @@ fn is_start_page(url: &str) -> bool {
 /// Report a failure that came before any step.
 pub(super) fn refuse(out: impl Write, refused: Refused) -> CliError {
     JsonLines::new(out).refuse(refused)
+}
+
+pub(super) fn refuse_retry(out: impl Write, refused: Refused) -> CliError {
+    let mut lines = JsonLines::new(out);
+    let exit = refused.error.exit_code();
+    let line = Line::Refused {
+        code: refused.code,
+        message: sentence(refused.code),
+        slug: None,
+    };
+    match lines.write(&line) {
+        Ok(()) => CliError::Reported(exit),
+        Err(unread) => unread.into(),
+    }
+}
+
+pub(super) fn retry_done(out: impl Write, slug: &str) -> Result<(), CliError> {
+    JsonLines::new(out)
+        .write(&Line::RetryDone { slug })
+        .map_err(Into::into)
 }
 
 pub(super) fn run_create(

@@ -607,7 +607,7 @@ fn doctor_custody_mismatch_advice_only_uses_proven_store_state() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&db, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o000)).unwrap();
         // The superuser can read it anyway; then this repeats the check above.
         assert_uncertain_mismatch(&vault.check(Mode::Full));
     }

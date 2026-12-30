@@ -230,7 +230,8 @@ impl EncryptedStore {
                 let sign_in = kind == "site_login" && r.get(15)?;
                 let covered = crate::store::secret_coverage::covered_column(r, 16)?;
                 let signed: Option<String> = r.get(17)?;
-                let label = if let Some(label) = reviewed_permission_label(conn, &name, covered.as_deref(), signed.as_deref(), sign_in)? {
+                let (label, covers) = reviewed_permission(conn, &name, covered.as_deref(), signed.as_deref(), sign_in)?;
+                let label = if let Some(label) = label {
                     label
                 } else if sign_in {
                     let sites = match &raw {
@@ -255,6 +256,7 @@ impl EncryptedStore {
                 if let Some(agent) = r.get::<_,Option<String>>(1)? { row["agent_id"]=json!(agent);row["holder"]["agent_id"]=json!(agent); }
                 if r.get::<_,String>(9)? != "permanent" { row["expires_at_ms"]=json!(r.get::<_,i64>(10)?); }
                 if let Some(card) = r.get::<_,Option<String>>(12)? { row["card_ref"]=json!(card); }
+                if let Some(covers) = covers { row["covers"] = covers; }
                 Ok(row)
             })?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut grants = rows;
@@ -1880,37 +1882,33 @@ fn extended_permission_scope_label(
     }
 }
 
-fn reviewed_permission_label(
+fn reviewed_permission(
     conn: &rusqlite::Connection,
     name: &str,
     covered: Option<&str>,
     destination: Option<&str>,
     sign_in: bool,
-) -> rusqlite::Result<Option<String>> {
+) -> rusqlite::Result<(Option<String>, Option<Value>)> {
     let Some((incarnation, scope)) =
         crate::store::fleet_records::secrets::secret_scope(conn, name)?
     else {
-        return Ok(None);
+        return Ok((None, None));
     };
-    let reviewed = destination
-        .and_then(|raw| crate::store::secret_coverage::parse_local_destination(scope.kind(), raw));
-    if destination.is_some() && reviewed.is_none() {
-        return Ok(None);
-    }
-    let effective = crate::store::secret_coverage::effective_scope(
+    let view = crate::store::secret_coverage::listed_local(
         conn,
         &incarnation,
         &scope,
-        reviewed.as_ref(),
+        destination,
         covered,
     )?;
-    Ok(effective.and_then(|scope| {
+    let label = view.scope().and_then(|scope| {
         if sign_in && scope.is_site_login() {
             Some(agent_secret::sign_in_label(name, scope.sites()))
         } else {
             crate::fleet_record_guard::secret_scope_label(name, &scope)
         }
-    }))
+    });
+    Ok((label, view.covers(&scope, None)))
 }
 
 /// One `permissions.list` row per live flow grant.
@@ -1928,7 +1926,8 @@ fn flow_permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Val
             let api_key = kind == "agent_api_key";
             let covered = crate::store::secret_coverage::covered_column(r, 14)?;
             let destination: Option<String> = r.get(15)?;
-            let label = if let Some(label) = reviewed_permission_label(conn, &name, covered.as_deref(), destination.as_deref(), false)? {
+            let (label, covers) = reviewed_permission(conn, &name, covered.as_deref(), destination.as_deref(), false)?;
+            let label = if let Some(label) = label {
                 label
             } else if let Some(destination) = destination {
                 crate::store::secret_coverage::parse_local_destination(&kind, &destination)
@@ -1968,6 +1967,12 @@ fn flow_permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Val
             }
             if let Some(card) = r.get::<_,Option<String>>(11)? {
                 row["card_ref"] = json!(card);
+            }
+            if let Some(mut covers) = covers {
+                if let Some(methods) = row.get("methods") {
+                    covers["methods"] = methods.clone();
+                }
+                row["covers"] = covers;
             }
             Ok(row)
         })?

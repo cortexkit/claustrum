@@ -472,6 +472,7 @@ fn secret_list_carries_an_agents_id_and_a_flows_identity() {
             "flow":{"flow_id":"daily-fetch","version":7,"install_id":"install-A"},
             "duration":"version",
             "methods":["GET"],
+            "covers":{"rules":[],"methods":["GET"]},
             "last_use_ms":12
         })
     );

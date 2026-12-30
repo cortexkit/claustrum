@@ -16,8 +16,8 @@ use crate::record::{AgentSsh, AgentSshTarget, CredentialKind, VaultRecord};
 use crate::store::fleet_records::{RecordKey, StoredAction};
 use crate::EncryptedStore;
 
-/// Preserve published samples of lists taken before secret revisions and program places.
-/// Validate the live fields before removing the two members those samples predate.
+/// Preserve published samples from before secrets were editable and associated with programs.
+/// Check the live edit metadata before projecting the older wire shape.
 pub fn project_legacy_secret_list(result: &mut Value) {
     for array in ["secrets", "program_secrets"] {
         if let Some(rows) = result.get_mut(array) {
@@ -26,11 +26,46 @@ pub fn project_legacy_secret_list(result: &mut Value) {
                 let fields = row.as_object_mut().expect("secret row");
                 let actual = fields.remove("programs");
                 let revision = fields.remove("revision").and_then(|value| value.as_u64());
+                if array == "secrets" {
+                    let keeps = fields
+                        .remove("edit_keeps")
+                        .expect("edit_keeps on a saved secret");
+                    assert!(keeps["permissions"].is_u64() && keeps["automations"].is_u64());
+                    fields.remove("behind");
+                    fields.remove("awaits");
+                    remove_covers(row);
+                }
                 assert_eq!(actual, expected, "programs on legacy sample row {row}");
                 assert!(
                     revision.is_some_and(|number| number > 0),
                     "listed secret revision must be positive: {row}"
                 );
+            }
+        }
+    }
+    if let Some(computers) = result
+        .get_mut("other_computers")
+        .and_then(Value::as_array_mut)
+    {
+        for computer in computers {
+            for row in computer["secrets"].as_array_mut().expect("remote secrets") {
+                remove_covers(row);
+            }
+        }
+    }
+}
+
+fn remove_covers(row: &mut Value) {
+    for array in ["grants", "flow_grants", "fleet_grants"] {
+        if let Some(grants) = row.get_mut(array).and_then(Value::as_array_mut) {
+            for grant in grants {
+                if let Some(covers) = grant
+                    .as_object_mut()
+                    .expect("listed grant")
+                    .remove("covers")
+                {
+                    assert!(covers["rules"].is_array() || covers["origins"].is_array());
+                }
             }
         }
     }

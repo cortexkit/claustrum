@@ -141,13 +141,33 @@ fn local_grant(
 ) {
     store
         .with_fleet_record_transaction(|tx| {
+            let covered = match tx.current_secret_scope(name)? {
+                Some((current, scope)) if current == incarnation && local_use.is_none() => {
+                    crate::store::secret_coverage::snapshot(
+                        tx.test_connection(),
+                        incarnation,
+                        &scope,
+                        None,
+                    )?
+                }
+                _ => None,
+            };
             tx.test_execute(
                 "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
                  scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
-                 envelope_sha256, agent_id, local_use, last_use_ms, session_epoch)
+                 envelope_sha256, agent_id, local_use, last_use_ms, session_epoch, covered)
                  VALUES (?1, ?2, ?3, 'reserved:prefrontal', 'head', 'scope', 'scope', ?4,
-                 90000000000, 1, 'digest', ?5, ?6, ?7, 1)",
-                params![id, name, incarnation, duration, AGENT, local_use, last_use],
+                  90000000000, 1, 'digest', ?5, ?6, ?7, 1, ?8)",
+                params![
+                    id,
+                    name,
+                    incarnation,
+                    duration,
+                    AGENT,
+                    local_use,
+                    last_use,
+                    covered
+                ],
             )
         })
         .unwrap();
@@ -210,6 +230,119 @@ fn reports(entries: &[(&str, &RecordKey, GrantStateReport)]) -> GrantStateReport
 
 fn member(machine: &str) -> String {
     format!("fed-computer:{machine}")
+}
+
+#[test]
+fn saved_secret_lists_show_the_signed_flow_destination_and_no_uncovered_rules() {
+    use crate::agent_secret::SecretScope;
+    use crate::test_support::secret_page::{accept_secret_grant, agent_secret, flow_grant_input};
+
+    let (_dir, _, store) = secret_rig();
+    let scope =
+        |input| SecretScope::from_input("agent_api_key", &input, Some("header:X-Api-Key")).unwrap();
+    let live = scope(json!({"host":"x.test"}));
+    agent_secret(&store, "reporting", THIRD, &live);
+    let flow = versioned("reporting", 1).flow;
+    let signed = scope(json!({"host":"x.test","path_prefix":"/reports"}));
+    let input = |scope| {
+        flow_grant_input(
+            &"55".repeat(16),
+            MACHINE,
+            "reporting",
+            scope,
+            &flow,
+            Some(vec!["GET".into()]),
+        )
+    };
+    let grant = accept_secret_grant(&store, FLEET, input(&signed), 5, THIRD);
+    let covers = json!({"rules":[{"host":"x.test","path_prefix":"/reports"}],"methods":["GET"]});
+    let listed = page(&store, &GrantStateReports::default());
+    let row = secret_entry(&listed, "reporting");
+    assert_eq!(row["revision"], 1);
+    assert_eq!(row["edit_keeps"], json!({"permissions":0,"automations":1}));
+    assert_eq!(row["fleet_grants"][0]["covers"], covers);
+    let permissions = store.secret_permissions_list(None, PAGE_NOW).unwrap();
+    assert_eq!(permissions["grants"][0]["covers"], covers);
+    let status = || {
+        store
+            .flow_install_status(&flow.install_id, flow.version, &flow.code_hash, || PAGE_NOW)
+            .unwrap()
+    };
+    assert_eq!(status()["items"][0]["state"], "granted");
+    assert!(status()["items"][0].get("covers").is_none());
+
+    // Missing coverage data must not look like permission for the entire live list.
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "DELETE FROM fleet_secret_covered WHERE grant_id=?1",
+                [&grant.id],
+            )
+        })
+        .unwrap();
+    let listed = page(&store, &GrantStateReports::default());
+    let row = secret_entry(&listed, "reporting");
+    let empty = json!({"rules":[],"methods":["GET"]});
+    assert_eq!(row["edit_keeps"], json!({"permissions":0,"automations":0}));
+    assert_eq!(row["fleet_grants"][0]["covers"], empty);
+    let status = status();
+    assert_eq!(status["items"][0]["state"], "ended");
+    assert_eq!(status["items"][0]["covers"], empty);
+}
+
+#[tokio::test]
+async fn saved_secret_lists_only_project_remote_coverage_for_the_same_item() {
+    use crate::store::{SyncApplyOutcome, SyncReadContext};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let (_dir, _, store) = secret_rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let owner = THIRD;
+    let shared_id = "00000000000000000000000000000090";
+    let other_id = "00000000000000000000000000000091";
+    let scope = json!({"location":"header:X-Api-Key","rules":[{"host":"a.test","path_prefix":""},{"host":"b.test","path_prefix":""}]});
+    let material = crate::agent_secret::SecretMaterial::ApiKey(MATERIAL.to_vec().into());
+    let frame = crate::agent_secret::deposit_plaintext(&material);
+    let item = json!({"item_id":shared_id,"version":1,"owner":owner,"created_at_ms":10,
+        "name":{"domain":"secret","id":"sample"},
+        "value":{"kind":"agent_api_key","scope":scope,"material":STANDARD.encode(frame.expose()),
+        "lineage":"00000000000000000000000000000092","rule_ids":[null,"00000000000000000000000000000093"]}});
+    let list = json!({"kind":"list","generation":"1","items":[item],"notes":[],
+        "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+    let context = SyncReadContext {
+        fingerprint: owner,
+        stream_key: "pair",
+        writer_box: owner,
+        own_box: MACHINE,
+        generation: 1,
+    };
+    assert_eq!(
+        store
+            .apply_verified_sync_list(&context, &serde_json::to_vec(&list).unwrap())
+            .unwrap(),
+        SyncApplyOutcome::Applied
+    );
+
+    let mut input = copy_input(8, OTHER, "sample");
+    input.rows[0].subject.destination.as_mut().unwrap().r#use = json!({"location":"header:X-Api-Key","rules":[
+        {"host":"a.test","path_prefix":"/reports"},{"host":"b.test","path_prefix":"/reports"},{"host":"c.test","path_prefix":"/reports"}]});
+    let copy = keep_copy(&guard, &store, input, 1).await;
+    let listed = |id| {
+        let report = GrantStateReport {
+            sync: Some(json!({"items":[{"item_id":id,"version":1,"in_use":true}]})),
+            ..report(ReportedGrantState::Live, PAGE_NOW)
+        };
+        let reply = page(&store, &reports(&[(OTHER, &copy, report)]));
+        reply["other_computers"][0]["secrets"][0]["fleet_grants"][0].clone()
+    };
+    assert!(listed(other_id).get("covers").is_none());
+    assert_eq!(
+        listed(shared_id)["covers"],
+        json!({
+            "rules":[{"host":"a.test","path_prefix":"/reports"}],
+            "unconfirmed":{"rules":[{"host":"b.test","path_prefix":"/reports"}]}
+        })
+    );
 }
 
 #[tokio::test]

@@ -400,6 +400,41 @@ fn a_live_rule_does_not_release_outside_the_recorded_review() {
 }
 
 #[test]
+fn saved_secret_lists_count_only_live_local_reviews_and_zero_for_unproven_rows() {
+    let (_root, store) = rig("edit-list-live-reviews", 38);
+    let live = api(json!({"host":"api.test"}));
+    let reviewed = api(json!({"host":"api.test", "path_prefix":"/repos/a"}));
+    let incarnation = put(&store, &live, &new_material(), true);
+    grant_recorded_review(&store, &incarnation, &reviewed);
+    local_grant(&store, "missing-set", &incarnation, None);
+    store.fenced_write(|tx| {
+        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,
+          coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,covered,asking_member_id)
+          SELECT 'forwarded',secret_name,incarnation,scope_owner,scope_kind,scope_ref,'scope','permanent',0,1,
+            'fixture',covered,'fed-computer:22222222222222222222222222222222' FROM secret_grants WHERE grant_id='review'", [])
+    }).unwrap();
+    let row = || store.secret_desktop_list(|| 1000).unwrap()["secrets"][0].clone();
+    let listed = row();
+    assert_eq!(
+        listed["edit_keeps"],
+        json!({"permissions":1,"automations":0})
+    );
+    assert_eq!(listed["grants"][1]["covers"], json!({"rules":[]}));
+    assert_eq!(
+        listed["grants"][2]["covers"],
+        json!({"rules":[{"host":"api.test","path_prefix":"/repos/a"}]})
+    );
+
+    store
+        .fenced_write(|tx| tx.execute("UPDATE agent_secrets SET unproven=1 WHERE name=?1", [NAME]))
+        .unwrap();
+    assert_eq!(
+        row()["edit_keeps"],
+        json!({"permissions":0,"automations":0})
+    );
+}
+
+#[test]
 fn a_wildcard_review_does_not_survive_on_an_overlapping_exact_host() {
     let (_root, store) = rig("edit-wildcard-to-exact-review", 38);
     let live = api(json!({"rules":[{"host":"*.example.test"},{"host":"a.example.test"}]}));
@@ -739,7 +774,21 @@ fn a_local_program_value_edit_keeps_its_unsigned_permission_with_the_switch_off(
     let scope = SecretScope::from_input("local_program", &fields, None).unwrap();
     let original = SecretMaterial::LocalProgram(Secret::new("fixture-old-password".into()));
     let incarnation = put(&store, &scope, &original, false);
-    local_grant(&store, "sudo", &incarnation, None);
+    let target = json!({"program":"sudo","use":"sudo_password","target":{"user":"root"},
+        "command":"apt update","workdir":"/home/alice","purpose":"update packages", "expects":"password prompt","undoable":"no"});
+    crate::test_support::secret_page::local_secret_grant(
+        &store,
+        "sudo",
+        NAME,
+        &incarnation,
+        "once",
+        None,
+        Some(crate::test_support::secret_page::LocalUseRequest::Program(
+            &target,
+        )),
+        65_536,
+        None,
+    );
     let password = SecretMaterial::LocalProgram(Secret::new("fixture-new-password".into()));
     let b64url = encoded(&password);
     let edit = SecretEdit {
@@ -766,6 +815,12 @@ fn a_local_program_value_edit_keeps_its_unsigned_permission_with_the_switch_off(
     assert_eq!(reply.incarnation, incarnation);
     assert_eq!(reply.revision, 2);
     assert_eq!(count(&store, "secret_grants"), 1);
+    let listing = store.secret_desktop_list(|| 1000).unwrap();
+    assert_eq!(
+        listing["secrets"][0]["edit_keeps"],
+        json!({"permissions":1,"automations":0})
+    );
+    assert!(listing["secrets"][0]["grants"][0].get("covers").is_none());
     store
         .with_raw_conn(|conn| {
             let (_, found) = store.read_secret_edit_row(conn, NAME)?.unwrap();

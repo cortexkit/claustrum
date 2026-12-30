@@ -10,6 +10,7 @@ use super::{
     secret_preparation::{action_survives, is_checked_use, matches_machine, signs_in},
 };
 use crate::store::fleet_records::{secrets::SecretPin, FleetRecordTransaction, RecordKey};
+use crate::store::secret_coverage::ListedCoverage;
 
 /// The serving state of one of this computer's own accepted grant rows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,6 +46,7 @@ pub(crate) struct OwnSecretGrant {
     pub holder: Value,
     pub expires_at_ms: Option<u64>,
     pub methods: Option<Vec<String>>,
+    pub covers: Option<Value>,
     pub last_use_ms: Option<i64>,
     pub state: OwnGrantState,
     /// Whether it also covers pressing the website's sign-in button.
@@ -99,13 +101,32 @@ pub(crate) fn own_secret_grants(
             if row.subject["id"] != usage.binding_name.as_str() {
                 continue;
             }
+            let mut covered = false;
+            let mut covers = None;
+            if let Some((current, scope)) = tx.current_secret_scope(&usage.binding_name)? {
+                let view = if current == *incarnation && !usage.destination_changed {
+                    tx.listed_secret_coverage(
+                        incarnation,
+                        &scope,
+                        &usage.destination,
+                        usage.covered.as_deref(),
+                    )?
+                } else {
+                    ListedCoverage::default()
+                };
+                covered = view.any();
+                covers = view.covers(
+                    &scope,
+                    usage
+                        .methods
+                        .as_ref()
+                        .map(|methods| json!(methods))
+                        .as_ref(),
+                );
+            }
             let state = if !in_set(&serving) {
                 OwnGrantState::Removed
-            } else if before_start
-                || waits
-                || usage.destination_changed
-                || !matches_current_secret(tx, &usage.binding_name, incarnation, &usage)?
-            {
+            } else if before_start || waits || !covered {
                 OwnGrantState::Held
             } else {
                 OwnGrantState::Live
@@ -117,6 +138,7 @@ pub(crate) fn own_secret_grants(
                 holder: row.holder.clone(),
                 expires_at_ms: grant.expires_at_ms,
                 methods: usage.methods,
+                covers,
                 last_use_ms: usage.last_use_ms,
                 state,
                 sign_in: signs_in(row),
@@ -124,28 +146,6 @@ pub(crate) fn own_secret_grants(
         }
     }
     Ok(listed)
-}
-
-/// Whether the secret still has the incarnation the grant pins and the destination it signs.
-fn matches_current_secret(
-    tx: &FleetRecordTransaction<'_, '_>,
-    name: &str,
-    incarnation: &str,
-    usage: &crate::store::fleet_records::secrets::ListedSecretUse,
-) -> rusqlite::Result<bool> {
-    let Some((current, scope)) = tx.current_secret_scope(name)? else {
-        return Ok(false);
-    };
-    Ok(current == incarnation
-        && tx
-            .secret_coverage(
-                incarnation,
-                &scope,
-                &usage.destination,
-                usage.covered.as_deref(),
-                None,
-            )?
-            .covers_any())
 }
 
 /// The Secrets page holder: `{kind: "agent", agent_id, workers}` or

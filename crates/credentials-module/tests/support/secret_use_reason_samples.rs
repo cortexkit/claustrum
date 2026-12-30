@@ -213,7 +213,7 @@ async fn secret_use_reason_samples_name_each_reason_for_both_agent_senders() {
             "removals from the time away may still be on their way",
         );
     }
-    assert!(removed.2.test_answer_fleet_catch_up(FLEET, 22).unwrap());
+    removed.2.fleet_records_caught_up(FLEET, 22).unwrap();
     for route in sender_routes() {
         let params = use_params(route.saved, &stamp, &route.covered);
         assert_eq!(

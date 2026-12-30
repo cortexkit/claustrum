@@ -700,15 +700,15 @@ impl AdminSurface {
         principal: Option<&Principal>,
         params: &serde_json::Value,
         fresh_card: bool,
-        card: credentials_core::store::OwnCardLifetime,
-    ) -> Result<crate::secret_use::UseAnswer, crate::secret_use::NeedsCardLifetime> {
+        readiness: crate::secret_use::CardReadiness,
+    ) -> Result<crate::secret_use::UseAnswer, crate::secret_use::CardLookup> {
         crate::secret_use::serve_agent_use(
             self.engine.store(),
             self.fleet_machine.as_deref(),
             principal,
             params,
             fresh_card,
-            card,
+            readiness,
             || chrono::Utc::now().timestamp_millis(),
         )
     }

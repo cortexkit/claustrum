@@ -1,15 +1,16 @@
 use crate::{
+    access_cingulate::Cingulate,
     admin_surface::AdminSurface,
     blocking_task,
     federation::remote_read::{SecretForwardAnswer, SecretRoute},
     grant_revoke_wait::{pending_body, Deadline},
     read_surface::ReadSurface,
     secret_ports,
-    secret_use::{is_program_input, sender_call, NeedsCardLifetime, UseAnswer},
+    secret_use::{is_program_input, sender_call, CardLookup, CardReadiness, UseAnswer},
     supervisor_catalog::declares,
     ModuleError,
 };
-use credentials_core::store::{EncryptedStore, OwnCardLifetime};
+use credentials_core::store::{EncryptedStore, FleetCardMode, OwnCardLifetime};
 use serde_json::Value;
 use std::{future::Future, sync::Arc};
 use subc_protocol::Principal;
@@ -82,7 +83,10 @@ pub(crate) async fn serve_secret_call(
         principal,
         method,
         params,
-        card: OwnCardLifetime::Unknown,
+        readiness: CardReadiness {
+            own: OwnCardLifetime::Unknown,
+            fleet: FleetCardMode::Unknown,
+        },
     };
     let mut answer = call.serve_when_ready(Deadline::current()).await;
     // Approvals may have been updated since the vault last read what it can show. The
@@ -115,7 +119,7 @@ pub(crate) async fn serve_secret_call(
     }
 }
 
-type Attempt = Result<Result<UseAnswer, NeedsCardLifetime>, ModuleError>;
+type Attempt = Result<Result<UseAnswer, CardLookup>, ModuleError>;
 
 /// A secret call that this vault serves itself. It is attempted again whenever something had to
 /// be found out first, and every attempt repeats every check.
@@ -125,9 +129,8 @@ struct LocalCall<'a> {
     principal: Option<&'a Principal>,
     method: &'a str,
     params: &'a Value,
-    /// How long the calling module's own card may wait. It is looked up at most once, and only
-    /// for a call that makes a new request. Another call never uses the answer.
-    card: OwnCardLifetime,
+    /// Each answer is used only within this call, including retries after the revoke wait.
+    readiness: CardReadiness,
 }
 
 impl LocalCall<'_> {
@@ -145,7 +148,7 @@ impl LocalCall<'_> {
                 .await?;
             match answer {
                 Ok(answer) => return Ok(answer),
-                Err(NeedsCardLifetime) => self.look_up_card().await,
+                Err(lookup) => self.look_up_card(lookup).await,
             }
         }
     }
@@ -156,18 +159,33 @@ impl LocalCall<'_> {
         loop {
             match self.attempt(fresh_card).await? {
                 Ok(answer) => return Ok(answer),
-                Err(NeedsCardLifetime) => self.look_up_card().await,
+                Err(lookup) => self.look_up_card(lookup).await,
             }
         }
     }
 
-    /// The store isn't held here: the attempt that asked for this has ended without a change.
-    async fn look_up_card(&mut self) {
-        let module = match self.principal {
-            Some(Principal::Reserved { module_id }) => module_id,
-            _ => "",
-        };
-        self.card = secret_ports::own_card_lifetime(self.admin.home().outbound(), module).await;
+    /// The transaction that asked for readiness has ended without creating a card.
+    async fn look_up_card(&mut self, lookup: CardLookup) {
+        let outbound = self.admin.home().outbound();
+        match lookup {
+            CardLookup::OwnLifetime => {
+                let module = match self.principal {
+                    Some(Principal::Reserved { module_id }) => module_id,
+                    _ => "",
+                };
+                self.readiness.own = secret_ports::own_card_lifetime(outbound, module).await;
+            }
+            CardLookup::FleetMode => {
+                self.readiness.fleet = match outbound {
+                    Some(outbound)
+                        if Box::pin(Cingulate::new(outbound).grant_hour_ready()).await =>
+                    {
+                        FleetCardMode::GrantHour
+                    }
+                    _ => FleetCardMode::Old,
+                };
+            }
+        }
     }
 
     fn attempt(&self, fresh_card: bool) -> impl Future<Output = Attempt> + use<> {
@@ -175,11 +193,11 @@ impl LocalCall<'_> {
         let principal = self.principal.cloned();
         let method = self.method.to_owned();
         let params = self.params.clone();
-        let card = self.card;
+        let readiness = self.readiness;
         blocking_task(move || {
             let principal = principal.as_ref();
             if method == "secret.use" {
-                return admin.serve_secret_use(principal, &params, fresh_card, card);
+                return admin.serve_secret_use(principal, &params, fresh_card, readiness);
             }
             Ok(match method.as_str() {
                 "secret.ssh_sign" if fresh_card => admin.serve_fresh_ssh_card(principal, &params),

@@ -625,6 +625,12 @@ fn produce() -> Value {
     }
     let mut listing = rig.phone(&PhoneOperation::List).unwrap();
     credentials_core::test_support::secret_page::project_legacy_secret_list(&mut listing);
+    // This published sample is older than keys for programs, so its list doesn't say that
+    // the vault takes them.
+    assert_eq!(
+        listing.as_object_mut().unwrap().remove("program_keys"),
+        Some(json!(true))
+    );
     assert_eq!(listing["secrets"][0]["grants"].as_array().unwrap().len(), 2);
     assert_eq!(
         listing["ssh_keys"][0]["grants"].as_array().unwrap().len(),

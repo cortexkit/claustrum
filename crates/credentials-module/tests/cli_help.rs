@@ -389,6 +389,18 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                     "{path} refused the flag: {output:?}"
                 );
             }
+            "secret copies-check" | "secret copies" => {
+                // --json selects the answer's form. Without an id the command refuses on
+                // that, never on the flag.
+                let output = home.run(AUTH, &args);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{path}: {output:?}");
+                assert!(output.stdout.is_empty(), "{path}: {output:?}");
+                assert!(
+                    stderr.contains("once with 32") && !stderr.contains("--json"),
+                    "{path} refused the flag: {output:?}"
+                );
+            }
             "move" => {
                 // --json selects the answer's form. Without a sign-in and a computer the
                 // command refuses on those, never on the flag.

@@ -389,13 +389,14 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             \x20 --replace              allow replacing the kept recovery key\n\
             \x20 --from-other-computer  request a key from a connected computer\n\
             \x20 --json                 write one result for --from-other-computer\n\n\
-            FROM ANOTHER COMPUTER\n\
+            NOTES\n\
+            From another computer:\n\
             Leave the vault running. Verify it's you when asked here. The command\n\
             reports whether the request was filed; it doesn't wait for the other\n\
             computer to approve. See ck auth status for progress or to find the key\n\
             ID to select with --expect-id when other computers keep different keys.\n\
             This form does not read recovery material from stdin or a file.\n\n\
-            FROM WORDS OR A FILE\n\
+            From words or a file:\n\
             Stop the vault module before importing from words or a file.\n\
             By default, words and passwords use a hidden prompt (terminal required).\n\
             With --words-stdin or --password-stdin, supply up to 4096 bytes then EOF.\n\
@@ -1097,6 +1098,22 @@ pub(super) fn check_key_path(data_dir: &Path, path: &Path) -> Result<(), CliErro
     resolver::ensure_outside_data_dir(&path, data_dir).map_err(CliError::MasterKey)
 }
 
+/// Refuse key records that this command can't use. If a vault is running, say that instead:
+/// it is asked, and it judges its own records.
+fn validate_for_offline_load(
+    custody: &resolver::Custody,
+    data_dir: &Path,
+    key_path: Option<&Path>,
+) -> Result<(), CliError> {
+    let Err(error) = custody.validate_for_load(key_path) else {
+        return Ok(());
+    };
+    if store_path_in(data_dir).is_file() {
+        let _lease = acquire_store_lease(&descriptor_for(data_dir)).map_err(offline_open_error)?;
+    }
+    Err(CliError::MasterKey(error))
+}
+
 /// Take the lease and open the keyed store for create, import and export. Recover
 /// instead needs a lease without a write-open, since it has no master key yet.
 fn open_offline(
@@ -1104,9 +1121,7 @@ fn open_offline(
     data_dir: &Path,
     key_path: Option<&Path>,
 ) -> Result<EncryptedStore, CliError> {
-    custody
-        .validate_for_load(key_path)
-        .map_err(CliError::MasterKey)?;
+    validate_for_offline_load(custody, data_dir, key_path)?;
     require_existing_store(data_dir)?;
     let descriptor = descriptor_for(data_dir);
     // The writer auto-claims ownerless files. Probe the owner read-only first so
@@ -1180,9 +1195,7 @@ fn open_with_key_path(
 ) -> Result<EncryptedStore, CliError> {
     let key_path = globals.optional("--key-path").map(PathBuf::from);
     let custody = crate::custody_for(data_dir);
-    custody
-        .validate_for_load(key_path.as_deref())
-        .map_err(CliError::MasterKey)?;
+    validate_for_offline_load(&custody, data_dir, key_path.as_deref())?;
     let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
     for path in key_path.iter().chain(env_path.iter()) {
         check_key_path(data_dir, path)?;

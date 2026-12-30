@@ -60,7 +60,9 @@ pub use rotate::{RecoveryRotationError, RecoveryRotationReport};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use rows::overwrite_confirmed_recovery_envelope_for_test;
-pub(crate) use rows::{confirmed_recovery_key_state, RECOVERY_KEY_PENDING_ROW, RECOVERY_KEY_ROW};
+pub(crate) use rows::{
+    confirmed_recovery_key_state, RECOVERY_KEY_PENDING_ROW, RECOVERY_KEY_ROW, WATCHED_KEY_ROWS,
+};
 pub use rows::{
     has_pending_recovery_key, has_recovery_key, read_pending_recovery_key, read_recovery_key,
     ConfirmedRecoveryKeyState, PendingRecoveryKey, RecoveryAudit, RecoveryChange,

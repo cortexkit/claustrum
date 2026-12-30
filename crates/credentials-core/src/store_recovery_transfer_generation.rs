@@ -6,7 +6,7 @@ use super::{EncryptedStore, StoreOpError};
 use crate::{
     federation::{MEMBER_MAPPING_SETTING, SELF_MEMBER_SETTING},
     fleet::RECORD_KEY_ID,
-    recovery::{RECOVERY_KEY_PENDING_ROW, RECOVERY_KEY_ROW},
+    recovery::WATCHED_KEY_ROWS,
     store::{
         federation_store::LOGIN_SHARING_SETTING, fleet_records::REMOVED_FROM_ACCOUNT_SETTING,
         fleet_store::CURRENT_FLEET_SETTING,
@@ -69,7 +69,7 @@ fn install(conn: &Connection) -> rusqlite::Result<()> {
         (
             "vault_secrets",
             "name",
-            &[RECOVERY_KEY_ROW, RECOVERY_KEY_PENDING_ROW][..],
+            &WATCHED_KEY_ROWS[..],
             "OLD.key_id IS NOT NEW.key_id OR OLD.envelope IS NOT NEW.envelope",
         ),
         (
@@ -147,7 +147,7 @@ mod tests {
                         [state, RECORD_KEY_ID],
                     )?;
                 }
-                for row in [RECOVERY_KEY_PENDING_ROW, RECOVERY_KEY_ROW] {
+                for row in WATCHED_KEY_ROWS {
                     tx.execute(
                         "INSERT INTO vault_secrets VALUES (?1, 'sample', X'01')",
                         [row],

@@ -13,6 +13,8 @@ use zeroize::Zeroizing;
 
 pub(crate) const RECOVERY_KEY_ROW: &str = "recovery_key";
 pub(crate) const RECOVERY_KEY_PENDING_ROW: &str = "recovery_key_pending";
+/// For code that only has to notice a change of the kept or the pending key.
+pub(crate) const WATCHED_KEY_ROWS: [&str; 2] = [RECOVERY_KEY_ROW, RECOVERY_KEY_PENDING_ROW];
 
 /// A pending change's on-disk op byte, preserved across interrupted changes.
 #[repr(u8)]

@@ -1085,6 +1085,70 @@ mod tests {
     }
 
     #[test]
+    fn sync_list_withholds_a_secret_with_incomplete_members_from_an_older_peer() {
+        use crate::agent_secret::{self, SecretMaterial};
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use serde_json::json;
+
+        let (_root, store, key) = setup("sync-lineage-withheld");
+        startup_complete(&store);
+        let material = SecretMaterial::ApiKey(b"sample".to_vec().into());
+        let mut value = json!({"kind":"agent_api_key","scope":{
+            "host":"example.com","path_prefix":"","location":"authorization_bearer"},
+            "material":STANDARD.encode(agent_secret::deposit_plaintext(&material).expose())});
+        let (good, incomplete) = store
+            .fenced_write(|tx| {
+                let good = insert_owned_item_tx(
+                    tx,
+                    &store.key,
+                    SyncName::Secret("plain"),
+                    1,
+                    None,
+                    &serde_json::to_vec(&value).unwrap(),
+                )?;
+                value["lineage"] = json!(OWN);
+                let incomplete = insert_owned_item_tx(
+                    tx,
+                    &store.key,
+                    SyncName::Secret("incomplete"),
+                    1,
+                    None,
+                    &serde_json::to_vec(&value).unwrap(),
+                )?;
+                Ok((good, incomplete))
+            })
+            .unwrap();
+        let projected = |write: SyncWrite| {
+            let list: Value = serde_json::from_slice(write.plaintext()).unwrap();
+            list["items"].as_array().unwrap().clone()
+        };
+
+        let items = projected(snapshot(&store, &key, true).unwrap());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["item_id"], good);
+
+        // A capable peer can still receive the incomplete item as unreadable.
+        store
+            .record_sync_peer_features(
+                vec![(
+                    PEER.into(),
+                    STREAM.into(),
+                    vec![super::super::edit_backfill::SECRET_EDIT_CAPABILITY.into()],
+                )],
+                || true,
+            )
+            .unwrap();
+        let items = projected(snapshot(&store, &key, true).unwrap());
+        assert_eq!(items.len(), 2);
+        let item = items
+            .iter()
+            .find(|item| item["item_id"] == incomplete)
+            .unwrap();
+        assert_eq!(item["value"]["lineage"], OWN);
+        assert!(item["value"].get("rule_ids").is_none());
+    }
+
+    #[test]
     fn sync_transport_blocks_lists_during_startup_and_durable_abandonment_refusal() {
         let (_root, store, key) = setup("sync-transport-startup");
         assert!(snapshot(&store, &key, true).is_none());

@@ -945,6 +945,7 @@ fn no_prompt(stand: &StandIn) {
 
 mod secret_edits {
     use super::*;
+    use credentials_core::admin_ops::SecretEditArgs;
 
     const ID: &str = "01HF7YAT000000000000000001";
     const NEXT_ID: &str = "01HF7YAT000000000000000002";
@@ -973,6 +974,33 @@ mod secret_edits {
     fn request(row: &Value, id: &str) -> Value {
         json!({"op":"admin.secret_edit", "v":1, "edit_id":id, "name":NAME,
             "incarnation":row["incarnation"], "revision":row["revision"]})
+    }
+
+    fn edit_header() -> subc_protocol::EnvelopeHeader {
+        Frame::build_with_version(
+            PROTOCOL_VERSION,
+            FrameType::Request,
+            Flags::new(false, Priority::Interactive, false),
+            DESKTOP_CHANNEL,
+            CONFIRM_EPOCH,
+            1,
+            Vec::new(),
+        )
+        .unwrap()
+        .header
+    }
+
+    fn edit_args(row: &Value, scope: Option<Value>, replacement: Option<String>) -> SecretEditArgs {
+        SecretEditArgs {
+            v: 1,
+            edit_id: ID.into(),
+            name: NAME.into(),
+            incarnation: row["incarnation"].as_str().unwrap().into(),
+            revision: row["revision"].as_u64().unwrap(),
+            scope,
+            material_b64url: replacement,
+            items: None,
+        }
     }
 
     fn multi(rig: &Rig, enabled: bool) {
@@ -1191,6 +1219,73 @@ mod secret_edits {
         answer.closed().await;
         assert!(answer.send(()).is_err());
         assert_eq!(snapshot(&rig), before);
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_cannot_commit_after_its_route_is_lost() {
+        let rig = unasked_rig(true, false).await;
+        let (_, mut prompts) = StandIn::hold(&rig.admin);
+        let row = save(&rig, "authorization_bearer").await;
+        let header = edit_header();
+        let epochs = Arc::new(std::sync::Mutex::new(
+            [(header.channel, header.epoch)].into(),
+        ));
+        let edit = edit_args(&row, None, Some(material(b"replacement-fixture-key")));
+        let call = rig.admin.edit_secret_from_desktop(edit, "desktop", header, &epochs, None);
+        tokio::pin!(call);
+        let answer = tokio::select! {
+            answer = prompts.recv() => answer.unwrap(),
+            reply = &mut call => panic!("edit ended before the question: {reply:?}"),
+        };
+        let before = snapshot(&rig);
+        // The confirmation service can already have an answer when the route closes.
+        epochs.lock().unwrap().remove(&header.channel);
+        answer.send(()).unwrap();
+        assert!(call.await.is_none());
+        assert_eq!(snapshot(&rig), before);
+    }
+
+    #[tokio::test]
+    async fn desktop_secret_edit_cancelled_before_review_does_not_save_a_receipt() {
+        use crate::read_surface::confirmed_account_token::Requests;
+
+        let (rig, stand) = setup(true, false, confirmed()).await;
+        let row = save(&rig, "authorization_bearer").await;
+        let header = edit_header();
+        let epochs = Arc::new(std::sync::Mutex::new(
+            [(header.channel, header.epoch)].into(),
+        ));
+        let requests = Requests::default();
+        let pending = requests.register(header).unwrap();
+        requests.cancel(header);
+        // An unchanged scope can write a receipt during review, without asking.
+        let edit = edit_args(&row, Some(json!({"host":api_host()})), None);
+        let reply = rig.admin.edit_secret_from_desktop(edit, "desktop", header, &epochs, Some(pending)).await;
+        let receipts: u32 = db(&rig).query_row(
+            "SELECT count(*) FROM secret_edit_receipts", [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(receipts, 0);
+        assert!(reply.is_none());
+        no_prompt(&stand);
+    }
+
+    #[tokio::test]
+    async fn desktop_edit_question_keeps_200_characters_and_shortens_201() {
+        let (rig, stand) = setup(true, false, refused("operator_declined", json!({"reason":"person"}))).await;
+        let row = save(&rig, "authorization_bearer").await;
+        let host = api_host();
+        let fixed = format!("Edit {NAME}: add {host}/; remove 1 website rule.");
+        for extra in [0, 1] {
+            let prefix = format!("/{}", "x".repeat(200 - fixed.len() + extra));
+            let mut edit = request(&row, ID);
+            edit["scope"] = json!({"host":host, "path_prefix":prefix});
+            assert_eq!(operator(&rig, edit).await["error"]["code"], "approval_declined");
+            let prompt = one_summary(&stand);
+            let name = if extra == 0 { NAME } else { "operations-k…" };
+            assert_eq!(prompt, format!("Edit {name}: add {host}{prefix}; remove 1 website rule."));
+            assert_eq!(prompt.chars().count(), 200);
+            stand.requests.lock().unwrap().clear();
+        }
     }
 
     #[tokio::test]

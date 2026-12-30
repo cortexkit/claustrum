@@ -82,8 +82,12 @@ fn apply_list(store: &EncryptedStore, peer: &str, generation: u64, wire: &Value)
 }
 
 fn legacy_store(label: &str) -> (TestTempDir, EncryptedStore) {
+    store_through(label, PENDING_SHOWN_REVOKES_SCHEMA_VERSION)
+}
+
+fn store_through(label: &str, version: u32) -> (TestTempDir, EncryptedStore) {
     let (root, sqlite) = sqlite(label, SEED);
-    migrate_through_for_test(&sqlite, PENDING_SHOWN_REVOKES_SCHEMA_VERSION).unwrap();
+    migrate_through_for_test(&sqlite, version).unwrap();
     (
         root,
         EncryptedStore::open(sqlite, MasterKey::from_bytes([SEED; 32])).unwrap(),
@@ -694,6 +698,127 @@ fn arriving_unrelated_lineage_ends_permissions_even_with_equal_content_or_the_sa
         assert_eq!(snapshot(&store).revision, 2);
         assert_eq!(use_at(&store, "a.test"), "approval_required");
     }
+}
+
+#[test]
+fn arriving_lineage_for_a_different_version_ends_the_held_rows_permission() {
+    let (_root, store) = rig("arrival-other-held-version", SEED);
+    receive(&store, PEER, 1, item(ITEM, PEER, 1, b"sample", false));
+    reviews(&store, false, false);
+    let before = snapshot(&store);
+    assert_eq!(before.held, (ITEM.into(), 1));
+    assert!(before.lineage.is_none());
+    assert_eq!(use_at(&store, "a.test"), "released");
+
+    let lineage = format!("{ITEM}@2");
+    receive(
+        &store,
+        PEER,
+        2,
+        with_members(
+            item(ITEM, PEER, 2, b"sample", false),
+            &lineage,
+            json!([null]),
+        ),
+    );
+    let after = snapshot(&store);
+    assert_eq!(after.lineage.as_deref(), Some(lineage.as_str()));
+    assert_ne!(after.incarnation, before.incarnation);
+    assert_eq!(use_at(&store, "a.test"), "approval_required");
+}
+
+#[test]
+fn arriving_key_with_a_different_location_ends_the_old_permission() {
+    let (_root, store) = rig("arrival-other-location", SEED);
+    receive(
+        &store,
+        PEER,
+        1,
+        with_members(
+            item(ITEM, PEER, 1, b"sample", false),
+            NEW_LINEAGE,
+            json!([null]),
+        ),
+    );
+    reviews(&store, false, false);
+    let before = snapshot(&store);
+    assert_eq!(use_at(&store, "a.test"), "released");
+
+    let mut next = with_members(
+        item(ITEM, PEER, 2, b"sample", false),
+        NEW_LINEAGE,
+        json!([null]),
+    );
+    next["value"]["scope"]["location"] = json!("header:X-Api-Key");
+    receive(&store, PEER, 2, next);
+    let after = snapshot(&store);
+    assert_eq!(after.held, (ITEM.into(), 2));
+    assert_ne!(after.incarnation, before.incarnation);
+    assert_eq!(use_at(&store, "a.test"), "approval_required");
+}
+
+#[test]
+fn arriving_login_does_not_keep_the_program_key_row() {
+    use crate::store::secret_program_places::{SecretProgramFile, SecretProgramPlaceOwner};
+
+    let (root, store) = store_through(
+        "arrival-other-kind",
+        SECRET_PROGRAM_PLACE_READING_SCHEMA_VERSION,
+    );
+    let mut first = item(ITEM, PEER, 1, b"sample", false);
+    first["value"]["scope"] = json!({"rules":[]});
+    receive(&store, PEER, 1, first);
+    let store = migrate(&root, store);
+    let before = snapshot(&store);
+    assert_eq!(before.held, (ITEM.into(), 1));
+    assert!(before.lineage.is_none());
+    let path = "/usr/local/bin/fixture";
+    store
+        .add_secret_program_place(
+            SecretProgramPlaceOwner {
+                machine_id: Some(OWN),
+                name: NAME,
+                incarnation: &before.incarnation,
+            },
+            path,
+            &SecretProgramFile {
+                file: path.into(),
+                size: 37,
+                sha256: "1a".repeat(32),
+            },
+            1,
+        )
+        .unwrap();
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM secret_program_places"),
+        1
+    );
+
+    let login = SecretMaterial::SiteLogin {
+        username: "fixture-user".to_owned().into(),
+        password: "fixture-password".to_owned().into(),
+        otpauth: None,
+    };
+    let SecretScope::ApiKey { host, .. } = scope(false) else {
+        panic!("expected a single website");
+    };
+    let mut next = item(CHOICE, PEER, 1, b"sample", false);
+    next["value"] = json!({"kind":"site_login", "scope":{"origin":format!("https://{host}")},
+        "material":STANDARD.encode(agent_secret::deposit_plaintext(&login).expose())});
+    receive(
+        &store,
+        PEER,
+        2,
+        with_members(next, &anchor(), json!([null])),
+    );
+    let after = snapshot(&store);
+    assert_eq!(after.held, (CHOICE.into(), 1));
+    assert_ne!(after.incarnation, before.incarnation);
+    assert_eq!(after.revision, 1);
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM secret_program_places"),
+        0
+    );
 }
 
 #[test]

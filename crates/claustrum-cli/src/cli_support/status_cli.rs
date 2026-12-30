@@ -642,6 +642,10 @@ struct StatusJson<'a> {
     fleet_recovery_key_known: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_transfer: Option<&'a status_view::Progress>,
+    /// True if the running vault can get the recovery key from another computer; absent if
+    /// it can't, or didn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_transfer_supported: Option<bool>,
     #[serde(flatten)]
     catalog_copy: Option<credentials_core::charge_basis::CatalogCopyStatus>,
     /// Sign-ins on their way to another computer; absent when there is none.
@@ -764,6 +768,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             fleet_recovery_key_conflict,
             fleet_recovery_key_known: result["fleet_recovery_key_known"].as_bool() == Some(true),
             recovery_transfer,
+            recovery_transfer_supported: transfer_view.is_some().then_some(true),
             catalog_copy,
             moving: leaving
                 .iter()

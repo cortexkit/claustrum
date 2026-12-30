@@ -376,8 +376,10 @@ fn recovery_transfer_status_samples_show_progress_without_exposing_other_status_
             _ => panic!("unknown status sample: {case}"),
         };
         let mut expected = base_status.clone();
-        if let Some(value) = sample.get("recovery_transfer") {
-            expected["recovery_transfer"] = value.clone();
+        for member in ["recovery_transfer", "recovery_transfer_supported"] {
+            if let Some(value) = sample.get(member) {
+                expected[member] = value.clone();
+            }
         }
         assert_eq!(result, expected, "{case}");
     }
@@ -403,6 +405,7 @@ fn recovery_transfer_status_without_an_answer_shows_only_a_recorded_final() {
         set_progress(&vault, phase, None);
         for value in [vault.json_status(), online(TransferReply::Lost)] {
             assert_eq!(value.get("recovery_transfer"), None, "{phase:?}");
+            assert_eq!(value.get("recovery_transfer_supported"), None, "{phase:?}");
             assert_eq!(value["recovery_change_pending"], true);
         }
     }
@@ -410,6 +413,7 @@ fn recovery_transfer_status_without_an_answer_shows_only_a_recorded_final() {
     set_progress(&vault, SavedPhase::Stored, None);
     for value in [vault.json_status(), online(TransferReply::Refused)] {
         assert_eq!(value["recovery_transfer"], progress("stored", None));
+        assert_eq!(value.get("recovery_transfer_supported"), None);
         assert!(value["recovery_key_id"].is_null(), "stored is historical");
     }
     let answered = online(TransferReply::Answer(transfer_status(
@@ -422,6 +426,7 @@ fn recovery_transfer_status_without_an_answer_shows_only_a_recorded_final() {
         None,
         "do not use the store over a reply"
     );
+    assert_eq!(answered["recovery_transfer_supported"], true);
     set_progress(
         &vault,
         SavedPhase::Expired,

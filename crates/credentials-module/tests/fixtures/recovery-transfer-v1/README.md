@@ -30,7 +30,8 @@ Regenerate these two files by running
 codes for Setup. The CLI tests check them against scripted local admin replies;
 these samples do not record a real transfer or a real user's computers.
 
-`cli-status.jsonl` samples the optional `recovery_transfer` member of
+`cli-status.jsonl` samples the optional `recovery_transfer` and
+`recovery_transfer_supported` members of
 `ck auth status --json` after those outcomes. In `setup_skip`, Setup did not
 call import and there is no attempt to report. A lost start reply has no
 request ID in the command output, but a later status can show the filed

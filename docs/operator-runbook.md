@@ -3308,7 +3308,9 @@ means check status rather than assume the vault did nothing. A request can still
 allowed later on a device the giving computer trusts. On any refusal, offer import
 from words or a file instead.
 
-`ck auth status --json` includes `recovery_transfer` when there is an outcome or
+`ck auth status --json` has `recovery_transfer_supported: true` if the running vault
+can import from another computer. If the member is absent, don't offer that option.
+It includes `recovery_transfer` when there is an outcome or
 progress to report. A `stored` outcome is historical and does not say which key
 is kept now. A restarted vault can report an uncommitted attempt as `interrupted`,
 or an uncertain commit as `unfinished`. Check the current key and

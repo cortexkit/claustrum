@@ -2505,7 +2505,7 @@ pub use declared_grants::{
 use grants::reserved_account_token_audience;
 pub use grants::{
     account_token_audience_admits, account_token_lifetime_s, ACCOUNT_TOKEN_AUDIENCES,
-    BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE,
+    BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE, RESTORE_AUDIENCE,
 };
 
 pub use policy_token::{

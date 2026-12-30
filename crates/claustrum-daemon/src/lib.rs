@@ -122,6 +122,8 @@ mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
 mod recovery_transfer;
+mod restore_key_command;
+mod restore_key_route;
 use recovery_transfer::{local as transfer_local, peer as transfer_peer};
 mod secret_call_route;
 mod secret_copies;
@@ -270,7 +272,8 @@ const DAEMON_HELP: &str = "usage: ck-claustrum --subc <connection-file>\n\n\
     \x20 --version                print the build version and exit\n\
     \x20 --manifest               print the module manifest as JSON and exit\n\
     \x20 --causes                 print the list of causes as JSON and exit\n\
-    \x20 --help, -h               show this usage and exit";
+    \x20 --help, -h               show this usage and exit\n\n\
+    usage: ck-claustrum restore-key --stdin";
 
 /// The version of the package that ships the program, given to [`main`]. This library's
 /// own version is never shown to anyone.
@@ -292,6 +295,7 @@ pub fn main(version: &'static str) -> std::process::ExitCode {
     match args.split_first() {
         Some((verb, rest)) if verb == "doctor" => doctor::run(rest),
         Some((verb, rest)) if verb == "copied" => copied::run(rest),
+        Some((verb, rest)) if verb == "restore-key" => restore_key_command::run(rest),
         _ => std::process::Termination::report(daemon_main(args)),
     }
 }
@@ -523,6 +527,7 @@ struct RouteEpochs(
     #[cfg(test)] recovery_create_route::ConfirmHooks,
     #[cfg(test)] recovery_import_route::ImportHooks,
     #[cfg(test)] recovery_file_route::FileHooks,
+    restore_key_route::State,
     std::sync::Mutex<InventoryBinds>,
     read_surface::confirmed_account_token::Requests,
     agent_move::MoveBinds,
@@ -549,6 +554,7 @@ impl Default for RouteEpochs {
             Default::default(),
             Default::default(),
             Default::default(),
+            Default::default(),
             Arc::new(Semaphore::new(1)),
         )
     }
@@ -571,6 +577,11 @@ impl RouteEpochs {
     fn try_acquire_kdf_permit(&self) -> Option<OwnedSemaphorePermit> {
         let Self(.., permits) = self;
         Arc::clone(permits).try_acquire_owned().ok()
+    }
+
+    fn restore_keys(&self) -> &restore_key_route::State {
+        let Self(.., state, _, _, _, _) = self;
+        state
     }
 
     fn recovery_change_lock(&self) -> &recovery_change_lock::RecoveryChangeLock {
@@ -682,6 +693,7 @@ impl RouteEpochs {
         if let Some(epoch) = map.remove(&channel) {
             self.3.close((channel, epoch));
             self.pending_confirmations().close(channel, epoch);
+            self.restore_keys().close_route((channel, epoch));
         }
         self.1
             .lock()
@@ -691,6 +703,7 @@ impl RouteEpochs {
 
     fn close_login_routes(&self) {
         let map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        self.restore_keys().close();
         self.inventory_binds().clear();
         self.3.begin_shutdown();
         for (&channel, &epoch) in map.iter() {
@@ -1642,11 +1655,30 @@ async fn build_surface(
 async fn drain_writer<W>(
     write_half: W,
     mut control_rx: mpsc::Receiver<Frame>,
-    mut route_rx: mpsc::Receiver<Frame>,
+    route_rx: mpsc::Receiver<Frame>,
 ) -> Result<(), ModuleError>
 where
     W: AsyncWrite + Unpin,
 {
+    struct WipeRouteFrame(Frame);
+    impl Drop for WipeRouteFrame {
+        fn drop(&mut self) {
+            drop(credentials_core::secret::SecretBytes::new(std::mem::take(
+                &mut self.0.body,
+            )));
+        }
+    }
+    struct RouteQueue(mpsc::Receiver<Frame>);
+    impl Drop for RouteQueue {
+        fn drop(&mut self) {
+            self.0.close();
+            while let Ok(frame) = self.0.try_recv() {
+                drop(WipeRouteFrame(frame));
+            }
+        }
+    }
+
+    let mut route_rx = RouteQueue(route_rx);
     let mut writer = BufWriter::new(write_half);
     let mut control_open = true;
     let mut route_open = true;
@@ -1676,13 +1708,18 @@ where
                 }
                 None => control_open = false,
             },
-            maybe = route_rx.recv(), if route_open => match maybe {
+            maybe = route_rx.0.recv(), if route_open => match maybe {
                 Some(frame) => {
+                    let frame = WipeRouteFrame(frame);
                     // Control frames that arrived meanwhile jump ahead of this route frame.
                     drain_ready!(control_rx);
-                    write_frame(&mut writer, &frame)
-                        .await
-                        .map_err(|e| ModuleError::Message(e.to_string()))?;
+                    // A key reply must not leave a second copy in the shared writer buffer.
+                    if frame.0.body.windows(b"\"key_b64url\"".len()).any(|bytes| bytes == b"\"key_b64url\"") {
+                        writer.flush().await.map_err(|e| ModuleError::Message(e.to_string()))?;
+                        write_frame(writer.get_mut(), &frame.0).await
+                    } else {
+                        write_frame(&mut writer, &frame.0).await
+                    }.map_err(|e| ModuleError::Message(e.to_string()))?;
                     // Deliberately NO route-lane drain here: emit ONE route frame per
                     // iteration, then fall back to the biased select so the control
                     // lane is re-polled between every route frame. Draining all ready
@@ -1942,6 +1979,10 @@ async fn handle_frame(
                 return Ok(true);
             }
             let mut request = RouteRequest::decode(frame);
+            if request.restore_words.is_some() {
+                request.restore_entry_admitted =
+                    admin.admits_restore_entry(request.header.channel, request.header.epoch);
+            }
             if !routes.pending_confirmations().track_route(&mut request) {
                 return Ok(true);
             }
@@ -2219,6 +2260,8 @@ struct RouteRequest {
     grant_deadline: grant_revoke_wait::Deadline,
     body: Result<ReadRequest, serde_json::Error>,
     strict_body: Option<Box<[u8]>>,
+    restore_words: Option<credentials_core::secret::SecretBytes>,
+    restore_entry_admitted: bool,
     fleet_ticket: Option<callosum_fleet::Ticket>,
     inventory_registration: Option<u128>,
     pending_confirmation: Option<read_surface::confirmed_account_token::Pending>,
@@ -2237,8 +2280,24 @@ fn count_route_decode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String,
 
 impl RouteRequest {
     fn decode(frame: Frame) -> Self {
-        let mut body = serde_json::from_slice::<ReadRequest>(&frame.body);
-        federation::shown_revoke::check_raw_params(&mut body, &frame.body);
+        let mut raw = credentials_core::secret::SecretBytes::new(frame.body).into_inner();
+        let (body, restore_words) =
+            if restore_key_route::names_request(&raw, restore_key_route::ENTER) {
+                // These parameters never enter the general-purpose Value dispatcher.
+                (
+                    Ok(ReadRequest {
+                        method: restore_key_route::ENTER.into(),
+                        params: serde_json::Value::Null,
+                    }),
+                    Some(credentials_core::secret::SecretBytes::new(std::mem::take(
+                        &mut *raw,
+                    ))),
+                )
+            } else {
+                let mut body = serde_json::from_slice::<ReadRequest>(&raw);
+                federation::shown_revoke::check_raw_params(&mut body, &raw);
+                (body, None)
+            };
         // Keep the original request so the strict decoders can reject
         // duplicate parameter names instead of seeing a last-value-wins JSON map.
         let strict_body = body
@@ -2248,13 +2307,16 @@ impl RouteRequest {
                     || r.method == approver_key::TRANSFER_ALLOW
                     || transfer_peer::is_op(&r.method)
                     || transfer_local::is_op(&r.method)
+                    || r.method == restore_key_route::FETCH
             })
-            .then(|| frame.body.into_boxed_slice());
+            .then(|| std::mem::take(&mut *raw).into_boxed_slice());
         Self {
             header: frame.header,
             grant_deadline: grant_revoke_wait::Deadline::from_arrival(),
             body,
             strict_body,
+            restore_words,
+            restore_entry_admitted: false,
             fleet_ticket: None,
             inventory_registration: None,
             pending_confirmation: None,
@@ -2292,6 +2354,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_import_route::IMPORT
                 | recovery_status_route::STATUS
                 | recovery_status_route::DISCARD
+                | restore_key_route::ENTER
                 | federation::sync_resolve::OP
                 | approver_key::SIGN
                 | approver_key::TRANSFER_ALLOW
@@ -2325,7 +2388,9 @@ async fn dispatch_route_request(
     admin: &Arc<admin_surface::AdminSurface>,
     caller: federation::RouteCaller,
 ) -> Result<(), ModuleError> {
-    let request = RouteRequest::decode(frame);
+    let mut request = RouteRequest::decode(frame);
+    request.restore_entry_admitted =
+        admin.admits_restore_entry(request.header.channel, request.header.epoch);
     let carrier = secret_carrier(&request, admin, &caller);
     let routes = Arc::new(RouteEpochs::default());
     dispatch_request(request, writer, surface, admin, caller, carrier, &routes).await
@@ -2391,6 +2456,36 @@ async fn dispatch_request(
     routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
     let header = decoded.header;
+    if let Some(raw) = decoded.restore_words.take() {
+        return restore_key_route::serve_enter(
+            header,
+            writer,
+            routes,
+            surface,
+            admin.home().outbound(),
+            decoded.restore_entry_admitted,
+            raw,
+        )
+        .await;
+    }
+    if let Some(request) = decoded
+        .body
+        .as_ref()
+        .ok()
+        .filter(|request| request.method == restore_key_route::FETCH)
+    {
+        return restore_key_route::serve_fetch(
+            header,
+            writer,
+            routes,
+            surface,
+            admin.home().outbound(),
+            &caller,
+            &request.params,
+            decoded.strict_body.as_deref().unwrap_or_default(),
+        )
+        .await;
+    }
     let approver_op = decoded
         .body
         .as_ref()
@@ -2855,6 +2950,13 @@ fn route_result_frame<T: serde::Serialize>(
     body: T,
 ) -> Result<Frame, ModuleError> {
     let body = serde_json::to_vec(&body).map_err(ModuleError::Json)?;
+    route_response_bytes(header, body)
+}
+
+fn route_response_bytes(
+    header: subc_protocol::EnvelopeHeader,
+    body: Vec<u8>,
+) -> Result<Frame, ModuleError> {
     Frame::build_with_version(
         header.ver,
         FrameType::Response,
@@ -4760,6 +4862,8 @@ mod tests {
             push_keys::SENDER_KEYS_READ,
             push_keys::SENDER_KEY_NEXT,
             push_keys::SENDER_KEY_RETIRE,
+            restore_key_route::ENTER,
+            restore_key_route::FETCH,
         ]) {
             let matches = operations
                 .iter()
@@ -4788,6 +4892,7 @@ mod tests {
                     | github_app_present::OP
                     | push_keys::SECRETS_READ
                     | push_keys::SENDER_KEYS_READ
+                    | restore_key_route::FETCH
             ) {
                 ManagementOperationKind::Query
             } else {
@@ -5024,6 +5129,11 @@ mod tests {
                 "Remove an old key for phone alerts",
             ),
             ("recovery.derived_key", "Get Engram's recovery-copy key"),
+            ("recovery.restore_key", "Get the entered restore key"),
+            (
+                "recovery.restore_key_enter",
+                "Check recovery words for restore",
+            ),
             (
                 "recovery.passkey_prepare",
                 "Prepare a passkey recovery file",

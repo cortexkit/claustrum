@@ -64,7 +64,8 @@ pub(crate) use rows::{confirmed_recovery_key_state, WATCHED_KEY_ROWS};
 pub use rows::{
     has_pending_recovery_key, has_recovery_key, read_pending_recovery_key, read_recovery_key,
     ConfirmedRecoveryKeyState, PendingRecoveryKey, RecoveryAudit, RecoveryChange,
-    RecoveryChangeActor, RecoveryFileKind, RecoveryRowError, RecoveryTransaction,
+    RecoveryChangeActor, RecoveryFileKind, RecoveryRowError, RecoveryTransaction, RestoreKeyAudit,
+    RestoreKeyUse,
 };
 pub(crate) use status::read_status_with_context;
 pub use status::{

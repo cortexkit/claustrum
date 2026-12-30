@@ -18,7 +18,10 @@ use credentials_core::{
     engine::RefreshEngine,
     http::ReqwestTransport,
     refresh_adapters::HttpTransport,
-    store::{AuthEventPrincipal, GrantOperation, BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE},
+    store::{
+        AuthEventPrincipal, GrantOperation, BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE,
+        RESTORE_AUDIENCE,
+    },
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -141,7 +144,7 @@ pub(crate) fn is_backup_request(method: &str, params: &Value) -> bool {
     method == OP_ACCOUNT_TOKEN
         && matches!(
             params.get("audience").and_then(Value::as_str),
-            Some(BACKUP_ENABLE_AUDIENCE | BACKUP_READ_AUDIENCE)
+            Some(BACKUP_ENABLE_AUDIENCE | BACKUP_READ_AUDIENCE | RESTORE_AUDIENCE)
         )
 }
 

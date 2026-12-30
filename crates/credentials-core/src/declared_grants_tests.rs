@@ -796,6 +796,8 @@ fn backup_audiences_admit_only_engram_and_grants_do_not_cover_each_other() {
     for (audience, other_audience) in [
         (BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE),
         (BACKUP_READ_AUDIENCE, BACKUP_ENABLE_AUDIENCE),
+        (RESTORE_AUDIENCE, BACKUP_READ_AUDIENCE),
+        (BACKUP_READ_AUDIENCE, RESTORE_AUDIENCE),
     ] {
         let declaration =
             json!({"v":1,"grants":[{"audience":audience,"operation":"account_token"}]});
@@ -845,6 +847,7 @@ fn backup_audiences_admit_only_engram_and_grants_do_not_cover_each_other() {
             assert_eq!(store.audit_tip().unwrap(), tip);
         }
     }
+    assert_eq!(account_token_lifetime_s(RESTORE_AUDIENCE), 900);
 }
 
 #[test]

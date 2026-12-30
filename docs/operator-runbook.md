@@ -3573,6 +3573,12 @@ a backup, including one made on this computer, without overwriting or reviving
 anything already in the vault. A password for a local program, such as `sudo`,
 comes back only from a backup made on the computer it belongs to.
 
+The managed restore integration takes the 24 words over a private pipe to
+`ck-claustrum restore-key --stdin`, with `SUBC_CONNECTION_FILE` pointing to the
+running service; it never installs them as this computer's recovery key.
+If the reply says `recovery_other_key`, keep those words and find the key for
+these backups rather than replacing the key you entered.
+
 **Never run a restored copy alongside the live home vault.** The matching master key makes
 the backup a complete credential copy, including rotating refresh tokens and federation
 settings; concurrent refreshes can revoke the login on both copies.

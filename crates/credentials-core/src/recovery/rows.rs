@@ -101,6 +101,40 @@ pub enum RecoveryAudit<'a> {
     },
     Used,
     DerivedKeyServed(&'a RecoveryKey),
+    RestoreKeyServed(RestoreKeyAudit),
+}
+
+pub struct RestoreKeyAudit {
+    key_id: String,
+    use_kind: RestoreKeyUse,
+}
+
+impl RestoreKeyAudit {
+    pub fn new(key: &RecoveryKey, use_kind: RestoreKeyUse) -> Self {
+        Self {
+            key_id: recovery_key_id(key),
+            use_kind,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum RestoreKeyUse {
+    Try,
+    List,
+    Backup,
+    Run,
+}
+
+impl RestoreKeyUse {
+    fn audit_selector(self) -> &'static str {
+        match self {
+            Self::Try => "restore-key-use:try",
+            Self::List => "restore-key-use:list",
+            Self::Backup => "restore-key-use:backup",
+            Self::Run => "restore-key-use:run",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -442,6 +476,19 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
                 },
                 recovery_key_id(key),
             ),
+            RecoveryAudit::RestoreKeyServed(RestoreKeyAudit { key_id, use_kind }) => {
+                return Ok(append_audit_tx(
+                    self.tx,
+                    self.audit_key,
+                    &AuditRecord {
+                        op: AuditOp::RestoreKeyServed,
+                        credential_id: Some(use_kind.audit_selector().into()),
+                        payload_hash: Some(key_id),
+                        actor: "reserved:engram".into(),
+                        alarm: None,
+                    },
+                )?);
+            }
         };
         self.append_record(ctx, Some(id))
     }

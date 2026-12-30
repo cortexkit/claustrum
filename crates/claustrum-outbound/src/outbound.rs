@@ -427,7 +427,7 @@ fn failure(error: OutboundError) -> LinkFailure {
 
 /// One request to make on a route.
 #[derive(Clone)]
-pub struct RouteCall {
+pub struct RouteCall<T = Value> {
     /// The `route.open` target. The client, not the caller, builds the control body
     /// so the consumer identity is attached in exactly one place and no call site can
     /// forget it.
@@ -438,7 +438,7 @@ pub struct RouteCall {
     pub prelude: Option<Value>,
     /// The data-plane request body. The frame's own channel, epoch and correlation id
     /// are filled in by the client.
-    pub request: Value,
+    pub request: T,
 }
 
 impl std::fmt::Debug for RouteCall {
@@ -906,6 +906,18 @@ impl OutboundClient {
             .map(|body| body.expect("unguarded call is not skipped"))
     }
 
+    /// Serialize a typed request directly, without copying secret fields into a JSON value.
+    pub async fn call_serialized(
+        &self,
+        route_key: &str,
+        call: RouteCall<impl serde::Serialize>,
+        deadline: Duration,
+    ) -> Result<credentials_core::secret::SecretBytes, OutboundError> {
+        self.call_decoded(route_key, call, deadline, || true, Ok)
+            .await
+            .map(|body| body.expect("unguarded call is not skipped"))
+    }
+
     /// Like [`Self::call_raw`], but `None` means the request was not sent.
     /// `allow_send` runs with the link writer held just before writing the frame;
     /// it must not block or attempt to acquire that writer.
@@ -923,7 +935,7 @@ impl OutboundClient {
     async fn call_decoded<T>(
         &self,
         route_key: &str,
-        call: RouteCall,
+        call: RouteCall<impl serde::Serialize>,
         deadline: Duration,
         allow_send: impl FnOnce() -> bool,
         decode: impl FnOnce(credentials_core::secret::SecretBytes) -> Result<T, OutboundError>,
@@ -1077,6 +1089,18 @@ impl OutboundClient {
         body: &Value,
         timeout: Duration,
     ) -> Result<Value, OutboundError> {
+        let body = self.control_request_raw(body, timeout).await?;
+        serde_json::from_slice(body.expose()).map_err(|error| {
+            OutboundError::Unavailable(format!("decode control response: {error}"))
+        })
+    }
+
+    /// Return the original response bytes for a control operation with its own decoder.
+    pub async fn control_request_raw(
+        &self,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<credentials_core::secret::SecretBytes, OutboundError> {
         let budget = tokio::time::Instant::now() + timeout;
         let link = self.link(budget).await?;
         let corr = self.next_corr();
@@ -1094,15 +1118,13 @@ impl OutboundClient {
         if frame.header.ty != FrameType::Response {
             return Err(control_refusal(&frame.body));
         }
-        serde_json::from_slice(&frame.body).map_err(|error| {
-            OutboundError::Unavailable(format!("decode control response: {error}"))
-        })
+        Ok(credentials_core::secret::SecretBytes::new(frame.body))
     }
 
     async fn call_inner(
         &self,
         route_key: &str,
-        call: &RouteCall,
+        call: &RouteCall<impl serde::Serialize>,
         budget: tokio::time::Instant,
         used: &Mutex<Option<Arc<Binding>>>,
         allow_send: impl FnOnce() -> bool,
@@ -1163,7 +1185,7 @@ impl OutboundClient {
         &self,
         link: &Arc<Link>,
         route_key: &str,
-        call: &RouteCall,
+        call: &RouteCall<impl serde::Serialize>,
         budget: tokio::time::Instant,
     ) -> Result<Arc<Binding>, LinkFailure> {
         // A cached binding counts only if its route is still open on this very
@@ -1218,7 +1240,7 @@ impl OutboundClient {
         &self,
         binding: &Binding,
         corr: u64,
-        call: &RouteCall,
+        call: &RouteCall<impl serde::Serialize>,
     ) -> Result<Frame, OutboundError> {
         Frame::build(
             FrameType::Request,
@@ -1344,6 +1366,15 @@ impl OutboundClient {
         route: Option<&Binding>,
         allow_send: impl FnOnce() -> bool,
     ) -> Result<Option<Frame>, LinkFailure> {
+        struct Scrub(Frame);
+        impl Drop for Scrub {
+            fn drop(&mut self) {
+                drop(credentials_core::secret::SecretBytes::new(std::mem::take(
+                    &mut self.0.body,
+                )));
+            }
+        }
+        let frame = Scrub(frame);
         let (sender, reply) = oneshot::channel();
         link.waiters
             .lock()
@@ -1369,12 +1400,13 @@ impl OutboundClient {
             ))));
         }
         let written = self
-            .write(link, &frame, budget, stage, allow_send)
+            .write(link, &frame.0, budget, stage, allow_send)
             .await
             .map_err(failure);
         if !written? {
             return Ok(None);
         }
+        drop(frame);
         match tokio::time::timeout_at(budget, reply).await {
             Ok(Ok(Ok(frame))) => Ok(Some(frame)),
             // The reader failed this call. If it closed the whole connection, the call
@@ -1698,9 +1730,47 @@ pub fn is_permanent_callosum_class(code: &str) -> bool {
 /// The callosum fleet revoke pin (`fleet_revoke_sign_sends_the_stored_canonical_record_bytes`)
 /// calls this instead of re-implementing the encoding, so an encoder change breaks the pin
 /// instead of silently diverging from what the client sends.
-pub fn encode_request_body(request: &Value) -> Result<Vec<u8>, OutboundError> {
-    serde_json::to_vec(request)
+pub fn encode_request_body(request: &impl serde::Serialize) -> Result<Vec<u8>, OutboundError> {
+    serialize_wiping_json(request)
         .map_err(|error| OutboundError::Unavailable(format!("encode request: {error}")))
+}
+
+/// Serialize a frame body without leaving old copies when its buffer grows.
+/// The returned allocation must be wiped by the frame's final owner.
+pub fn serialize_wiping_json(value: &impl serde::Serialize) -> Result<Vec<u8>, serde_json::Error> {
+    use credentials_core::secret::SecretBytes;
+    use std::io;
+
+    struct Buffer(Vec<u8>);
+    impl Drop for Buffer {
+        fn drop(&mut self) {
+            drop(SecretBytes::new(std::mem::take(&mut self.0)));
+        }
+    }
+    impl io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let len = self
+                .0
+                .len()
+                .checked_add(bytes.len())
+                .ok_or_else(|| io::Error::other("serialized frame is too large"))?;
+            if len > self.0.capacity() {
+                let mut next = Vec::with_capacity(len.max(self.0.capacity().saturating_mul(2)));
+                next.extend_from_slice(&self.0);
+                drop(SecretBytes::new(std::mem::replace(&mut self.0, next)));
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut buffer = Buffer(Vec::with_capacity(128));
+    serde_json::to_writer(&mut buffer, value)?;
+    Ok(std::mem::take(&mut buffer.0))
 }
 
 fn control_frame(corr: u64, body: &Value) -> Frame {

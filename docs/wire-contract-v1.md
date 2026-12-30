@@ -3211,7 +3211,8 @@ machine signing access. Request (optional fields may be omitted):
 
 `audience` is an exact string. The supported account-service audiences are
 `cortexkit-runners`, `cortexkit-account`, `cortexkit-webhook-relay`, `cortexkit-hub`,
-`cortexkit-account:backup-enable`, and `cortexkit-account:backup-read`.
+`cortexkit-account:backup-enable`, `cortexkit-account:backup-read`, and
+`cortexkit-engram:restore`.
 Authorization uses the same scoped principal resolver as other scoped operations:
 an explicitly presented enrollment token takes precedence over the route-bound
 reserved principal; a bad token never falls back to ambient authority. Unknown,
@@ -13021,6 +13022,86 @@ blocks release even if there is no confirmed key.
 | `store_error` | `transient` | A store read failed, or the release audit row could not be appended or committed. |
 
 Pinned request, response and derivation samples: [recovery-derived-key-v1](../crates/credentials-module/tests/fixtures/recovery-derived-key-v1/).
+
+### Entering and using a recovery key for restore
+
+`recovery.restore_key_enter` is a `Mutate` operation on an unscoped, direct
+local route, including the trusted desktop. A module, phone, Fonso or paired
+computer gets `not_found` before parameter validation. The closed input is
+`{"words":"<24 English recovery words>"}`. The words must be on one UTF-8 line
+of at most 4,096 bytes including an optional LF or CRLF. Case and whitespace
+between words do not matter. The vault does not install these words as its
+own recovery key.
+
+The vault asks Backup and Restore over its own route with
+`engram.restore_key_try {"try":"<32 random lowercase hex characters>"}`. The
+reply has `state` and, for `other_key`, may also have `needs_key_id`. The vault
+keeps the key only if the matching try fetched it and the reply says `opens`.
+The try ends after 60 seconds, on replacement, or when the entering route
+closes. A new entry replaces even a previously accepted key.
+
+The entry result is `{"result":"accepted"}` or
+`{"result":"refused","code":"<code>"}` inside the response's `result` envelope.
+`ck-claustrum restore-key --stdin` writes just the inner object to stdout.
+
+| Entry code | Meaning |
+|---|---|
+| `recovery_key_wrong` | The words do not decode. |
+| `needs_sign_in` | This computer has no verified account sign-in. |
+| `vault_locked` | The live vault cannot open its store. |
+| `recovery_other_key` | `other_key`: the words are valid for another recovery key; keep them. The refusal includes `needs_key_id` when the service names the needed key. |
+| `recovery_uses_old_code` | `old_form`: these backups open with the old recovery code. |
+| `recovery_not_set_up` | `not_set_up`: the service confirmed recovery is not set up for these backups. |
+| `recovery_incomplete` | `incomplete`: the recovery copy lacks a key; other words will not help. |
+| `recovery_unreachable` | `unreachable`: Backup and Restore could not reach the service it needs. |
+| `recovery_unavailable` | The try was replaced, timed out, or could not establish an answer. |
+
+`recovery.restore_key` is a `Query` for the attested `own` principal
+`reserved:engram` only, with the same bearer refusals as `recovery.derived_key`.
+Admission precedes decoding. Its four closed forms are:
+
+```json
+{"purpose":"engram/recovery-copy/v1"}
+{"purpose":"engram/recovery-copy/v1","backup":{"device":"<32 lowercase hex>","manifest_id":"<id>","commit_hash":"<64 lowercase hex>"}}
+{"purpose":"engram/recovery-copy/v1","run":"<run>"}
+{"purpose":"engram/recovery-copy/v1","try":"<32 lowercase hex>"}
+```
+
+The `try` form can fetch only the matching open candidate, once. The other
+forms need an accepted key. Without a selector, the key is for listing the
+account's backups. The `backup` form selects a backup for a contents list and
+replaces any previous pick. The `run` form asks the CortexKit service on the
+vault's own control connection for a fresh `restore.run`. The plan must be
+confirmed and running, for the entry's account and any backup already picked.
+The first successful run release binds the key to that run and backup. A bound
+key cannot be fetched for anything else. Fetch again before each use and keep
+the key only for that use.
+
+The result has `key_b64url`, `recovery_key_id`, and `account_id`. The run form
+also returns `run` and `backup` from the service's plan; the other forms
+return `forget_at_ms`. The vault forgets the key on replacement, account change,
+lock or close, after 30 minutes from entry without a run, or when the run ends
+or is dismissed. Bound runs are checked on use and once a minute while held.
+The vault commits `restore_key_served` before each release, recording the
+public key id and the use (`try`, `list`, `backup`, or `run`), not the account,
+recovery words, or key bytes.
+
+| Fetch code | Class | Meaning |
+|---|---|---|
+| `not_found` | `permanent` | The caller was not admitted. |
+| `invalid_params` | `permanent` | The purpose or closed input form is wrong. |
+| `needs_recovery_key` | `permanent` | No matching key is available here, including an unknown, consumed or closed try. |
+| `restore_run_not_active` | `permanent` | The service did not confirm a running plan for that run. |
+| `plan_changed` | `permanent` | The plan names another account or backup, or the key belongs to a different run. |
+| `restore_service_unavailable` | `transient` | The service did not answer; no earlier reply can authorize release. |
+| `store_error` | `transient` | The audit row could not be committed. |
+
+The account-token audience `cortexkit-engram:restore` is reserved for
+`reserved:engram`. It uses the `account_token` grant and a 900-second lifetime.
+A Backup and Restore declaration naming this audience requires vault 0.11.0
+or later. See [restore-key-v1](../crates/credentials-module/tests/fixtures/restore-key-v1/)
+and [restore-key-stdin-v1.1](../crates/credentials-module/tests/fixtures/restore-key-stdin-v1.1/)
+for recorded boundary examples.
 
 ### Fleet recovery key fingerprints
 

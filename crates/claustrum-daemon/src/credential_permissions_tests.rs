@@ -350,6 +350,11 @@ async fn permissions_credential_grants_dispatcher_lists_and_pins_samples() {
     assert_eq!(revoked, br#"{"result":{"outcome":"revoked"}}"#);
     let not_found = cp_reply(&surface, &admin, "permissions.revoke", json!({"id":id})).await;
     assert_eq!(not_found, br#"{"result":{"outcome":"not_found"}}"#);
+    let recorded = |bytes: Vec<u8>| {
+        let mut reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        crate::test_support::project_legacy_permissions(&mut reply["result"]);
+        serde_json::to_vec(&reply).unwrap()
+    };
     let case = |name: &str, method: &str, params: serde_json::Value, bytes: Vec<u8>| {
         json!({
             "case":name,"request":{"method":method,"params":params},
@@ -361,8 +366,8 @@ async fn permissions_credential_grants_dispatcher_lists_and_pins_samples() {
     let emitted = serde_json::to_vec_pretty(&json!({
         "v":"ck-permissions-credential-grants-vectors/v1",
         "cases":[
-            case("unfiltered_list", "permissions.list", json!({}), list),
-            case("agent_filtered_list", "permissions.list", json!({"agent_id":"agent-A"}), filtered),
+            case("unfiltered_list", "permissions.list", json!({}), recorded(list)),
+            case("agent_filtered_list", "permissions.list", json!({"agent_id":"agent-A"}), recorded(filtered)),
             case("revoke_success", "permissions.revoke", json!({"id":id}), revoked),
             case("revoke_not_found", "permissions.revoke", json!({"id":id}), not_found),
         ]

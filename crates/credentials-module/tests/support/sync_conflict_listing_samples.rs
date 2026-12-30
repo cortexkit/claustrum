@@ -491,7 +491,12 @@ fn billing_value(rig: &Rig, version: u64) -> Value {
     assert_eq!(items[0]["version"], version);
     let item_id = items[0]["item_id"].as_str().unwrap();
     let sealed_value = parity_sync_value(rig, item_id).expect("owned billing item");
-    serde_json::from_slice(sealed_value.expose()).unwrap()
+    let mut value: Value = serde_json::from_slice(sealed_value.expose()).unwrap();
+    // The recordings are older than the lineage, which names a random item of this rig.
+    if let Some(lineage) = value.as_object_mut().unwrap().remove("lineage") {
+        assert_eq!(lineage.as_str().map(str::len), Some(32));
+    }
+    value
 }
 
 fn set_billing_plan(tier: Option<&str>, since: Option<u64>) -> Value {

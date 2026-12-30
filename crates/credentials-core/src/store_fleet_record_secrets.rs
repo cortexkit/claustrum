@@ -490,6 +490,20 @@ impl FleetRecordTransaction<'_, '_> {
         secret_coverage::check(self.tx, incarnation, live, Some(&reviewed), covered, target)
     }
 
+    pub(crate) fn listed_secret_coverage(
+        &self,
+        incarnation: &str,
+        live: &SecretScope,
+        destination: &SecretDestination,
+        covered: Option<&str>,
+    ) -> rusqlite::Result<secret_coverage::ListedCoverage> {
+        let Some(reviewed) = signed_scope(destination).filter(|_| destination.machine_id.is_none())
+        else {
+            return Ok(secret_coverage::ListedCoverage::default());
+        };
+        secret_coverage::listed(self.tx, incarnation, live, Some(&reviewed), covered)
+    }
+
     pub(crate) fn accepted_secret_covered(
         &self,
         id: &str,

@@ -176,6 +176,7 @@ pub struct InertSecretCopyRow {
     pub row_key: String,
     pub subject_kind: SubjectKind,
     pub subject_id: String,
+    pub(crate) destination: Option<cingulate_grant::SecretDestination>,
     /// The holder exactly as the signed payload names it.
     pub holder: Holder,
     /// The HTTP methods an API key's flow grant allows, as signed.
@@ -363,6 +364,7 @@ pub(super) fn list_inert_secret_copies_with_history(
                     row_key: row.row_key().to_owned(),
                     subject_kind: row.subject().kind,
                     subject_id: row.subject().id.clone(),
+                    destination: row.subject().destination.clone(),
                     holder: row.holder().clone(),
                     methods: row.methods().map(<[String]>::to_vec),
                     sign_in: signed_sign_in(row),

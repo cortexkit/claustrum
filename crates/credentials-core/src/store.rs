@@ -1919,6 +1919,12 @@ pub struct EncryptedStore {
     deposit_cookie_audit_fault: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     next_push_record: Mutex<Option<VaultRecord>>,
+    #[cfg(any(test, feature = "test-support"))]
+    program_release_read_waiter: Mutex<
+        Option<
+            tokio::sync::mpsc::UnboundedSender<secret_program_use::lifecycle::ReleaseReadWaiter>,
+        >,
+    >,
     #[cfg(test)]
     restore_test_hooks: restore::RestoreTestHooks,
 }
@@ -2572,6 +2578,7 @@ impl EncryptedStore {
         let audit_key = load_or_create_audit_key(&store, &key)?;
         let encrypted = Self::from_open_store(store, key, audit_key);
         encrypted.initialize_secret_edit_store()?;
+        encrypted.end_program_starts_on_open()?;
         encrypted.start_sync_store()?;
         encrypted.sweep_pending_enrollments_on_open(now_ms())?;
         Ok(encrypted)
@@ -2606,6 +2613,7 @@ impl EncryptedStore {
         migrations::configure_durability(&store)?;
         let encrypted = Self::from_open_store(store, key, audit_key);
         encrypted.initialize_secret_edit_store()?;
+        encrypted.end_program_starts_on_open()?;
         Ok(encrypted)
     }
 
@@ -2649,6 +2657,8 @@ impl EncryptedStore {
             deposit_cookie_audit_fault: AtomicBool::new(false),
             #[cfg(any(test, feature = "test-support"))]
             next_push_record: Mutex::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            program_release_read_waiter: Mutex::default(),
             #[cfg(test)]
             restore_test_hooks: Default::default(),
         }

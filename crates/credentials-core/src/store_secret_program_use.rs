@@ -17,6 +17,12 @@ use std::sync::Arc;
 
 #[path = "store_secret_program_use/card.rs"]
 pub(super) mod card;
+#[path = "store_secret_program_use/filing.rs"]
+pub(in crate::store) mod filing;
+pub use filing::{ProgramInputFiling, ProgramInputFilingOutcome};
+#[path = "store_secret_program_use/lifecycle.rs"]
+pub(super) mod lifecycle;
+use lifecycle::end_request;
 
 /// THRESHOLD: number of arguments that fit on a program card.
 const MAX_PROGRAM_INPUT_ARGS: usize = 64;
@@ -128,6 +134,7 @@ pub enum ProgramStart {
 }
 
 /// A preflight snapshot; it contains no secret material.
+#[derive(Clone)]
 pub struct ProgramInputKey {
     name: String,
     machine: String,
@@ -148,12 +155,29 @@ pub struct ProgramInputInspection {
     // An unchanged repeat can reuse their verdict without reading the bytes.
     written: String,
     observation: ProgramReading,
+    release_read: bool,
 }
 
 pub enum ProgramInputRead<'a> {
     First,
     Repeat(&'a ProgramInputInspection),
     Release(&'a ProgramInputPlace),
+}
+
+/// A checked request's original place and current approval state.
+pub struct OpenProgramInput {
+    inspection: ProgramInputInspection,
+    approved: bool,
+}
+
+impl OpenProgramInput {
+    pub fn read_mode(&self) -> ProgramInputRead<'_> {
+        if self.approved {
+            ProgramInputRead::Release(&self.inspection.place)
+        } else {
+            ProgramInputRead::Repeat(&self.inspection)
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -189,20 +213,12 @@ impl EncryptedStore {
         now_ms: i64,
     ) -> Result<(ProgramStart, ProgramInputKey), SecretError> {
         self.fenced_write(|tx| {
-            let Some((incarnation, scope)) = fleet_records::secrets::secret_scope(tx, name)? else {
-                return Ok(Err(SecretError::NotFound));
-            };
-            if scope.kind() != "agent_api_key" {
+            if fleet_records::secrets::permission_mode_is_fleet(tx)?
+                && fleet_records::computer_was_removed(tx)?
+            {
                 return Ok(Err(SecretError::NotFound));
             }
-            let blob: Vec<u8> = tx.query_row(
-                "SELECT envelope FROM agent_secrets WHERE name=?1 AND incarnation=?2",
-                params![name, incarnation],
-                |row| row.get(0),
-            )?;
-            let Ok(SecretMaterial::ApiKey(value)) =
-                agent_secret::open(&self.key, &incarnation, name, &scope, &blob)
-            else {
+            let Some((incarnation, value_usable)) = self.program_input_key(tx, name)? else {
                 return Ok(Err(SecretError::NotFound));
             };
             let Some(machine) = machine.filter(|id| !id.is_empty()) else {
@@ -219,11 +235,50 @@ impl EncryptedStore {
                 name: name.into(),
                 machine: machine.into(),
                 incarnation,
-                value_usable: agent_secret::validate_program_input_key(value.expose()).is_ok(),
+                value_usable,
             };
             Ok(Ok((start, key)))
         })
         .map_err(|_| SecretError::StoreError)?
+    }
+
+    fn program_input_key(
+        &self,
+        conn: &rusqlite::Connection,
+        name: &str,
+    ) -> rusqlite::Result<Option<(String, bool)>> {
+        Ok(self
+            .program_input_material(conn, name)?
+            .map(|(incarnation, value)| {
+                (
+                    incarnation,
+                    agent_secret::validate_program_input_key(value.expose()).is_ok(),
+                )
+            }))
+    }
+
+    fn program_input_material(
+        &self,
+        conn: &rusqlite::Connection,
+        name: &str,
+    ) -> rusqlite::Result<Option<(String, crate::secret::Secret<Vec<u8>>)>> {
+        let Some((incarnation, scope)) = fleet_records::secrets::secret_scope(conn, name)? else {
+            return Ok(None);
+        };
+        if scope.kind() != "agent_api_key" {
+            return Ok(None);
+        }
+        let blob: Vec<u8> = conn.query_row(
+            "SELECT envelope FROM agent_secrets WHERE name=?1 AND incarnation=?2",
+            params![name, incarnation],
+            |row| row.get(0),
+        )?;
+        let Ok(SecretMaterial::ApiKey(value)) =
+            agent_secret::open(&self.key, &incarnation, name, &scope, &blob)
+        else {
+            return Ok(None);
+        };
+        Ok(Some((incarnation, value)))
     }
 
     /// Check only a locally admitted key. File I/O is outside the store write;
@@ -234,6 +289,7 @@ impl EncryptedStore {
         target: &ProgramInputTarget,
         mode: ProgramInputRead<'_>,
     ) -> Result<ProgramInputInspection, ProgramInputError> {
+        let release_read = matches!(mode, ProgramInputRead::Release(_));
         let (bound, cached) = match mode {
             ProgramInputRead::First => (None, None),
             ProgramInputRead::Repeat(previous) => (
@@ -271,7 +327,15 @@ impl EncryptedStore {
             cached,
         })
         .await;
-        let result = select_program_input(target, bound, &tickets, &observations, value_usable);
+        #[cfg(any(test, feature = "test-support"))]
+        if release_read {
+            self.pause_program_release_read_for_test().await;
+        }
+        let result = select_program_input(target, bound, &tickets, &observations, value_usable)
+            .map(|inspection| ProgramInputInspection {
+                release_read,
+                ..inspection
+            });
         let updates: Vec<_> = tickets
             .into_iter()
             .zip(observations.places)
@@ -345,6 +409,7 @@ fn select_program_input(
         },
         written: target.written.clone(),
         observation: written.clone(),
+        release_read: false,
     })
 }
 
@@ -386,10 +451,7 @@ fn check_start(
     ).optional()?;
     match open {
         Some((request_id, _, deadline)) if deadline <= now_ms => {
-            tx.execute(
-                "DELETE FROM secret_program_open_starts WHERE request_id=?1",
-                [&request_id],
-            )?;
+            end_request(tx, &request_id)?;
             Ok(ProgramStart::Unknown)
         }
         Some((request_id, saved, _)) if saved == digest => {
@@ -441,7 +503,10 @@ mod tests {
         let scope = scope();
         let target = target();
         tx.execute(
-            "INSERT INTO secret_program_open_starts VALUES (?1,?2,?3,?4,?5,'request',?6,?7)",
+            "INSERT INTO secret_program_open_starts (asking_owner,asking_kind,asking_ref,
+                asking_epoch,start_id,request_id,call_digest,binding_digest,machine_id,
+                place_id,confirmation_id,inspected_identity)
+             VALUES (?1,?2,?3,?4,?5,'request',?6,?7,'machine','place','confirmed',x'00')",
             params![
                 scope.owner,
                 scope.kind,

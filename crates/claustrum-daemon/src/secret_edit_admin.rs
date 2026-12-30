@@ -1,4 +1,4 @@
-//! Desktop confirmation for edits. Store checks run before and after the system prompt.
+//! Desktop and phone confirmation for edits. Store checks run before and after the prompt.
 
 use std::sync::Arc;
 
@@ -14,7 +14,10 @@ use tokio::sync::watch;
 use super::AdminSurface;
 use crate::{
     desktop_confirm::require_confirmation,
-    operator_admission::{refusal, store_refusal, valid_remove_summary, while_live, RouteEpochMap},
+    manage_phone::{self, Route, SECRET_EDIT},
+    operator_admission::{
+        live_epoch, refusal, store_refusal, valid_remove_summary, while_live, RouteEpochMap,
+    },
     read_surface::confirmed_account_token::Pending,
 };
 
@@ -44,6 +47,59 @@ impl EditRoute {
 }
 
 impl AdminSurface {
+    pub(crate) async fn edit_secret_from_phone(
+        &self,
+        edit: SecretEditArgs,
+        caller: String,
+        route: &Route<'_>,
+    ) -> Option<Value> {
+        route.live().then_some(())?;
+        let edit = Arc::new(edit);
+        let (channel, epoch) = (route.channel, route.epoch);
+        let check = || {
+            let (store, epochs) = (Arc::clone(self.engine.store()), Arc::clone(route.epochs));
+            let (edit, caller) = (Arc::clone(&edit), caller.clone());
+            tokio::task::spawn_blocking(move || {
+                store.review_secret_edit(&edit.edit(), &caller, &|_| {
+                    live_epoch(&epochs, channel, epoch).ok_or(StoreOpError::ApprovalStale)
+                })
+            })
+        };
+        let checked = check().await.unwrap_or_else(|_| Err(edit_task_error()));
+        let checked = if needs_port_refresh(&checked) {
+            crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
+            check().await.unwrap_or_else(|_| Err(edit_task_error()))
+        } else {
+            checked
+        };
+        let review = match checked {
+            Ok(SecretEditOutcome::Complete(done)) => return route.live().then(|| success(done)),
+            Ok(SecretEditOutcome::Confirm(review)) => review,
+            Err(error) => return self.edit_refusal(error, || route.live()).await,
+        };
+        let Some(summary) = edit_summary(&review) else {
+            return route.live().then(|| refusal("limit_exceeded", "permanent"));
+        };
+        if let Err(refused) = manage_phone::confirm(self, route, SECRET_EDIT, summary).await {
+            return refused;
+        }
+        if adds_port_rule(&review) {
+            crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
+        }
+        let (store, epochs) = (Arc::clone(self.engine.store()), Arc::clone(route.epochs));
+        let result = tokio::task::spawn_blocking(move || {
+            store.commit_secret_edit(&edit.edit(), &caller, &review, &|_| {
+                live_epoch(&epochs, channel, epoch).ok_or(StoreOpError::ApprovalStale)
+            })
+        })
+        .await
+        .unwrap_or_else(|_| Err(edit_task_error()));
+        match result {
+            Ok(done) => route.live().then(|| success(done)),
+            Err(error) => self.edit_refusal(error, || route.live()).await,
+        }
+    }
+
     pub(crate) async fn edit_secret_from_desktop(
         &self,
         edit: SecretEditArgs,
@@ -68,7 +124,7 @@ impl AdminSurface {
         let review = match checked {
             Ok(SecretEditOutcome::Complete(done)) => return route.live().then(|| success(done)),
             Ok(SecretEditOutcome::Confirm(review)) => review,
-            Err(error) => return self.desktop_edit_refusal(route, error).await,
+            Err(error) => return self.edit_refusal(error, || route.live()).await,
         };
         let Some(summary) = edit_summary(&review) else {
             return route.live().then(|| refusal("limit_exceeded", "permanent"));
@@ -101,7 +157,7 @@ impl AdminSurface {
         .unwrap_or_else(|_| Err(edit_task_error()));
         match result {
             Ok(done) => route.live().then(|| success(done)),
-            Err(error) => self.desktop_edit_refusal(route, error).await,
+            Err(error) => self.edit_refusal(error, || route.live()).await,
         }
     }
 
@@ -121,12 +177,8 @@ impl AdminSurface {
         .unwrap_or_else(|_| Err(edit_task_error()))
     }
 
-    async fn desktop_edit_refusal(
-        &self,
-        route: EditRoute,
-        error: SecretEditError,
-    ) -> Option<Value> {
-        if !route.live() {
+    async fn edit_refusal(&self, error: SecretEditError, live: impl Fn() -> bool) -> Option<Value> {
+        if !live() {
             return None;
         }
         let reply = match error {
@@ -149,7 +201,7 @@ impl AdminSurface {
                 reply
             }
         };
-        route.live().then_some(reply)
+        live().then_some(reply)
     }
 }
 

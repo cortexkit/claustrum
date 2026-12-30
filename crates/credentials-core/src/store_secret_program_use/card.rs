@@ -12,7 +12,6 @@ use serde_json::{json, Value};
 mod tests;
 
 /// Vault and asker facts for a program-input request that passed the local file checks.
-#[allow(dead_code)] // Not used until the store can file and settle program-input cards.
 pub(in crate::store) struct ProgramInputCardContext<'a> {
     pub request_id: &'a str,
     pub member_id: &'a str,
@@ -32,7 +31,6 @@ pub(in crate::store) enum ProgramInputCardError {
 
 impl ProgramInputCardContext<'_> {
     /// Return the checked statement and the secret-use card payload without filing a card.
-    #[allow(dead_code)] // Not used until the store can file and settle program-input cards.
     pub(in crate::store) fn build(
         &self,
         target: &ProgramInputTarget,

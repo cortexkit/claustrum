@@ -497,7 +497,6 @@ impl EncryptedStore {
                 }
                 let now = clock();
                 let mut reply = self.secret_list_tx(tx, now, page)?;
-                self.attach_secret_sync(tx, page, &mut reply)?;
                 retirement = self.attach_shown_grants(tx, page, now, &mut reply);
                 Ok(Ok(reply))
             })
@@ -543,16 +542,33 @@ impl EncryptedStore {
         page: FleetPageInputs<'_>,
     ) -> rusqlite::Result<Value> {
         let SecretRows {
-            secrets,
-            program_secrets,
+            mut secrets,
+            mut program_secrets,
         } = secret_rows(tx)?;
+        let mut inventory =
+            sync::inventory_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
+        for row in secrets.iter_mut().chain(&mut program_secrets) {
+            if let Some(sync) = row["name"].as_str().and_then(|name| inventory.remove(name)) {
+                row["sync"] = json!(sync.live);
+                if let Some(conflict) = sync.conflict {
+                    row["sync_conflict"] = json!(conflict);
+                }
+            }
+        }
         let mut reply = if crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
             fleet_listing::fleet_list(self, tx, page, now, secrets)?
         } else {
-            list(tx, secrets)?
+            list(tx, now, secrets)?
         };
+        if let Some(rows) = reply["secrets"].as_array_mut() {
+            sync::attach_edit_sync_status(tx, &self.key, page.paired, rows)?;
+        }
         if !program_secrets.is_empty() {
             reply["program_secrets"] = Value::Array(program_secrets);
+        }
+        let elsewhere = sync::elsewhere_from_snapshot(tx, &self.key)?;
+        if !elsewhere.is_empty() {
+            reply["programs_elsewhere"] = json!(fleet_listing::programs_elsewhere(elsewhere, page));
         }
         self.mark_waiting_computers(tx, &mut reply)?;
         // Phones discover supported deposit forms from the list. A vault that refuses
@@ -585,7 +601,6 @@ impl EncryptedStore {
             };
             let mut list = self.secret_list_rows_tx(&tx, now_ms(), page)?;
             super::secret_program_places::attach_cached_programs(&tx, machine, &mut list)?;
-            self.attach_secret_sync(&tx, page, &mut list)?;
             Ok(["secrets", "program_secrets"].into_iter().find_map(|rows| {
                 list.get_mut(rows)?
                     .as_array_mut()?
@@ -594,33 +609,6 @@ impl EncryptedStore {
                     .map(Value::take)
             }))
         })?)
-    }
-
-    /// Add `sync`, and `sync_conflict` while the values differ, to each listed secret that
-    /// has live sync items. A device that changes a synced secret sends the listed set
-    /// back as the versions the person reviewed. Also list the secrets for local programs
-    /// that belong to other computers.
-    fn attach_secret_sync(
-        &self,
-        tx: &rusqlite::Transaction<'_>,
-        page: FleetPageInputs<'_>,
-        reply: &mut Value,
-    ) -> rusqlite::Result<()> {
-        let mut inventory =
-            sync::inventory_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
-        for row in listed_rows(reply) {
-            if let Some(sync) = row["name"].as_str().and_then(|name| inventory.remove(name)) {
-                row["sync"] = json!(sync.live);
-                if let Some(conflict) = sync.conflict {
-                    row["sync_conflict"] = json!(conflict);
-                }
-            }
-        }
-        let elsewhere = sync::elsewhere_from_snapshot(tx, &self.key)?;
-        if !elsewhere.is_empty() {
-            reply["programs_elsewhere"] = json!(fleet_listing::programs_elsewhere(elsewhere, page));
-        }
-        Ok(())
     }
 
     /// Name on each listed secret the paired computers whose vault can't read it yet.
@@ -927,7 +915,6 @@ impl EncryptedStore {
                 PhoneOperation::ConnectedProviders(catalog, providers, resources) => self.connected_catalog_entries_conn(tx, *catalog, providers, resources.as_deref().unwrap_or_default()).map(|ids| Ok(json!(ids))),
                 PhoneOperation::List => {
                     let mut reply = self.secret_list_tx(tx, op_now, page)?;
-                    self.attach_secret_sync(tx, page, &mut reply)?;
                     retirement = self.attach_shown_grants(tx, page, op_now, &mut reply);
                     Ok(Ok(reply))
                 }
@@ -1217,7 +1204,7 @@ pub(in crate::store) fn deposit_key_error(error: StoreOpError) -> SecretError {
     }
 }
 
-pub(super) fn self_member(conn: &rusqlite::Connection) -> Result<String, SecretError> {
+pub(in crate::store) fn self_member(conn: &rusqlite::Connection) -> Result<String, SecretError> {
     conn.query_row(
         "SELECT value FROM settings WHERE name='federation.self_member'",
         [],
@@ -1450,22 +1437,49 @@ fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<SecretRows> {
     Ok(secrets)
 }
 
-fn list(tx: &rusqlite::Transaction<'_>, mut secrets: Vec<Value>) -> rusqlite::Result<Value> {
-    let mut grants = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use FROM secret_grants WHERE incarnation=?1 ORDER BY grant_id")?;
-    let mut flows = tx.prepare("SELECT grant_id,flow_id,flow_version,flow_install_id,methods,last_use_ms FROM secret_flow_grants WHERE incarnation=?1 ORDER BY grant_id")?;
+fn list(
+    tx: &rusqlite::Transaction<'_>,
+    now: i64,
+    mut secrets: Vec<Value>,
+) -> rusqlite::Result<Value> {
+    use super::{fleet_records::secrets::secret_scope, secret_coverage};
+    let mut grants = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use,settlement_destination,covered,asking_member_id='' AND (duration='permanent' OR expires_at_ms>?2) FROM secret_grants WHERE incarnation=?1 ORDER BY grant_id")?;
+    let mut flows = tx.prepare("SELECT grant_id,flow_id,flow_version,flow_install_id,methods,last_use_ms,destination,covered,asking_member_id='' FROM secret_flow_grants WHERE incarnation=?1 ORDER BY grant_id")?;
     for secret in &mut secrets {
+        let (mut permissions, mut automations) = (0, 0);
+        let incarnation = secret["incarnation"]
+            .as_str()
+            .expect("incarnation")
+            .to_owned();
+        let live =
+            secret_scope(tx, secret["name"].as_str().expect("name"))?.map(|(_, scope)| scope);
         secret["grants"] = Value::Array(
             grants
-                .query_map(
-                    [secret["incarnation"].as_str().expect("incarnation")],
-                    listed_agent_grant,
-                )?
+                .query_map(rusqlite::params![incarnation, now], |row| {
+                    let mut grant = listed_agent_grant(row)?;
+                    if let Some(live) = &live {
+                        let destination: Option<String> = row.get(10)?;
+                        let covered = secret_coverage::covered_column(row, 11)?;
+                        let view = secret_coverage::listed_local(
+                            tx,
+                            &incarnation,
+                            live,
+                            destination.as_deref(),
+                            covered.as_deref(),
+                        )?;
+                        if let Some(covers) = view.covers(live, None) {
+                            grant["covers"] = covers;
+                        }
+                        permissions += usize::from(view.any() && row.get(12)?);
+                    }
+                    Ok(grant)
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?,
         );
         // A flow grant answers a different question: "which installed flow version may
         // use this?" It therefore names its flow instead of an asking scope, has no
         // coverage and never expires, and carries `methods` only for an API key.
-        let flow_grants = flows.query_map([secret["incarnation"].as_str().expect("incarnation")], |r| {
+        let flow_grants = flows.query_map([&incarnation], |r| {
             let methods: Option<String> = r.get(4)?;
             let mut grant = json!({"grant_id":r.get::<_,String>(0)?,"flow":{"flow_id":r.get::<_,String>(1)?,"version":super::get_sql_uint::<u64>(r, 2)?,"install_id":r.get::<_,String>(3)?},"duration":"version"});
             if let Some(methods) = methods {
@@ -1474,9 +1488,19 @@ fn list(tx: &rusqlite::Transaction<'_>, mut secrets: Vec<Value>) -> rusqlite::Re
                 })?;
             }
             if let Some(last)=r.get::<_,Option<i64>>(5)? { grant["last_use_ms"]=json!(last); }
+            if let Some(live) = &live {
+                let destination: Option<String> = r.get(6)?;
+                let covered = secret_coverage::covered_column(r, 7)?;
+                let view = secret_coverage::listed_local(tx, &incarnation, live, destination.as_deref(), covered.as_deref())?;
+                if let Some(covers) = view.covers(live, grant.get("methods")) {
+                    grant["covers"] = covers;
+                }
+                automations += usize::from(view.any() && r.get(8)?);
+            }
             Ok(grant)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         secret["flow_grants"] = Value::Array(flow_grants);
+        secret["edit_keeps"] = json!({"permissions": permissions, "automations": automations});
     }
     let mut ssh_keys: Vec<Value> = Vec::new();
     let mut stmt = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use,secret_name,incarnation FROM secret_grants WHERE secret_name GLOB 'signing:*' AND local_use IS NOT NULL ORDER BY secret_name,grant_id")?;

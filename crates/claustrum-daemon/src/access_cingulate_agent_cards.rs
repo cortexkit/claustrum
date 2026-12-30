@@ -19,10 +19,26 @@ const SIGN_IN_CAPABILITY: &str = "secret-sign-in/v1";
 const SIGN_IN_FEATURE: &str = "secret-sign-in";
 const HOUR_CAPABILITY: &str = "grant-hour/v1";
 const HOUR_FEATURE: &str = "grant-hour";
-/// THRESHOLD: how long a card waits for Approvals to say whether the person's apps can show
-/// that a yes also covers signing in. Without an answer the card asks only for the use of the
-/// secret, and the browser asks again before it presses the button.
+const PROGRAM_INPUT_CAPABILITY: &str = "secret-program-input/v1";
+const PROGRAM_INPUT_FEATURES: [&str; 3] = [
+    "secret-use-approval",
+    "secret-use-envelope",
+    "secret-program-input",
+];
+/// THRESHOLD: how long a card waits to learn if Approvals and the apps can show its choices.
 const APP_FEATURES_WAIT_LIMIT: Duration = Duration::from_secs(3);
+
+fn can_show_program_input(apps: &Value, catalog: &Value) -> bool {
+    apps.get("error").is_none()
+        && catalog.get("error").is_none()
+        && declares(catalog, "cingulate", &[PROGRAM_INPUT_CAPABILITY])
+        && apps["apps"].as_array().is_some_and(|apps| {
+            apps.iter().any(|app| {
+                app["kind"].as_str().is_some_and(|kind| !kind.is_empty())
+                    && app["lacks"].as_array().is_some_and(Vec::is_empty)
+            })
+        })
+}
 
 /// Whether a card may also cover signing in: the installed Approvals takes it, and the
 /// installed browser module can read the reply that such a permission gets. Otherwise the
@@ -56,6 +72,24 @@ async fn sign_in_is_shown(asking: impl Future<Output = Result<Value, OutboundErr
 }
 
 impl Cingulate<'_> {
+    /// A single app must show and answer the whole card. Use one budget for the
+    /// two independent reads, and don't reuse a previous affirmative answer.
+    pub(crate) async fn program_input_ready(&self) -> bool {
+        let catalog = json!({"op":"catalog.list"});
+        let both = async {
+            tokio::join!(
+                self.call_bounded(
+                    "consent.app_features",
+                    json!({"features":PROGRAM_INPUT_FEATURES}),
+                    APP_FEATURES_WAIT_LIMIT
+                ),
+                self.0.control_request(&catalog, APP_FEATURES_WAIT_LIMIT)
+            )
+        };
+        matches!(tokio::time::timeout(APP_FEATURES_WAIT_LIMIT, both).await,
+            Ok((Ok(apps), Ok(catalog))) if can_show_program_input(&apps, &catalog))
+    }
+
     /// Whether every app with which the person answers cards can show that a yes also covers
     /// signing in. The caller also has to check [`takes_sign_in`].
     pub(super) async fn apps_show_sign_in(&self) -> bool {
@@ -307,29 +341,54 @@ pub(super) async fn run_pass(
         return;
     };
     if !candidates.is_empty() {
-        let initial = FilingReadiness::read(
-            cingulate,
-            store,
-            candidates
-                .iter()
-                .any(|card| card.has_hour && card.attempts == 0),
-            candidates.iter().any(|card| card.unsent_login),
-        )
-        .await;
+        let initial = async {
+            if candidates.iter().any(|card| !card.program_input) {
+                // Boxed like the reads below: a pass runs deep inside a request, and these
+                // calls held inline fill most of a thread's stack in a debug build.
+                Some(
+                    Box::pin(FilingReadiness::read(
+                        cingulate,
+                        store,
+                        candidates
+                            .iter()
+                            .any(|card| card.has_hour && card.attempts == 0),
+                        candidates.iter().any(|card| card.unsent_login),
+                    ))
+                    .await,
+                )
+            } else {
+                None
+            }
+        };
+        let (initial, program_ready) = tokio::join!(initial, async {
+            candidates.iter().any(|card| card.program_input)
+                && Box::pin(cingulate.program_input_ready()).await
+        });
         let mut filed_in_pass = false;
         for card in candidates {
             let id = card.request_id;
             let unsent = card.attempts == 0;
+            if card.program_input && !program_ready {
+                // A lost card keeps its request and original bytes while the apps
+                // cannot show it. The next filing pass checks readiness again.
+                continue;
+            }
             // A request (and the feed read after a retry) may have taken long enough for an
             // app or Approvals to change. Cards without an hour grant keep the original snapshot.
             let current;
             let readiness = if card.has_hour && filed_in_pass {
-                current = FilingReadiness::read(cingulate, store, unsent, card.unsent_login).await;
-                &current
+                current = Box::pin(FilingReadiness::read(
+                    cingulate,
+                    store,
+                    unsent,
+                    card.unsent_login,
+                ))
+                .await;
+                Some(&current)
             } else {
-                &initial
+                initial.as_ref()
             };
-            if card.has_hour {
+            if let Some(readiness) = readiness.filter(|_| card.has_hour) {
                 if readiness.catalog_hour == HourReadiness::NotReady
                     || (unsent && readiness.app_hour == HourReadiness::NotReady)
                 {
@@ -346,12 +405,12 @@ pub(super) async fn run_pass(
                     continue;
                 }
             }
-            if !readiness.advertised {
+            if !card.program_input && !readiness.is_some_and(|ready| ready.advertised) {
                 continue;
             }
             let claim_id = id.clone();
             let clock = approval_clock();
-            let sign_in = readiness.sign_in;
+            let sign_in = !card.program_input && readiness.is_some_and(|ready| ready.sign_in);
             let Ok(Some(attempt)) = store_call(store, move |store| {
                 store.claim_agent_card_filing(&claim_id, clock(), feed_read, sign_in)
             })

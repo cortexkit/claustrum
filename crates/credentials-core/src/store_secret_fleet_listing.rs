@@ -13,12 +13,14 @@ use serde_json::{json, Value};
 use super::{listing_local_use, rusqlite_err, EncryptedStore};
 use crate::fleet_record_guard::{
     list_inert_secret_copies, listed_holder, listed_payload_holder, own_secret_grants,
-    record_duration, InertSecretCopy, OwnGrantState, OwnSecretGrant,
+    record_duration, signed_scope, InertSecretCopy, OwnGrantState, OwnSecretGrant,
 };
 use crate::store::fleet_records::{
-    secrets::grant_sign_in_column, CopyKey, FleetRecordTransaction, GrantStateReport,
-    GrantStateReports, RecordKey, ReportedGrantState, SecretCatchUpStatus, ShownGroup, ShownStatus,
+    secrets::{grant_sign_in_column, secret_scope},
+    CopyKey, FleetRecordTransaction, GrantStateReport, GrantStateReports, RecordKey,
+    ReportedGrantState, SecretCatchUpStatus, ShownGroup, ShownStatus,
 };
+use crate::store::secret_coverage;
 use crate::store::OtherComputerSecret;
 
 /// What the fleet-mode Secrets page needs from the daemon. The default (neither) lists no
@@ -63,7 +65,8 @@ pub(super) fn fleet_list(
     };
     let sign_in = grant_sign_in_column(tx)?;
     let mut local = tx.prepare(&format!(
-        "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use, {sign_in}
+        "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use, {sign_in},
+                settlement_destination, covered
          FROM secret_grants WHERE secret_name = ?1 AND incarnation = ?2
            AND asking_member_id = '' AND duration IN ('once', 'session')"
     ))?;
@@ -74,6 +77,7 @@ pub(super) fn fleet_list(
             .expect("secret incarnation")
             .to_owned();
         let mut listed: Vec<Sorted> = Vec::new();
+        let (mut permissions, mut automations) = (0, 0);
         if complete {
             // A removed grant is listed until its signed revoke comes back. If the secret it
             // was for is gone, it says nothing about a new secret of the same name.
@@ -82,9 +86,35 @@ pub(super) fn fleet_list(
                     && (grant.state != OwnGrantState::Removed || grant.incarnation == incarnation)
             });
             for grant in own {
+                if grant.state == OwnGrantState::Live && grant.incarnation == incarnation {
+                    match grant.holder["kind"].as_str() {
+                        Some("agent") => permissions += 1,
+                        Some("flow") => automations += 1,
+                        _ => {}
+                    }
+                }
                 listed.extend(own_grant(grant));
             }
-            let rows = local.query_map([&name, &incarnation], |r| local_grant(r, removed))?;
+            let live = records.current_secret_scope(&name)?.map(|(_, scope)| scope);
+            let rows = local.query_map([&name, &incarnation], |r| {
+                let mut grant = local_grant(r, removed)?;
+                if let Some(live) = &live {
+                    let destination: Option<String> = r.get(7)?;
+                    let covered = secret_coverage::covered_column(r, 8)?;
+                    let view = secret_coverage::listed_local(
+                        tx,
+                        &incarnation,
+                        live,
+                        destination.as_deref(),
+                        covered.as_deref(),
+                    )?;
+                    if let Some(covers) = view.covers(live, None) {
+                        grant.1["covers"] = covers;
+                    }
+                    permissions += usize::from(view.any() && !removed && r.get::<_, i64>(2)? > now);
+                }
+                Ok(grant)
+            })?;
             for row in rows {
                 listed.push(row?);
             }
@@ -92,7 +122,19 @@ pub(super) fn fleet_list(
         secret["grants"] = json!([]);
         secret["flow_grants"] = json!([]);
         secret["fleet_grants"] = sorted(listed);
+        secret["edit_keeps"] = json!({"permissions": permissions, "automations": automations});
     }
+    let other = if complete {
+        let fleet = records.current_fleet()?;
+        if fleet.is_empty() {
+            Vec::new()
+        } else {
+            let copies = list_inert_secret_copies(&records, &fleet)?;
+            other_computers(tx, &copies, &secrets, page, now)?
+        }
+    } else {
+        Vec::new()
+    };
     let mut reply = json!({
         "mode": "fleet",
         "catch_up": {"complete": complete},
@@ -105,13 +147,8 @@ pub(super) fn fleet_list(
     if !ssh_keys.is_empty() {
         reply["ssh_keys"] = json!(ssh_keys);
     }
-    let fleet = records.current_fleet()?;
-    if !fleet.is_empty() {
-        let copies = list_inert_secret_copies(&records, &fleet)?;
-        let other = other_computers(&copies, page, now);
-        if !other.is_empty() {
-            reply["other_computers"] = json!(other);
-        }
+    if !other.is_empty() {
+        reply["other_computers"] = json!(other);
     }
     Ok(reply)
 }
@@ -179,6 +216,9 @@ fn own_grant(grant: &OwnSecretGrant) -> Option<Sorted> {
     }
     if let Some(methods) = &grant.methods {
         value["methods"] = json!(methods);
+    }
+    if let Some(covers) = &grant.covers {
+        value["covers"] = covers.clone();
     }
     if let Some(last_use_ms) = grant.last_use_ms {
         value["last_use_ms"] = json!(last_use_ms);
@@ -262,7 +302,13 @@ fn ssh_keys(tx: &rusqlite::Transaction<'_>, removed: bool) -> rusqlite::Result<V
 /// counts for this page only and never supplies the name's `sync` or `local` metadata.
 /// Until then it carries `removing: true` beside its state: the target may still serve it.
 /// Expired copies and saved-key (credential) rows are left out.
-fn other_computers(copies: &[InertSecretCopy], page: FleetPageInputs<'_>, now: i64) -> Vec<Value> {
+fn other_computers(
+    conn: &rusqlite::Connection,
+    copies: &[InertSecretCopy],
+    secrets: &[Value],
+    page: FleetPageInputs<'_>,
+    now: i64,
+) -> rusqlite::Result<Vec<Value>> {
     #[derive(Default)]
     struct Entry<'a> {
         grants: Vec<Sorted>,
@@ -326,6 +372,32 @@ fn other_computers(copies: &[InertSecretCopy], page: FleetPageInputs<'_>, now: i
             if let Some(methods) = &row.methods {
                 value["methods"] = json!(methods);
             }
+            let signed = row
+                .destination
+                .as_ref()
+                .filter(|dest| dest.machine_id.is_none())
+                .and_then(signed_scope);
+            if let (Some(signed), Some(remote_sync)) =
+                (signed, report.and_then(|report| report.sync.as_ref()))
+            {
+                let matching_item = secrets.iter().any(|secret| {
+                    secret["name"] == row.subject_id
+                        && same_served_item(&secret["sync"], remote_sync)
+                });
+                if matching_item {
+                    if let Some((incarnation, live)) = secret_scope(conn, &row.subject_id)? {
+                        if let Some(covers) = secret_coverage::listed_remote(
+                            conn,
+                            &incarnation,
+                            &live,
+                            &signed,
+                            value.get("methods"),
+                        )? {
+                            value["covers"] = covers;
+                        }
+                    }
+                }
+            }
             if row.sign_in {
                 value["sign_in"] = json!(true);
             }
@@ -347,7 +419,7 @@ fn other_computers(copies: &[InertSecretCopy], page: FleetPageInputs<'_>, now: i
             }
         }
     }
-    computers
+    Ok(computers
         .into_iter()
         .map(|(computer, names)| {
             let secrets: Vec<Value> = names
@@ -370,5 +442,16 @@ fn other_computers(copies: &[InertSecretCopy], page: FleetPageInputs<'_>, now: i
                 .collect();
             json!({"computer": computer, "secrets": secrets})
         })
-        .collect()
+        .collect())
+}
+
+fn same_served_item(here: &Value, there: &Value) -> bool {
+    fn served_id(sync: &Value) -> Option<&str> {
+        sync["items"]
+            .as_array()?
+            .iter()
+            .find(|item| item["in_use"] == true)?["item_id"]
+            .as_str()
+    }
+    served_id(here).is_some_and(|id| served_id(there) == Some(id))
 }

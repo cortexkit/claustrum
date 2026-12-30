@@ -85,7 +85,7 @@ impl Rig {
         Self::from_store(store, db_path, root, adapters)
     }
 
-    fn copy_fixture(&self, label: &str) -> Self {
+    pub(super) fn copy_fixture(&self, label: &str) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let root = TestTempDir::new(format!(
             "operator-op-copy-{}-{label}-{}",

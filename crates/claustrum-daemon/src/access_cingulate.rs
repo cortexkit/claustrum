@@ -983,7 +983,14 @@ async fn tend_other_cards(
     if caught_up {
         card_check::run(cingulate, store, phone, acknowledged).await;
     }
-    agent_cards::run_pass(cingulate, store, phone, acknowledged, caught_up).await;
+    Box::pin(agent_cards::run_pass(
+        cingulate,
+        store,
+        phone,
+        acknowledged,
+        caught_up,
+    ))
+    .await;
     let switch_withdrawn = withdraw_switch_cards(cingulate, store).await;
     if switch_withdrawn {
         file_switch_card(cingulate, store, phone, acknowledged, caught_up).await;

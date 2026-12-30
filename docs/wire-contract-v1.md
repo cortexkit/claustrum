@@ -6322,8 +6322,8 @@ Grant revocation is unsigned, but still requires the phone preflight.
 
 ### Phone changes: `manage.*`
 
-A paired device changes this vault's own sign-ins, keys and Fonsos' secrets with ten
-operations. The device is a phone (`fed-phone:`) or the Alfonso Desktop of another computer
+A paired device changes this vault's own sign-ins, keys and Fonsos' secrets. The device is
+a phone (`fed-phone:`) or, except for website edits, the Alfonso Desktop of another computer
 (`fed-app:`); [what differs for a desktop](#from-the-desktop-app-on-another-computer) is
 below. Each body is the Desktop counterpart's body without `v`, plus the row's
 `incarnation` from the `connectors.list` reply (`secret.list` for a secret) the person
@@ -6344,6 +6344,7 @@ returns its counterpart's success reply unchanged.
 | `manage.sync_resolve` | `id`, `keep`, `candidates` | `admin.sync_resolve` | always |
 | `manage.set_this_computer_only` | `credential_id`, `incarnation`, `this_computer_only` (boolean), `items`² | `admin.set_this_computer_only` (v2) | always |
 | `manage.secret_set_this_computer_only` | `name`, `incarnation`, `this_computer_only` (boolean), `items`² | `admin.secret_set_this_computer_only` (v1) | always |
+| `manage.secret_edit` | `edit_id`, `name`, `incarnation`, `revision`, `scope`, `items` (optional) | `admin.secret_edit` (v1), websites only | for a changed scope |
 
 `candidates` holds the reviewed `{item_id, version}` pairs, 2 to 256 with unique ids. On
 this route the order of `candidates` and `items` doesn't matter; vaults up to `b81d0ee5`
@@ -6369,6 +6370,22 @@ answers success without asking anybody and without an audit row, and its `items`
 compared, so a request can be sent again after a lost reply; the row and its
 `incarnation` must still match. Recorded samples:
 [`manage-this-computer-only-v1`](../crates/credentials-module/tests/fixtures/manage-this-computer-only-v1/README.md).
+
+`manage.secret_edit` accepts only a paired `fed-phone:` route whose authenticated bind
+carries `peer_build: "production"`. A `fed-app:` route receives `not_found`. Send the
+whole new website list in `scope`, not just the changed websites. The body does not take
+`material_b64url`.
+After phone admission and body decoding, the edit checks, their order, and the replies
+are those of `admin.secret_edit`. The check uses the `items` reviewed for this row,
+regardless of their order in the request. A changed scope asks Verify it's you once on
+the requesting phone, at every safety level, with the route's channel and epoch and
+`operation: "manage.secret_edit"`. The edit is checked again after confirmation and
+does not commit on a lost route, a changed serving role, or a timeout.
+
+A canonically unchanged scope records the edit id without asking or raising the
+revision. A repeat by the same authenticated phone identity (not the same connection)
+returns `already_edited` and the recorded incarnation and revision, including after a
+vault restart or deletion of the row. The same id with other members is `invalid_params`.
 
 After a lost `manage.sync_resolve` reply, read `connectors.list` again (recorded
 before/after rows are in
@@ -6510,7 +6527,7 @@ the holder name to 32, then the row name further until it fits; a cut name ends 
 #### From the desktop app on another computer
 
 A login lives on one computer, and the person's other computers hold a copy. So that nobody
-has to choose a computer, the Alfonso Desktop of another computer sends the ten operations to
+has to choose a computer, the Alfonso Desktop of another computer sends its supported operations to
 the vault that holds the row, over its own pairing with that computer, on a
 `fed-app:<32 lowercase hex>` route. A vault that serves it lists the capability
 `manage-desktop/v1` under `capabilities.provides`; an older vault answers `not_found`.
@@ -7168,7 +7185,10 @@ computer's grant has it. A copy is never `live` on an old or missing report. An 
 last fresh report about the name: its `sync` member when the name is synced there, or
 `local: true` when it is that computer's own unsynced secret. Without a fresh report it
 carries neither, and readers must not take it for the same secret as a local one of that
-name. Two copies with one record id and different digests are two entries.
+name. A remote permission's `covers` is projected only if its fresh report and the local
+row name the same in-use sync item. If the item can't be matched, the permission is still
+listed, without a statement about which websites it covers; a matching name alone is not
+enough. Two copies with one record id and different digests are two entries.
 `computer` is the pairing's fingerprint, the id of every other `fed-computer:` member. A
 computer that isn't paired here now is named by its machine id, which matches no paired
 computer, and isn't asked for states.

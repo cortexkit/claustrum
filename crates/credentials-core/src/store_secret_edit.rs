@@ -180,12 +180,13 @@ impl SecretEdit<'_> {
 impl EncryptedStore {
     /// Read all edit preconditions using one snapshot. A repeat is answered directly;
     /// an unchanged scope records only the receipt, without asking for confirmation.
-    /// `admit` must check the authenticated caller for this route and must not write.
-    pub fn review_secret_edit(
+    /// `admit` checks the authenticated caller without writing. Its guard, if any,
+    /// keeps the admission current until an unchanged edit's receipt commits.
+    pub fn review_secret_edit<G>(
         &self,
         edit: &SecretEdit<'_>,
         caller: &str,
-        admit: &impl Fn(&Connection) -> Result<(), StoreOpError>,
+        admit: &impl Fn(&Connection) -> Result<G, StoreOpError>,
     ) -> Result<SecretEditOutcome, SecretEditError> {
         let request_mac = edit
             .fingerprint(&self.audit_key)
@@ -194,7 +195,11 @@ impl EncryptedStore {
             .store
             .with_conn(|conn| {
                 let read = conn.unchecked_transaction()?;
-                self.check_secret_edit(&read, edit, caller, request_mac, None, admit)
+                let _guard = match admit(&read) {
+                    Ok(guard) => guard,
+                    Err(error) => return Ok(Err(error.into())),
+                };
+                self.check_secret_edit(&read, edit, caller, request_mac, None)
             })
             .map_err(StoreOpError::from)??;
         match checked {
@@ -206,29 +211,29 @@ impl EncryptedStore {
         }
     }
 
-    /// Commit only after the caller confirmed the review. The admission callback is
-    /// checked again under the write lock; neither it nor the confirmation can write.
-    pub fn commit_secret_edit(
+    /// Commit only after the caller confirmed the review. Admission is checked
+    /// inside the write transaction, and any guard it provides lives through commit.
+    pub fn commit_secret_edit<G>(
         &self,
         edit: &SecretEdit<'_>,
         caller: &str,
         review: &SecretEditReview,
-        admit: &impl Fn(&Connection) -> Result<(), StoreOpError>,
+        admit: &impl Fn(&Connection) -> Result<G, StoreOpError>,
     ) -> Result<SecretEditReply, SecretEditError> {
         let request_mac = edit
             .fingerprint(&self.audit_key)
             .map_err(super::store_sql_error)?;
-        let write = |tx: &Transaction<'_>| match self.check_secret_edit(
-            tx,
-            edit,
-            caller,
-            request_mac,
-            Some(review),
-            admit,
-        )? {
-            Err(refusal) => Ok(Err(refusal)),
-            Ok(Checked::Complete(reply)) => Ok(Ok(reply)),
-            Ok(Checked::Pending(checked)) => self.write_secret_edit(tx, edit, caller, *checked),
+        let mut admission_guard = None;
+        let write = |tx: &Transaction<'_>| {
+            admission_guard = Some(match admit(tx) {
+                Ok(guard) => guard,
+                Err(error) => return Ok(Err(error.into())),
+            });
+            match self.check_secret_edit(tx, edit, caller, request_mac, Some(review))? {
+                Err(refusal) => Ok(Err(refusal)),
+                Ok(Checked::Complete(reply)) => Ok(Ok(reply)),
+                Ok(Checked::Pending(checked)) => self.write_secret_edit(tx, edit, caller, *checked),
+            }
         };
         if review.unchanged() {
             // The only possible change is the receipt. Do not refresh grant projections or
@@ -248,11 +253,7 @@ impl EncryptedStore {
         caller: &str,
         request_mac: [u8; 32],
         review: Option<&SecretEditReview>,
-        admit: &impl Fn(&Connection) -> Result<(), StoreOpError>,
     ) -> rusqlite::Result<Result<Checked, SecretEditError>> {
-        if let Err(error) = admit(conn) {
-            return Ok(Err(error.into()));
-        }
         if !super::secret_edit_init::initialized(conn)? {
             return Err(rusqlite_err("secret edit metadata is not initialized"));
         }
@@ -539,6 +540,7 @@ impl EncryptedStore {
         scope: &SecretScope,
         material: &SecretMaterial,
     ) -> rusqlite::Result<()> {
+        self.end_program_starts_for_value_change(tx, name, incarnation, material)?;
         let envelope = agent_secret::seal(&self.key, incarnation, name, scope, material)
             .map_err(|_| rusqlite_err("secret seal failed"))?;
         let scope_json = scope

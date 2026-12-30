@@ -265,6 +265,46 @@ fn a_marked_value_edit_publishes_only_after_clearing_the_mark() {
 }
 
 #[test]
+fn edit_admission_stays_current_until_the_sqlite_commit() {
+    use std::sync::{Arc, Mutex, TryLockError};
+
+    let (_root, store) = rig("edit-route-guard", 38);
+    let incarnation = put(
+        &store,
+        &api(json!({"host":"api.test"})),
+        &new_material(),
+        true,
+    );
+    let scope = json!({"host":"x.test"});
+    let edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&scope),
+        material_b64url: None,
+        items: None,
+    };
+    let review = question(&store, &edit);
+    let route = Arc::new(Mutex::new(()));
+    let on_commit = Arc::clone(&route);
+    store
+        .with_raw_writer_mut(|conn| {
+            // A rebind must still be excluded when SQLite starts the commit, not
+            // just when the store checks the request at the start of the write.
+            conn.commit_hook(Some(move || {
+                !matches!(on_commit.try_lock(), Err(TryLockError::WouldBlock))
+            }))
+        })
+        .unwrap();
+    let reply = store
+        .commit_secret_edit(&edit, CALLER, &review, &|_| Ok(route.lock().unwrap()))
+        .unwrap();
+    assert_eq!(reply.revision, 2);
+    assert!(route.try_lock().is_ok());
+}
+
+#[test]
 fn the_commit_rechecks_the_mark_admission_and_disappearance() {
     let (_root, store) = rig("edit-raced", 38);
     let incarnation = put(
@@ -285,7 +325,7 @@ fn the_commit_rechecks_the_mark_admission_and_disappearance() {
     };
     let review = question(&store, &edit);
     let audit = store.read_audit(None).unwrap();
-    let lost = |_: &Connection| Err(StoreOpError::NotFound);
+    let lost = |_: &Connection| Err::<(), _>(StoreOpError::NotFound);
     assert!(matches!(
         store.commit_secret_edit(&edit, CALLER, &review, &lost),
         Err(SecretEditError::Store(StoreOpError::NotFound))
@@ -396,6 +436,41 @@ fn a_live_rule_does_not_release_outside_the_recorded_review() {
     assert_eq!(
         use_reviewed_api(&store, "api.test", 443, "/repos/b")["status"],
         "approval_required"
+    );
+}
+
+#[test]
+fn saved_secret_lists_count_only_live_local_reviews_and_zero_for_unproven_rows() {
+    let (_root, store) = rig("edit-list-live-reviews", 38);
+    let live = api(json!({"host":"api.test"}));
+    let reviewed = api(json!({"host":"api.test", "path_prefix":"/repos/a"}));
+    let incarnation = put(&store, &live, &new_material(), true);
+    grant_recorded_review(&store, &incarnation, &reviewed);
+    local_grant(&store, "missing-set", &incarnation, None);
+    store.fenced_write(|tx| {
+        tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,
+          coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,covered,asking_member_id)
+          SELECT 'forwarded',secret_name,incarnation,scope_owner,scope_kind,scope_ref,'scope','permanent',0,1,
+            'fixture',covered,'fed-computer:22222222222222222222222222222222' FROM secret_grants WHERE grant_id='review'", [])
+    }).unwrap();
+    let row = || store.secret_desktop_list(|| 1000).unwrap()["secrets"][0].clone();
+    let listed = row();
+    assert_eq!(
+        listed["edit_keeps"],
+        json!({"permissions":1,"automations":0})
+    );
+    assert_eq!(listed["grants"][1]["covers"], json!({"rules":[]}));
+    assert_eq!(
+        listed["grants"][2]["covers"],
+        json!({"rules":[{"host":"api.test","path_prefix":"/repos/a"}]})
+    );
+
+    store
+        .fenced_write(|tx| tx.execute("UPDATE agent_secrets SET unproven=1 WHERE name=?1", [NAME]))
+        .unwrap();
+    assert_eq!(
+        row()["edit_keeps"],
+        json!({"permissions":0,"automations":0})
     );
 }
 
@@ -739,7 +814,21 @@ fn a_local_program_value_edit_keeps_its_unsigned_permission_with_the_switch_off(
     let scope = SecretScope::from_input("local_program", &fields, None).unwrap();
     let original = SecretMaterial::LocalProgram(Secret::new("fixture-old-password".into()));
     let incarnation = put(&store, &scope, &original, false);
-    local_grant(&store, "sudo", &incarnation, None);
+    let target = json!({"program":"sudo","use":"sudo_password","target":{"user":"root"},
+        "command":"apt update","workdir":"/home/alice","purpose":"update packages", "expects":"password prompt","undoable":"no"});
+    crate::test_support::secret_page::local_secret_grant(
+        &store,
+        "sudo",
+        NAME,
+        &incarnation,
+        "once",
+        None,
+        Some(crate::test_support::secret_page::LocalUseRequest::Program(
+            &target,
+        )),
+        65_536,
+        None,
+    );
     let password = SecretMaterial::LocalProgram(Secret::new("fixture-new-password".into()));
     let b64url = encoded(&password);
     let edit = SecretEdit {
@@ -766,6 +855,12 @@ fn a_local_program_value_edit_keeps_its_unsigned_permission_with_the_switch_off(
     assert_eq!(reply.incarnation, incarnation);
     assert_eq!(reply.revision, 2);
     assert_eq!(count(&store, "secret_grants"), 1);
+    let listing = store.secret_desktop_list(|| 1000).unwrap();
+    assert_eq!(
+        listing["secrets"][0]["edit_keeps"],
+        json!({"permissions":1,"automations":0})
+    );
+    assert!(listing["secrets"][0]["grants"][0].get("covers").is_none());
     store
         .with_raw_conn(|conn| {
             let (_, found) = store.read_secret_edit_row(conn, NAME)?.unwrap();

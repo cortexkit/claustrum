@@ -1,10 +1,12 @@
 use super::*;
 use crate::{
     resolver::{
+        encode_key_source_v2,
         memory_stores::{descriptor, names, seal, Fails, Stores},
-        resolve_for_db_with, ResolverConfig,
+        resolve_for_db_with, KeyScope, ResolverConfig,
     },
     test_support::TestTempDir,
+    MasterKey,
 };
 use cortexkit_store::acquire_store_lease;
 use std::fs;
@@ -122,6 +124,76 @@ fn a_vault_stays_when_its_key_cannot_move_with_it() {
     let aside =
         set_vault_aside_with(&custody, DATE, lease(&vault), true, "linux", &backends).unwrap();
     assert!(aside.join("store.db").is_file() && !vault.exists());
+}
+
+struct ChangeOnCopy {
+    inner: Box<dyn MasterKeyStore>,
+    record: PathBuf,
+    replacement: Vec<u8>,
+}
+
+impl MasterKeyStore for ChangeOnCopy {
+    fn load_slot(&self, dir: &Path, slot: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
+        self.inner.load_slot(dir, slot)
+    }
+
+    fn store_slot(&self, dir: &Path, slot: KeySlot, key: &MasterKey) -> Result<(), MasterKeyError> {
+        self.inner.store_slot(dir, slot, key)?;
+        if slot == KeySlot::Next {
+            // Both source slots have been read. Only the destination is checked during readback.
+            fs::write(&self.record, &self.replacement).unwrap();
+        }
+        Ok(())
+    }
+
+    fn clear_slot(&self, dir: &Path, slot: KeySlot) -> Result<(), MasterKeyError> {
+        self.inner.clear_slot(dir, slot)
+    }
+}
+
+#[test]
+fn a_vault_whose_custody_changes_during_key_copy_stays_and_the_copy_is_removed() {
+    let root = TestTempDir::new("aside-custody-change");
+    let source = KeySource::Keychain;
+    let vault = vault(&root, &source);
+    let db = vault.join("store.db");
+    let before = fs::read(&db).unwrap();
+    let record = vault.join("key-source");
+    let replacement = encode_key_source_v2(KeyScope::from_bytes([1; 16]), Some(&source)).unwrap();
+    let stores = Stores::new(&[]);
+    let current = stores.put(&source, &vault, KeySlot::Current, 1);
+    let next = stores.put(&source, &vault, KeySlot::Next, 2);
+    let backends = |source: &KeySource| -> Box<dyn MasterKeyStore> {
+        Box::new(ChangeOnCopy {
+            inner: stores.backend(source),
+            record: record.clone(),
+            replacement: replacement.clone(),
+        })
+    };
+    let custody = Custody::read(&vault, &root);
+
+    // The macOS path copies only the native slots, not a Linux password file.
+    let result = set_vault_aside_with(&custody, DATE, lease(&vault), false, "macos", &backends);
+
+    assert!(
+        matches!(
+            result,
+            Err(MasterKeyError::KeySourceInvalid(ref reason)) if reason.contains("custody changed")
+        ),
+        "{result:?}"
+    );
+    assert_eq!(names(&root), ["claustrum"]);
+    assert_eq!(fs::read(&db).unwrap(), before);
+    assert_eq!(fs::read(record).unwrap(), replacement);
+    assert_eq!(
+        key_ids(stores.backend(&source).as_ref(), &vault).unwrap(),
+        [current, next]
+    );
+    assert_eq!(
+        stores.keys.borrow().len(),
+        2,
+        "the copied slots were not removed"
+    );
 }
 
 #[test]

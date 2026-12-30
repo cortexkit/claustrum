@@ -91,6 +91,12 @@ impl Custody {
             if now.as_ref() != Some(&publication) {
                 return Err(changed_custody());
             }
+            #[cfg(test)]
+            tests::AFTER_PUBLICATION_CHECK.with(|hook| {
+                if let Some(run) = hook.take() {
+                    run();
+                }
+            });
             if publication.previous.is_some() {
                 // The store lease excludes other vault writers. The reread is the
                 // last check before rename; it cannot lock out service or operator edits.
@@ -125,6 +131,11 @@ mod tests {
         test_support::{open_ready_sqlite, TestTempDir},
     };
     use std::path::PathBuf;
+
+    thread_local! {
+        pub(super) static AFTER_PUBLICATION_CHECK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
 
     const OLD: &str = "0123456789abcdef0123456789abcdef";
     const NEW: &str = "fedcba9876543210fedcba9876543210";
@@ -245,6 +256,29 @@ mod tests {
             assert_eq!(fs::read(vault.dir.join("key-source")).unwrap(), SOURCE);
             vault.assert_no_temp();
         }
+    }
+
+    #[test]
+    fn republish_keeps_a_new_record_that_appears_after_the_absence_check() {
+        let vault = Vault::new("after-absence-check");
+        fs::remove_file(&vault.name).unwrap();
+        let custody = vault.custody();
+        let arrived = Vault::name_bytes(OLD);
+        let name = vault.name.clone();
+        let bytes = arrived.clone();
+        AFTER_PUBLICATION_CHECK.with(|hook| {
+            hook.set(Some(Box::new(move || {
+                resolver::write_key_file(&name, &bytes).unwrap();
+            })));
+        });
+
+        let result = custody.publish_key_name(|| {}, || {});
+
+        assert_eq!(fs::read(&vault.name).unwrap(), arrived);
+        assert!(
+            matches!(result, Err(MasterKeyError::Io(err)) if err.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        vault.assert_no_temp();
     }
 
     #[test]

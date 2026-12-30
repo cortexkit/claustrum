@@ -383,6 +383,32 @@ fn a_forwarded_program_card_refuses_an_hour_but_can_still_be_approved_once() {
 }
 
 #[test]
+fn the_phone_cannot_approve_a_program_card_filed_for_a_different_mode() {
+    let setup = Setup::new("program-card-filing-mode", false);
+    let id = setup.file_forwarded();
+    let statement = serde_json::from_slice(&setup.statement(&id)).unwrap();
+    assert!(setup.approval_live(&id, &statement, NOW + 2));
+
+    // Keep the phone's signed statement intact while making the filing record
+    // disagree about the mode that owns the request.
+    assert_eq!(
+        setup
+            .store
+            .fenced_write(|tx| tx.execute(
+                "UPDATE secret_filed_requests SET mode='fleet' WHERE request_id=?1",
+                [&id],
+            ))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        setup.approve_forwarded(&id, "once", 600_000),
+        json!({"results":[{"request_id":id,"outcome":"refused","code":"approval_invalid"}]})
+    );
+    assert!(!setup.is_approved(&id));
+}
+
+#[test]
 fn a_caller_cannot_open_more_program_cards_than_its_scope_can_hold() {
     for fleet in [false, true] {
         let mut setup = Setup::new(&format!("program-cards-full-{fleet}"), fleet);

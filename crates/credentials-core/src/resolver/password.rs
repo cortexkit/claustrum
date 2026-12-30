@@ -199,6 +199,12 @@ pub(super) fn remove_file_that_moved(
     custody.recheck(data_dir)?;
     if let Some(here) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
         if let Some(aside) = moved(&here) {
+            #[cfg(test)]
+            tests::BEFORE_REMOVING_MOVED_FILE.with(|hook| {
+                if let Some(run) = hook.take() {
+                    run();
+                }
+            });
             aside.recheck(aside.vault_dir())?;
             custody.recheck(data_dir)?;
             remove_sealed_file(&lock)?;

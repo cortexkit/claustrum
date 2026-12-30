@@ -174,3 +174,112 @@ fn secret_use_retries_a_paused_fleet_release_after_the_first_book() {
             assert_eq!(reply["location"], "authorization_basic:git");
         });
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn check_program_request_after_first_book(watch_refused: bool) {
+    use credentials_core::audit::{AuditCtx, AuditOp};
+    use std::{
+        pin::Pin,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::Poll,
+    };
+
+    async fn finish_store_attempt<F: Future>(mut route: Pin<&mut F>, wake: &Arc<RouteWake>) {
+        let (unblock, blocked) = std::sync::mpsc::channel::<()>();
+        let (started, ready) = oneshot::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = blocked.recv();
+        });
+        ready.await.unwrap();
+        let waker = Waker::from(Arc::clone(wake));
+        let polled = route.as_mut().poll(&mut Context::from_waker(&waker));
+        drop(unblock);
+        blocker.await.unwrap();
+        assert!(polled.is_pending());
+        wake.0.notified().await;
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (_root, store) = rig(&format!("program-first-book-{watch_refused}"));
+            put_basic(&store, "key");
+            programs_on(&store);
+            store
+                .set_federation_self_member_audited(
+                    MACHINE,
+                    AuditCtx::admin(AuditOp::FederationSelfSet),
+                )
+                .unwrap();
+            secret_page::switched(&store, FLEET, false);
+            store.start_fleet_guard().unwrap();
+            assert!(store.fleet_guard_waiting_for_first_book());
+
+            let request = program_input_params();
+            let aft = principal("aft");
+            let clock_store = Arc::clone(&store);
+            let attempts = AtomicUsize::new(0);
+            let mut route = pin!(serve_program_input(
+                &store,
+                Some(COMPUTER),
+                Some(&aft),
+                &request,
+                move || {
+                    if watch_refused && attempts.fetch_add(1, Ordering::Relaxed) == 1 {
+                        clock_store.fleet_guard_watch_ended(true);
+                    }
+                    1000
+                },
+                std::future::ready(ProgramInputReadiness::Unavailable),
+            ));
+            let wake = Arc::new(RouteWake(Notify::new()));
+            let waker = Waker::from(Arc::clone(&wake));
+            finish_store_attempt(route.as_mut(), &wake).await;
+            assert!(
+                route
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending(),
+                "the request must wait for the startup book instead of reporting a pause"
+            );
+
+            if !watch_refused {
+                store
+                    .secret_operator_delete_audited("key", "fixture")
+                    .unwrap();
+            }
+            assert!(store.test_answer_fleet_catch_up(FLEET, 10).unwrap());
+            assert!(!store.fleet_guard_waiting_for_first_book());
+            wake.0.notified().await;
+            finish_store_attempt(route.as_mut(), &wake).await;
+
+            let Poll::Ready(reply) = route.as_mut().poll(&mut Context::from_waker(&waker)) else {
+                panic!("a program request must not wait a second time for the startup book");
+            };
+            assert_eq!(
+                body(reply.unwrap()),
+                if watch_refused {
+                    body(AgentUseAnswer::SharedPaused.into_reply())
+                } else {
+                    not_found_because("unknown_name")
+                }
+            );
+        });
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_program_request_waits_for_the_first_book_and_checks_the_key_again() {
+    check_program_request_after_first_book(false);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_program_request_does_not_wait_again_if_the_book_watch_is_refused() {
+    check_program_request_after_first_book(true);
+}

@@ -56,6 +56,10 @@ fn refused() -> io::Error {
 }
 
 fn random_bytes() -> Result<[u8; 16], MasterKeyError> {
+    #[cfg(test)]
+    if let Some(bytes) = tests::NEXT_RANDOM_BYTES.with(std::cell::Cell::take) {
+        return Ok(bytes);
+    }
     let mut bytes = [0; 16];
     getrandom::getrandom(&mut bytes).map_err(|_| MasterKeyError::Csprng)?;
     Ok(bytes)
@@ -311,6 +315,11 @@ mod tests {
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
 
+    thread_local! {
+        pub(super) static NEXT_RANDOM_BYTES: std::cell::Cell<Option<[u8; 16]>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     fn prepared_paths(home: &Path) -> (PathBuf, PathBuf) {
         let root = home.join("cortexkit.before-12345678-123456");
         let vault = root.join(MODULE_ID);
@@ -319,6 +328,46 @@ mod tests {
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
         }
         (vault, root.join(KEY_NAME))
+    }
+
+    #[test]
+    fn a_separate_vault_cannot_reuse_either_scope_recorded_for_the_original() {
+        let home = TestTempDir::new("prepare-original-scope");
+        let (vault, name) = prepared_paths(home.path());
+        let original_root = home.join(LIVE_ROOT);
+        let original_vault = original_root.join(MODULE_ID);
+        fs::create_dir_all(&original_vault).unwrap();
+        let source_scope = [1; 16];
+        let name_scope = [2; 16];
+        let machine_id = ID.parse().unwrap();
+        let source = encode_key_source_v2(KeyScope::from_bytes(source_scope), None).unwrap();
+        let original_name = KeyNameRecord {
+            machine_id: "fedcba9876543210fedcba9876543210".parse().unwrap(),
+            scope: KeyScope::from_bytes(name_scope),
+        };
+        for (file, bytes) in [
+            (original_vault.join(KEY_SOURCE), source),
+            (original_root.join(KEY_NAME), original_name.encode()),
+        ] {
+            fs::write(&file, bytes).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        for scope in [source_scope, name_scope] {
+            NEXT_RANDOM_BYTES.with(|next| next.set(Some(scope)));
+            assert!(matches!(
+                prepare_separate_vault(home.path(), &vault, &name, machine_id),
+                Err(MasterKeyError::Io(err)) if err.kind() == io::ErrorKind::Other
+            ));
+            assert!(!vault.join(KEY_SOURCE).exists());
+            assert!(!name.exists());
+        }
+
+        let unused = [3; 16];
+        NEXT_RANDOM_BYTES.with(|next| next.set(Some(unused)));
+        assert!(!prepare_separate_vault(home.path(), &vault, &name, machine_id).unwrap());
+        let prepared = KeyNameRecord::decode(&fs::read(name).unwrap()).unwrap();
+        assert_eq!(prepared.scope, KeyScope::from_bytes(unused));
     }
 
     #[test]

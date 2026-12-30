@@ -1669,19 +1669,29 @@ fn program_input_conflicting_arguments_cannot_take_or_end_the_original_request()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[tokio::test]
-async fn program_input_can_retry_the_same_approval_request_after_a_store_error() {
-    let _fixture = PROGRAM_INPUT_FIXTURES.lock().await;
-    let (root, store) = rig("program-input-store-error");
-    put_basic(&store, "key");
-    programs_on(&store);
-    let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
-    let file = program_input_fixture(&root, "archive-tool", program_input_bytes());
-    let (place, _) = program_input_place(&store, &db, "key", &file, &file, program_input_bytes());
+fn saved_program_call(
+    root: &std::path::Path,
+    store: &EncryptedStore,
+    db: &rusqlite::Connection,
+) -> Value {
+    put_basic(store, "key");
+    programs_on(store);
+    let file = program_input_fixture(root, "archive-tool", program_input_bytes());
+    let (place, _) = program_input_place(store, db, "key", &file, &file, program_input_bytes());
     let mut call = program_input_params();
     call["target"]["program"] = json!(file);
     call["target"]["written"] = json!(file);
     call["target"]["sha256"] = json!(place.confirmed.sha256);
+    call
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn program_input_can_retry_the_same_approval_request_after_a_store_error() {
+    let _fixture = PROGRAM_INPUT_FIXTURES.lock().await;
+    let (root, store) = rig("program-input-store-error");
+    let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    let call = saved_program_call(&root, &store, &db);
     let aft = principal("aft");
     let ask = || async {
         body(
@@ -1708,5 +1718,103 @@ async fn program_input_can_retry_the_same_approval_request_after_a_store_error()
         ask().await,
         original,
         "a transient store error must not make the caller ask the person for approval again"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn cancelling_a_program_request_wakes_the_sender_to_withdraw_its_card() {
+    use crate::{dispatch_request, RouteEpochs, RouteRequest, SecretCarrier};
+    use credentials_core::{
+        audit::{AuditCtx, AuditOp},
+        test_support::secret_page,
+    };
+    use subc_protocol::{Flags, Frame, FrameType, Priority, PROTOCOL_VERSION};
+    use tokio::sync::mpsc;
+
+    let _fixture = PROGRAM_INPUT_FIXTURES.lock().await;
+    let (surface, admin, store, path, root) = crate::tests::scoped_rig_with_db(246);
+    let db = rusqlite::Connection::open(path).unwrap();
+    let call = saved_program_call(&root, &store, &db);
+    store
+        .set_federation_self_member_audited(MACHINE, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    secret_page::switched(&store, "11111111111111111111111111111111", true);
+    let now = chrono::Utc::now().timestamp_millis();
+    let aft = principal("aft");
+    let asked = body(
+        serve_program_input(
+            &store,
+            Some(MACHINE),
+            Some(&aft),
+            &call,
+            move || now,
+            async { ProgramInputReadiness::Ready },
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(asked["status"], "approval_required", "{asked}");
+    let id = asked["request_id"].as_str().unwrap();
+    assert!(store
+        .claim_agent_card_filing(id, now, false, false)
+        .unwrap()
+        .is_some());
+    store
+        .record_agent_card_filing(id, Some("card-archive"), false, false)
+        .unwrap();
+
+    let channel = 91;
+    let stamp = stamp(ScopeKind::Head);
+    admin.record_connector_bind(
+        channel,
+        1,
+        aft,
+        "harness:aft",
+        None,
+        Some(&stamp),
+        None,
+        None,
+    );
+    let frame = Frame::build_with_version(
+        PROTOCOL_VERSION,
+        FrameType::Request,
+        Flags::new(false, Priority::Interactive, false),
+        channel,
+        1,
+        1,
+        serde_json::to_vec(&json!({"method":"secret.cancel","params":{
+            "stamp":stamp,"start_id":call["target"]["start_id"],
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    let routes = Arc::new(RouteEpochs::default());
+    let waiter = routes.access_card_wake().notified();
+    tokio::pin!(waiter);
+    assert!(!waiter.as_mut().enable());
+    let (writer, mut responses) = mpsc::channel(1);
+    dispatch_request(
+        RouteRequest::decode(frame),
+        &writer,
+        &surface,
+        &admin,
+        admin.route_caller(channel),
+        SecretCarrier::NotRequired,
+        &routes,
+    )
+    .await
+    .unwrap();
+
+    let reply = responses.recv().await.unwrap();
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply.body).unwrap(),
+        json!({"result":{"status":"cancelled"}})
+    );
+    assert_eq!(store.agent_card_withdrawals(now).unwrap(), ["card-archive"]);
+    assert!(
+        waiter.as_mut().enable(),
+        "the withdrawal must wake the card sender"
     );
 }

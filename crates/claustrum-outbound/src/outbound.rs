@@ -860,6 +860,16 @@ impl OutboundClient {
         })
     }
 
+    /// Keep the link slot busy while a caller exercises its own cancellation or deadline.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn with_connection_slot_held_for_test<T>(
+        &self,
+        check: impl std::future::Future<Output = T>,
+    ) -> T {
+        let _slot = self.inner.connection.lock().await;
+        check.await
+    }
+
     /// Run one call, bounded by `deadline`.
     ///
     /// Returns the reply frame's body on `Response` and `Err` with the daemon's reason

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.1
+
+- Accepts `@cortexkit/subc-client` 0.30, so a host that uses 0.30 shares one copy with it.
+  Nothing else changed.
+
 ## 0.29.0
 
 - `listScoped` rows can carry `sameKey` for a shared key or sign-in. A malformed

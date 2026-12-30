@@ -14,7 +14,7 @@
       "version": "0.27.2",
       "dependencies": {
         "@cortexkit/store": "^0.2.3",
-        "@cortexkit/subc-client": ">=0.26.11 <0.30.0",
+        "@cortexkit/subc-client": ">=0.26.11 <0.31.0",
       },
     },
   },

@@ -494,7 +494,11 @@ async fn retry_after_naming(adopt_before_retry: bool) {
     commit_epoch(&p.a, &p.callosum, &[]).await;
     let observer = Observer::start(&p).await;
     observer.capture_failed_c().await;
+    let watches = observer.watch_count();
     wait_for_signal(name(&p.b, F_B)).await;
+    // Once it has a group, the vault reads the roster again on a new watch. It has to be open
+    // before the retry, which counts the watches to show that it needed none.
+    wait_until(|| observer.watch_count() > watches).await;
     if adopt_before_retry {
         join_a_while_paused(&p).await;
         wait_for_signal(adopt(&p.b)).await;

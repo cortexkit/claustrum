@@ -183,6 +183,7 @@ pub struct ScopedCaller {
     pub principal: Option<Principal>,
     pub attestation: Option<subc_protocol::peer::CallerAttestation>,
     pub declared: std::sync::Arc<credentials_core::store::DeclaredGrantSet>,
+    pub program_scope: Option<std::sync::Arc<Value>>,
 }
 
 impl ScopedCaller {
@@ -191,6 +192,7 @@ impl ScopedCaller {
             principal,
             attestation: None,
             declared: std::sync::Arc::new(credentials_core::store::DeclaredGrantSet::empty()),
+            program_scope: None,
         }
     }
 

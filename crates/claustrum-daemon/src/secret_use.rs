@@ -10,6 +10,7 @@ use credentials_core::store::{
 };
 use credentials_core::{
     agent_secret::*,
+    federation::is_lower_hex_16_bytes,
     fleet_record_guard::VerifiedAgentStamp,
     secret::SecretString,
     store::{
@@ -300,6 +301,58 @@ pub(crate) fn is_program_input(params: &Value) -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CancelProgramInputParams {
+    start_id: String,
+    stamp: Value,
+}
+
+pub(crate) fn serve_program_input_cancel(
+    store: &EncryptedStore,
+    principal: Option<&Principal>,
+    bound_stamp: Option<&Value>,
+    params: Value,
+    now: i64,
+) -> UseAnswer {
+    if !aft(principal) {
+        return UseAnswer::Reply(SecretError::NotFound.body());
+    }
+    let Ok(CancelProgramInputParams { start_id, stamp }) = serde_json::from_value(params) else {
+        return UseAnswer::InvalidParams;
+    };
+    if !is_lower_hex_16_bytes(&start_id) {
+        return UseAnswer::InvalidParams;
+    }
+    let Ok(Some(stamp)) = decode_program_input_stamp(stamp) else {
+        return UseAnswer::InvalidParams;
+    };
+    let Some((scope, _)) = program_input_asker(&stamp) else {
+        return Refused::not_found(UseRefusalReason::NoFonso).explained();
+    };
+    if bound_stamp.is_none() || serde_json::to_value(stamp).ok().as_ref() != bound_stamp {
+        return UseAnswer::Reply(serde_json::json!({"status":"not_open"}));
+    }
+    match store.cancel_program_start(&scope, &start_id, now) {
+        Ok(true) => UseAnswer::Reply(serde_json::json!({"status":"cancelled"})),
+        Ok(false) => UseAnswer::Reply(serde_json::json!({"status":"not_open"})),
+        Err(error) => UseAnswer::Reply(error.body()),
+    }
+}
+
+fn decode_program_input_stamp(value: Value) -> Result<Option<ScopeStamp>, UseAnswer> {
+    match decode_stamp(value) {
+        Ok(stamp) if stamp.kind != ScopeKind::Federated => Ok(Some(stamp)),
+        Err(StampError::Unmapped) => Ok(None),
+        Ok(_) | Err(StampError::Invalid) => Err(UseAnswer::InvalidParams),
+    }
+}
+
+fn program_input_asker(stamp: &ScopeStamp) -> Option<(AskingScope, &str)> {
+    let agent_id = stamp_agent(stamp).filter(|agent| !agent.is_empty())?;
+    Some((asking(stamp)?.0, agent_id))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProgramInputParams {
     name: String,
     #[serde(default = "default_coverage")]
@@ -336,15 +389,8 @@ fn preflight_program_input(
     if validate_name(&name).is_err() || !target.valid_start_id() {
         return Err(UseAnswer::InvalidParams.into());
     }
-    let stamp = match decode_stamp(stamp) {
-        Ok(stamp) if stamp.kind != ScopeKind::Federated => Some(stamp),
-        Err(StampError::Unmapped) => None,
-        Ok(_) | Err(StampError::Invalid) => return Err(UseAnswer::InvalidParams.into()),
-    };
-    let asker = stamp.as_ref().and_then(|stamp| {
-        let agent_id = stamp_agent(stamp).filter(|agent| !agent.is_empty())?;
-        Some((asking(stamp)?.0, agent_id.to_owned()))
-    });
+    let stamp = decode_program_input_stamp(stamp)?;
+    let asker = stamp.as_ref().and_then(program_input_asker);
     let end_on_refusal = |refused: Refused| {
         if let Some((scope, _)) = &asker {
             store
@@ -380,7 +426,7 @@ fn preflight_program_input(
             target,
             key,
             scope: scope.clone(),
-            agent_id: agent_id.clone(),
+            agent_id: (*agent_id).to_owned(),
             request_id: match start {
                 ProgramStart::Matching { request_id } => Some(request_id),
                 _ => None,

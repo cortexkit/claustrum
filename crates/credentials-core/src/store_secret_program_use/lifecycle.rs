@@ -1,5 +1,10 @@
-use super::{check_start, ProgramInputKey, ProgramInputTarget, ProgramStart};
-use crate::agent_secret::{AskingScope, SecretError, SecretMaterial};
+use super::{
+    check_start, spent_program_start_forget_at_ms, ProgramInputKey, ProgramInputTarget,
+    ProgramStart,
+};
+use crate::agent_secret::{
+    AskingScope, SecretError, SecretMaterial, SECRET_PENDING_LIFETIME_LIMIT_MS,
+};
 use crate::store::{
     fleet_records::{computer_was_removed, secrets::permission_mode_is_fleet},
     read_schema_version, sql_i64,
@@ -13,6 +18,18 @@ use subtle::ConstantTimeEq;
 /// can still be recognized and refused. Keeping the inactive card lets
 /// the vault ask Approvals to withdraw it.
 pub(in crate::store) fn end_request(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
+    // Include a settled card: it can still be displayed while the approval is unused.
+    tx.execute(
+        "INSERT OR IGNORE INTO secret_agent_card_withdrawals (card_id,request_id)
+         SELECT card_id,request_id FROM secret_agent_cards WHERE request_id=?1 AND card_id IS NOT NULL
+         UNION SELECT settled_card_id,request_id FROM secret_agent_cards
+          WHERE request_id=?1 AND settled_card_id IS NOT NULL",
+        [id],
+    )?;
+    close_request(tx, id)
+}
+
+pub(super) fn close_request(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM secret_program_open_starts WHERE request_id=?1",
         [id],
@@ -75,6 +92,63 @@ pub(in crate::store) fn expire_program_requests(
 }
 
 impl EncryptedStore {
+    /// Cancel only the start in the caller's scope. Even if the use has not
+    /// arrived yet, keep it from opening a card after the caller stops waiting.
+    pub fn cancel_program_start(
+        &self,
+        scope: &AskingScope,
+        start_id: &str,
+        now: i64,
+    ) -> Result<bool, SecretError> {
+        self.fenced_write(|tx| {
+            let key = params![
+                scope.owner,
+                scope.kind,
+                scope.scope_ref,
+                sql_i64(scope.epoch)?,
+                start_id
+            ];
+            let request: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT b.request_id,f.request_expires_at_ms FROM secret_program_open_starts b
+                 JOIN secret_filed_requests f USING(request_id)
+                 WHERE b.asking_owner=?1 AND b.asking_kind=?2 AND b.asking_ref=?3
+                   AND b.asking_epoch=?4 AND b.start_id=?5",
+                    key,
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((id, _)) = &request {
+                end_request(tx, id)?;
+            }
+            let deadline = request
+                .map(|(_, deadline)| deadline)
+                .filter(|deadline| *deadline > now);
+            // An unfiled start has no deadline; retain it as if filed now.
+            let forget_at = spent_program_start_forget_at_ms(
+                deadline.unwrap_or_else(|| now.saturating_add(SECRET_PENDING_LIFETIME_LIMIT_MS)),
+            );
+            tx.execute(
+                "INSERT INTO secret_program_spent_starts
+                 (asking_owner,asking_kind,asking_ref,asking_epoch,start_id,forget_at_ms)
+                 VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT (asking_owner,asking_kind,asking_ref,asking_epoch,start_id) DO UPDATE
+                 SET forget_at_ms=excluded.forget_at_ms WHERE forget_at_ms<=?7",
+                params![
+                    scope.owner,
+                    scope.kind,
+                    scope.scope_ref,
+                    sql_i64(scope.epoch)?,
+                    start_id,
+                    forget_at,
+                    now
+                ],
+            )?;
+            Ok(deadline.is_some())
+        })
+        .map_err(|_| SecretError::StoreError)
+    }
+
     pub(in crate::store) fn end_program_starts_on_open(&self) -> Result<(), StoreOpError> {
         // Commands that must leave the vault's files alone when they refuse also open the
         // store, so write only when there is a request to end.

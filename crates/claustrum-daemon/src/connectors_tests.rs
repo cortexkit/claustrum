@@ -1791,6 +1791,7 @@ mod connectors_contract {
                 principal: Some(reserved("another-module")),
                 attestation: None,
                 declared: declared_set(&admin, 77),
+                program_scope: None,
             };
             let params = read_surface::ListScopedParams {
                 enrollment_token: None,

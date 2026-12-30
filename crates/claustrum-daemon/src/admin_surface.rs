@@ -256,6 +256,7 @@ struct BindState {
     peer_build: Option<String>,
     scope_present: bool,
     federated_scope: bool,
+    program_scope: Option<Arc<serde_json::Value>>,
     /// At most one outstanding nonce per bind (issuing a new challenge replaces it).
     nonce: Option<Nonce>,
 }
@@ -1066,6 +1067,14 @@ impl AdminSurface {
                 self.outstanding_nonces.fetch_sub(1, Ordering::SeqCst);
             }
         }
+        // Cancellation must use the daemon's bound scope, not an asserted scope
+        // in a request on a different route.
+        let program_scope = match &principal {
+            Principal::Reserved { module_id } if module_id == "aft" => scope
+                .and_then(|stamp| serde_json::to_value(stamp).ok())
+                .map(Arc::new),
+            _ => None,
+        };
         binds.insert(
             channel,
             BindState {
@@ -1079,6 +1088,7 @@ impl AdminSurface {
                 scope_present: scope.is_some(),
                 federated_scope: scope
                     .is_some_and(|stamp| stamp.kind == subc_protocol::scope::ScopeKind::Federated),
+                program_scope,
                 nonce: None,
             },
         );
@@ -1296,10 +1306,12 @@ impl AdminSurface {
                     Arc::clone(&state.declared),
                     state.peer_build.clone(),
                     state.attestation.clone(),
+                    state.program_scope.clone(),
                 )
             })
         };
-        let Some((principal, harness, declared, peer_build, attestation)) = bound else {
+        let Some((principal, harness, declared, peer_build, attestation, program_scope)) = bound
+        else {
             return crate::federation::RouteCaller::Principal(
                 crate::federation::ingress::ScopedCaller::hand_only(None),
             );
@@ -1312,6 +1324,7 @@ impl AdminSurface {
             if caller.as_ref() == Some(&principal) {
                 caller.declared = declared;
                 caller.attestation = attestation;
+                caller.program_scope = program_scope;
             }
         }
         mapped

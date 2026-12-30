@@ -26,6 +26,7 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ("secret.revoke_grant", "Stop a Fonso from using a secret"),
     ("secret.home", "Show where secrets are kept"),
     ("secret.use", "Use a secret"),
+    ("secret.cancel", "Cancel a program input request"),
     ("secret.targets", "Find a secret's service"),
     ("secret.ssh_sign", "Sign with an SSH key"),
     (

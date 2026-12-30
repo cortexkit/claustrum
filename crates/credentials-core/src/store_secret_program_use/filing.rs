@@ -1,7 +1,7 @@
 use super::{
     card::{ProgramInputCardContext, ProgramInputCardError},
     check_start,
-    lifecycle::end_request,
+    lifecycle::{close_request, end_request},
     spent_program_start_forget_at_ms, OpenProgramInput, ProgramInputInspection, ProgramInputKey,
     ProgramInputPlace, ProgramInputTarget, ProgramStart,
 };
@@ -362,7 +362,7 @@ impl EncryptedStore {
         request_id: &str,
         deadline: i64,
     ) -> rusqlite::Result<()> {
-        end_request(tx, request_id)?;
+        close_request(tx, request_id)?;
         let scope = checked.scope;
         tx.execute(
             "INSERT INTO secret_program_spent_starts (asking_owner,asking_kind,asking_ref,asking_epoch,start_id,forget_at_ms)

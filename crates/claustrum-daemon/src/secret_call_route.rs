@@ -79,10 +79,11 @@ pub(crate) async fn serve_secret_call(
         }
         SecretRoute::Local => {}
     }
-    // A login reply can include sign-in control. Resolve the browser's capability
-    // before authorizing a release, not while holding a reply with the secret in it.
+    // A login reply can include sign-in control, and only the browser module gets logins.
+    // Resolve its capability before authorizing a release, not while holding a reply with
+    // the secret in it.
     let reads_sign_in = method == "secret.use"
-        && matches!(principal, Some(Principal::Reserved { module_id }) if matches!(module_id.as_str(), "aft" | "cerebellum"))
+        && matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "cerebellum")
         && params["target"]["origin"].is_string()
         && secret_ports::read_catalog(admin.home().outbound())
             .await

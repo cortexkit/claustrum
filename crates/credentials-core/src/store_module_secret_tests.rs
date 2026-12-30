@@ -623,6 +623,29 @@ fn module_secret_archive_preserves_high_version_and_renames_rollback_when_audit_
 }
 
 #[test]
+fn module_secret_set_aside_refuses_when_the_last_slot_fills_after_preview() {
+    let (_root, store) = rig("module-archive-capacity-race", 209);
+    let module = owner("callosum");
+    put(&store, module.as_str(), "identity");
+    for index in 1..MODULE_SECRET_MAX_ITEMS - 1 {
+        put(&store, module.as_str(), &format!("setting-{index}"));
+    }
+    let checked = store
+        .check_module_secret_set_aside(&module, "identity", Some(1))
+        .unwrap();
+
+    // Another write takes the remaining slot while confirmation is pending,
+    // without changing the identity that was reviewed.
+    put(&store, module.as_str(), "last-setting");
+    let before = snapshot(&store);
+    let archived = store
+        .set_aside_module_secret(&checked, || Some(()))
+        .map(|result| result.and_then(|outcome| outcome.set_aside));
+    assert_eq!(archived, Err(ModuleSecretError::Limit));
+    assert_eq!(snapshot(&store), before);
+}
+
+#[test]
 fn module_secret_move_into_archive_preserves_protection_and_refuses_unprotected_items() {
     let (_root, store) = rig("module-move-archive", 210);
     let (from, to) = (owner("other"), owner("callosum"));

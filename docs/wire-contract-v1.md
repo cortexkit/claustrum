@@ -14124,7 +14124,7 @@ otherwise indicated.
 | 1 | This caller has a completed `edit_id`. | `already_edited` with the recorded incarnation and revision, regardless of the current row. A different request with the same id is `invalid_params`. No question, write or audit row. |
 | 2 | Read and open the live row, and compare the incarnation and revision. | `not_found` for a missing, corrupt or unopenable row; `row_changed` for another incarnation or revision. |
 | 3 | Is the row waiting for a replacement? | `sync_replacement_pending/transient`; `error.computer` is the same object as `awaits` in `secret.list`. |
-| 4 | Compare the reviewed sync item set as for deletion. | In order: `sync_update_needed` for an unreadable candidate, `statement_outdated` for a needed but missing set, `not_found` for a stale set, then `sync_conflict_unresolved` for different live values. |
+| 4 | Compare the reviewed sync item set as for deletion. | In order: `sync_update_needed` for an unreadable candidate, `statement_outdated` for a needed but missing set, `row_changed` with the current row for a stale set, then `sync_conflict_unresolved` for different live values. |
 | 5 | May this vault change secrets? | `secret_home_elsewhere` or `secret_remote_setup_incomplete` for the home role. |
 | 6 | Read the new website list and the new value. | `last_website` when a key or login with websites would keep none (empty `rules` or `origins`): a computer with an older vault couldn't read such a key and would go on using the old one. Otherwise `invalid_params` or `limit_exceeded`, also for a missing `location` with a first website and for an empty list on a key without a website. |
 | 7 | Run the creation gates that apply to this edit. | `secret_multi_host_disabled`, `secret_basic_auth_disabled`, `secret_port_unsupported` for an added rule that needs the setting or reader support; `secret_key_unusable` for a refused replacement key. An unreadable home role or other store failure is `store_error/transient`. |
@@ -14145,7 +14145,7 @@ safety level. The check is first done in a read; the question isn't held inside
 a transaction. The 1–200 character summary names the key and changes, never the
 value. Each added website is shown whole, including port and path. Only the key
 name and removed websites can be shortened or counted; if the additions cannot
-fit, the vault refuses `limit_exceeded/permanent` without asking. A synced key
+fit, the vault refuses `limit_exceeded/permanent` with `reason: "question_too_long"` without asking. A synced key
 adds `Fonsos on other computers may have to ask again.` An unproven row also
 adds `Fonsos have to ask again here too.` There are no counts for other computers.
 

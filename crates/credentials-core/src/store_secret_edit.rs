@@ -370,8 +370,15 @@ impl EncryptedStore {
         if let Some(refusal) = super::sync::replacement::refusal(conn, target.name)? {
             return Ok(Err(refusal.into()));
         }
-        if let Err(refusal) = SyncChangeReview::Person(target.items).check(self, conn, name)? {
-            return Ok(Err(refusal.into()));
+        match SyncChangeReview::Person(target.items).check(self, conn, name)? {
+            Ok(_) => {}
+            // The key is still here; only what the person reviewed is no longer current.
+            Err(StoreOpError::SyncChangeStale) => {
+                return Ok(Err(SecretEditError::RowChanged {
+                    row: Some(Box::new(row)),
+                }))
+            }
+            Err(refusal) => return Ok(Err(refusal.into())),
         }
         if let Err(refusal) = serving_home_role_conn(conn).local_create_allowed() {
             return Ok(Err(refusal.into()));

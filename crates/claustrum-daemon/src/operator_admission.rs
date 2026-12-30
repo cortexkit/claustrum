@@ -287,7 +287,7 @@ fn secret_edit_refusal_samples() {
         ("invalid_edit", refusal("invalid_params", "permanent")),
         (
             "cannot_show_every_added_rule",
-            refusal("limit_exceeded", "permanent"),
+            crate::admin_surface::secret_edit_admin::question_too_long(),
         ),
         ("last_website", refusal("last_website", "permanent")),
         ("unknown_or_corrupt_row", store_refusal(&E::NotFound)),
@@ -304,7 +304,6 @@ fn secret_edit_refusal_samples() {
             "waiting_manage_set_this_computer_only",
             store_refusal(&waiting),
         ),
-        ("stale_reviewed_items", store_refusal(&E::SyncChangeStale)),
         (
             "missing_reviewed_items",
             store_refusal(&E::SyncChangeOutdated),

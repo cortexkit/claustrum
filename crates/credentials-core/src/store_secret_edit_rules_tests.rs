@@ -151,6 +151,19 @@ fn secret_edit_rejects_differing_sync_copies_before_asking_for_confirmation() {
         store.review_secret_edit(&edit, CALLER, &admit),
         Err(SecretEditError::Store(StoreOpError::SyncChangeOutdated))
     ));
+    // The reviewed set names another version of a copy: the key is still there, so the answer shows it as it is now.
+    let mut other = copies.clone();
+    other[0].version += 1;
+    let stale = SecretEdit {
+        items: Some(&other),
+        ..edit
+    };
+    let Err(SecretEditError::RowChanged { row: Some(row) }) =
+        store.review_secret_edit(&stale, CALLER, &admit)
+    else {
+        panic!("a stale reviewed set must show the current row");
+    };
+    assert_eq!(row.incarnation, incarnation);
     let seen = SecretEdit {
         items: Some(&copies),
         ..edit

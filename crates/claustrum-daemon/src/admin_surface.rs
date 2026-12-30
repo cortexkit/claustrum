@@ -69,7 +69,7 @@ mod github_app_admin;
 #[path = "github_app_approval.rs"]
 mod github_app_approval;
 #[path = "secret_edit_admin.rs"]
-mod secret_edit_admin;
+pub(crate) mod secret_edit_admin;
 #[path = "secret_switch_admin.rs"]
 pub(crate) mod secret_switch_admin;
 

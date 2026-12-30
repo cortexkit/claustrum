@@ -10,7 +10,8 @@
     "error": {
       "class": "permanent",
       "code": "limit_exceeded",
-      "message": "The vault refused the operation."
+      "message": "The vault refused the operation.",
+      "reason": "question_too_long"
     }
   },
   "confirmation_unavailable": {
@@ -128,13 +129,6 @@
       "class": "transient",
       "code": "approval_stale",
       "message": "The vault refused the operation."
-    }
-  },
-  "stale_reviewed_items": {
-    "error": {
-      "class": "permanent",
-      "code": "not_found",
-      "message": "The requested item was not found."
     }
   },
   "store_failure": {

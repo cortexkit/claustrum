@@ -44,13 +44,11 @@ pub(super) fn after_replace(path: &Path) -> io::Result<()> {
     }
 }
 
-fn fail_after_replace(path: &Path) {
-    assert!(FAIL_AFTER_REPLACE.lock().unwrap().insert(path.to_owned()));
-}
-
 impl EncryptedStore {
     pub(crate) fn test_fail_fleet_guard_mark_after_rename(&self) {
-        fail_after_replace(&self.store.with_conn(mark_path).unwrap());
+        // SQLite reports the resolved path; on macOS the temporary folder is behind a link.
+        let path = self.store.with_conn(mark_path).unwrap();
+        assert!(FAIL_AFTER_REPLACE.lock().unwrap().insert(path));
     }
 }
 
@@ -465,7 +463,7 @@ fn a_failed_replacement_is_unpublished_even_when_its_bytes_are_visible() {
         .unwrap();
     assert!(allowed(&vault));
     let mark_path = rig.mark();
-    fail_after_replace(&mark_path);
+    vault.test_fail_fleet_guard_mark_after_rename();
     let held = book(Some("test-hold"));
     assert!(matches!(
         vault.submit_fleet_guard_book(&held, || vault.retry_fleet_guard_mark()),
@@ -490,7 +488,7 @@ fn retry_publishes_again_after_a_failed_rename_with_no_dirty_rows() {
     let (rig, vault) = Rig::new();
     let path = rig.mark();
     let before = read_mark(&path).unwrap();
-    fail_after_replace(&path);
+    vault.test_fail_fleet_guard_mark_after_rename();
     write(&vault, OWN);
     let expected = committed(&vault);
     assert_ne!(before, expected);
@@ -510,7 +508,7 @@ fn local_revoke_succeeds_when_publication_fails_and_its_retry_cannot_erase_later
     let later_published = Barrier::new(2);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            fail_after_replace(&path);
+            vault.test_fail_fleet_guard_mark_after_rename();
             let result = vault.with_fleet_record_transaction(|tx| {
                 tx.queue_durable_local_revoke(
                     FLEET,

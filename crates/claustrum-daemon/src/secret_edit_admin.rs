@@ -177,7 +177,7 @@ impl AdminSurface {
             Err(error) => return self.edit_refusal(error, || route.live()).await,
         };
         let Some(summary) = edit_summary(&review) else {
-            return route.live().then(|| refusal("limit_exceeded", "permanent"));
+            return route.live().then(question_too_long);
         };
         if let Err(refused) = manage_phone::confirm(self, route, DEPOSIT_OP, summary).await {
             return refused;
@@ -233,7 +233,7 @@ impl AdminSurface {
             Err(error) => return self.edit_refusal(error, || route.live()).await,
         };
         let Some(summary) = edit_summary(&review) else {
-            return route.live().then(|| refusal("limit_exceeded", "permanent"));
+            return route.live().then(question_too_long);
         };
         if let Err(refused) = manage_phone::confirm(self, route, SECRET_EDIT, summary).await {
             return refused;
@@ -334,7 +334,7 @@ impl AdminSurface {
             Err(error) => return Ok(self.edit_refusal(error, || route.live()).await),
         };
         let Some(summary) = edit_summary(&review) else {
-            return Ok(route.live().then(|| refusal("limit_exceeded", "permanent")));
+            return Ok(route.live().then(question_too_long));
         };
         if !route.live() {
             return Ok(None);
@@ -414,6 +414,13 @@ impl AdminSurface {
         };
         live().then_some(reply)
     }
+}
+
+/// The question has to name every added website in full.
+pub(crate) fn question_too_long() -> Value {
+    let mut reply = refusal("limit_exceeded", "permanent");
+    reply["error"]["reason"] = json!("question_too_long");
+    reply
 }
 
 fn deposit_admission(

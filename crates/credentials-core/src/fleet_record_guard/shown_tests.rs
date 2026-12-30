@@ -353,13 +353,18 @@ fn shown_offer_survives_switch_catch_up_and_account_gates_without_a_resend() {
     second.grant_id = "00000000000000000000000000000011".into();
     let (_, bytes) = device_grant(second, FLEET, 10, 11, &signer);
     record_shown(&store, Some(MACHINE), &bytes, 20).unwrap();
-    assert!(store.test_answer_fleet_catch_up(FLEET, 22).unwrap());
+    assert!(!store.test_answer_fleet_catch_up(FLEET, 22).unwrap());
     assert!(store
         .fleet_shown_groups(Some(MACHINE), 22)
         .unwrap()
         .is_empty());
     store.record_removal_from_account(false).unwrap();
     assert!(store.fleet_shown_groups(None, 22).unwrap().is_empty());
+    assert!(store
+        .fleet_shown_groups(Some(MACHINE), 22)
+        .unwrap()
+        .is_empty());
+    assert!(store.test_answer_fleet_catch_up(FLEET, 23).unwrap());
     let opened = store.fleet_shown_groups(Some(MACHINE), 22).unwrap();
     assert_eq!(opened.len(), 2);
     assert!(opened

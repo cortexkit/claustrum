@@ -410,5 +410,7 @@ fn a_removed_computer_stays_where_it_is_until_it_returns() {
     assert_eq!(attempt(&store), held(AutomaticSwitchHold::FleetUnnamed));
     assert_eq!(everything(&store), before);
     store.record_removal_from_account(false).unwrap();
+    assert_eq!(attempt(&store), held(AutomaticSwitchHold::NothingDelivered));
+    store.fleet_records_caught_up(FLEET, 2).unwrap();
     assert!(matches!(attempt(&store), AutomaticSwitch::Switched { .. }));
 }

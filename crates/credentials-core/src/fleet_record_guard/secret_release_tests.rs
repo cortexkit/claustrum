@@ -945,6 +945,15 @@ async fn a_removed_computer_releases_no_shared_secret_and_asks_for_none() {
     assert_eq!(asked_cards(&store), before, "nobody is asked");
 
     store.record_removal_from_account(false).unwrap();
+    assert!(uses(5)
+        .into_iter()
+        .all(|answer| !matches!(answer, Ok(FleetAgentUse::Released(_)))));
+    assert_eq!(
+        asked_cards(&store),
+        before,
+        "catch-up does not ask for a new card"
+    );
+    catch_up_shared_use(&store);
     assert_released(5);
 }
 
@@ -1290,8 +1299,28 @@ async fn a_removed_computer_gives_an_automation_neither_a_secret_nor_a_saved_key
         method: Some("GET".into()),
     };
     let entry_use = entry_call(&saved, EntryFlowUseSelector::Provider(provider.key.into()));
+    let assert_waits = async |now| {
+        assert_eq!(
+            store
+                .secret_flow_use_on_machine(&secret_use, Some(MACHINE), || now)
+                .err(),
+            Some(SecretError::GrantRevocationsPending),
+        );
+        assert_eq!(
+            store
+                .use_flow_entry_on_machine(&entry_use, PROVIDER_CATALOG, Some(MACHINE), || now)
+                .await,
+            Err(EntryFlowError::GrantRevocationsPending),
+        );
+    };
+    assert_waits(3).await;
+    catch_up_shared_use(&store);
     for (removed, now) in [(false, 3), (true, 4), (false, 5)] {
         store.record_removal_from_account(removed).unwrap();
+        if now == 5 {
+            assert_waits(now).await;
+            catch_up_shared_use(&store);
+        }
         let secret = store
             .secret_flow_use_on_machine(&secret_use, Some(MACHINE), || now)
             .map(|outcome| outcome.reply["status"].clone());
@@ -1303,24 +1332,13 @@ async fn a_removed_computer_gives_an_automation_neither_a_secret_nor_a_saved_key
             assert_eq!(secret, Err(SecretError::NotFound));
             assert_eq!(entry, Err(EntryFlowError::Secret(SecretError::NotFound)));
         } else {
-            assert_eq!(secret.unwrap(), "released");
-            assert_eq!(entry.unwrap(), "released");
+            assert_eq!(secret, Ok(json!("released")), "secret use at {now}");
+            assert_eq!(entry, Ok(json!("released")), "saved-key use at {now}");
         }
     }
 
     hold_shared_use(&store);
-    assert_eq!(
-        store
-            .secret_flow_use_on_machine(&secret_use, Some(MACHINE), || 6)
-            .err(),
-        Some(SecretError::GrantRevocationsPending),
-    );
-    assert_eq!(
-        store
-            .use_flow_entry_on_machine(&entry_use, PROVIDER_CATALOG, Some(MACHINE), || 6)
-            .await,
-        Err(EntryFlowError::GrantRevocationsPending),
-    );
+    assert_waits(6).await;
     catch_up_shared_use(&store);
     assert_eq!(
         store

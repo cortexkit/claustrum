@@ -11,8 +11,12 @@ use crate::{
     agent_secret::SecretError,
     audit::{AuditOp, AuditRecord},
     store::{
-        append_audit_tx, approver_key::end_tap_key_tx, federation_store::write_setting_tx,
-        grant_revoke::finalize_before_recovery, store_agent_secrets::serving_home_role_conn,
+        append_audit_tx,
+        approver_key::end_tap_key_tx,
+        federation_store::write_setting_tx,
+        fleet_guard_state::{self, PauseCause},
+        grant_revoke::finalize_before_recovery,
+        store_agent_secrets::serving_home_role_conn,
     },
 };
 
@@ -52,7 +56,7 @@ pub(in crate::store) const REMOVED_FROM_ACCOUNT_SETTING: &str =
 
 /// Whether this computer was removed from the person's CortexKit account. Permissions that
 /// the person gave for their computers then don't count here, and nobody is asked for new
-/// ones. The records stay, and count again when the computer comes back.
+/// ones. The records stay, and count again after the computer comes back and catches up.
 ///
 /// Ask this where a permission takes effect or a new one is prepared, and when displaying or
 /// revoking an unchecked shown row. Ordinary grant-id removals must not depend on it: a
@@ -346,6 +350,15 @@ impl FleetRecordTransaction<'_, '_> {
         }
         let op = if removed {
             write_setting_tx(self.tx, REMOVED_FROM_ACCOUNT_SETTING, "true")?;
+            // A roster can report removal while the key-book watch is down. Its old
+            // catch-up cannot cover revocations made while the computer is away.
+            if let Some(fleet) = fleet_guard_state::current_fleet(self.tx)? {
+                fleet_guard_state::invalidate_for_guard_pause(
+                    self.tx,
+                    &fleet,
+                    PauseCause::BookFleet,
+                )?;
+            }
             AuditOp::FleetComputerRemoved
         } else {
             self.tx.execute(

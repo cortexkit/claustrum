@@ -2,6 +2,29 @@ use super::*;
 use credentials_core::fleet::{BUS_KEY_ID, RECORD_KEY_ID, WRAP_KEY_ID};
 
 #[tokio::test]
+async fn account_move_signed_out_read_is_visible_only_to_connected_devices() {
+    use crate::federation::sharing::tests::{account_move_case, RosterReplay, ACCOUNT_BEFORE};
+
+    let (surface, admin, store, _, root) = scoped_rig_with_db(246);
+    let fleet = "a".repeat(32);
+    store.fleet_name_current(&fleet).unwrap();
+    admin.record_bind_at(120, 1, reserved("callosum"), "");
+    admin.record_bind_at(121, 1, reserved("entorhinal"), "");
+    assert_eq!(store.fleet_list_for_callosum().unwrap().1, None);
+
+    let case = account_move_case("confirmed_account_signed_out");
+    let _roster = RosterReplay::start(root.path(), Arc::clone(&store), case["reply"].clone()).await;
+    for (channel, expected) in [(120, Some(ACCOUNT_BEFORE)), (121, None)] {
+        let response = routed_json(&surface, &admin, channel, "fleet.list", json!({})).await;
+        let mut entry = json!({"fleet":fleet,"current_epoch":null,"epochs":[]});
+        if let Some(account) = expected {
+            entry["confirmed_account_id"] = json!(account);
+        }
+        assert_eq!(response, json!({"result":{"current":fleet,"fleets":[entry]}}));
+    }
+}
+
+#[tokio::test]
 async fn fleet_list_account_copy_samples_pin_the_two_callers() {
     let (surface, admin, store) = scoped_rig(246);
     admin.record_bind_at(120, 1, reserved("callosum"), "");

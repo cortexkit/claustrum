@@ -1424,6 +1424,8 @@ async fn the_fourteen_days_begin_when_approvals_takes_the_first_card() {
     rig.store.record_removal_from_account(true).unwrap();
     waits(at, JoinStep::AwaitingRecords, "out of the account");
     rig.store.record_removal_from_account(false).unwrap();
+    waits(at, JoinStep::AwaitingRecords, "catching up after return");
+    rig.records_arrive(FLEET_B);
     at += MAX_JOIN_KEEP_AGE_MS;
     let barrier = rig.store.grant_revoke_barrier();
     barrier.arm();
@@ -1754,6 +1756,9 @@ async fn a_join_card_waits_with_its_whole_list_while_the_computer_is_out_of_the_
     assert_eq!(list(), 5, "nothing leaves the list");
 
     rig.store.record_removal_from_account(false).unwrap();
+    assert!(!rig.make(JOIN + 2));
+    assert_eq!(list(), 5, "the list waits for catch-up after return");
+    rig.records_arrive(FLEET_B);
     let all = [BOT_ONE_A, BOT_ONE_B, BOT_TWO, KEY_ONE, KEY_TWO];
     assert_eq!(rig.card("card", JOIN + 2).rows(), all);
 
@@ -1771,6 +1776,8 @@ async fn a_join_card_waits_with_its_whole_list_while_the_computer_is_out_of_the_
     assert_eq!(rig.store.fleet_join_withdrawals(JOIN + 3).unwrap().len(), 1);
     assert_eq!(list(), 5);
     rig.store.record_removal_from_account(false).unwrap();
+    assert!(!rig.make(JOIN + 4));
+    rig.records_arrive(FLEET_B);
     assert_eq!(rig.card("again", JOIN + 4).rows(), all);
 }
 
@@ -1910,9 +1917,11 @@ async fn a_removed_computer_asks_for_no_bot_permission_and_takes_the_group_card_
     let groups = |at| {
         rig.store
             .propose_bot_groups(&installations, Some(MACHINE), || true, || at)
-            .unwrap()
     };
-    let open = groups(JOIN).card.expect("a card for the new groups");
+    let open = groups(JOIN)
+        .unwrap()
+        .card
+        .expect("a card for the new groups");
     let repos = |repos: Vec<(String, InstallationRepository)>, at| {
         rig.store.propose_bot_grants(
             &BotGrantListInput {
@@ -1931,7 +1940,7 @@ async fn a_removed_computer_asks_for_no_bot_permission_and_takes_the_group_card_
 
     rig.store.record_removal_from_account(true).unwrap();
     assert!(rig.store.bots_lacking_groups(JOIN + 1).unwrap().is_empty());
-    let taken_back = groups(JOIN + 1);
+    let taken_back = groups(JOIN + 1).unwrap();
     assert!(taken_back.card.is_none());
     assert_eq!(taken_back.ended_grant_ids, [open.grant_id]);
     assert!(matches!(
@@ -1944,7 +1953,15 @@ async fn a_removed_computer_asks_for_no_bot_permission_and_takes_the_group_card_
     );
 
     rig.store.record_removal_from_account(false).unwrap();
-    assert!(groups(JOIN + 2).card.is_some(), "the next look asks again");
+    assert!(matches!(
+        groups(JOIN + 2),
+        Err(BotGrantProposalError::GrantRevocationsPending)
+    ));
+    rig.records_arrive(FLEET);
+    assert!(
+        groups(JOIN + 2).unwrap().card.is_some(),
+        "the next look asks again"
+    );
     assert!(repos(new, JOIN + 2).unwrap().card.is_some());
 }
 

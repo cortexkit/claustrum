@@ -311,8 +311,8 @@ async fn apply(
     let reconciled = Arc::clone(&snapshot);
     let removed_from_account = decode_removed_from_account(&body);
     tokio::task::spawn_blocking(move || {
-        // First, so that a failure of the sharing changes below can't delay it: permissions
-        // given for the person's computers stop or start to count here with this write.
+        // A failure of the sharing changes below must not delay recording removal or return.
+        // Removal closes shared use here; return still waits for the fleet's records.
         if let Some(removed) = removed_from_account {
             store.record_removal_from_account(removed)?;
         }
@@ -728,12 +728,88 @@ pub(super) async fn bounded_first_notice(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::tests::federation_fixture_support::{
+        wait_for_signal, wait_until, Reply, SharedCallosumStandIn, TARGET_MODULE,
+    };
     use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
     use credentials_core::test_support::open_ready_sqlite;
     use credentials_core::{key::MasterKey, test_support::TestTempDir};
     use rusqlite::{Connection, OptionalExtension};
+
+    pub(crate) const ACCOUNT_BEFORE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    pub(crate) const ACCOUNT_AFTER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FB1";
+
+    pub(crate) fn account_move_case(name: &str) -> Value {
+        let file: Value = serde_json::from_slice(include_bytes!(
+            "../../../credentials-module/tests/fixtures/callosum/paired-devices-v12/cases.json"
+        ))
+        .unwrap();
+        file["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("missing paired-devices case {name}"))
+            .clone()
+    }
+
+    pub(crate) struct RosterReplay {
+        _task: crate::AbortOnDrop,
+        stand: SharedCallosumStandIn,
+        applied: tokio::sync::watch::Receiver<Option<Arc<VaultSharingSnapshot>>>,
+    }
+
+    impl RosterReplay {
+        pub(crate) async fn start(
+            root: &std::path::Path,
+            store: Arc<EncryptedStore>,
+            read: Value,
+        ) -> Self {
+            let stand = SharedCallosumStandIn::start(root).await;
+            stand.answer(
+                TARGET_MODULE,
+                "callosum.paired_devices_read",
+                Reply::Ok(read),
+            );
+            stand.answer(
+                TARGET_MODULE,
+                "callosum.paired_devices_watch",
+                Reply::SilentWatch,
+            );
+            let client = OutboundClient::for_daemon(
+                stand.connection_file(),
+                "claustrum",
+                Some("account-move"),
+            );
+            let (published, applied) = tokio::sync::watch::channel(None);
+            let _task = crate::AbortOnDrop(tokio::spawn(run_with_pairing_snapshots(
+                store,
+                client,
+                Some(published),
+            )));
+            let mut replay = Self {
+                _task,
+                stand,
+                applied,
+            };
+            replay.applied().await;
+            replay
+        }
+
+        async fn applied(&mut self) {
+            // Sharing publishes only after the roster's writes have committed.
+            wait_for_signal(self.applied.changed()).await.unwrap();
+            assert!(self.applied.borrow_and_update().is_some());
+        }
+
+        pub(crate) async fn notice(&mut self, body: Value) {
+            wait_until(|| self.stand.saw_method("callosum.paired_devices_watch")).await;
+            assert_eq!(self.stand.watch_snapshot(Some(body)).await, 1);
+            self.applied().await;
+        }
+    }
 
     const FLEET_BEFORE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const FLEET_AFTER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -802,6 +878,40 @@ mod tests {
             member_id: "fed-computer:11111111111111111111111111111111".into(),
             removal_id: "before-adopt".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn account_move_ckbus_read_refusal_preserves_the_account_and_sharing() {
+        let (_root, store, _) = removal_store("ckbus-read");
+        let store = Arc::new(store);
+        let pending = Arc::new(PendingRemovals::default());
+        let (published, current) = tokio::sync::watch::channel(None);
+        let mut initial = account_move_case("confirmed_account_signed_out")["reply"].clone();
+        // A live grant distinguishes refusing the foreign roster from applying an empty one.
+        initial["devices"][0]["shares"] = json!([{"share":"vault", "enabled":true}]);
+        apply(Arc::clone(&store), initial, &pending, Some(&published))
+            .await
+            .unwrap();
+        let snapshot = current.borrow().clone().unwrap();
+        let grants = store.list_member_grants().unwrap();
+        assert!(!grants.is_empty());
+
+        let result = apply(
+            Arc::clone(&store),
+            account_move_case("account_move_ckbus_read")["reply"].clone(),
+            &pending,
+            Some(&published),
+        )
+        .await;
+        assert!(result
+            .unwrap_err()
+            .contains("invalid paired-device snapshot: shape"));
+        assert_eq!(
+            store.fleet_list_for_callosum().unwrap().1.as_deref(),
+            Some(ACCOUNT_BEFORE)
+        );
+        assert_eq!(store.list_member_grants().unwrap(), grants);
+        assert!(Arc::ptr_eq(current.borrow().as_ref().unwrap(), &snapshot));
     }
 
     #[test]

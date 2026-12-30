@@ -3513,11 +3513,22 @@ impl ResyncRig {
         db: std::path::PathBuf,
         root: credentials_core::test_support::TestTempDir,
     ) -> Self {
+        Self::start_with_device_reads(surface, admin, db, root, true).await
+    }
+
+    async fn start_with_device_reads(
+        surface: Arc<ReadSurface>,
+        admin: Arc<crate::admin_surface::AdminSurface>,
+        db: std::path::PathBuf,
+        root: credentials_core::test_support::TestTempDir,
+        device_reads: bool,
+    ) -> Self {
         surface.refresh_health();
         let (observed, calls) = mpsc::unbounded_channel();
         let stub: lifecycle::Stub =
             Arc::new(move |call| match call.request["method"].as_str().unwrap() {
-                keybook::DEVICES => Box::pin(ready(Ok(json!({"devices":[]})))),
+                keybook::DEVICES if device_reads => Box::pin(ready(Ok(json!({"devices":[]})))),
+                keybook::DEVICES => Box::pin(ready(Err(callosum_unavailable()))),
                 keybook::PEERS => Box::pin(ready(Ok(json!({"peers":[]})))),
                 REPORT => Box::pin(ready(Ok(json!({"queued":true})))),
                 lifecycle::REVOKE_SIGN => {
@@ -3696,6 +3707,303 @@ pub(super) fn resync_book(fleet: Option<Value>, token: &str, hold: Option<&str>)
         book["fleet_id"] = fleet;
     }
     book
+}
+
+fn account_move_books() -> Vec<(String, Value)> {
+    let vectors: Value = serde_json::from_slice(include_bytes!(
+        "../../../credentials-module/tests/fixtures/callosum/key-book-removed-v3/cases.json"
+    ))
+    .unwrap();
+    vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| {
+            let mut book = case["reply"].clone();
+            if book["fleet_id"].is_string() {
+                // The recording uses a label that cannot name a real fleet in this vault.
+                // Substitute a valid id in memory so catch-up can target the same fleet.
+                assert_eq!(book["fleet_id"], "fixture-fleet");
+                book["fleet_id"] = json!(FLEET);
+            }
+            (case["name"].as_str().unwrap().into(), book)
+        })
+        .collect()
+}
+
+fn account_move_book(name: &str) -> Value {
+    account_move_books()
+        .into_iter()
+        .find(|(case, _)| case == name)
+        .unwrap()
+        .1
+}
+
+async fn account_move_rig() -> ResyncRig {
+    let (surface, admin, store, db, root) = scoped_rig_with_db(246);
+    store.fleet_name_current(FLEET).unwrap();
+    // Only the paired-device watch supplies roster observations in these replays.
+    ResyncRig::start_with_device_reads(ready_surface(surface), admin, db, root, false).await
+}
+
+async fn account_move_catch_up(rig: &mut ResyncRig, through: u64) -> String {
+    assert!(!rig.allowed());
+    let (request, reply) = rig.call(None).await;
+    rig.resync_reply(reply, Ok(json!({}))).await;
+    assert!(!rig.allowed(), "an RPC reply is not a catch-up notice");
+    rig.cut(Some(&request), through).await;
+    assert!(rig.allowed(), "one matching catch-up reopens shared use");
+    rig.quiet().await;
+    request
+}
+
+async fn account_move_roster(
+    rig: &ResyncRig,
+) -> (crate::federation::sharing::tests::RosterReplay, [Value; 3]) {
+    use crate::federation::sharing::tests::{account_move_case, RosterReplay};
+
+    let initial = named(&fixture("paired"), "empty")["reply"].clone();
+    let notices = account_move_case("confirmed_account_move_watch")["notices"]
+        .as_array()
+        .unwrap()
+        .clone()
+        .try_into()
+        .unwrap();
+    let roster =
+        RosterReplay::start(rig._root.path(), Arc::clone(rig.surface.store()), initial).await;
+    assert_eq!(
+        rig.surface.store().fleet_list_for_callosum().unwrap().1,
+        None
+    );
+    (roster, notices)
+}
+
+#[tokio::test(start_paused = true)]
+async fn account_move_watch_replays_removal_and_return_with_both_streams() {
+    use crate::federation::sharing::tests::{ACCOUNT_AFTER, ACCOUNT_BEFORE};
+
+    let mut rig = account_move_rig().await;
+    let (mut roster, [before, removed, returned]) = account_move_roster(&rig).await;
+    let store = Arc::clone(rig.surface.store());
+    let assert_account = |expected| {
+        let (listed, account) = store.fleet_list_for_callosum().unwrap();
+        assert_eq!(listed.current.as_deref(), Some(FLEET));
+        assert_eq!(account.as_deref(), Some(expected));
+    };
+
+    roster.notice(before).await;
+    assert_account(ACCOUNT_BEFORE);
+    assert!(!store.removed_from_account().unwrap());
+    rig.book(account_move_book("back_in_the_account")).await;
+    let old = account_move_catch_up(&mut rig, 1).await;
+
+    roster.notice(removed).await;
+    assert!(store.removed_from_account().unwrap());
+    assert_account(ACCOUNT_BEFORE);
+    let members = [store.federation_self_member().unwrap().unwrap()];
+    assert!(matches!(
+        store.fleet_epoch_mint(&members, &[]),
+        Err(credentials_core::fleet::FleetError::EpochUnavailable)
+    ));
+    assert!(!rig.allowed());
+    rig.book(account_move_book("account_move_before_yes")).await;
+    assert!(!rig.allowed());
+    rig.quiet().await;
+
+    rig.book(account_move_book("account_move_after_yes")).await;
+    roster.notice(returned).await;
+    assert!(!store.removed_from_account().unwrap());
+    assert_account(ACCOUNT_AFTER);
+    assert!(!rig.allowed());
+    assert_ne!(account_move_catch_up(&mut rig, 2).await, old);
+}
+
+#[tokio::test(start_paused = true)]
+async fn account_move_watch_return_cannot_reuse_old_catch_up_if_the_key_book_watch_was_down() {
+    use crate::federation::outbound::SubscriptionEvent;
+    use crate::federation::sharing::tests::{ACCOUNT_AFTER, ACCOUNT_BEFORE};
+
+    let mut rig = account_move_rig().await;
+    let (mut roster, [before, removed, returned]) = account_move_roster(&rig).await;
+    let store = Arc::clone(rig.surface.store());
+    roster.notice(before).await;
+    assert_eq!(
+        store.fleet_list_for_callosum().unwrap().1.as_deref(),
+        Some(ACCOUNT_BEFORE)
+    );
+    let old_book = account_move_book("back_in_the_account");
+    rig.book(old_book.clone()).await;
+    let old = account_move_catch_up(&mut rig, 1).await;
+
+    rig.end_watch(SubscriptionEvent::End).await;
+    assert!(rig.allowed(), "watch loss alone does not end a catch-up");
+    roster.notice(removed).await;
+    assert!(store.removed_from_account().unwrap());
+    roster.notice(returned).await;
+    assert!(!store.removed_from_account().unwrap());
+    assert_eq!(
+        store.fleet_list_for_callosum().unwrap().1.as_deref(),
+        Some(ACCOUNT_AFTER)
+    );
+    assert!(
+        !rig.allowed(),
+        "the catch-up from before removal must not authorize use after return"
+    );
+    assert_eq!(store.fleet_guard_catch_up_request().unwrap(), None);
+
+    // A readable book can return unchanged; it still needs a fresh matching receipt.
+    rig.book(old_book).await;
+    rig.cut(Some(&old), 2).await;
+    assert!(!rig.allowed());
+    assert_ne!(account_move_catch_up(&mut rig, 3).await, old);
+}
+
+#[tokio::test(start_paused = true)]
+async fn account_move_watch_return_requests_catch_up_from_an_unchanged_live_book() {
+    let mut rig = account_move_rig().await;
+    let (mut roster, [before, removed, returned]) = account_move_roster(&rig).await;
+    let store = Arc::clone(rig.surface.store());
+    roster.notice(before).await;
+    rig.book(account_move_book("back_in_the_account")).await;
+    let old = account_move_catch_up(&mut rig, 1).await;
+
+    roster.notice(removed).await;
+    assert!(store.removed_from_account().unwrap());
+    assert!(!rig.allowed());
+    assert_eq!(store.fleet_guard_catch_up_request().unwrap(), None);
+    rig.quiet().await;
+
+    // Older Connected Devices can report the return only on the roster watch.
+    // Do not feed another book: the roster write must wake the catch-up process.
+    roster.notice(returned).await;
+    assert!(!store.removed_from_account().unwrap());
+    assert_ne!(account_move_catch_up(&mut rig, 2).await, old);
+}
+
+#[tokio::test(start_paused = true)]
+async fn account_move_key_books_pause_shared_use_without_ending_saved_permissions() {
+    use credentials_core::store::{
+        GrantOperation, PolicyTokenError, PolicyTokenRequest, SelectorKind,
+    };
+
+    let mut rig = account_move_rig().await;
+    let store = Arc::clone(rig.surface.store());
+    install_bot(&store, &rig.db);
+    store.set_authorization_mode_for_test("grants").unwrap();
+    let local_id = "apikey:computer-only";
+    store
+        .create(
+            local_id,
+            &VaultRecord::new_static(CredentialKind::ApiKey, "test", b"local".to_vec(), None),
+        )
+        .unwrap();
+    for (principal, id, operation) in [
+        ("prefrontal-core", local_id, GrantOperation::Read),
+        ("aft", BOT_CREDENTIAL, GrantOperation::PolicyToken),
+    ] {
+        store
+            .create_read_grant_audited(
+                "reserved",
+                principal,
+                SelectorKind::Exact,
+                id,
+                operation,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+    }
+    rig.admin.record_bind(
+        41,
+        Principal::Reserved {
+            module_id: "prefrontal-core".into(),
+        },
+    );
+
+    // Install a permission with the rig's own signer before replaying another producer's books.
+    // The later books need not carry the signer of a record that was already accepted.
+    let phone = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let devices = json!({"devices":[phone_row(&rig.db, 1, &phone)]});
+    rig.book(fixture_watch_book(
+        &rig.surface,
+        &devices,
+        &json!({"peers":[]}),
+    ))
+    .await;
+    let mut prior = account_move_catch_up(&mut rig, 1).await;
+    let issued = now_ms();
+    let input = fixtures::grant_input("09".repeat(16), MACHINE);
+    let action = &input.rows[0].actions[0];
+    let request = PolicyTokenRequest {
+        identity: BOT_CREDENTIAL.into(),
+        service: "github".into(),
+        kind: action.id.clone(),
+        resource: "example-org/demo".into(),
+        policy_version: None,
+        action: Some(json!(action.id)),
+        action_digest: Some(json!(action.definition_digest)),
+    };
+    let (key, bytes) = fixtures::device_grant(input, FLEET, issued, issued + 60_000, &phone);
+    deliver(&rig.surface, &params(&bytes)).await;
+    let expect_shared = |expected| {
+        let decision = store.prepare_policy_token("aft", Some(&request), || now_ms() as i64);
+        assert_eq!(decision.err().map(|failure| failure.error), expected);
+    };
+    let saved = || {
+        store
+            .with_fleet_record_transaction(|tx| {
+                Ok((tx.accepted_grants(FLEET)?, tx.removals(FLEET)?))
+            })
+            .unwrap()
+    };
+    let before = saved();
+    assert_eq!(before.0.len(), 1);
+    assert!(before.1.is_empty());
+    let held = store.fleet_held_record(&key).unwrap().unwrap();
+    assert_eq!(held.answer.state, ResultState::Applied);
+    expect_shared(None);
+
+    let books = account_move_books();
+    assert_eq!(books.len(), 5);
+    for ((name, book), (expected_name, through)) in books.into_iter().zip([
+        ("before_the_removal", Some(2)),
+        ("removed", None),
+        ("back_in_the_account", Some(3)),
+        ("account_move_before_yes", None),
+        ("account_move_after_yes", Some(4)),
+    ]) {
+        assert_eq!(name, expected_name);
+        rig.book(book).await;
+        expect_shared(Some(PolicyTokenError::GrantPaused));
+        if let Some(through) = through {
+            let request = account_move_catch_up(&mut rig, through).await;
+            assert_ne!(request, prior);
+            prior = request;
+            expect_shared(None);
+        } else {
+            assert_eq!(store.fleet_guard_catch_up_request().unwrap(), None);
+            rig.quiet().await;
+        }
+        let (frame, body) = routed_reply(
+            &rig.surface,
+            &rig.admin,
+            41,
+            "credential.get_scoped",
+            json!({"credential_id":local_id}),
+        )
+        .await;
+        assert_eq!(frame, FrameType::Response);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["result"]["payload"],
+            json!(b"local"),
+            "{name}"
+        );
+        assert_eq!(saved(), before, "{name} must not delete or revoke rows");
+        assert_eq!(
+            store.fleet_held_record(&key).unwrap().unwrap().answer,
+            held.answer,
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

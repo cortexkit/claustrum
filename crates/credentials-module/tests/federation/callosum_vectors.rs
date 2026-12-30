@@ -269,6 +269,38 @@ fn the_vendored_snapshot_and_peer_watch_vectors_are_the_bytes_callosum_published
     }
 }
 
+#[test]
+fn the_vendored_account_move_vectors_are_the_bytes_callosum_recorded() {
+    for (bytes, checksum) in [
+        (
+            include_bytes!("../fixtures/callosum/paired-devices-v12/cases.json").as_slice(),
+            "5e88cb9a1af730c2c40a94964c16e91d53cb0a5a665c1363b7442766088b289e",
+        ),
+        (
+            include_bytes!("../fixtures/callosum/paired-devices-v12/README.md").as_slice(),
+            "9d74bd13cb41de07787a693a6a90bf68962504dfb87f58c0831e9d90dc9b694a",
+        ),
+        (
+            include_bytes!("../fixtures/callosum/paired-devices-v12/SHA256SUMS").as_slice(),
+            "f6c34edf9816f4488411cb993d5ce38b19fd38a906d011eda81d77df51f57afd",
+        ),
+        (
+            include_bytes!("../fixtures/callosum/key-book-removed-v3/cases.json").as_slice(),
+            "29517418a98e68eb7b57063f59a8a83285483af57a1d3d210c1d4fa1fbe11c61",
+        ),
+        (
+            include_bytes!("../fixtures/callosum/key-book-removed-v3/README.md").as_slice(),
+            "0855f3623ba3d519b2bf3ac28ab295df398fec516fac8f7c4dbae5813253e90a",
+        ),
+        (
+            include_bytes!("../fixtures/callosum/key-book-removed-v3/SHA256SUMS").as_slice(),
+            "e7a769e51f99e4f6863f3b396312081f35b82bfdac07dbd32ec76215cf73424d",
+        ),
+    ] {
+        assert_eq!(sha256_hex(bytes), checksum, "must match VENDORED.md");
+    }
+}
+
 fn expected_tombstones() -> Vec<SharingTombstone> {
     [
         (

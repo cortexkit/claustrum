@@ -2079,6 +2079,7 @@ Agent secrets (sync domain `secret`) take the same mark.
 |---|---|---|
 | `admin.secret_set_this_computer_only` | 1 | `name`, `this_computer_only` (boolean), `incarnation?`, `items?` |
 | `admin.secret_put` | 2, 3 | as before; v3 adds `this_computer_only?` |
+| `admin.secret_put` | 4 | [Program-only API key](#keys-without-a-website) |
 
 The result is `{ "this_computer_only": true }` (or `false` when cleared). The
 setter has exactly the semantics of `admin.set_this_computer_only` v2 above.
@@ -4748,7 +4749,8 @@ versions](#vaults-of-different-versions) is the way for everything else.
 
 * `capabilities` is a sorted array of distinct strings, at most **32**, each at most
   **64 bytes**. A reader ignores the ones it doesn't know. A vault declares
-  `secret-rule-port/v1`, `sync-account-id/v1`, `sync-credential-lineage/v1`, `sync-item-hold/v1` and
+  `program-input/v1`, `secret-rule-port/v1`, `sync-account-id/v1`,
+  `sync-credential-lineage/v1`, `sync-item-hold/v1` and
   `sync-local-program/v1`. `sync-item-hold/v1` says that
   this vault keeps a single item that it can't read and applies the rest of the list; nothing
   reads it yet.
@@ -4768,6 +4770,11 @@ list. The exception is an item that the peer already holds: leaving it out would
 it there. A peer that stops declaring the capability therefore keeps what it has. Until
 it declares it, the peer stands in the secret's
 [`waiting_computers`](#secretlist).
+
+A [program-only API key](#keys-without-a-website) uses the same hold-back and
+`waiting_computers` rules, with `program-input/v1` instead of `secret-rule-port/v1`.
+Its places are local records, not sync items. The declaration is independent of
+whether the receiving vault can serve a run on this computer.
 
 A peer that doesn't declare `sync-account-id/v1` gets an API key's item at the same
 version without its [`account_id`](#synced-values-and-local-fields). The item isn't left
@@ -6624,6 +6631,8 @@ to be on; its grammar and creation gate are specified below.
 `path_prefix` is omitted for "every path". This flat form takes no `port`: a deposit whose
 rule names one uses `rules`, also for a single rule, and a `port` beside `host` is
 `invalid_params`. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules).
+For a [program-only API key](#keys-without-a-website), send `programs_only: true`
+in place of the website fields and `location` when the list offers `program_keys`.
 
 <!-- golden:deposit.request.api_key -->
 ```json
@@ -6940,6 +6949,9 @@ agent_id, expires_at_ms?, last_use_ms?, local_use?}], flow_grants: [{grant_id, f
 version, install_id}, duration, methods?, last_use_ms?}]}],
 ssh_keys?: [{credential_id, incarnation, fingerprint, grants}], rule_ports?: true}`. An API key carries `host`,
 `location` and `path_prefix` (omitted when it covers every path); a login carries `origin`.
+See [Program input](#program-input) for `programs` on API-key rows and the optional
+top-level `program_keys` and `program_secrets` members. Keys without a website are never
+in `secrets`.
 `port` stands beside `host` only when the rule names one ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)).
 At the top of the reply, `rule_ports: true` says that this vault would take a `secret.deposit`
 with a port or an IP address right now, by the deposit's own checks: Approvals and
@@ -9257,8 +9269,9 @@ When the vault lists `sudo-start/v1` in `capabilities.provides` in `catalog.list
 Code Tools may put `start_id` beside `program`, `command` and `workdir` in the
 outer sudo `target` object of `secret.use`. It is exactly 32 lowercase hexadecimal
 digits, encoding 16 random bytes. Use the same ID for retries of one sudo start
-and a fresh ID for every new start, even for an identical command. No other
-target accepts this member; a wrong type or form is `invalid_params`.
+and a fresh ID for every new start, even for an identical command. The
+[program input](#program-input) target has its own required `start_id` with different
+semantics. No other target accepts this member; a wrong type or form is `invalid_params`.
 
 A pending request and its approval match only that start ID in addition to the
 existing match fields. An omitted ID matches only an omitted ID and otherwise
@@ -9276,6 +9289,292 @@ member. When the request is otherwise well-formed and the home answers
 home in `remedy_member`.
 
 Recorded cases are in `crates/credentials-module/tests/fixtures/sudo-start-v1/`.
+
+#### Program input
+
+`program-input/v1` in the vault's `catalog.list` `capabilities.provides` and its own
+sync features entry declares support for these forms. It is present on every platform,
+also with `secret.local_programs` off. It does not say that the vault can serve a run
+right now. On Windows the vault refuses program file checks, add, confirm and use with
+`unsupported_platform`. In forwarded mode, a vault whose secret home is elsewhere
+refuses those operations with `secret_home_elsewhere` and `remedy_member` instead of
+forwarding them. Only terminal list and remove can clean up what remains there; app list
+and remove return the home refusal, with no list. In fleet mode each vault serves its
+own places. With `secret.local_programs` off the vault refuses check, add, confirm,
+program-only creation, approval and use with `secret_local_programs_disabled`; list and
+remove still work.
+
+##### Keys without a website
+
+A program-only key is an `agent_api_key` with no `location` and the explicit canonical
+scope `{"rules":[]}`, not a missing or damaged scope. The value is 1–1,024 UTF-8 bytes
+without control characters, unchanged when used. It is never available to a website, a
+website grant or flow, `git`, or a request without a name. The website usability and
+multi-host creation checks don't apply.
+
+- `admin.secret_put` v4 uses the v3 framing, requires `programs_only: true`, and takes
+  no website member or `location`. `this_computer_only` is optional as in v3. Putting the
+  mark in v2 or v3, or including website fields in v4, is `invalid_params`. An older vault
+  refuses v4 and writes nothing. Omitting a website from any other put still fails.
+- A phone sends `programs_only: true` in `secret.deposit` instead of the scope and
+  location members. The [v2 byte framing](#deposit-and-sealed-body-byte-encodings) for
+  AAD is exactly `ck-secret-deposit-aad/v2`, deposit ID, member ID, name, `agent_api_key`,
+  and ASCII `0`, with no following rule or location field. The stored v2 body frames
+  `ck-secret-sealed-body/v2`, `agent_api_key`, ASCII `0`, then the key bytes. HPKE info and
+  the deposit plaintext use their existing v1 forms. A list has top-level
+  `program_keys: true` on every serving route exactly while the vault would take such
+  a deposit; otherwise it is absent, never `false`. A phone only offers it when present.
+- The editor refuses a website scope edit of a program-only key with `invalid_params`.
+  The website edit form requires a nonempty scope; it cannot turn a website key into
+  a program-only key. `program-input/v1` doesn't declare support for either conversion.
+- Sync holds the item back for peers without `program-input/v1`, as with port rules.
+  The row's `waiting_computers` names these peers while they wait. A peer with the
+  capability can list the key after sync, but receives no places with it.
+
+Website API keys can also have places. The one-line rule is checked when adding a place,
+at a run request and at release (`program_value_unusable`), not when confirming or
+removing a place. A website-valid value from an edit or sync that doesn't meet the
+one-line rule still works for its websites. Its places remain; making the value one line
+again needs a new yes for a run. With a Basic sign-in key the program receives the token
+alone, never a username.
+
+##### Places and their lists
+
+A place belongs to one API-key incarnation and one machine ID. At most 16 places can
+belong to one key on this computer. Other machine IDs' places aren't counted, used,
+or listed. Without a machine ID, operations that need a place refuse
+`secret_setup_incomplete`. A new incarnation starts without places. Places are never
+synced, copied to a new machine ID or moved with a Fonso. A backup restored on the same
+computer brings back the old places, including removed ones, but not a usable yes.
+
+Each place has a random 32-lowercase-hex `place_id`, an absolute chosen `path` (not
+normalized or resolved), and the last confirmation's resolved `file`, `size`, `sha256`
+and time. A file matches only when the resolved path, size and SHA-256 all match. The
+same bytes at a different resolved path are a change; replacing a file with the same
+bytes at the same path isn't. Each actual add or confirm creates a new, unlisted
+`confirmation_id`; confirming A, then B, then A doesn't restore the first confirmation.
+
+`secret.list` adds `programs` to each `agent_api_key` row, `[]` if none on this computer.
+Website-free keys are listed separately in top-level `program_secrets`, absent when
+empty, so old readers of `secrets` never see a website-free row. Its rows carry `name`,
+`kind`, `incarnation`, `state`, `programs`, and applicable row metadata (`revision`,
+`unusable_reason`, `this_computer_only`, `sync`, `sync_conflict`, `waiting_computers`).
+They have no website fields, `grants` or `flow_grants`. A `programs` element is:
+
+```text
+{place_id, path, file, size, sha256, state, reason?, found?: {file, size, sha256}}
+```
+
+`file`, `size` and `sha256` are the confirmed facts. State describes the chosen path:
+`ok`, `changed`, `missing` or `refused`. The vault and Code Tools both use
+`aft-secret-rules::program_place`, which checks the file type, executable status,
+header, privilege bits and the chosen and resolved names. See the [refusal reasons](../crates/credentials-module/tests/fixtures/program-input-v1/refusals.json).
+`missing` and `refused` carry `reason`; only `changed` carries `found`, the facts that
+can be submitted for a new confirmation. State says nothing about whether a particular
+command should be run. Neither a request's `written` and hash nor the key's value changes
+the meaning of state.
+
+The list returns the last reading and starts a refresh without waiting, at most one file
+at a time. The refresh reads content only if the resolved path, device, inode, size,
+change time or file rule version changed. A request or edit doesn't wait on a list
+refresh. A completed reading replaces the previous reading only if the confirmation is
+unchanged and no later-started reading has already been saved. There is no list event.
+Check is read-only; add, confirm and run requests update the reading before answering
+where there is a place to update. An out-of-date hash sent by a caller does not make a
+still-matching file appear changed, and a refused first add creates no place.
+
+##### Managing places
+
+Authenticated `admin.op` and the trusted `operator.op` accept these closed v1
+bodies (with `op` naming the operation):
+
+| Operation | Body members besides `op` and `v: 1` | Success |
+|---|---|---|
+| `admin.secret_program_check` | `path` | `{path, file, size, sha256}`, no write |
+| `admin.secret_program_add` | `name, incarnation, path, file, sha256` | `{program: <place row>}` |
+| `admin.secret_program_confirm` | `name, incarnation, place_id, file, sha256` | `{program: <place row>}` |
+| `admin.secret_program_remove` | `name, incarnation, place_id` | `{removed: true}` or `{removed: false}` if absent |
+
+`path` and `file` follow the path rules of the statement below. The vault opens without
+waiting, checks regular-file status on the open file and never reads a pipe or device.
+It reads up to 1 GiB (`too_large`) for at most 10 seconds (`unreadable`). An add or confirm
+that changes something requires `operator.confirm` (**Verify it's you**) at every safety
+level. The question shows the key's name, the entire chosen path, the resolved path if
+different, and that this is for this computer. It is refused rather than shortened if
+over 200 characters. The vault compares the operator's `file` and `sha256` to its readings
+before and after the yes; if either differs, the operator needs to look again.
+
+The same add at the same path with the same confirmed file, or confirm of what's already
+confirmed, returns the existing row without a question or audit, including after a lost
+response. An add targeting an existing place with a different confirmed file requires a
+confirm instead. Local remove never asks. The terminal can list and remove offline; add
+and confirm need the vault (`approval_requires_vault`, exit 9), exit 7 on decline and exit 8
+if the question can't be asked or Locked requires the app. There is no fallback terminal
+question. A paired desktop can list but its other place requests receive `not_found`.
+
+The phone can list, confirm and remove, but not add. `manage.secret_program_confirm` and
+`manage.secret_program_remove` have the corresponding members without `op` or `v`. They
+use the [phone change gates](#phone-changes-manage), require a live production phone
+route but don't require sync, and ask that phone with `operator.confirm` for any actual
+change, including removal. If the route changes or closes before the change, nothing
+changes. An unchanged confirm or absent remove succeeds after the incarnation check
+without asking or auditing. Every actual place change audits `secret_program_add`,
+`secret_program_confirm` or `secret_program_remove`, target `secret|<name>`, with
+incarnation and `place_id` and the route's actor (`operator_device:fed-phone:<fingerprint>`
+for a phone), never paths or values.
+
+Place refusals use the usual carrier: `result.error` for app operations and `admin_refused`
+with `code/class` and any details in the message for authenticated `admin.op`. In addition
+to the platform, home and switch refusals above, the operation codes below are permanent:
+
+| Code | When |
+|---|---|
+| `program_refused` | `reason` is `missing`, `unreadable`, `too_large`, `path_unsafe` (resolved path fails the path rules), or the shared file rule's code |
+| `program_changed` | The file doesn't match what the person saw, or an add would change an existing confirmation |
+| `limit_exceeded` | `too_many_programs` for the 17th place; `question_too_long` when a shorter chosen path is needed (remove and re-add to shorten an existing place) |
+| `invalid_params` | Malformed request or path, or a key of another kind |
+| `not_found` | No such key, a corrupt key, or confirm with an unknown place |
+| `row_changed` | Wrong incarnation |
+| `program_value_unusable` | Add with a value that the one-line rule refuses |
+
+##### Requesting a run with `secret.use`
+
+Only `reserved:aft` on this computer can use this closed, named target, with `coverage`
+omitted or `"scope"`:
+
+```json
+{"name":"archive-key","stamp":{"owner":{"kind":"reserved","module_id":"prefrontal-core"},"ref":"H","scope_epoch":7,"kind":"head","attributes":{"agent_id":"agent-A"},"owner_authorized":true},"target":{"use":"program_input","program":"/opt/archive/bin/archive-tool","written":"/usr/local/bin/archive-tool","sha256":"abababababababababababababababababababababababababababababababab","args":["","word with \"quotes\""],"workdir":"/work/example","start_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","purpose":"save an archive","expects":"an archive","undoable":"no"}}
+```
+
+`program` is the fully resolved file, `written` is the absolute path from the command,
+and the 64-lowercase-hex `sha256` comes from the file opened by Code Tools. `start_id` is
+required, exactly 32 lowercase hex digits. Paths (including `workdir` and the paths in
+place operations) are absolute, 1–1,024 UTF-8 bytes, with no `.` or `..` component.
+Paths and arguments forbid control, direction, zero-width and other invisible characters,
+and any space other than the ordinary one. `args` holds up to 64 strings, at most 2,048
+UTF-8 bytes in total, including any empty arguments. `purpose`, `expects` and `undoable`
+follow the sudo card's rules.
+
+The vault checks in this order; the first refusal applies and none files a card:
+
+| Step | Check | Refusal |
+|---|---|---|
+| 1 | Caller isn't AFT | `not_found` |
+| 2 | Malformed body, name or start, or a call from another computer | transport `invalid_params` |
+| 3 | Unsupported platform, then remote secret home, then switch off | `unsupported_platform`, `secret_home_elsewhere`, `secret_local_programs_disabled` respectively |
+| 4 | No Fonso named by stamp, wrong coverage, invalid or oversized path, text or arguments | `not_found` with `no_fonso`, `invalid_params` or `limit_exceeded` |
+| 5 | No usable key that this caller may receive, then no machine ID | `not_found` with `unknown_name`, then `secret_setup_incomplete` |
+| 6 | Spent start, or start of an open request or unused yes with another key or different target members | `start_used` (`permanent`), without affecting the existing request or yes |
+| 7 | File and value checks below | first matching row below |
+
+| Step 7, in order | Refusal |
+|---|---|
+| `written` resolves to an existing file other than `program` | `program_stale` (`transient`) |
+| `written` can't be resolved and is a place's chosen path or `program` names a confirmed file | `program_refused` with `missing`, or `unreadable` if something is there |
+| `written` can't be resolved otherwise, or no place leads to `program` | `program_not_listed` |
+| The file changes during the read | `program_stale` (`transient`) |
+| The file can't be read, is too large, or the rule refuses `written` or the chosen path of every matching place | `program_refused` with `reason` |
+| None of the remaining places confirms the file | `program_changed` |
+| The file is confirmed but its hash is not the sent one | `program_stale` (`transient`) |
+| The value isn't one line | `program_value_unusable` |
+
+All other step 7 refusals are permanent. After `program_stale`, Code Tools must look at the
+file again, not ask the person to confirm the caller's old view. A link that moved gets
+`program_stale` for the old `program` even if that file no longer exists, and the next call
+for the new file gets `program_changed` if the place has not been confirmed again. The
+vault takes the facts, header and hash from the same open file. It reads in full on the
+first request and release; an open request repeat reads content only if paths or file
+identity differ. If several places pass the checks, the vault binds the request to the
+smallest `place_id` and its confirmation. Repeats and release check only that place.
+
+##### Approval, release and cancellation
+
+Each new start needs its own ten-minute card, with `once` the only positive choice.
+Fleet vaults file the card; in forwarded mode, on the home itself, Code Tools files it
+using `statement_b64url`. Before saving a new request the vault waits at most 3 seconds
+for `consent.app_features` to show a single app with `secret-use-approval`,
+`secret-use-envelope` and `secret-program-input`, and `catalog.list` to show
+`secret-program-input/v1` on Approvals. If either check fails or the answer is unreadable,
+the vault stores no request and answers exactly `{"status":"approval_required"}`. An
+open request returns the same card on an identical repeat. If Approvals loses a card
+that the vault filed, the vault files it again only after that same readiness check
+passes, preserving its statement bytes, dedup key and deadline. It waits and checks
+again on the usual reconciliation schedule until the deadline.
+
+A filed `approval_required` reply has `request_id` and `expires_at_ms`; only forwarded
+mode also returns `statement_b64url`. Decline, limits and polling use the local secret
+approval rules for the current mode. Fleet `pending_limit` can have `reason: "declined"`;
+expiry ends the old card, rather than producing a release. The signed statement has tag
+`ck-secret-local-use-statement/v1` on the home and `/v2` in fleet mode. It carries
+`program: "file"`, `use: "program_input"`, `secret: {name, kind: "agent_api_key", incarnation}`,
+`run: {path, file?, sha256, args}`, `workdir`, `purpose`, `expects` and `undoable`, beside
+the normal request, scope and computer fields and `durations: ["once"]`. `run.path` is
+`written`; `run.file` is the resolved path, present only when different. `run.changed`
+is not a member: a changed place needs a separate confirmation before a run. Show both
+paths if different, and show each argument on its own line. The `cingulate-statements`
+reader puts empty arguments (`""`) and arguments with spaces, quotes or backslashes in
+double quotes, escaping embedded quotes and backslashes as shown in the
+[argument-line recordings](../crates/credentials-core/tests/fixtures/cingulate/secret-program-input-v1/statements.json).
+
+The approval is bound to the exact use, the working folder, the key's incarnation and
+value revision, the place with its confirmation ID, and the scoped `start_id`. The
+start ID isn't part of the card. The vault checks steps 3–7 again for that place, reading
+outside the transaction. The release transaction checks the unused, unexpired exact
+approval, unspent start, unchanged machine ID, confirmation, incarnation and value revision,
+and the switch. On a mismatch it releases nothing and rechecks from step 3. Otherwise it
+consumes the approval, spends the start and commits the audit row before returning:
+
+```json
+{"status":"released","kind":"agent_api_key","use":"program_input","value":"fixture-service-key"}
+```
+
+No value is recorded in a card, error, argument, log, audit row or stored reply. For
+`secret_local_release` the audit target is `secret|<name>`. The payload hash covers one
+`phone::audit` framed field (unsigned u64 little-endian byte length followed by the field
+bytes): compact sorted-key JSON `{"place_id":"…","program":"file","start_id":"…","use":"program_input"}`.
+`program` there is the literal `file`, not any chosen, written or resolved path.
+No argument is included. This deliberately records the start, unlike sudo.
+
+Program starts are stricter than `sudo-start/v1`: after release the same scoped start
+answers `start_used` even if the answer was lost, after a restart, or for a different
+command, as long as the caller and key pass the earlier checks. Of two release attempts
+for one yes, only one releases. Spent starts are stored separately from requests and kept
+until 30 days after the request deadline. They neither take a slot nor get deleted in
+request cleanup. After retention, or on restoring a store predating the spend, an unknown
+start needs a fresh yes. An expiry, a changed value, a removed or reconfirmed place, a
+deleted key, or a refusal of steps 3–5 or 7 for the exact start and asker ends its open
+request and unused approval. Turning off the switch alone doesn't end it; a call that
+encounters the switch off does. Website edits don't spend or end a program approval.
+A program approval appears in no permission list and grants no other access.
+
+**Every time the vault opens its store** it ends all open program requests and unused
+program approvals before serving them. This applies upon startup, after restore, and
+when a closed vault opens without restarting. A late answer grants nothing. The vault
+withdraws cards it filed; no other place can replace the one bound to the old request.
+
+`secret.cancel` is for `reserved:aft` on the same bound scope. Its closed request is
+`{"start_id":"<32 lowercase hex>","stamp":<the bound stamp>}`. A different caller
+gets `not_found`; malformed params or a federated stamp get the transport error
+`invalid_params`. A valid stamp with no Fonso gets `not_found` with `no_fonso`;
+a stamp that doesn't match the bound route gets `not_open` without spending the start.
+It returns
+`{"status":"cancelled"}` for an open request or an unused yes and
+`{"status":"not_open"}` when neither was ended, including a repeat. Cancel records the
+bound start as spent even if the use hasn't arrived; once spent, a subsequent use that
+passes the earlier checks returns `start_used`. The vault withdraws any known card it
+filed; Code Tools owns card withdrawal in forwarded mode. No decline cooldown or release
+audit row is created, and an already released value can't be recalled.
+
+##### Reader recordings
+
+- [Vault requests, responses, refusals and cancellation](../crates/credentials-module/tests/fixtures/program-input-v1/README.md).
+- [Statements and cards](../crates/credentials-core/tests/fixtures/cingulate/secret-program-input-v1/statements.json),
+  with and without `run.file`, and [reader routes and answers](../crates/credentials-core/tests/fixtures/cingulate/secret-program-input-v1/routes.json).
+- [List with every state and a program-only key](../crates/credentials-core/tests/fixtures/program-place-list-v1.json),
+  [the add and confirm questions](../crates/credentials-module/tests/fixtures/program-place-questions.json),
+  and [the phone's confirm and remove questions](../crates/credentials-module/tests/fixtures/program-input-v1/phone-questions.json).
+- [Admin puts and an older vault's refusal](../crates/credentials-core/tests/fixtures/program_secret_put/README.md),
+  and [phone deposit associated data bytes](../crates/credentials-module/tests/fixtures/program-secret-deposit-v1/deposit-aad.json).
 
 #### SSH userauth
 
@@ -13367,6 +13666,11 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.enroll_deny` | 2 | `request_id` |
 | `admin.enroll_revoke` | 2 | `name` |
 | `admin.secret_put` | 2, 3 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put`; v3 adds `this_computer_only?` |
+| `admin.secret_put` | 4 | `kind`, `name`, `material_b64url`, `programs_only: true`, `this_computer_only?`; no website fields |
+| `admin.secret_program_check` | 1 | `path` |
+| `admin.secret_program_add` | 1 | `name`, `incarnation`, `path`, `file`, `sha256` |
+| `admin.secret_program_confirm` | 1 | `name`, `incarnation`, `place_id`, `file`, `sha256` |
+| `admin.secret_program_remove` | 1 | `name`, `incarnation`, `place_id` |
 | `admin.secret_edit` | 1 | `edit_id`, `name`, `incarnation`, `revision`, `scope?`, `material_b64url?`, `items?` |
 | `admin.secret_revoke_grant` | 2 | `grant_id` or `shown: {grant_id, computer, record_digest}` (not both) |
 | `admin.set_this_computer_only` | 2 | `credential_id`, `this_computer_only`, `incarnation?`, `items?`; v1 is refused with `operator_op_not_allowed` |

@@ -16,6 +16,33 @@ const HERE: &str = "11111111111111111111111111111111";
 const AWAY: &str = "22222222222222222222222222222222";
 const NOW: i64 = 123;
 
+#[test]
+fn program_place_reader_refusals_match_the_wire_bodies() {
+    use super::{ProgramPlaceOperationError as O, SecretProgramPlaceError as E};
+    use crate::program_place_reading::ProgramRefusal;
+    use serde_json::Value;
+
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../credentials-module/tests/fixtures/program-input-v1/refusals.json"
+    ))
+    .unwrap();
+    let reasons = samples["file_refusals"].as_object().unwrap();
+    for (reason, reply) in reasons {
+        let refusal = ProgramRefusal::from_code(reason).expect("published file refusal reason");
+        assert_eq!(&O::Refused(refusal).body(), reply, "{reason}");
+    }
+    for (case, refusal) in [
+        ("invalid_params", E::InvalidParams.into()),
+        ("not_found", E::NotFound.into()),
+        ("row_changed", E::RowChanged.into()),
+        ("too_many_programs", E::TooManyPrograms.into()),
+        ("question_too_long", O::QuestionTooLong),
+        ("route_closed", O::RouteClosed),
+    ] {
+        assert_eq!(refusal.body(), samples["place_result"][case], "{case}");
+    }
+}
+
 fn api_key(name: &str, location: &str) -> SecretPut {
     SecretPut {
         port: None,

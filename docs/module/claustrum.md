@@ -117,6 +117,10 @@ What you turn off stays off, also after an update. Run the same command with `on
 
 **Approvals.** Fonso secrets are released only after you approve, in the Alfonso app on this computer or on a paired phone. Both ask you to verify it's you. A question from a Fonso's worker waits up to 24 hours for you, so you can also answer it later; "Once" then counts for 10 minutes from your yes. A question from the Fonso itself, or for SSH, `sudo` or deleting a secret, ends after 10 minutes. The Fonso then asks again when it needs the secret. New plugins and added access for a module or plugin also need your approval, at the terminal, in the Alfonso app or on your phone.
 
+**Saved keys for programs.** An API key for a Fonso can have websites, programs, or both. Use `ck auth secret put --programs-only` for a one-line key with no website, and `ck auth secret program` to list, add, confirm or remove places. The list shows the confirmed file and the last reading. Confirm a changed file before it can be used again. The places are local to this computer; keys without websites sync only to vaults that understand them, not with their places.
+
+Each program run asks separately, ends after 10 minutes and can be allowed only once. The card shows the paths, arguments and working folder. The program gets the value on standard input, and CortexKit can't check what it does with it. An open request or an unused yes ends when the vault opens its store, including after a restore. Runs aren't supported on Windows or forwarded to another computer. See [the runbook](../operator-runbook.md#give-a-saved-key-to-a-program-on-this-computer) for commands, cancellation and what to check after restoring a backup.
+
 **Approval key.** On a computer without a keyring or Windows Hello, the vault keeps the Alfonso app's approval key. Such a key is weaker than one in a security chip: the vault keeps it in software, so a program that runs as you and can open the vault could copy it.
 
 **Audit log.** Every change is recorded in a tamper-evident log: an edited, reordered or inserted entry fails `ck auth verify-audit`.

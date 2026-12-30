@@ -557,6 +557,20 @@ async fn transfer_pins_setup_result_objects_and_exit_codes() {
             "waiting" | "approved" | "committing" | "declined" | "expired" | "cancelled" => {
                 in_state(case, None)
             }
+            "duplicate_request" => Script::new(
+                summary(
+                    vec![],
+                    Some("unknown"),
+                    false,
+                    Some(attempt(FROM, "waiting", None)),
+                ),
+                [(FROM, Step::now(started(FROM, "waiting")))],
+            ),
+            "lost_start_reply" => {
+                let script = Script::new(single(), [(FROM, Step::after(0, Reply::Lost))]);
+                script.timing([Step::now(handoff(BOOT, false, Some(0)))]);
+                script
+            }
             "stored" => in_state("imported", None),
             "already_kept" => with_start(json!({"result":"already_kept", "recovery_key_id":KEY})),
             "no_reader_before" => before("transfer_no_reader", "permanent"),

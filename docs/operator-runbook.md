@@ -3179,10 +3179,13 @@ for the resend rules.
 **Import from a connected computer.** Leave the destination vault running and run
 `ck auth recovery-key import --from-other-computer`. Verify it's you when asked here.
 Once the request is filed, answer on a device the giving computer trusts. The command
-doesn't wait for that answer; check `ck auth status` for the outcome. Leaving the
+names the giving computer as the place to answer if only its desktop can answer.
+It doesn't wait for that answer; check `ck auth status` for the outcome. Leaving the
 command does not cancel the request. If your computers keep different keys, use
 `--expect-id <32 hex>` to select one; the IDs do not tell you which key is newer.
-An existing different or unreadable key requires `--replace`.
+An existing different or unreadable key requires `--replace`. The names shown for
+offers in `ck auth status` are the names used on this computer; the question and
+receipt use the names from the giving computer.
 
 For example, after you run `ck auth recovery-key import --from-other-computer`
 and answer the question here, the terminal may say “Waiting for approval:
@@ -3199,6 +3202,15 @@ the import completed. `already_kept` means no import was needed. An unconfirmed 
 means check status rather than assume the vault did nothing. A request can still be
 allowed later on a device the giving computer trusts. On any refusal, offer import
 from words or a file instead.
+
+`ck auth status --json` includes `recovery_transfer` when there is an outcome or
+progress to report. A `stored` outcome is historical and does not say which key
+is kept now. A restarted vault can report an uncommitted attempt as `interrupted`,
+or an uncertain commit as `unfinished`. Check the current key and
+`recovery_change_pending` before trying again. `cancelled` says what happened on
+this computer, not whether the other computer saw the cancellation. If the vault
+does not answer the status query, only a recorded final outcome appears; absence
+of progress does not mean an import is safe to repeat.
 
 **Offline import in a terminal or during setup.** For a terminal import, start the
 provisioned destination vault to read `fleet_recovery_key_id` from `ck auth status --json`.

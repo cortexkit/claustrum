@@ -2,7 +2,8 @@
 
 mod clock;
 mod reply;
-pub(super) mod words;
+pub(crate) mod status_view;
+mod words;
 
 use super::{
     admin_client::{self, RouteCommit, APPROVAL_RPC_MAX_WAIT},
@@ -467,9 +468,7 @@ fn kept_json(recovery_key_id: &str) -> Value {
 }
 
 fn other_computer(sender: &Endpoint, receiver: &Endpoint) -> String {
-    let (from, _) = offer_display_ids(&sender.computer, &receiver.computer)
-        .expect("the reply checked both computer IDs");
-    words::display_computer(&sender.name, from)
+    words::other_computer(sender, receiver).expect("the reply checked both computer IDs")
 }
 
 fn receipt_words(attempt: &Attempt, state: &str, from: &str, to: &str) -> String {
@@ -495,20 +494,16 @@ fn render(outcome: Outcome, json_output: bool) -> Result<(), CliError> {
         }
         Ok(Success::Receipt(attempt)) => {
             let (state, from, to) = success_receipt(&attempt);
+            let answer = words::answer_line(&attempt);
             if json_output {
                 println!("{}", receipt_json(&attempt));
+                if let Some(line) = answer {
+                    eprintln!("{line}");
+                }
             } else {
                 println!("{}", receipt_words(&attempt, state, from, to));
-            }
-            if state == "waiting" {
-                if let Some(answer) = attempt.answer_at.and_then(|at| {
-                    words::answer_at(
-                        at,
-                        &words::display_computer(&attempt.sender.name, from),
-                        words::deadline(attempt.expires_at_ms).as_deref(),
-                    )
-                }) {
-                    eprintln!("{answer}");
+                if let Some(line) = answer {
+                    println!("{line}");
                 }
             }
         }

@@ -1,11 +1,37 @@
 //! Operator-facing text for asking another computer for its recovery key.
 
-use super::reply::{giver_code, LocalCode};
+use super::reply::{giver_code, Attempt, LocalCode, Phase};
 use chrono::{DateTime, Local, TimeZone, Utc};
-use credentials_core::recovery_transfer::{AnswerAt, RefusalCode, TRANSFER_VALIDITY_LIMIT_MS};
+use credentials_core::recovery_transfer::{
+    offer_display_ids, AnswerAt, Endpoint, RefusalCode, TRANSFER_VALIDITY_LIMIT_MS,
+};
+
+pub(super) const ASK_AGAIN: &str =
+    "Run `ck auth recovery-key import --from-other-computer` to ask again.";
+
+fn escaped_name(name: &str) -> String {
+    name.escape_debug().to_string()
+}
 
 pub(crate) fn display_computer(name: &str, suffix: &str) -> String {
-    format!("{} ({suffix})", name.escape_debug())
+    format!("{} ({suffix})", escaped_name(name))
+}
+
+pub(super) fn other_computer(sender: &Endpoint, receiver: &Endpoint) -> Option<String> {
+    let (from, _) = offer_display_ids(&sender.computer, &receiver.computer)?;
+    Some(display_computer(&sender.name, from))
+}
+
+pub(super) fn answer_line(attempt: &Attempt) -> Option<String> {
+    if !matches!(attempt.state, Phase::Waiting) || !attempt.live() {
+        return None;
+    }
+    let computer = other_computer(&attempt.sender, &attempt.receiver)?;
+    answer_at(
+        attempt.answer_at?,
+        &computer,
+        deadline(attempt.expires_at_ms).as_deref(),
+    )
 }
 
 pub(crate) fn deadline(at_ms: u64) -> Option<String> {
@@ -121,9 +147,10 @@ fn local_refusal(code: LocalCode, computer: &str) -> String {
         RecoverySelectionRequired => recovery_selection_required().into(),
         RecoveryKeyNotOffered => recovery_key_not_offered().into(),
         RecoveryTransferDeclined => recovery_transfer_declined().into(),
-        RecoveryTransferExpired => recovery_transfer_expired().into(),
+        RecoveryTransferExpired => recovery_transfer_expired(),
         RecoveryTransferCancelled => recovery_transfer_cancelled().into(),
         RecoveryTransferUnconfirmed => recovery_transfer_unconfirmed().into(),
+        RecoveryTransferInterrupted => recovery_transfer_interrupted(),
     }
 }
 
@@ -136,7 +163,7 @@ fn giver_refusal(code: RefusalCode, computer: &str, retry: Option<&str>) -> Stri
         TransferProcessChanged => transfer_process_changed(computer),
         TransferBindingChanged => transfer_binding_changed(computer),
         TransferRequestConflict => transfer_request_conflict(computer),
-        TransferExpired => recovery_transfer_expired().into(),
+        TransferExpired => recovery_transfer_expired(),
         TransferClock => transfer_clock(computer),
         TransferKeyUnavailable => transfer_key_unavailable(computer),
         TransferNoReader => recovery_no_approver(computer),
@@ -157,7 +184,7 @@ macro_rules! sentences {
 
 sentences! {
     invalid_params => "The request wasn't understood. If you used `--expect-id`, check that it has all 32 characters of the Key ID.",
-    store_error => "The vault couldn't read or save the data it needed. Run `ck auth status` before trying again.",
+    store_error => "The vault couldn't read or save the data it needed. Run `ck doctor` before trying again.",
     approval_declined => "You declined the question on this computer. Nothing changed here.",
     approval_unavailable => "Nobody could be asked to approve this on this computer. Open Alfonso here and try again.",
     account_password_missing => "Your account on this computer has no password, so the vault can't verify it's you. Set an account password and try again.",
@@ -175,9 +202,16 @@ sentences! {
     recovery_selection_required => "Your computers keep different recovery keys. Run `ck auth status` to check the Key IDs, then run `ck auth recovery-key import --from-other-computer --expect-id <key-id>` with the one you want.",
     recovery_key_not_offered => "No connected computer can share the recovery key you chose. Run `ck auth status` to check the Key ID before trying again.",
     recovery_transfer_declined => "The request was declined. Nothing changed on this computer.",
-    recovery_transfer_expired => "The time to approve the request ran out. Run `ck auth recovery-key import --from-other-computer` to ask again.",
     recovery_transfer_cancelled => "The request was cancelled. Nothing changed on this computer.",
     recovery_transfer_unconfirmed => "The vault didn't confirm what happened. Run `ck auth status` before you try again.",
+}
+
+fn recovery_transfer_expired() -> String {
+    format!("The time to approve the request ran out. {ASK_AGAIN}")
+}
+
+fn recovery_transfer_interrupted() -> String {
+    format!("The vault restarted before the request finished. {ASK_AGAIN}")
 }
 
 fn recovery_no_approver(computer: &str) -> String {

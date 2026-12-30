@@ -210,12 +210,15 @@ impl Rig {
             &material(),
         )
         .unwrap();
-        self.sql
-            .execute(
-                "UPDATE agent_secrets SET incarnation=?1,envelope=?2 WHERE name='git'",
-                params![INCARNATION, blob],
-            )
-            .unwrap();
+        let tx = self.sql.unchecked_transaction().unwrap();
+        credentials_core::test_support::secret_fixtures::pin_incarnation(
+            &tx,
+            "git",
+            INCARNATION,
+            Some(&blob),
+        )
+        .unwrap();
+        tx.commit().unwrap();
         self.sql
             .execute(
                 "UPDATE secret_deposit_tombstones SET incarnation=?1 WHERE deposit_id=?2",

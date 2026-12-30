@@ -623,7 +623,8 @@ fn produce() -> Value {
             .unwrap();
         cases.push(json!({"case":format!("{}-{}",if ssh { "ssh_sign" } else { "sudo_password" },if forwarded { "forwarded" } else { "local" }),"request":json_record(&request(ssh,ssh==forwarded)),"statement":json_record(&serde_json::from_slice::<Value>(&statement).unwrap()),"approval_required":json_record(&pending),"approval":approval}));
     }
-    let listing = rig.phone(&PhoneOperation::List).unwrap();
+    let mut listing = rig.phone(&PhoneOperation::List).unwrap();
+    credentials_core::test_support::secret_page::project_legacy_secret_list(&mut listing);
     assert_eq!(listing["secrets"][0]["grants"].as_array().unwrap().len(), 2);
     assert_eq!(
         listing["ssh_keys"][0]["grants"].as_array().unwrap().len(),

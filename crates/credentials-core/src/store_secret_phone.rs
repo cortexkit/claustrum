@@ -584,6 +584,7 @@ impl EncryptedStore {
                 ..FleetPageInputs::default()
             };
             let mut list = self.secret_list_rows_tx(&tx, now_ms(), page)?;
+            super::secret_program_places::attach_cached_programs(&tx, machine, &mut list)?;
             self.attach_secret_sync(&tx, page, &mut list)?;
             Ok(["secrets", "program_secrets"].into_iter().find_map(|rows| {
                 list.get_mut(rows)?

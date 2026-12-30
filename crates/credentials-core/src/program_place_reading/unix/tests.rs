@@ -5,6 +5,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 
+#[path = "tests/file_check_tests.rs"]
 mod file_checks;
 
 fn native_bytes() -> &'static [u8] {

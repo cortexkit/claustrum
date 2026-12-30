@@ -363,6 +363,18 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                     "{path} refused the flag: {output:?}"
                 );
             }
+            "secret program list" => {
+                // --json selects the list's form. Without a vault the command refuses on
+                // that, never on the flag.
+                let output = home.run(AUTH, &args);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(!output.status.success(), "{path}: {output:?}");
+                assert!(output.stdout.is_empty(), "{path}: {output:?}");
+                assert!(
+                    stderr.contains("no vault at") && !stderr.contains("--json"),
+                    "{path} refused the flag: {output:?}"
+                );
+            }
             _ => {
                 let help = format!("{} --help", format!("ck auth {path}").trim_end());
                 check_refusal(home.run(AUTH, &args), &args, "--json", &help);

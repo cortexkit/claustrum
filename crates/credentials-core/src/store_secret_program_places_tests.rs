@@ -6,10 +6,10 @@ use std::path::Path;
 
 #[path = "store_secret_program_place_list_tests.rs"]
 mod list_tests;
-#[path = "store_secret_program_places_tests/removal_checks.rs"]
+#[path = "store_secret_program_places_tests/removal_check_tests.rs"]
 mod removal_checks;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[path = "store_secret_program_places_tests/update_checks.rs"]
+#[path = "store_secret_program_places_tests/update_check_tests.rs"]
 mod update_checks;
 
 const HERE: &str = "11111111111111111111111111111111";

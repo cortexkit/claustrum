@@ -464,6 +464,9 @@ fn the_recorded_lists_with_another_computers_password_are_current() {
         .unwrap();
     let mut fleet = b.list();
     assert_eq!(fleet["mode"], "fleet");
+    for reply in [&mut forwarded, &mut fleet] {
+        crate::test_support::secret_page::project_legacy_secret_list(reply);
+    }
     settle(&mut forwarded);
     settle(&mut fleet);
     let samples = json!({"request": {}, "replies": {

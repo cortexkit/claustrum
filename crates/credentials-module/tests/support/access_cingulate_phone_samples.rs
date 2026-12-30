@@ -141,7 +141,10 @@ impl Vault {
 
     /// One recorded phone call and its reply.
     async fn step(&self, method: &str, params: Value) -> Value {
-        let reply = self.phone(method, &params).await;
+        let mut reply = self.phone(method, &params).await;
+        if method == LIST_OP {
+            crate::test_support::project_legacy_secret_list(&mut reply["result"]);
+        }
         json!({"vault":self.label, "route":"phone",
             "request":{"method":method, "params":params}, "reply":reply})
     }

@@ -216,16 +216,20 @@ async fn operator(vault: &Vault) -> Value {
 async fn record_list(cases: &mut Map<String, Value>, name: &str, vault: &Vault) -> Value {
     let request = json!({"method": "secret.list", "params": {}});
     let phone_reply = phone(vault, "secret.list", json!({})).await;
-    let desktop_reply = desktop(vault, "secret.list").await;
+    let mut desktop_reply = desktop(vault, "secret.list").await;
     assert_eq!(
         operator(vault).await,
         desktop_reply,
         "operator page: {name}"
     );
+    let mut recorded_phone_reply = phone_reply.clone();
+    for reply in [&mut recorded_phone_reply, &mut desktop_reply] {
+        crate::test_support::project_legacy_secret_list(&mut reply["result"]);
+    }
     cases.insert(
         name.into(),
         json!({
-            "phone": {"request": request, "reply": phone_reply},
+            "phone": {"request": request, "reply": recorded_phone_reply},
             "desktop": {"request": request, "reply": desktop_reply},
         }),
     );

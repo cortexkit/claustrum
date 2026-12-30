@@ -74,16 +74,4 @@ pub(crate) fn key_deposit_aad(params: &serde_json::Value) -> String {
     format!("{{{aad}}}")
 }
 
-/// Keep already published secret.list vectors on the wire shape of their own version.
-/// Check the live revision before projecting just that new member out of the samples.
-pub(crate) fn project_legacy_secret_list(result: &mut serde_json::Value) {
-    for row in result["secrets"].as_array_mut().expect("listed secrets") {
-        let revision = row.as_object_mut().expect("secret row").remove("revision");
-        assert!(
-            revision
-                .and_then(|number| number.as_u64())
-                .is_some_and(|number| number > 0),
-            "listed secret revision must be positive"
-        );
-    }
-}
+pub(crate) use credentials_core::test_support::secret_page::project_legacy_secret_list;

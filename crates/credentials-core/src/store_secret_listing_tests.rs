@@ -251,12 +251,9 @@ fn check_multi_host_list_vectors(operation: &str) -> usize {
         };
         seed_extended_secret(&store, name, kind, inc, &raw, scope["location"].as_str());
         if operation == "secret.list" {
-            assert_eq!(
-                phone(&store, &PhoneOperation::List, NOW).unwrap(),
-                case["expect"],
-                "{}",
-                case["case"]
-            );
+            let mut reply = phone(&store, &PhoneOperation::List, NOW).unwrap();
+            crate::test_support::secret_page::project_legacy_secret_list(&mut reply);
+            assert_eq!(reply, case["expect"], "{}", case["case"]);
         } else {
             let flow = setup["grant_kind"] == "flow";
             if flow {

@@ -68,8 +68,11 @@ fn sample_scope() -> SecretScope {
 }
 
 async fn capture(route: Route, rig: &Rig, method: &str, params: Value) -> Value {
-    let (kind, body) = route.frame(rig, method, params.clone()).await;
+    let (kind, mut body) = route.frame(rig, method, params.clone()).await;
     assert_eq!(kind, FrameType::Response, "{route:?} {method}: {body}");
+    if method == LIST_OP {
+        crate::test_support::project_legacy_secret_list(&mut body["result"]);
+    }
     exchange(method, params, body)
 }
 

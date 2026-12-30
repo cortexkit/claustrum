@@ -190,7 +190,7 @@ async fn record_secret(record: &mut Recorder) {
         deposit_pub: vec![2; 32],
         approval_pub,
     });
-    let list = from_app(PhoneOperation::List);
+    let mut list = from_app(PhoneOperation::List);
     let row = &list["secrets"][0];
     assert_eq!(row["name"], SECRET_NAME);
     let incarnation = record.remember(row["incarnation"].as_str().unwrap());
@@ -200,6 +200,7 @@ async fn record_secret(record: &mut Recorder) {
         .iter()
         .map(|item| json!({"item_id":item["item_id"], "version":item["version"]}))
         .collect();
+    crate::test_support::project_legacy_secret_list(&mut list);
     record.case(
         "secret_list.desktop",
         json!({

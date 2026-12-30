@@ -521,9 +521,11 @@ pub(crate) async fn serve_trusted_desktop_with_page(
     answer(
         tokio::task::spawn_blocking(move || match op {
             PhoneOperation::Home => store.secret_desktop_home_reply(),
-            PhoneOperation::List => store
-                .secret_desktop_list_with(page.inputs(), clock)
-                .map(limit_shown_grants),
+            PhoneOperation::List => {
+                let reply = store.secret_desktop_list_with(page.inputs(), clock)?;
+                store.refresh_listed_program_places(page.machine.as_deref(), &reply);
+                Ok(limit_shown_grants(reply))
+            }
             PhoneOperation::DeleteRequest { name } => {
                 store.secret_desktop_delete_request(&name, clock)
             }
@@ -800,7 +802,10 @@ async fn serve_with_pairing(
             ),
         };
         let result = if matches!(op, PhoneOperation::List) {
-            result.map(limit_shown_grants)
+            result.map(|reply| {
+                store.refresh_listed_program_places(page.machine.as_deref(), &reply);
+                limit_shown_grants(reply)
+            })
         } else {
             result
         };

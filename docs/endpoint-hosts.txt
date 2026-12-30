@@ -1530,6 +1530,7 @@ crates/credentials-core/src/store_secret_phone_tests.rs INLINE_003 a.test
 crates/credentials-core/src/store_secret_phone_tests.rs INLINE_004 a.test
 crates/credentials-core/src/store_secret_phone_tests.rs INLINE_005 z.test
 crates/credentials-core/src/store_secret_ports_tests.rs INLINE_001 x.test
+crates/credentials-core/src/store_secret_program_place_list_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_shown_listing_tests.rs INLINE_001 login.test
 crates/credentials-core/src/store_secret_use_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_use_tests.rs INLINE_002 x.test

@@ -57,7 +57,7 @@ fn legacy_listing(mut listing: Value, member: &str) -> Value {
 }
 
 async fn live_listings(rig: &Rig) -> (Value, Value) {
-    let secrets = request(rig, "secret.list", json!({})).await;
+    let mut secrets = request(rig, "secret.list", json!({})).await;
     let connectors = request(rig, "connectors.list", json!({})).await;
     for (body, rows, id, expected) in [
         (&secrets, "secrets", "name", SECRET_NAME),
@@ -68,6 +68,7 @@ async fn live_listings(rig: &Rig) -> (Value, Value) {
         assert_eq!(rows[0][id], expected);
         assert_no_material(&serde_json::to_string(rows).unwrap());
     }
+    crate::test_support::project_legacy_secret_list(&mut secrets["result"]);
     (secrets, connectors)
 }
 

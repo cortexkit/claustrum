@@ -61,6 +61,7 @@ enum Reply {
     Value(Value),
     Frame(&'static str),
     Lost,
+    Closed,
     Open,
 }
 
@@ -83,6 +84,7 @@ impl Step {
             Reply::Value(value) => RouteCommit::Committed(value),
             Reply::Frame(text) => RouteCommit::Refused(text.into()),
             Reply::Lost => RouteCommit::Indeterminate("reply lost".into()),
+            Reply::Closed => RouteCommit::VaultClosed("the vault is locked".into()),
             Reply::Open => pending().await,
         }
     }
@@ -538,6 +540,20 @@ async fn transfer_rejects_an_unclear_start_without_walking_or_using_any_request_
         );
         assert_eq!(script.sent_ids.borrow().len(), 1);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn transfer_that_was_sent_is_unconfirmed_when_the_vault_closes() {
+    // The question may already be on the other computer, so "nothing happened" would be wrong.
+    let script = Script::new(
+        summary(vec![offer(FROM), offer(OTHER)], None, false, None),
+        [(FROM, Step::after(2, Reply::Closed))],
+    );
+    assert_eq!(
+        read_error(transfer(&script, None, false).await),
+        ("recovery_transfer_unconfirmed".into(), None)
+    );
+    assert_eq!(script.sent_ids.borrow().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

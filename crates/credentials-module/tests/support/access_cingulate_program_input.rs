@@ -136,12 +136,16 @@ impl Run {
     }
 
     fn cancel(&self, call: &Value, bound: &Value, now: i64) -> Value {
+        self.cancel_on(call, Some(bound), now)
+    }
+
+    fn cancel_on(&self, call: &Value, bound: Option<&Value>, now: i64) -> Value {
         let reply = serve_program_input_cancel(
             &self.fixture.rig.store,
             Some(&Principal::Reserved {
                 module_id: "aft".into(),
             }),
-            Some(bound),
+            bound,
             json!({"stamp": call["stamp"], "start_id": call["target"]["start_id"]}),
             now,
         );
@@ -1157,6 +1161,43 @@ async fn program_input_link_move_ends_yes_even_when_the_new_file_has_the_same_by
     }
 }
 
+/// Code Tools notes each start before it asks, and ends the noted ones after its own restart.
+#[tokio::test]
+async fn program_input_cancel_ends_an_open_request_after_code_tools_restarted() {
+    let mut fuller = json!(fleet_agent_card_head("H", 1));
+    fuller["workdir"] = json!("/work/other");
+    for bound in [
+        None,
+        Some(json!(fleet_agent_card_head("H", 2))),
+        Some(fuller),
+    ] {
+        let now = 1_000;
+        let run = Run::new(true, now).await;
+        run.ready();
+        // A start that never asked isn't noted without its exact route.
+        assert_eq!(
+            run.cancel_on(&run.call, bound.as_ref(), now),
+            json!({"status":"not_open"})
+        );
+        assert_eq!(
+            run.count("SELECT count(*) FROM secret_program_spent_starts"),
+            0
+        );
+
+        assert_eq!(run.ask(&run.call, now).await["status"], "approval_required");
+        assert_eq!(
+            run.cancel_on(&run.call, bound.as_ref(), now),
+            json!({"status":"cancelled"}),
+            "{bound:?}"
+        );
+        assert_eq!(
+            run.count("SELECT count(*) FROM secret_program_open_starts"),
+            0
+        );
+        assert_start_used(run.ask(&run.call, now).await);
+    }
+}
+
 #[tokio::test]
 async fn program_input_cancel_only_ends_its_bound_scope_and_epoch() {
     for fleet in [false, true] {
@@ -1173,10 +1214,13 @@ async fn program_input_cancel_only_ends_its_bound_scope_and_epoch() {
         ] {
             let mut other = run.call.clone();
             other["stamp"] = json!(stamp);
-            assert_eq!(
-                run.cancel(&run.call, &other["stamp"], now),
-                json!({"status":"not_open"})
-            );
+            if stamp.scope_ref != "H" {
+                assert_eq!(
+                    run.cancel(&run.call, &other["stamp"], now),
+                    json!({"status":"not_open"}),
+                    "another Fonso's route"
+                );
+            }
             assert_eq!(
                 run.cancel(&other, &other["stamp"], now),
                 json!({"status":"not_open"})

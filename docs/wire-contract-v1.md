@@ -9802,15 +9802,17 @@ program approvals before serving them. This applies upon startup, after restore,
 when a closed vault opens without restarting. A late answer grants nothing. The vault
 withdraws cards it filed; no other place can replace the one bound to the old request.
 
-`secret.cancel` is for `reserved:aft` on the same bound scope. Its closed request is
-`{"start_id":"<32 lowercase hex>","stamp":<the bound stamp>}`. A different caller
+`secret.cancel` is for `reserved:aft`. Its closed request is
+`{"start_id":"<32 lowercase hex>","stamp":<the stamp of the use>}`. A different caller
 gets `not_found`; malformed params or a federated stamp get the transport error
 `invalid_params`. A valid stamp with no Fonso gets `not_found` with `no_fonso`;
-a stamp that doesn't match the bound route gets `not_open` without spending the start.
+a route bound for another Fonso or session gets `not_open` without spending the start.
 It returns
 `{"status":"cancelled"}` for an open request or an unused yes and
-`{"status":"not_open"}` when neither was ended, including a repeat. Cancel records the
-bound start as spent even if the use hasn't arrived; once spent, a subsequent use that
+`{"status":"not_open"}` when neither was ended, including a repeat. An open request also ends over
+a route without a scope, or with another epoch or other details of the same session, so
+that Code Tools can end its noted starts after a restart. Over a route bound with exactly
+this stamp, cancel also records the start as spent if the use hasn't arrived; once spent, a subsequent use that
 passes the earlier checks returns `start_used`. The vault withdraws any known card it
 filed; Code Tools owns card withdrawal in forwarded mode. No decline cooldown or release
 audit row is created, and an already released value can't be recalled.

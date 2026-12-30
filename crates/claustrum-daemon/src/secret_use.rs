@@ -329,14 +329,36 @@ pub(crate) fn serve_program_input_cancel(
     let Some((scope, _)) = program_input_asker(&stamp) else {
         return Refused::not_found(UseRefusalReason::NoFonso).explained();
     };
-    if bound_stamp.is_none() || serde_json::to_value(stamp).ok().as_ref() != bound_stamp {
+    // After its own restart, Code Tools ends the starts it had noted. It may then have no
+    // route in the name of the Fonso, or one with a newer epoch. It can still take back a
+    // request that is open. A start that never asked is noted only over its exact route.
+    let exact = serde_json::to_value(&stamp).ok().as_ref() == bound_stamp;
+    if !exact && bound_stamp.is_some_and(|bound| !same_asker(bound, &stamp)) {
         return UseAnswer::Reply(serde_json::json!({"status":"not_open"}));
     }
-    match store.cancel_program_start(&scope, &start_id, now) {
+    match store.cancel_program_start(&scope, &start_id, exact, now) {
         Ok(true) => UseAnswer::Reply(serde_json::json!({"status":"cancelled"})),
         Ok(false) => UseAnswer::Reply(serde_json::json!({"status":"not_open"})),
         Err(error) => UseAnswer::Reply(error.body()),
     }
+}
+
+/// Whether a route's scope names the same Fonso session as `stamp`, in any epoch.
+fn same_asker(bound: &Value, stamp: &ScopeStamp) -> bool {
+    let Ok(bound) = serde_json::from_value::<ScopeStamp>(bound.clone()) else {
+        return false;
+    };
+    let (Some((bound_scope, bound_agent)), Some((scope, agent))) =
+        (program_input_asker(&bound), program_input_asker(stamp))
+    else {
+        return false;
+    };
+    bound_agent == agent
+        && (
+            &bound_scope.owner,
+            &bound_scope.kind,
+            &bound_scope.scope_ref,
+        ) == (&scope.owner, &scope.kind, &scope.scope_ref)
 }
 
 fn decode_program_input_stamp(value: Value) -> Result<Option<ScopeStamp>, UseAnswer> {

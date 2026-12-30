@@ -99,12 +99,13 @@ pub(in crate::store) fn expire_program_requests(
 }
 
 impl EncryptedStore {
-    /// Cancel only the start in the caller's scope. Even if the use has not
-    /// arrived yet, keep it from opening a card after the caller stops waiting.
+    /// Cancel only the start in the caller's scope. With `note_unknown`, a use that has not
+    /// arrived yet is kept from opening a card after the caller stops waiting.
     pub fn cancel_program_start(
         &self,
         scope: &AskingScope,
         start_id: &str,
+        note_unknown: bool,
         now: i64,
     ) -> Result<bool, SecretError> {
         self.fenced_write(|tx| {
@@ -125,8 +126,10 @@ impl EncryptedStore {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            if let Some((id, _)) = &request {
-                end_request(tx, id)?;
+            match &request {
+                Some((id, _)) => end_request(tx, id)?,
+                None if !note_unknown => return Ok(false),
+                None => (),
             }
             let deadline = request
                 .map(|(_, deadline)| deadline)

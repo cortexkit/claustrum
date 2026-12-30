@@ -1515,7 +1515,9 @@ mod tests {
         file_program_request_at_a_place(&store);
         let needs_feed = || store.access_feed_needed(|| NOW).unwrap();
         assert!(needs_feed(), "the live card needs the Approvals feed");
-        assert!(store.cancel_program_start(&scope(), START, NOW).unwrap());
+        assert!(store
+            .cancel_program_start(&scope(), START, true, NOW)
+            .unwrap());
         assert!(
             !needs_feed(),
             "a cancelled request must not keep the Approvals feed polling for its card"
@@ -1542,7 +1544,9 @@ mod tests {
             !consumed(),
             "the phone request starts out waiting for an answer"
         );
-        assert!(store.cancel_program_start(&scope(), START, NOW).unwrap());
+        assert!(store
+            .cancel_program_start(&scope(), START, true, NOW)
+            .unwrap());
         assert!(consumed(), "a cancelled request must stop counting as a pending approval while retaining its statement");
     }
 

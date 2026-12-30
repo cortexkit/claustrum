@@ -4,8 +4,12 @@ use super::{
     *,
 };
 use crate::{
+    admin_ops::SecretPutBody,
     agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
-    store::taxonomy_tests::rig,
+    store::{
+        secret_program_places::{SecretProgramFile, SecretProgramPlaceOwner},
+        taxonomy_tests::rig,
+    },
     sync_seal::PublicKey,
 };
 use base64::{
@@ -204,6 +208,184 @@ fn a_vault_that_does_not_declare_ports_gets_everything_but_them() {
     );
     deliver(&store, &key, &after);
     assert_eq!(waiting(&store, "port"), None);
+}
+
+#[test]
+fn program_only_keys_wait_for_program_input_without_syncing_places() {
+    let (root, sender, key) = setup("sync-program-input-sender");
+    let (_receiver_root, receiver, _) = setup("sync-program-input-receiver");
+    sender
+        .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
+        .unwrap();
+    let put = |name: &str, local_only| {
+        sender
+            .secret_put_from_admin_body_approved(
+                SecretPutBody::programs_only(
+                    name.into(),
+                    URL_SAFE_NO_PAD.encode(deposit_plaintext(&material()).expose()),
+                    local_only,
+                ),
+                "fixture",
+                crate::admin_approval::ApprovalGuard::EXEMPT,
+            )
+            .unwrap()
+    };
+    let created = put("backup", None);
+    put("local-backup", Some(true));
+    save(&sender, "website", json!({"host":"x.test"}));
+    save(&sender, "port", json!({"host":"x.test", "port":8443}));
+    let owner = SecretProgramPlaceOwner {
+        machine_id: Some(OWN),
+        name: "backup",
+        incarnation: created["incarnation"].as_str().unwrap(),
+    };
+    let chosen = root.join("backup-program");
+    let chosen = chosen.to_str().unwrap();
+    let place = sender
+        .add_secret_program_place(
+            owner,
+            chosen,
+            &SecretProgramFile {
+                file: chosen.into(),
+                size: 37,
+                sha256: "1a".repeat(32),
+            },
+            1,
+        )
+        .unwrap()
+        .place;
+
+    let receive_write = |write: &SyncWrite| {
+        assert_eq!(
+            receiver
+                .apply_verified_sync_list(
+                    &SyncReadContext {
+                        fingerprint: OWN,
+                        stream_key: STREAM,
+                        writer_box: OWN,
+                        own_box: PEER,
+                        generation: write.generation().get().try_into().unwrap(),
+                    },
+                    write.plaintext(),
+                )
+                .unwrap(),
+            SyncApplyOutcome::Applied
+        );
+    };
+    declare_for(&sender, "former-stream", &["program-input/v1"]);
+    let first = prepare(&sender, &key).unwrap();
+    assert_eq!(names(&first), ["website"]);
+    receive_write(&first);
+    deliver(&sender, &key, &first);
+    let list = receiver.secret_desktop_list(|| 1_000).unwrap();
+    assert_eq!(list["secrets"][0]["name"], "website");
+    assert!(list.get("program_secrets").is_none());
+
+    declare(&sender, &["secret-rule-port/v1"]);
+    let with_ports = prepare(&sender, &key).unwrap();
+    assert_eq!(names(&with_ports), ["port", "website"]);
+    let list = sender.secret_desktop_list(|| 1_000).unwrap();
+    let programs = list["program_secrets"].as_array().unwrap();
+    assert_eq!(programs.len(), 2);
+    assert_eq!(programs[0]["name"], "backup");
+    assert_eq!(
+        programs[0]["waiting_computers"],
+        json!([format!("fed-computer:{PEER}")])
+    );
+    assert_eq!(programs[1]["name"], "local-backup");
+    assert!(programs[1].get("waiting_computers").is_none());
+
+    declare(&sender, &["program-input/v1"]);
+    let with_programs = prepare(&sender, &key).unwrap();
+    assert_eq!(names(&with_programs), ["backup", "website"]);
+    let payload: Value = serde_json::from_slice(with_programs.plaintext()).unwrap();
+    let backup = payload["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"]["id"] == "backup")
+        .unwrap();
+    assert_eq!(backup["value"]["scope"], json!({"rules": []}));
+    let list = sender.secret_desktop_list(|| 1_000).unwrap();
+    assert!(list["program_secrets"][0]
+        .get("waiting_computers")
+        .is_none());
+    assert!(waiting(&sender, "port").is_some());
+
+    receive_write(&with_programs);
+    let list = receiver.secret_desktop_list(|| 1_000).unwrap();
+    let program = &list["program_secrets"][0];
+    assert_eq!(program["name"], "backup");
+    assert_eq!(program["state"], "active");
+    assert!(!rows(&receiver).iter().any(|row| row["name"] == "backup"));
+    assert!(receiver
+        .list_secret_program_places(SecretProgramPlaceOwner {
+            machine_id: Some(PEER),
+            incarnation: program["incarnation"].as_str().unwrap(),
+            ..owner
+        })
+        .unwrap()
+        .is_empty());
+    assert_eq!(sender.list_secret_program_places(owner).unwrap(), [place]);
+}
+
+#[test]
+fn sync_requires_the_exact_empty_scope_for_program_only_keys() {
+    let (_root, store, _) = setup("sync-program-input-scope");
+    let mut invalid_value = item(&"a".repeat(32), "multiline", json!({"rules": []}));
+    let multiline = SecretMaterial::ApiKey(crate::secret::Secret::new(b"one\ntwo".to_vec()));
+    invalid_value["value"]["material"] =
+        json!(STANDARD.encode(deposit_plaintext(&multiline).expose()));
+    let mut website = invalid_value.clone();
+    website["item_id"] = json!("b".repeat(32));
+    website["name"]["id"] = json!("website");
+    website["value"]["scope"] = json!({"host":"x.test","path_prefix":"","location":BEARER});
+
+    let items = json!([
+        invalid_value,
+        website,
+        item(&"c".repeat(32), "missing", json!({})),
+        item(
+            &"d".repeat(32),
+            "null",
+            json!({"rules": [], "location": null})
+        ),
+        item(
+            &"e".repeat(32),
+            "location",
+            json!({"rules": [], "location": BEARER})
+        ),
+        item(&"f".repeat(32), "accepted", json!({"rules": []})),
+    ]);
+    assert_eq!(
+        receive(&store, incoming(items, json!([])), 1),
+        SyncApplyOutcome::Applied
+    );
+    let list = store.secret_desktop_list(|| 1_000).unwrap();
+    assert_eq!(list["secrets"].as_array().unwrap().len(), 1);
+    assert_eq!(list["secrets"][0]["name"], "website");
+    assert_eq!(list["program_secrets"].as_array().unwrap().len(), 1);
+    assert_eq!(list["program_secrets"][0]["name"], "accepted");
+    store
+        .store
+        .with_conn(|conn| {
+            let (incarnation, scope) =
+                fleet_records::secrets::secret_scope(conn, "website")?.unwrap();
+            let envelope: Vec<u8> = conn.query_row(
+                "SELECT envelope FROM agent_secrets WHERE incarnation = ?1",
+                [&incarnation],
+                |row| row.get(0),
+            )?;
+            let opened =
+                crate::agent_secret::open(&store.key, &incarnation, "website", &scope, &envelope)
+                    .unwrap();
+            let SecretMaterial::ApiKey(value) = opened else {
+                panic!("expected a synced API key")
+            };
+            assert!(value.expose() == b"one\ntwo");
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

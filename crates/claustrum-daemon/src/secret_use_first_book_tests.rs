@@ -11,6 +11,70 @@ use tokio::sync::{oneshot, Notify};
 const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const COMPUTER: &str = "22222222222222222222222222222222";
 
+#[tokio::test]
+async fn local_login_omits_sign_in_when_the_browser_has_not_declared_it() {
+    let (surface, admin, store, db, _root) = crate::tests::scoped_rig_with_db(243);
+    let admin = Arc::new(
+        Arc::try_unwrap(admin)
+            .ok()
+            .unwrap()
+            .with_fleet_machine(Some(COMPUTER)),
+    );
+    put_login(&store, "login");
+    secret_page::switched(&store, FLEET, true);
+    let incarnation: String = rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row(
+            "SELECT incarnation FROM agent_secrets WHERE name = 'login'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let request = login_params();
+    let scope = SecretScope::SiteLogin {
+        origin: request["target"]["origin"].as_str().unwrap().into(),
+    };
+    let mut grant = secret_page::agent_grant_input(
+        &format!("{:032x}", 1),
+        COMPUTER,
+        "login",
+        &scope,
+        "agent-A",
+        false,
+        None,
+    );
+    grant.rows[0].actions = vec![
+        credentials_core::agent_policy::secret_vocabulary::load()
+            .unwrap()
+            .sign_in,
+    ];
+    secret_page::accept_secret_grant(&store, FLEET, grant, 1, &incarnation);
+
+    let browser = principal("cerebellum");
+    let local = body(serve_agent_use_attempt(
+        &store,
+        Some(COMPUTER),
+        Some(&browser),
+        &request,
+        false,
+        || 10,
+    ));
+    assert_eq!(local["sign_in"], true);
+    let reply = body(
+        crate::secret_call_route::serve_secret_call(
+            &surface,
+            &admin,
+            Some(&browser),
+            "secret.use",
+            &request,
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(reply["status"], "released");
+    assert!(!reply.as_object().unwrap().contains_key("sign_in"));
+}
+
 struct RouteWake(Notify);
 
 impl Wake for RouteWake {

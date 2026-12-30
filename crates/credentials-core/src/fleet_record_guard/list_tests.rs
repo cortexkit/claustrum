@@ -249,6 +249,47 @@ async fn watched_delivery_refuses_a_bad_list_digest_before_waiting_for_keys() {
 }
 
 #[tokio::test]
+async fn watched_recheck_discards_a_staged_container_missing_its_list_digest() {
+    let signer = key(3);
+    let (_, _, wrong_list) = list_with_strangers_record(&signer);
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    // The earlier delivery path can stage a container before a key book is available.
+    assert_eq!(
+        guard
+            .deliver(
+                &store,
+                &wrong_list,
+                || 20,
+                ready(None::<FleetKeyBook>),
+                &reports
+            )
+            .await
+            .unwrap(),
+        answer("keybook_unavailable")
+    );
+    assert_eq!(held_bytes(&store), [wrong_list]);
+
+    let book = json!({"fleet_id": FLEET, "devices": [], "computers": [], "membership": "M"});
+    submit_test_book(&store, book.clone());
+    let watched = WatchedKeyRows::decode(&book, MACHINE).unwrap();
+    guard
+        .recheck_watched(
+            &store,
+            || 21,
+            Recheck::Startup,
+            Some((store.fleet_guard_book_epoch().unwrap(), &watched)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert!(held_bytes(&store).is_empty());
+}
+
+#[tokio::test]
 async fn the_largest_list_container_passes_the_guard_and_one_byte_more_does_not() {
     let secret = key(3);
     let calls = Cell::new(0);

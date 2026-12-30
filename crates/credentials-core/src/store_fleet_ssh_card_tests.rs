@@ -1024,6 +1024,14 @@ fn load_agentless_card(store: &EncryptedStore, body: &Value, read: &Value) {
     };
     let scope = asking();
     store.fenced_write(|tx| {
+        let covered = if local_program {
+            None
+        } else {
+            let (live_incarnation, live) = crate::store::fleet_records::secrets::secret_scope(tx, name)?.unwrap();
+            assert_eq!(live_incarnation, incarnation);
+            let reviewed = crate::store::secret_coverage::parse_local_destination(live.kind(), &destination).unwrap();
+            crate::store::secret_coverage::snapshot(tx, incarnation, &live, Some(&reviewed))?
+        };
         tx.execute(
             "INSERT INTO secret_filed_requests (request_id,statement_bytes,statement_sha256,request_expires_at_ms,mode,filing_destination)
              VALUES (?1,?2,?3,?4,'fleet',?5)",
@@ -1031,11 +1039,11 @@ fn load_agentless_card(store: &EncryptedStore, body: &Value, read: &Value) {
         )?;
         tx.execute(
             "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,secret_name,incarnation,
-                 asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,card_id,attempts)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'scope',?10,?11,?12,?13,1)",
+                 asking_owner,asking_kind,asking_ref,asking_epoch,coverage,request_body,expires_at_ms,local_program,card_id,attempts,covered)
+              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'scope',?10,?11,?12,?13,1,?14)",
             rusqlite::params![id, FLEET, SSH_MACHINE, name, incarnation, scope.owner, scope.kind,
                 scope.scope_ref, sql_i64(scope.epoch)?, serde_json::to_vec(body).unwrap(), expiry,
-                local_program, read["elicitation_id"].as_str().unwrap()],
+                 local_program, read["elicitation_id"].as_str().unwrap(), covered],
         )?;
         tx.execute(
             "INSERT INTO secret_filed_request_generations (request_id,fingerprint,registration_generation)

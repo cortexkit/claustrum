@@ -5,7 +5,10 @@ use crate::{
         UseTarget, DEPOSIT_INFO,
     },
     secret::Secret,
-    store::{taxonomy_tests::rig, PhoneDeposit, PhoneOperation},
+    store::{
+        taxonomy_tests::{self, rig},
+        PhoneDeposit, PhoneOperation,
+    },
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
@@ -73,12 +76,16 @@ fn ask(store: &EncryptedStore, name: &str, host: &str, port: u16) -> Value {
 
 fn setup(tag: &str) -> (crate::test_support::TestTempDir, EncryptedStore) {
     let (root, store) = rig(tag, 61);
+    configure(&store);
+    (root, store)
+}
+
+fn configure(store: &EncryptedStore) {
     store.ensure_secret_deposit_key().unwrap();
     store
         .set_federation_self_member_audited(MEMBER, AuditCtx::admin(AuditOp::FederationSelfSet))
         .unwrap();
-    several_hosts(&store, true);
-    (root, store)
+    several_hosts(store, true);
 }
 
 fn several_hosts(store: &EncryptedStore, enabled: bool) {
@@ -472,20 +479,67 @@ fn an_automation_never_gets_a_rule_with_a_port() {
 
 #[test]
 fn an_automation_on_an_unrecorded_grant_gets_an_address_only_as_the_only_host() {
-    let (_root, store) = setup("ports-automation-address");
-    store.set_port_rules_ready(true);
+    let (root, sqlite) = taxonomy_tests::sqlite("ports-automation-address", 61);
+    crate::store::migrate_through_for_test(&sqlite, crate::store::SECRET_EDIT_SCHEMA_VERSION - 1)
+        .unwrap();
+    let legacy = EncryptedStore::open(sqlite, crate::key::MasterKey::from_bytes([61; 32])).unwrap();
+    configure(&legacy);
+    legacy.set_port_rules_ready(true);
     save(
-        &store,
+        &legacy,
         "address",
         json!({"rules":[{"host":"192.0.2.10"},{"host":"x.test","port":8443}]}),
     )
     .unwrap();
     save(
-        &store,
+        &legacy,
         "mixed",
         json!({"rules":[{"host":"192.0.2.10"},{"host":"x.test"}]}),
     )
     .unwrap();
+    // Schema 102 grants record the flow and incarnation, but not the reviewed websites.
+    legacy
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id,provenance)
+                 SELECT name,name,incarnation,'daily-fetch',7,?1,'install-A','[\"GET\"]',1000,?1,'','card' FROM agent_secrets WHERE name IN ('address','mixed')",
+                ["0".repeat(64)],
+            )
+        })
+        .unwrap();
+    let run = |store: &EncryptedStore, name: &str, host: &str, port| {
+        let call = agent_secret::SecretFlowUse {
+            name: name.into(),
+            flow: flow(),
+            target: target(host, port),
+            method: Some("GET".into()),
+        };
+        store
+            .secret_flow_use(&call, || 1_000)
+            .map(|outcome| outcome.reply["status"].clone())
+    };
+    let check_grants = |store: &EncryptedStore| {
+        assert_eq!(run(store, "mixed", "x.test", 443), Ok(json!("released")));
+        assert_eq!(
+            run(store, "mixed", "192.0.2.10", 443),
+            Err(SecretError::NotFound)
+        );
+        assert_eq!(
+            run(store, "address", "192.0.2.10", 443),
+            Ok(json!("released"))
+        );
+        assert_eq!(
+            run(store, "address", "x.test", 8443),
+            Err(SecretError::NotFound)
+        );
+    };
+    check_grants(&legacy);
+    EncryptedStore::migrate(&legacy.store).unwrap();
+    drop(legacy);
+    let store = taxonomy_tests::reopen(&root, 61);
+    store.set_port_rules_ready(true);
+    check_grants(&store);
+
     assert_eq!(
         install(&store, "address", "192.0.2.10", 443).unwrap()["use"]["host"],
         "192.0.2.10"
@@ -498,34 +552,24 @@ fn an_automation_on_an_unrecorded_grant_gets_an_address_only_as_the_only_host() 
     assert_eq!(named["use"]["host"], "x.test");
     assert!(named["use"].get("rules").is_none());
 
-    // The run is held to what the card showed, whatever the grant row says.
-    store
-        .with_raw_conn(|conn| {
-            conn.execute(
-                "INSERT INTO secret_flow_grants (grant_id,secret_name,incarnation,flow_id,flow_version,flow_code_hash,flow_install_id,methods,granted_at_ms,envelope_sha256,asking_member_id,provenance)
-                 SELECT 'grant',name,incarnation,'daily-fetch',7,?1,'install-A','[\"GET\"]',1000,?1,'','card' FROM agent_secrets WHERE name='mixed'",
-                ["0".repeat(64)],
-            )
-        })
-        .unwrap();
-    let run = |host: &str| {
-        let call = agent_secret::SecretFlowUse {
-            name: "mixed".into(),
-            flow: flow(),
-            target: target(host, 443),
-            method: Some("GET".into()),
-        };
-        store
-            .secret_flow_use(&call, || 1_000)
-            .map(|outcome| outcome.reply["status"].clone())
-    };
-    assert_eq!(run("x.test"), Ok(json!("released")));
-    assert_eq!(run("192.0.2.10"), Err(SecretError::NotFound));
-
     store.set_port_rules_ready(false);
     assert_eq!(
         install(&store, "address", "192.0.2.10", 443),
         Err(SecretError::SecretPortUnsupported)
+    );
+
+    // Missing coverage on the new schema is not an unrecorded legacy approval.
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE secret_flow_grants SET covered=NULL WHERE grant_id='mixed'",
+                [],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        run(&store, "mixed", "x.test", 443),
+        Err(SecretError::NotFound)
     );
 }
 

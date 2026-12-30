@@ -390,18 +390,18 @@ fn snapshot(store: &EncryptedStore) -> (String, String, i64) {
 
 fn add_scope_grant(store: &EncryptedStore, call: &SecretUse, duration: &str) {
     store.fenced_write(|tx| {
-        let destination = tx.query_row(
-            "SELECT filing_destination FROM secret_filed_requests f JOIN secret_agent_cards c USING(request_id)
-               WHERE c.secret_name=?1", [&call.name], |r| r.get::<_, String>(0),
+        let (destination, covered) = tx.query_row(
+            "SELECT f.filing_destination, c.covered FROM secret_filed_requests f JOIN secret_agent_cards c USING(request_id)
+               WHERE c.secret_name=?1", [&call.name], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )?;
         let expiry = NOW + if duration == "once" { TEN_MINUTES } else { DAY };
         tx.execute(
             "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind,
               scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id,
-              session_epoch, settlement_destination)
-             VALUES ('arrived', ?1, ?2, ?3, ?4, ?5, 'scope', ?6, ?7, ?8, 'digest', ?9, ?10, ?11)",
+              session_epoch, settlement_destination, covered)
+             VALUES ('arrived', ?1, ?2, ?3, ?4, ?5, 'scope', ?6, ?7, ?8, 'digest', ?9, ?10, ?11, ?12)",
             params![call.name, AGENT_SECRET_INCARNATION, call.scope.owner, call.scope.kind,
-                call.scope.scope_ref, duration, expiry, NOW, call.agent_id, sql_i64(call.scope.epoch)?, destination],
+                 call.scope.scope_ref, duration, expiry, NOW, call.agent_id, sql_i64(call.scope.epoch)?, destination, covered],
         )
     }).unwrap();
 }

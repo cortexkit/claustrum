@@ -1,0 +1,18 @@
+{
+  "pulumi": {
+    "token_endpoint_auth_methods_supported": ["none"],
+    "reply": {
+      "client_id": "inert-public-request",
+      "client_secret": "inert-registered+/secret",
+      "token_endpoint_auth_method": "client_secret_post"
+    }
+  },
+  "coda": {
+    "reply": {
+      "client_id": "inert-expiring-client",
+      "client_secret": "inert-expiring-client-secret",
+      "client_secret_expires_at": 1740000000,
+      "token_endpoint_auth_method": "client_secret_post"
+    }
+  }
+}

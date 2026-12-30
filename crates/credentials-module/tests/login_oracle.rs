@@ -675,6 +675,7 @@ fn own_client_sign_in_that_loses_its_id_in_the_browser_gives_advice_that_works()
             token_url: slack::TOKEN_URL.into(),
             client_id: Some(client_id.into()),
             client_secret: Some("fixture-secret".to_owned().into()),
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec!["search:read".into()],
         };

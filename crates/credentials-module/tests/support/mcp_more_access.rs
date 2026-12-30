@@ -112,6 +112,7 @@ impl Case {
                 token_url: format!("{ISSUER}/discovered-token"),
                 client_id: Some("public-client".into()),
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: vec![DISCOVERED.into()],
             },

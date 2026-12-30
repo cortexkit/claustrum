@@ -227,6 +227,7 @@ fn record(adapter: &str, access: String) -> VaultRecord {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec!["user:profile".into()],
         },

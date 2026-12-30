@@ -9316,6 +9316,14 @@ home in `remedy_member`.
 
 Recorded cases are in `crates/credentials-module/tests/fixtures/sudo-start-v1/`.
 
+#### API keys for a saved program (`program_input`)
+
+In fleet mode, while shared permissions are paused, `secret.use` with `use: "program_input"`
+returns `grant_revocations_pending` (`transient`) after checking the key, gates, computer and
+whether the start was already spent; it files no card, leaves open requests alone and releases
+no key. Once the pause lifts, the same `start_id` can use its existing approval once if the
+card is still within its deadline and a fresh full read matches the confirmed file and its hash.
+
 #### SSH userauth
 
 SSH signs only a strict RFC 4252 publickey userauth packet for an enrolled

@@ -4,8 +4,8 @@ use base64::Engine as _;
 use credentials_core::store::{
     secret_program_places::ProgramPlaceOperationError,
     secret_program_use::{
-        ProgramInputError, ProgramInputFiling, ProgramInputFilingOutcome, ProgramInputKey,
-        ProgramInputRead, ProgramInputTarget, ProgramStart,
+        ProgramFileRefusal, ProgramInputError, ProgramInputFiling, ProgramInputFilingOutcome,
+        ProgramInputKey, ProgramInputPause, ProgramInputRead, ProgramInputTarget, ProgramStart,
     },
 };
 use credentials_core::{
@@ -20,6 +20,7 @@ use credentials_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::Arc;
 use subc_protocol::{
     scope::{ParentState, ScopeKind, ScopeStamp},
@@ -376,7 +377,7 @@ fn preflight_program_input(
     params: &Value,
     platform_supported: bool,
     clock: impl Fn() -> i64,
-) -> Result<PreparedProgramInput, Refused> {
+) -> Result<ControlFlow<ProgramInputPause, PreparedProgramInput>, Refused> {
     if !aft(principal) {
         return Err(UseAnswer::Reply(SecretError::NotFound.body()).into());
     }
@@ -422,7 +423,8 @@ fn preflight_program_input(
         }
         Err(error) => Err(UseAnswer::Reply(error.body()).into()),
         Ok((ProgramStart::Used, _)) => Err(program_start_used().into()),
-        Ok((start, key)) => Ok(PreparedProgramInput {
+        Ok((ProgramStart::Paused(pause), _)) => Ok(Break(pause)),
+        Ok((start, key)) => Ok(Continue(PreparedProgramInput {
             target,
             key,
             scope: scope.clone(),
@@ -431,7 +433,7 @@ fn preflight_program_input(
                 ProgramStart::Matching { request_id } => Some(request_id),
                 _ => None,
             },
-        }),
+        })),
     }
 }
 
@@ -467,6 +469,8 @@ pub(crate) async fn serve_program_input(
 ) -> Result<UseAnswer, ModuleError> {
     let clock = Arc::new(clock);
     let mut readiness = Some(readiness);
+    let mut ready_to_file = true;
+    let mut waited_for_book = false;
     loop {
         let prep_store = Arc::clone(store);
         let prep_clock = Arc::clone(&clock);
@@ -474,14 +478,17 @@ pub(crate) async fn serve_program_input(
         let principal = principal.cloned();
         let params = params.clone();
         let prepared = blocking_task(move || {
-            let prepared = preflight_program_input(
+            let prepared = match preflight_program_input(
                 &prep_store,
                 machine.as_deref(),
                 principal.as_ref(),
                 &params,
                 cfg!(any(target_os = "linux", target_os = "macos")),
                 || prep_clock(),
-            )?;
+            )? {
+                Continue(prepared) => prepared,
+                Break(pause) => return Ok(Break(pause)),
+            };
             let previous = prepared
                 .request_id
                 .as_ref()
@@ -489,7 +496,7 @@ pub(crate) async fn serve_program_input(
                 .transpose()
                 .map_err(|e| UseAnswer::Reply(e.body()))?
                 .flatten();
-            Ok::<_, Refused>((prepared, previous))
+            Ok::<_, Refused>(Continue((prepared, previous)))
         })
         .await?;
         let (
@@ -502,7 +509,13 @@ pub(crate) async fn serve_program_input(
             },
             previous,
         ) = match prepared {
-            Ok(prepared) => prepared,
+            Ok(Continue(prepared)) => prepared,
+            Ok(Break(pause)) => {
+                match program_input_pause_reply(store, pause, &mut waited_for_book).await {
+                    Some(reply) => return Ok(reply),
+                    None => continue,
+                }
+            }
             Err(refused) => return Ok(refused.explained()),
         };
         if request_id.is_some() && previous.is_none() {
@@ -520,10 +533,10 @@ pub(crate) async fn serve_program_input(
                 return Ok(program_input_check_error(error));
             }
             Err(error) => {
-                let store = Arc::clone(store);
+                let refusal_store = Arc::clone(store);
                 let clock = Arc::clone(&clock);
                 match blocking_task(move || {
-                    store.finish_program_file_refusal(
+                    refusal_store.finish_program_file_refusal(
                         &scope,
                         &key,
                         &target,
@@ -533,21 +546,25 @@ pub(crate) async fn serve_program_input(
                 })
                 .await?
                 {
-                    Ok(true) => return Ok(program_input_check_error(error)),
-                    Ok(false) => continue,
+                    Ok(ProgramFileRefusal::Apply) => return Ok(program_input_check_error(error)),
+                    Ok(ProgramFileRefusal::Retry) => continue,
+                    Ok(ProgramFileRefusal::Paused(pause)) => {
+                        match program_input_pause_reply(store, pause, &mut waited_for_book).await {
+                            Some(reply) => return Ok(reply),
+                            None => continue,
+                        }
+                    }
                     Err(error) => return Ok(UseAnswer::Reply(error.body())),
                 }
             }
         };
         if let Some(readiness) = request_id.is_none().then(|| readiness.take()).flatten() {
-            if !readiness.await {
-                return Ok(UseAnswer::Reply(OpenCard::approval_required(None)));
-            }
+            ready_to_file = readiness.await;
         }
-        let store = Arc::clone(store);
+        let filing_store = Arc::clone(store);
         let clock = Arc::clone(&clock);
         let outcome = blocking_task(move || {
-            store.file_program_input(
+            filing_store.file_program_input(
                 &ProgramInputFiling {
                     scope: &scope,
                     agent_id: &agent_id,
@@ -555,6 +572,7 @@ pub(crate) async fn serve_program_input(
                     target: &target,
                     inspection: &inspection,
                     expected_request: request_id.as_deref(),
+                    ready_to_file,
                 },
                 || clock(),
             )
@@ -567,6 +585,12 @@ pub(crate) async fn serve_program_input(
                 return Ok(UseAnswer::Reply(OpenCard::approval_required(Some(&card))));
             }
             Ok(ProgramInputFilingOutcome::StartUsed) => return Ok(program_start_used()),
+            Ok(ProgramInputFilingOutcome::Paused(pause)) => {
+                match program_input_pause_reply(store, pause, &mut waited_for_book).await {
+                    Some(reply) => return Ok(reply),
+                    None => continue,
+                }
+            }
             Ok(ProgramInputFilingOutcome::Released(value)) => {
                 // The commit checks that the bytes are a valid one-line key
                 // before it spends the start. Only the reply carries the value.
@@ -581,6 +605,31 @@ pub(crate) async fn serve_program_input(
             Err(error) => return Ok(UseAnswer::Reply(error.body())),
         }
     }
+}
+
+/// If startup is waiting for the first Connected Devices key book, wait just as for an
+/// ordinary key request. If the wait ends, retry admission and read the program again.
+async fn program_input_pause_reply(
+    store: &EncryptedStore,
+    pause: ProgramInputPause,
+    waited_for_book: &mut bool,
+) -> Option<UseAnswer> {
+    Some(match pause {
+        ProgramInputPause::StartUsed => program_start_used(),
+        ProgramInputPause::ValueUnusable => {
+            program_input_check_error(ProgramInputError::ValueUnusable)
+        }
+        ProgramInputPause::Setup(error) => UseAnswer::Reply(error.body()),
+        ProgramInputPause::SharedPaused => {
+            if !*waited_for_book && store.fleet_guard_waiting_for_first_book() {
+                *waited_for_book = true;
+                if crate::callosum_fleet::Carrier::wait_for_first_book(store).await {
+                    return None;
+                }
+            }
+            AgentUseAnswer::SharedPaused.into_reply()
+        }
+    })
 }
 
 fn program_start_used() -> UseAnswer {

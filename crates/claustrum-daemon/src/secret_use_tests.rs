@@ -1151,6 +1151,11 @@ async fn program_input_checks_key_before_machine_and_never_stores_a_card() {
         let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
         db.execute("UPDATE secret_permission_state SET mode=?1", [mode])
             .unwrap();
+        if mode == "fleet" {
+            let fleet = "a".repeat(32);
+            store.fleet_name_current(&fleet).unwrap();
+            store.fleet_records_caught_up(&fleet, 1).unwrap();
+        }
         db.execute(
             "UPDATE agent_secrets SET envelope=x'00' WHERE name='broken'",
             [],

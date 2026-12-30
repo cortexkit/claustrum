@@ -1,6 +1,6 @@
 use super::{
-    check_start, spent_program_start_forget_at_ms, ProgramInputKey, ProgramInputTarget,
-    ProgramStart,
+    check_start, spent_program_start_forget_at_ms, ProgramInputKey, ProgramInputPause,
+    ProgramInputTarget, ProgramStart,
 };
 use crate::agent_secret::{
     AskingScope, SecretError, SecretMaterial, SECRET_PENDING_LIFETIME_LIMIT_MS,
@@ -13,6 +13,13 @@ use crate::store::{
 };
 use rusqlite::{params, OptionalExtension, Params, Transaction};
 use subtle::ConstantTimeEq;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProgramFileRefusal {
+    Apply,
+    Retry,
+    Paused(ProgramInputPause),
+}
 
 /// End a request without erasing its signed statement, so a late answer
 /// can still be recognized and refused. Keeping the inactive card lets
@@ -229,23 +236,29 @@ impl EncryptedStore {
         target: &ProgramInputTarget,
         expected_request: Option<&str>,
         clock: impl FnOnce() -> i64,
-    ) -> Result<bool, SecretError> {
+    ) -> Result<ProgramFileRefusal, SecretError> {
+        use ProgramFileRefusal::{Apply, Paused, Retry};
         self.fenced_write(|tx| {
+            let fleet = permission_mode_is_fleet(tx)?;
             if !matches!(serving_home_role_conn(tx), SecretHomeRole::Single | SecretHomeRole::Home { .. })
                 || !phone::local_programs_enabled(tx)
-                || (permission_mode_is_fleet(tx)? && computer_was_removed(tx)?)
+                || (fleet && computer_was_removed(tx)?)
                 || !matches!(self.program_input_key(tx, &key.name)?,
                     Some((incarnation, usable)) if incarnation == key.incarnation && usable == key.value_usable)
             {
-                return Ok(false);
+                return Ok(Retry);
             }
-            match check_start(tx, scope, &target.start_id, target.call_digest(&key.name), clock())? {
+            let now = clock();
+            if let Some(pause) = self.paused_program_start(tx, fleet, scope, key, target, now)? {
+                return Ok(Paused(pause));
+            }
+            match check_start(tx, scope, &target.start_id, target.call_digest(&key.name), now)? {
                 ProgramStart::Matching { request_id } if expected_request == Some(&request_id) => {
                     end_request(tx, &request_id)?;
-                    Ok(true)
+                    Ok(Apply)
                 }
-                ProgramStart::Unknown => Ok(expected_request.is_none()),
-                _ => Ok(false),
+                ProgramStart::Unknown if expected_request.is_none() => Ok(Apply),
+                _ => Ok(Retry),
             }
         }).map_err(|_| SecretError::StoreError)
     }

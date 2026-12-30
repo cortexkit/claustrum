@@ -3,7 +3,9 @@
 use super::secret_program_places::{
     SecretProgramPlaceError, SecretProgramPlaceOwner, SecretProgramReadingTicket,
 };
-use super::{fleet_records, sql_i64, EncryptedStore};
+use super::{
+    fleet_guard_state, fleet_records, sql_i64, store_agent_secrets::phone, EncryptedStore,
+};
 use crate::agent_secret::{self, AskingScope, SecretError, SecretMaterial};
 use crate::federation::is_lower_hex_16_bytes;
 use crate::program_place_reading::{
@@ -23,6 +25,7 @@ pub use filing::{ProgramInputFiling, ProgramInputFilingOutcome};
 #[path = "store_secret_program_use/lifecycle.rs"]
 pub(super) mod lifecycle;
 use lifecycle::end_request;
+pub use lifecycle::ProgramFileRefusal;
 
 /// THRESHOLD: number of arguments that fit on a program card.
 const MAX_PROGRAM_INPUT_ARGS: usize = 64;
@@ -131,6 +134,15 @@ pub enum ProgramStart {
     Unknown,
     Matching { request_id: String },
     Used,
+    Paused(ProgramInputPause),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProgramInputPause {
+    SharedPaused,
+    StartUsed,
+    ValueUnusable,
+    Setup(SecretError),
 }
 
 /// A preflight snapshot; it contains no secret material.
@@ -213,9 +225,8 @@ impl EncryptedStore {
         now_ms: i64,
     ) -> Result<(ProgramStart, ProgramInputKey), SecretError> {
         self.fenced_write(|tx| {
-            if fleet_records::secrets::permission_mode_is_fleet(tx)?
-                && fleet_records::computer_was_removed(tx)?
-            {
+            let fleet = fleet_records::secrets::permission_mode_is_fleet(tx)?;
+            if fleet && fleet_records::computer_was_removed(tx)? {
                 return Ok(Err(SecretError::NotFound));
             }
             let Some((incarnation, value_usable)) = self.program_input_key(tx, name)? else {
@@ -224,22 +235,55 @@ impl EncryptedStore {
             let Some(machine) = machine.filter(|id| !id.is_empty()) else {
                 return Ok(Err(SecretError::SecretSetupIncomplete));
             };
-            let start = check_start(
-                tx,
-                asker,
-                &target.start_id,
-                target.call_digest(name),
-                now_ms,
-            )?;
             let key = ProgramInputKey {
                 name: name.into(),
                 machine: machine.into(),
                 incarnation,
                 value_usable,
             };
+            let start = match self.paused_program_start(tx, fleet, asker, &key, target, now_ms)? {
+                Some(pause) => ProgramStart::Paused(pause),
+                None => check_start(
+                    tx,
+                    asker,
+                    &target.start_id,
+                    target.call_digest(name),
+                    now_ms,
+                )?,
+            };
             Ok(Ok((start, key)))
         })
         .map_err(|_| SecretError::StoreError)?
+    }
+
+    fn paused_program_start(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        fleet: bool,
+        scope: &AskingScope,
+        key: &ProgramInputKey,
+        target: &ProgramInputTarget,
+        now: i64,
+    ) -> rusqlite::Result<Option<ProgramInputPause>> {
+        if !fleet
+            || self.shared_fleet_allowed_in(
+                tx,
+                &fleet_guard_state::current_fleet(tx)?.unwrap_or_default(),
+            )?
+        {
+            return Ok(None);
+        }
+        // A spent start can be refused without touching the ledger. Checking an open start
+        // can expire its binding, which must wait until shared permissions resume.
+        Ok(Some(if let Err(error) = phone::self_member(tx) {
+            ProgramInputPause::Setup(error)
+        } else if program_start_was_spent(tx, scope, &target.start_id, now)? {
+            ProgramInputPause::StartUsed
+        } else if !key.value_usable {
+            ProgramInputPause::ValueUnusable
+        } else {
+            ProgramInputPause::SharedPaused
+        }))
     }
 
     fn program_input_key(
@@ -425,6 +469,9 @@ fn check_start(
         "DELETE FROM secret_program_spent_starts WHERE forget_at_ms <= ?1",
         [now_ms],
     )?;
+    if program_start_was_spent(tx, asker, start_id, now_ms)? {
+        return Ok(ProgramStart::Used);
+    }
     let key = params![
         asker.owner,
         asker.kind,
@@ -432,15 +479,6 @@ fn check_start(
         sql_i64(asker.epoch)?,
         start_id
     ];
-    let spent: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM secret_program_spent_starts WHERE asking_owner=?1
-         AND asking_kind=?2 AND asking_ref=?3 AND asking_epoch=?4 AND start_id=?5)",
-        key,
-        |row| row.get(0),
-    )?;
-    if spent {
-        return Ok(ProgramStart::Used);
-    }
     let open: Option<(String, Vec<u8>, i64)> = tx.query_row(
         "SELECT b.request_id,b.call_digest,f.request_expires_at_ms FROM secret_program_open_starts b
          JOIN secret_filed_requests f USING(request_id)
@@ -460,6 +498,20 @@ fn check_start(
         Some(_) => Ok(ProgramStart::Used),
         None => Ok(ProgramStart::Unknown),
     }
+}
+
+fn program_start_was_spent(
+    tx: &rusqlite::Transaction<'_>,
+    asker: &AskingScope,
+    start_id: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM secret_program_spent_starts WHERE asking_owner=?1
+         AND asking_kind=?2 AND asking_ref=?3 AND asking_epoch=?4 AND start_id=?5 AND forget_at_ms>?6)",
+        params![asker.owner, asker.kind, asker.scope_ref, sql_i64(asker.epoch)?, start_id, now],
+        |row| row.get(0),
+    )
 }
 
 #[cfg(test)]
@@ -538,6 +590,276 @@ mod tests {
             params![incarnation, store.key_id.to_hex(), blob],
         )).unwrap();
         incarnation
+    }
+
+    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn setup_program_pause(store: &EncryptedStore, fleet: bool) {
+        use crate::audit::{AuditCtx, AuditOp};
+
+        store.fleet_name_current(FLEET).unwrap();
+        store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        store
+            .fenced_write(|tx| {
+                tx.execute(
+                    "INSERT INTO settings (name,value,updated_at_ms) VALUES
+                    ('federation.self_member','fed-computer:0000000000000000000000000000000a',0)",
+                    [],
+                )?;
+                if fleet {
+                    tx.execute("UPDATE secret_permission_state SET mode='fleet'", [])?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        store.fleet_records_caught_up(FLEET, 0).unwrap();
+    }
+
+    #[test]
+    fn program_input_fleet_pause_keeps_expiry_pending_and_respects_prior_refusals() {
+        use ProgramInputPause::{SharedPaused, StartUsed, ValueUnusable};
+        let (_root, store) = rig("program-input-fleet-pause-order", 95);
+        setup_program_pause(&store, true);
+        let incarnation = save_program_key(&store);
+        store
+            .fenced_write(|tx| {
+                file_test_request(tx, "fleet")?;
+                filing::claim_program_input(tx, "request", DEADLINE - 1)
+            })
+            .unwrap();
+        store.fleet_guard_watch_unsupported();
+        let scope = scope();
+        let target = target();
+        let preflight = |name, machine, now| {
+            store
+                .preflight_program_start(name, machine, &scope, &target, now)
+                .map(|(start, _)| start)
+        };
+        assert_eq!(
+            preflight("missing", Some("machine"), DEADLINE),
+            Err(SecretError::NotFound)
+        );
+        assert_eq!(
+            preflight("key", None, DEADLINE),
+            Err(SecretError::SecretSetupIncomplete)
+        );
+        let removed = fleet_records::REMOVED_FROM_ACCOUNT_SETTING;
+        store
+            .fenced_write(|tx| {
+                tx.execute(
+                    "INSERT INTO settings (name,value,updated_at_ms) VALUES (?1,'true',0)",
+                    [removed],
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            preflight("key", Some("machine"), DEADLINE),
+            Err(SecretError::NotFound)
+        );
+        store
+            .fenced_write(|tx| tx.execute("DELETE FROM settings WHERE name=?1", [removed]))
+            .unwrap();
+
+        let start = || preflight("key", Some("machine"), DEADLINE);
+        assert_eq!(start(), Ok(ProgramStart::Paused(SharedPaused)));
+        let open = || {
+            store.store.with_conn(|conn| conn.query_row(
+            "SELECT COUNT(*) FROM secret_program_open_starts WHERE request_id='request'", [], |r| r.get::<_, i64>(0),
+        )).unwrap()
+        };
+        assert_eq!(open(), 1);
+        store.fleet_records_caught_up(FLEET, 1).unwrap();
+        assert_eq!(start(), Ok(ProgramStart::Unknown));
+        assert_eq!(open(), 0);
+
+        store.fleet_guard_watch_unsupported();
+        let blob = agent_secret::seal(
+            &store.key,
+            incarnation,
+            "key",
+            &agent_secret::SecretScope::ApiKey {
+                host: "localhost".into(),
+                path_prefix: None,
+                location: "authorization_bearer".into(),
+            },
+            &SecretMaterial::ApiKey(Secret::new(b"not a\none-line key".to_vec())),
+        )
+        .unwrap();
+        store.fenced_write(|tx| tx.execute(
+            "UPDATE agent_secrets SET host='localhost', location='authorization_bearer', scope_json=NULL, envelope=?1 WHERE name='key'",
+            [blob],
+        )).unwrap();
+        assert_eq!(start(), Ok(ProgramStart::Paused(ValueUnusable)));
+        store.fenced_write(|tx| tx.execute(
+            "INSERT INTO secret_program_spent_starts (asking_owner,asking_kind,asking_ref,asking_epoch,start_id,forget_at_ms)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![scope.owner, scope.kind, scope.scope_ref, sql_i64(scope.epoch)?, START, DEADLINE + 1],
+        )).unwrap();
+        assert_eq!(start(), Ok(ProgramStart::Paused(StartUsed)));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn program_input_fleet_pause_fences_filing_file_refusal_and_release_but_not_local_mode() {
+        use super::super::secret_program_places::SecretProgramFile;
+        use std::{fs, os::unix::fs::PermissionsExt};
+        use ProgramInputFilingOutcome as Outcome;
+
+        for fleet in [false, true] {
+            let (root, store) = rig("program-input-fleet-pause-filing", 95);
+            let store = Arc::new(store);
+            setup_program_pause(&store, fleet);
+            let machine = "machine";
+            let owner = SecretProgramPlaceOwner {
+                name: "key",
+                incarnation: save_program_key(&store),
+                machine_id: Some(machine),
+            };
+            let file = root.canonicalize().unwrap().join("tool");
+            #[cfg(target_os = "linux")]
+            let bytes = b"\x7fELF synthetic program";
+            #[cfg(target_os = "macos")]
+            let bytes = b"\xcf\xfa\xed\xfe synthetic program";
+            fs::write(&file, bytes).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+            let file = SecretProgramFile {
+                file: file.to_str().unwrap().into(),
+                size: bytes.len() as u64,
+                sha256: format!("{:x}", Sha256::digest(bytes)),
+            };
+            store
+                .add_secret_program_place(owner, &file.file, &file, 1_000)
+                .unwrap();
+            let mut target = target();
+            target.written.clone_from(&file.file);
+            target.program = file.file;
+            target.sha256 = file.sha256;
+            let scope = scope();
+            let (_, key) = store
+                .preflight_program_start("key", Some(machine), &scope, &target, 1_000)
+                .unwrap();
+            let first = store
+                .check_program_input_file(key.clone(), &target, ProgramInputRead::First)
+                .await
+                .unwrap();
+            let file_request = |inspection, expected_request, ready_to_file, now| {
+                store
+                    .file_program_input(
+                        &ProgramInputFiling {
+                            scope: &scope,
+                            agent_id: "agent",
+                            key: &key,
+                            target: &target,
+                            inspection,
+                            expected_request,
+                            ready_to_file,
+                        },
+                        || now,
+                    )
+                    .unwrap()
+            };
+            let count = |sql| {
+                store
+                    .store
+                    .with_conn(|conn| conn.query_row(sql, [], |r| r.get::<_, i64>(0)))
+                    .unwrap()
+            };
+
+            store.fleet_guard_watch_unsupported();
+            if fleet {
+                for ready in [true, false] {
+                    assert!(matches!(
+                        file_request(&first, None, ready, 1_000),
+                        Outcome::Paused(ProgramInputPause::SharedPaused)
+                    ));
+                }
+                assert_eq!(count("SELECT count(*) FROM secret_filed_requests"), 0);
+                assert_eq!(count("SELECT count(*) FROM secret_program_open_starts"), 0);
+                assert_eq!(count("SELECT count(*) FROM secret_agent_cards"), 0);
+                store.fleet_records_caught_up(FLEET, 1).unwrap();
+            }
+            let id = match file_request(&first, None, true, 1_001) {
+                Outcome::FleetCard(card) if fleet => card.request_id,
+                Outcome::Reply(body) if !fleet => body["request_id"].as_str().unwrap().to_owned(),
+                Outcome::Reply(body) => panic!("expected a fleet card, got {body}"),
+                Outcome::Paused(pause) => panic!("unexpected pause: {pause:?}"),
+                _ => panic!("unexpected filing outcome in fleet mode {fleet}"),
+            };
+            if fleet {
+                store.fleet_guard_watch_unsupported();
+                assert!(matches!(
+                    file_request(&first, Some(&id), true, 1_002),
+                    Outcome::Paused(ProgramInputPause::SharedPaused)
+                ));
+                assert_eq!(
+                    store
+                        .finish_program_file_refusal(&scope, &key, &target, Some(&id), || 1_002)
+                        .unwrap(),
+                    ProgramFileRefusal::Paused(ProgramInputPause::SharedPaused)
+                );
+                assert_eq!(count("SELECT count(*) FROM secret_program_open_starts WHERE approved_at_ms IS NULL"), 1);
+                assert_eq!(
+                    count("SELECT count(*) FROM secret_agent_cards WHERE active=1"),
+                    1
+                );
+                store.fleet_records_caught_up(FLEET, 2).unwrap();
+            }
+
+            store
+                .fenced_write(|tx| filing::claim_program_input(tx, &id, 1_003))
+                .unwrap();
+            let open = store
+                .program_input_open_inspection(&id, &target)
+                .unwrap()
+                .unwrap();
+            let read = store
+                .check_program_input_file(key.clone(), &target, open.read_mode())
+                .await
+                .unwrap();
+            if fleet {
+                store.fleet_guard_watch_unsupported();
+                assert!(matches!(
+                    file_request(&read, Some(&id), true, 1_004),
+                    Outcome::Paused(ProgramInputPause::SharedPaused)
+                ));
+                assert_eq!(
+                    count(
+                        "SELECT count(*) FROM secret_program_open_starts WHERE approved_at_ms=1003"
+                    ),
+                    1
+                );
+                assert_eq!(count("SELECT count(*) FROM secret_program_spent_starts"), 0);
+                assert_eq!(
+                    count("SELECT count(*) FROM audit_log WHERE op='secret_local_release'"),
+                    0
+                );
+                store.fleet_records_caught_up(FLEET, 3).unwrap();
+                assert!(matches!(
+                    file_request(&first, Some(&id), true, 1_005),
+                    Outcome::Retry
+                ));
+            }
+            let fresh = store
+                .check_program_input_file(key.clone(), &target, open.read_mode())
+                .await
+                .unwrap();
+            assert!(
+                matches!(file_request(&fresh, Some(&id), true, 1_005), Outcome::Released(key) if key.expose() == b"example-program-key")
+            );
+            assert!(matches!(
+                file_request(&fresh, Some(&id), true, 1_006),
+                Outcome::StartUsed
+            ));
+            assert_eq!(
+                count("SELECT count(*) FROM audit_log WHERE op='secret_local_release'"),
+                1
+            );
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

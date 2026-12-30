@@ -917,6 +917,24 @@ pub(crate) mod tests {
         assert!(matches!(result, RouteCommit::Refused(text) if text == message));
     }
 
+    #[test]
+    fn setting_an_identity_aside_waits_as_long_as_the_person_may_take() {
+        let v = ADMIN_OP_SCHEMA_V2;
+        let (module, name) = ("callosum".to_owned(), "identity".to_owned());
+        let op = AdminOpBody::ModuleSecretSetAside {
+            v,
+            module,
+            name,
+            expected_version: 1,
+        };
+        let Ok(prepared) = PreparedOp::encode(&op) else {
+            panic!("the op encodes");
+        };
+        assert_eq!(prepared.timeout, APPROVAL_RPC_MAX_WAIT);
+        // The vault asks by itself, so nothing is previewed first.
+        assert!(prepared.preview.is_none());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn recovery_mutations_wait_past_the_normal_reply_deadline_without_preview() {
         use credentials_core::admin_ops::RecoveryTransferStartArgs;

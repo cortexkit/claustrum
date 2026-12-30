@@ -598,6 +598,7 @@ mod tests {
     }
 
     const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SELF_MEMBER: &str = "fed-computer:0000000000000000000000000000000a";
 
     fn setup_program_pause(store: &EncryptedStore, fleet: bool) {
         store.fleet_name_current(FLEET).unwrap();
@@ -609,11 +610,6 @@ mod tests {
             .unwrap();
         store
             .fenced_write(|tx| {
-                tx.execute(
-                    "INSERT INTO settings (name,value,updated_at_ms) VALUES
-                    ('federation.self_member','fed-computer:0000000000000000000000000000000a',0)",
-                    [],
-                )?;
                 if fleet {
                     tx.execute("UPDATE secret_permission_state SET mode='fleet'", [])?;
                 }
@@ -625,7 +621,7 @@ mod tests {
 
     #[test]
     fn program_input_fleet_pause_keeps_expiry_pending_and_respects_prior_refusals() {
-        use ProgramInputPause::{SharedPaused, StartUsed, ValueUnusable};
+        use ProgramInputPause::{Setup, SharedPaused, StartUsed, ValueUnusable};
         let (_root, store) = rig("program-input-fleet-pause-order", 95);
         setup_program_pause(&store, true);
         let incarnation = save_program_key(&store);
@@ -669,6 +665,15 @@ mod tests {
             .unwrap();
 
         let start = || preflight("key", Some("machine"), DEADLINE);
+        assert_eq!(
+            start(),
+            Ok(ProgramStart::Paused(Setup(
+                SecretError::SecretSetupIncomplete
+            )))
+        );
+        store
+            .learn_federation_self_member_if_unset(SELF_MEMBER)
+            .unwrap();
         assert_eq!(start(), Ok(ProgramStart::Paused(SharedPaused)));
         let open = || {
             store.store.with_conn(|conn| conn.query_row(
@@ -704,6 +709,12 @@ mod tests {
             params![scope.owner, scope.kind, scope.scope_ref, sql_i64(scope.epoch)?, START, DEADLINE + 1],
         )).unwrap();
         assert_eq!(start(), Ok(ProgramStart::Paused(StartUsed)));
+        // While paused, preflight must ignore a spent start at its forget time even
+        // though it has not pruned the ledger.
+        assert_eq!(
+            preflight("key", Some("machine"), DEADLINE + 1),
+            Ok(ProgramStart::Paused(ValueUnusable))
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -717,6 +728,9 @@ mod tests {
             let (root, store) = rig("program-input-fleet-pause-filing", 95);
             let store = Arc::new(store);
             setup_program_pause(&store, fleet);
+            store
+                .learn_federation_self_member_if_unset(SELF_MEMBER)
+                .unwrap();
             let machine = "machine";
             let owner = SecretProgramPlaceOwner {
                 name: "key",

@@ -72,6 +72,150 @@ fn row_state(store: &EncryptedStore, key: &RecordKey) -> (bool, Option<i64>) {
     }).unwrap()
 }
 
+fn website_asking_scope() -> AskingScope {
+    AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: "website-review".into(),
+        epoch: 1,
+    }
+}
+
+fn website_call(asking: &AskingScope, host: &str) -> agent_secret::SecretUse {
+    SecretUseByTarget {
+        sender: SecretSender::Aft,
+        scope: asking.clone(),
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: Some(AGENT.into()),
+        target: UseTarget::ApiKey {
+            scheme: "https".into(),
+            query: None,
+            host: host.into(),
+            port: 443,
+            path: "/repos/a".into(),
+        },
+    }
+    .with_name("sample".into())
+}
+
+fn edit_sample_websites(store: &EncryptedStore, revision: u64, two: bool) {
+    use crate::store::{SecretEdit, SecretEditOutcome};
+    let scope = if two {
+        json!({"rules":[{"host":"api.test"},{"host":"x.test","path_prefix":"/repos/a"}]})
+    } else {
+        json!({"host":"x.test","path_prefix":"/repos/a"})
+    };
+    let id = format!("01HF7YAT00{revision:016}");
+    let edit = SecretEdit {
+        edit_id: &id,
+        name: "sample",
+        incarnation: SECRET_INC,
+        revision,
+        scope: Some(&scope),
+        material_b64url: None,
+        items: None,
+    };
+    let admit = |_: &rusqlite::Connection| Ok(());
+    let SecretEditOutcome::Confirm(review) =
+        store.review_secret_edit(&edit, "fixture", &admit).unwrap()
+    else {
+        panic!("a changed website scope needs confirmation");
+    };
+    let reply = store
+        .commit_secret_edit(&edit, "fixture", &review, &admit)
+        .unwrap();
+    assert_eq!(reply.incarnation, SECRET_INC);
+    assert_eq!(reply.revision, revision + 1);
+}
+
+fn enable_several_websites(store: &EncryptedStore) {
+    use crate::audit::{AuditCtx, AuditOp};
+    store
+        .set_secret_multi_host_audited(true, AuditCtx::admin(AuditOp::SecretMultiHostSet))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_shared_permission_does_not_release_to_a_removed_and_readded_website() {
+    let (_dir, _, store) = secret_rig();
+    set_scope(&store, "header:X-Api-Key");
+    enable_several_websites(&store);
+    edit_sample_websites(&store, 1, true);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let asking = website_asking_scope();
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &asking,
+        agent_id: Some(AGENT),
+    };
+    let grant = guard
+        .prepare_local_fleet_permission(
+            &store,
+            2,
+            SecretPreparation::Agent {
+                name: "sample",
+                stamp,
+                duration: AgentPermissionDuration::Permanent { workers: false },
+                request_id: "website-review",
+                generation: 1,
+            },
+        )
+        .unwrap();
+    let (key, _) = apply_prepared(&guard, &store, &grant, Some("website-review"), 3).await;
+    let run = |host, now| {
+        store
+            .fleet_agent_use(Some(MACHINE), stamp, &website_call(&asking, host), || now)
+            .unwrap()
+    };
+    assert!(matches!(run("api.test", 4), FleetAgentUse::Released(_)));
+
+    edit_sample_websites(&store, 2, false);
+    edit_sample_websites(&store, 3, true);
+    assert!(matches!(
+        run("api.test", 5),
+        FleetAgentUse::ApprovalRequired { .. }
+    ));
+    assert_eq!(row_state(&store, &key), (false, Some(4)));
+    assert!(matches!(run("x.test", 6), FleetAgentUse::Released(_)));
+}
+
+#[test]
+fn an_open_card_for_another_website_is_not_reused() {
+    use crate::audit::{AuditCtx, AuditOp};
+    let (_dir, _, store) = secret_rig();
+    set_scope(&store, "header:X-Api-Key");
+    enable_several_websites(&store);
+    store
+        .set_federation_self_member_audited(
+            &format!("fed-computer:{MACHINE}"),
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
+    let asking = website_asking_scope();
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &asking,
+        agent_id: Some(AGENT),
+    };
+    let ask = |host, now| {
+        let call = website_call(&asking, host);
+        let FleetAgentUse::ApprovalRequired {
+            card: Some(card), ..
+        } = store
+            .fleet_agent_use_for_card(MACHINE, stamp, &asking, &call, || now)
+            .unwrap()
+        else {
+            panic!("expected a website approval card");
+        };
+        card.request_id
+    };
+    let original = ask("x.test", 3);
+    edit_sample_websites(&store, 1, true);
+    assert_eq!(ask("x.test", 4), original);
+    let new = ask("api.test", 5);
+    assert_ne!(new, original);
+    assert_eq!(ask("api.test", 6), new);
+}
+
 #[tokio::test]
 async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
     let (_dir, descriptor, store) = secret_rig();

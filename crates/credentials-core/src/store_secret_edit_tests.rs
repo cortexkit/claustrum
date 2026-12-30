@@ -270,6 +270,141 @@ fn local_grant(store: &EncryptedStore, id: &str, incarnation: &str, covered: Opt
     )).unwrap();
 }
 
+fn grant_recorded_review(store: &EncryptedStore, incarnation: &str, reviewed: &SecretScope) {
+    store
+        .set_federation_self_member_audited(
+            "fed-computer:11111111111111111111111111111111",
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
+    store.fenced_write(|tx| {
+        let covered = crate::test_support::secret_fixtures::website_review(
+            tx, NAME, incarnation, Some(reviewed),
+        )?;
+        tx.execute(
+            "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,
+              coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,covered,settlement_destination)
+             VALUES ('review',?1,?2,'reserved:prefrontal-core','head','H','scope','permanent',0,1,'fixture',?3,?4)",
+            params![NAME, incarnation, covered, reviewed.use_fields().to_string()],
+        )?;
+        Ok(())
+    }).unwrap();
+}
+
+fn use_reviewed_api(
+    store: &EncryptedStore,
+    host: &str,
+    port: u16,
+    path: &str,
+) -> serde_json::Value {
+    let call = agent_secret::SecretUse {
+        name: NAME.into(),
+        sender: agent_secret::SecretSender::Aft,
+        scope: agent_secret::AskingScope {
+            owner: "reserved:prefrontal-core".into(),
+            kind: "head".into(),
+            scope_ref: "H".into(),
+            epoch: 1,
+        },
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: None,
+        target: agent_secret::UseTarget::ApiKey {
+            scheme: "https".into(),
+            query: None,
+            host: host.into(),
+            port,
+            path: path.into(),
+        },
+    };
+    store.secret_use(&call, || 1_000).unwrap().reply
+}
+
+#[test]
+fn a_live_rule_does_not_release_outside_the_recorded_review() {
+    let (_root, store) = rig("edit-recorded-narrow-review", 38);
+    let live = api(json!({"host":"api.test"}));
+    let reviewed = api(json!({"host":"api.test", "path_prefix":"/repos/a"}));
+    let incarnation = put(&store, &live, &new_material(), true);
+    grant_recorded_review(&store, &incarnation, &reviewed);
+
+    assert_eq!(
+        use_reviewed_api(&store, "api.test", 443, "/repos/a")["status"],
+        "released"
+    );
+    assert_eq!(
+        use_reviewed_api(&store, "api.test", 443, "/repos/b")["status"],
+        "approval_required"
+    );
+}
+
+#[test]
+fn a_wildcard_review_does_not_survive_on_an_overlapping_exact_host() {
+    let (_root, store) = rig("edit-wildcard-to-exact-review", 38);
+    let live = api(json!({"rules":[{"host":"*.example.test"},{"host":"a.example.test"}]}));
+    let wildcard = api(json!({"rules":[{"host":"*.example.test"}]}));
+    let exact = json!({"host":"a.example.test"});
+    let incarnation = put(&store, &live, &new_material(), true);
+    // The approval shows the wildcard, not the separate exact-host rule it overlaps.
+    grant_recorded_review(&store, &incarnation, &wildcard);
+    assert_eq!(
+        use_reviewed_api(&store, "a.example.test", 443, "/")["status"],
+        "released"
+    );
+
+    let edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&exact),
+        material_b64url: None,
+        items: None,
+    };
+    let review = question(&store, &edit);
+    store
+        .commit_secret_edit(&edit, CALLER, &review, &admit)
+        .unwrap();
+    assert_eq!(
+        use_reviewed_api(&store, "a.example.test", 443, "/")["status"],
+        "approval_required"
+    );
+}
+
+#[test]
+fn a_recorded_review_distinguishes_the_same_host_at_two_ports() {
+    let live = api(json!({"rules":[{"host":"api.test"},{"host":"api.test","port":8443}]}));
+    for (port, other, label, reviewed) in [
+        (
+            443,
+            8443,
+            "edit-default-port-review",
+            api(json!({"host":"api.test"})),
+        ),
+        (
+            8443,
+            443,
+            "edit-explicit-port-review",
+            api(json!({"host":"api.test","port":8443})),
+        ),
+    ] {
+        let (_root, store) = rig(label, 38);
+        store.set_port_rules_ready(true);
+        multi_host(&store, true);
+        let incarnation = put(&store, &live, &new_material(), true);
+        grant_recorded_review(&store, &incarnation, &reviewed);
+
+        assert_eq!(
+            use_reviewed_api(&store, "api.test", port, "/")["status"],
+            "released"
+        );
+        assert_eq!(
+            use_reviewed_api(&store, "api.test", other, "/")["status"],
+            "approval_required"
+        );
+    }
+}
+
 #[test]
 fn removal_shrinks_reviewed_sets_and_readding_does_not_restore_them() {
     let (_root, store) = rig("edit-coverage", 38);

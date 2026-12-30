@@ -1134,8 +1134,6 @@ impl Carrier {
                         status_at.get_or_insert_with(Instant::now);
                     }
                     status_recheck = false;
-                    #[cfg(test)]
-                    carrier.revoke_pass_completed.notify_one();
                     false
                 }
             };

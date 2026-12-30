@@ -747,7 +747,10 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(submitted.insert(id, record).is_none(), "one offer per request");
+        assert!(
+            submitted.insert(id, record).is_none(),
+            "one offer per request"
+        );
     }
     assert_eq!(submitted.len(), offers.len());
     assert_key_released(&use_key().await);

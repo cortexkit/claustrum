@@ -384,6 +384,43 @@ fn revoke_sign_matches_intent_bytes_even_after_queue_completion() {
 }
 
 #[test]
+fn revoke_sign_refuses_an_exact_record_if_its_intent_belongs_to_another_fleet() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let record_id = id(2);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.queue_local_grant_revoke(FLEET, &id(1), &[], record_id.clone(), Some(MACHINE), NOW)
+        })
+        .unwrap();
+    let queued = store.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    assert_eq!(queued.record_id, record_id);
+    let input = URL_SAFE_NO_PAD.encode(&queued.record);
+    let sign = || sign_record(&store, Some(&guard), &input, NOW);
+    assert!(sign().is_ok());
+
+    // Keep the record bytes intact so the request still names the current fleet. The
+    // inconsistent queue row must not authorize it just because the bytes match.
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE fleet_local_revoke_intents SET fleet_id = ?1 WHERE record_id = ?2",
+                params![FLEET_B, record_id],
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        sign().err(),
+        Some(RecordSignRefusal {
+            code: "revoke_not_requested",
+            class: "permanent",
+        })
+    );
+}
+
+#[test]
 fn record_sign_commits_history_before_signing_and_never_signs_if_it_fails() {
     use super::super::record_sign::sign_record_with;
 

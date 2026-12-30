@@ -959,7 +959,7 @@ async fn a_fleet_wide_removal_from_a_computer_outside_the_fleet_cuts_nothing() {
 const THIRD_BOX: &str = "cccccccccccccccccccccccccccccccc";
 
 #[tokio::test]
-async fn only_an_open_removal_of_another_computers_grant_is_signed() {
+async fn only_a_requested_removal_of_another_computers_grant_is_signed() {
     use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
     let t = RemovedElsewhere::new().await;
     let (_, here, guard) = &t.here;
@@ -995,7 +995,9 @@ async fn only_an_open_removal_of_another_computers_grant_is_signed() {
         )
     })
     .unwrap();
-    assert_eq!(sign(&queued), Err("revoke_not_requested"));
+    // Closing the request proves nothing about the other computer. Until a signed copy is
+    // back, the same removal can be signed again.
+    assert_eq!(sign(&queued), Ok(()));
 }
 
 #[tokio::test]

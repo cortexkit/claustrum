@@ -322,6 +322,39 @@ impl EncryptedStore {
         tx: &Transaction<'_>,
         write: LocalSyncWrite,
     ) -> rusqlite::Result<()> {
+        self.finish_local_sync_write(tx, write, false)
+    }
+
+    /// An explicit replacement still creates an item version if its value is byte-for-byte equal.
+    pub(super) fn sync_local_edit_finish_tx(
+        &self,
+        tx: &Transaction<'_>,
+        write: LocalSyncWrite,
+        incarnation: &str,
+    ) -> rusqlite::Result<()> {
+        let sync_name = write.name.as_name().parts().1.to_owned();
+        let publishes = write.before.is_some() && !write.marked;
+        self.finish_local_sync_write(tx, write, true)?;
+        if !publishes {
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE agent_secrets SET (held_item, held_version) = (
+                SELECT i.item_id, i.version FROM sync_owned_items i
+                JOIN sync_name_backing b USING (domain, name, item_id)
+                WHERE i.domain='secret' AND i.name=?1
+             ) WHERE incarnation=?2 AND this_computer_only=0",
+            params![sync_name, incarnation],
+        )?;
+        Ok(())
+    }
+
+    fn finish_local_sync_write(
+        &self,
+        tx: &Transaction<'_>,
+        write: LocalSyncWrite,
+        force: bool,
+    ) -> rusqlite::Result<()> {
         let Some(before) = write.before else {
             return Ok(());
         };
@@ -343,7 +376,7 @@ impl EncryptedStore {
         }
         let next = match (&before, &after) {
             (RowValue::Eligible { bytes: old, .. }, RowValue::Eligible { bytes: new, .. })
-                if old == new =>
+                if !force && old == new =>
             {
                 return Ok(())
             }

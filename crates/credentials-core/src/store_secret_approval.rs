@@ -1641,6 +1641,27 @@ fn delete_secret_rows(
     retain_delete_requests: bool,
     now: i64,
 ) -> rusqlite::Result<()> {
+    end_secret_permissions_tx(store, tx, name, incarnation, retain_delete_requests, now)?;
+    tx.execute(
+        "DELETE FROM agent_secrets WHERE incarnation=?1",
+        [incarnation],
+    )?;
+    // Diagnostics belong to the secret's subject, not to a credential of the same name.
+    tx.execute(
+        "DELETE FROM auth_events WHERE credential_id=?1",
+        [format!("secret|{name}")],
+    )?;
+    Ok(())
+}
+
+pub(in crate::store) fn end_secret_permissions_tx(
+    store: &EncryptedStore,
+    tx: &rusqlite::Transaction<'_>,
+    name: &str,
+    incarnation: &str,
+    retain_delete_requests: bool,
+    now: i64,
+) -> rusqlite::Result<()> {
     crate::store::fleet_records::secrets::invalidate_secret_incarnation(tx, name, incarnation)?;
     // Not every caller knows this computer's machine id, so the revoke queue adds it before
     // it hands the record over.
@@ -1661,15 +1682,6 @@ fn delete_secret_rows(
     tx.execute(
         "DELETE FROM secret_pending_requests WHERE incarnation=?1 AND (NOT ?2 OR request_kind!='delete')",
         rusqlite::params![incarnation, retain_delete_requests],
-    )?;
-    tx.execute(
-        "DELETE FROM agent_secrets WHERE incarnation=?1",
-        [incarnation],
-    )?;
-    // Diagnostics belong to the secret's subject, not to a credential of the same name.
-    tx.execute(
-        "DELETE FROM auth_events WHERE credential_id=?1",
-        [format!("secret|{name}")],
     )?;
     Ok(())
 }

@@ -57,7 +57,7 @@ fn stored_rules(
     rows.collect()
 }
 
-fn single_rules(scope: &SecretScope) -> Vec<SecretScope> {
+pub(super) fn single_rules(scope: &SecretScope) -> Vec<SecretScope> {
     match scope {
         SecretScope::ApiKeyRules { rules, location } => rules
             .iter()
@@ -166,7 +166,7 @@ pub(crate) fn snapshot(
         .map_err(|_| super::rusqlite_err("website review encoding failed"))
 }
 
-fn decode_set(covered: Option<&str>) -> Option<BTreeSet<String>> {
+pub(super) fn decode_set(covered: Option<&str>) -> Option<BTreeSet<String>> {
     let list: Vec<String> = serde_json::from_str(covered?).ok()?;
     let ids: BTreeSet<_> = list.into_iter().collect();
     ids.iter()

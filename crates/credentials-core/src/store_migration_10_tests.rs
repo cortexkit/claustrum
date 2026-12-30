@@ -1737,6 +1737,7 @@ fn remove_secret_edit_additions(tables: &mut TableRows) {
         "agent_secret_rules",
         "fleet_secret_covered",
         "secret_edit_initialization",
+        "secret_edit_receipts",
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "{table}");
     }

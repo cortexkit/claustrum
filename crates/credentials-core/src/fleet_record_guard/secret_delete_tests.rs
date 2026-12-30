@@ -271,6 +271,78 @@ async fn revoking_a_flow_permission_from_either_page_keeps_the_secret_but_ends_t
 }
 
 #[tokio::test]
+async fn editing_away_the_last_reviewed_rule_cancels_the_preparation_and_queues_one_revoke() {
+    use crate::store::{SecretEdit, SecretEditOutcome};
+
+    let vault = Vault::new(Way::Operator).await;
+    let store = &vault.store;
+    let incarnation: String = store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT incarnation FROM agent_secrets WHERE name='sample'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    let scope = json!({"host":"x.test", "path_prefix":"/other"});
+    let edit = SecretEdit {
+        edit_id: "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+        name: "sample",
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&scope),
+        material_b64url: None,
+        items: None,
+    };
+    let admit = |_: &rusqlite::Connection| Ok(());
+    let SecretEditOutcome::Confirm(review) =
+        store.review_secret_edit(&edit, "operator", &admit).unwrap()
+    else {
+        panic!("a new rule needs confirming")
+    };
+    assert_eq!(vault.status("sample"), "granted");
+    assert!(local_intents(store).is_empty());
+    let reply = store
+        .commit_secret_edit(&edit, "operator", &review, &admit)
+        .unwrap();
+    assert_eq!(reply.incarnation, incarnation);
+    assert_eq!(reply.revision, 2);
+    assert_eq!(vault.permissions(), ["other"]);
+    assert_eq!(
+        local_intents(store),
+        [(vault.sample.id.clone(), None, "unbuilt".into())]
+    );
+    store
+        .with_raw_conn(|conn| {
+            let cancelled: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM secret_prepared_cancellations WHERE record_id=?1)",
+                [&vault.sample.id],
+                |r| r.get(0),
+            )?;
+            assert!(
+                cancelled,
+                "a late signed delivery must not restore this grant"
+            );
+            let covered: String = conn.query_row(
+                "SELECT covered FROM fleet_secret_covered WHERE grant_id=?1",
+                [&vault.sample.id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(covered, "[]");
+            Ok(())
+        })
+        .unwrap();
+    let SecretEditOutcome::Complete(repeat) =
+        store.review_secret_edit(&edit, "operator", &admit).unwrap()
+    else {
+        panic!("a repeat must not ask again")
+    };
+    assert!(repeat.already_edited);
+    assert_eq!(local_intents(store).len(), 1);
+}
+
+#[tokio::test]
 async fn deleting_a_secret_each_way_ends_its_permission_and_queues_one_revoke() {
     for way in [Way::Operator, Way::Phone, Way::Sync] {
         let vault = Vault::new(way).await;

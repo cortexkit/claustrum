@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 #[path = "store_secret_edit_init_tests.rs"]
 mod tests;
 
-fn initialized(conn: &Connection) -> rusqlite::Result<bool> {
+pub(super) fn initialized(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM secret_edit_initialization)",
         [],
@@ -260,7 +260,7 @@ fn initialize_local_reviews(
     Ok(())
 }
 
-fn end_request(tx: &Transaction<'_>, id: &str, now: i64) -> rusqlite::Result<()> {
+pub(super) fn end_request(tx: &Transaction<'_>, id: &str, now: i64) -> rusqlite::Result<()> {
     tx.execute("INSERT OR IGNORE INTO secret_prepared_cancellations (record_id, cancelled_at_ms)
                 SELECT record_id, ?2 FROM secret_prepared_records WHERE request_id = ?1 AND active = 1",
         params![id, now])?;

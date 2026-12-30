@@ -41,7 +41,7 @@ pub(in crate::store) fn local_programs_enabled(conn: &rusqlite::Connection) -> b
     setting_enabled(conn, LOCAL_PROGRAMS_SETTING)
 }
 
-pub(super) fn setting_enabled(conn: &rusqlite::Connection, name: &str) -> bool {
+pub(in crate::store) fn setting_enabled(conn: &rusqlite::Connection, name: &str) -> bool {
     matches!(
         conn.query_row(
             "SELECT value FROM settings WHERE name=?1",

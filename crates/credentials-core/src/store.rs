@@ -163,6 +163,7 @@ const REPLACEMENT_SCHEMA_VERSION: u32 = 101;
 /// Revocations of shown grants that the other computer has not confirmed yet.
 const PENDING_SHOWN_REVOKES_SCHEMA_VERSION: u32 = 102;
 const SECRET_EDIT_SCHEMA_VERSION: u32 = 103;
+const SECRET_EDIT_RECEIPTS_SCHEMA_VERSION: u32 = 104;
 
 #[path = "store_replacement.rs"]
 mod replacement;
@@ -2288,8 +2289,14 @@ pub(crate) use unused::never_held_anything;
 pub use unused::vault_never_held_anything;
 #[path = "store_secret_coverage.rs"]
 pub(crate) mod secret_coverage;
+#[path = "store_secret_edit.rs"]
+mod secret_edit;
 #[path = "store_secret_edit_init.rs"]
 mod secret_edit_init;
+pub use secret_edit::{
+    SecretEdit, SecretEditError, SecretEditOutcome, SecretEditReply, SecretEditReview,
+    SecretEditRow,
+};
 #[path = "store_agent_secrets.rs"]
 mod store_agent_secrets;
 #[path = "sync_key.rs"]

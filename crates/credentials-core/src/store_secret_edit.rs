@@ -1,0 +1,569 @@
+//! Review and commit edits without carrying a secret value across the confirmation.
+
+use super::secret_coverage::single_rules;
+use super::secret_edit_init::{canonical_rules, mint_rule_id};
+use super::store_agent_secrets::{end_secret_permissions_tx, phone, serving_home_role_conn};
+use super::sync::{SyncChangeReview, SyncName};
+use super::{now_ms, rusqlite_err, EncryptedStore, StoreOpError, SyncResolveCandidate};
+use crate::agent_secret::{self, SecretMaterial, SecretScope, ValidationError};
+use crate::audit::{payload_fingerprint, AuditOp};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde_json::Value;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+#[path = "store_secret_edit_rules.rs"]
+mod rules;
+
+/// A checked caller's request. The caller identity is supplied separately by the route,
+/// not by the request, and the base64 material is never formatted for diagnostics.
+pub struct SecretEdit<'a> {
+    pub edit_id: &'a str,
+    pub name: &'a str,
+    pub incarnation: &'a str,
+    pub revision: u64,
+    pub scope: Option<&'a Value>,
+    pub material_b64url: Option<&'a str>,
+    pub items: Option<&'a [SyncResolveCandidate]>,
+}
+
+/// Current row metadata for the confirmation and for a stale-edit reply.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SecretEditRow {
+    pub name: String,
+    pub incarnation: String,
+    pub revision: u64,
+    pub scope: SecretScope,
+    pub this_computer_only: bool,
+    pub unproven: bool,
+}
+
+#[derive(Debug)]
+pub enum SecretEditError {
+    Store(StoreOpError),
+    InvalidParams,
+    LimitExceeded,
+    RowChanged { row: Option<Box<SecretEditRow>> },
+}
+
+impl std::fmt::Display for SecretEditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(error) => error.fmt(f),
+            Self::InvalidParams => f.write_str("invalid_params"),
+            Self::LimitExceeded => f.write_str("limit_exceeded"),
+            Self::RowChanged { .. } => f.write_str("row_changed"),
+        }
+    }
+}
+
+impl std::error::Error for SecretEditError {}
+
+impl From<StoreOpError> for SecretEditError {
+    fn from(error: StoreOpError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<ValidationError> for SecretEditError {
+    fn from(error: ValidationError) -> Self {
+        match error {
+            ValidationError::InvalidParams => Self::InvalidParams,
+            ValidationError::LimitExceeded => Self::LimitExceeded,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SecretEditReply {
+    pub already_edited: bool,
+    pub incarnation: String,
+    pub revision: u64,
+}
+
+pub enum SecretEditOutcome {
+    Complete(SecretEditReply),
+    Confirm(Box<SecretEditReview>),
+}
+
+/// A review saves the incarnation, revision, displayed changes and a keyed request
+/// digest. The commit checks the request and current row again under the write lock.
+pub struct SecretEditReview {
+    row: SecretEditRow,
+    added: Vec<SecretScope>,
+    removed: Vec<SecretScope>,
+    replaces_value: bool,
+    synced: bool,
+    request_mac: [u8; 32],
+    caller: String,
+    edit_id: String,
+}
+
+impl SecretEditReview {
+    pub fn row(&self) -> &SecretEditRow {
+        &self.row
+    }
+
+    pub fn added(&self) -> &[SecretScope] {
+        &self.added
+    }
+
+    pub fn removed(&self) -> &[SecretScope] {
+        &self.removed
+    }
+
+    pub fn replaces_value(&self) -> bool {
+        self.replaces_value
+    }
+
+    pub fn synced(&self) -> bool {
+        self.synced
+    }
+
+    fn unchanged(&self) -> bool {
+        !self.replaces_value && self.added.is_empty() && self.removed.is_empty()
+    }
+
+    fn matches(&self, current: &Self) -> bool {
+        self.row == current.row
+            && self.added == current.added
+            && self.removed == current.removed
+            && self.synced == current.synced
+    }
+}
+
+struct CheckedEdit {
+    review: SecretEditReview,
+    scope: SecretScope,
+    material: SecretMaterial,
+}
+
+enum Checked {
+    Complete(SecretEditReply),
+    Pending(Box<CheckedEdit>),
+}
+
+impl SecretEdit<'_> {
+    fn fingerprint(&self, key: &[u8; 32]) -> rusqlite::Result<[u8; 32]> {
+        let fields = serde_json::to_vec(&(
+            1,
+            self.name,
+            self.incarnation,
+            self.revision,
+            self.scope,
+            self.items,
+        ))
+        .map_err(|_| rusqlite_err("secret edit request encoding failed"))?;
+        let mut bytes = Zeroizing::new(Vec::new());
+        agent_secret::push_field(&mut bytes, b"claustrum/secret-edit-receipt/v1");
+        agent_secret::push_field(&mut bytes, &fields);
+        if let Some(material) = self.material_b64url {
+            agent_secret::push_field(&mut bytes, material.as_bytes());
+        }
+        Ok(payload_fingerprint(key, &bytes))
+    }
+
+    fn validate_shape(&self) -> Result<(), SecretEditError> {
+        if !crate::valid_ulid(self.edit_id)
+            || (self.scope.is_none() && self.material_b64url.is_none())
+            || self
+                .items
+                .is_some_and(|items| !super::sync::valid_sync_items(items))
+        {
+            return Err(SecretEditError::InvalidParams);
+        }
+        agent_secret::validate_name(self.name).map_err(Into::into)
+    }
+}
+
+impl EncryptedStore {
+    /// Read all edit preconditions using one snapshot. A repeat is answered directly;
+    /// an unchanged scope records only the receipt, without asking for confirmation.
+    /// `admit` must check the authenticated caller for this route and must not write.
+    pub fn review_secret_edit(
+        &self,
+        edit: &SecretEdit<'_>,
+        caller: &str,
+        admit: &impl Fn(&Connection) -> Result<(), StoreOpError>,
+    ) -> Result<SecretEditOutcome, SecretEditError> {
+        let request_mac = edit
+            .fingerprint(&self.audit_key)
+            .map_err(super::store_sql_error)?;
+        let checked = self
+            .store
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                self.check_secret_edit(&read, edit, caller, request_mac, None, admit)
+            })
+            .map_err(StoreOpError::from)??;
+        match checked {
+            Checked::Complete(reply) => Ok(SecretEditOutcome::Complete(reply)),
+            Checked::Pending(checked) if checked.review.unchanged() => self
+                .commit_secret_edit(edit, caller, &checked.review, admit)
+                .map(SecretEditOutcome::Complete),
+            Checked::Pending(checked) => Ok(SecretEditOutcome::Confirm(Box::new(checked.review))),
+        }
+    }
+
+    /// Commit only after the caller confirmed the review. The admission callback is
+    /// checked again under the write lock; neither it nor the confirmation can write.
+    pub fn commit_secret_edit(
+        &self,
+        edit: &SecretEdit<'_>,
+        caller: &str,
+        review: &SecretEditReview,
+        admit: &impl Fn(&Connection) -> Result<(), StoreOpError>,
+    ) -> Result<SecretEditReply, SecretEditError> {
+        let request_mac = edit
+            .fingerprint(&self.audit_key)
+            .map_err(super::store_sql_error)?;
+        let write = |tx: &Transaction<'_>| match self.check_secret_edit(
+            tx,
+            edit,
+            caller,
+            request_mac,
+            Some(review),
+            admit,
+        )? {
+            Err(refusal) => Ok(Err(refusal)),
+            Ok(Checked::Complete(reply)) => Ok(Ok(reply)),
+            Ok(Checked::Pending(checked)) => self.write_secret_edit(tx, edit, caller, *checked),
+        };
+        if review.unchanged() {
+            // The only possible change is the receipt. Do not refresh grant projections or
+            // notify inventory listeners as though the secret or its permissions changed.
+            return self
+                .epoch_fenced_transaction(write)
+                .map_err(StoreOpError::from)?;
+        }
+        self.fenced_write_or_rollback(write)
+            .map_err(StoreOpError::from)?
+    }
+
+    fn check_secret_edit(
+        &self,
+        conn: &Connection,
+        edit: &SecretEdit<'_>,
+        caller: &str,
+        request_mac: [u8; 32],
+        review: Option<&SecretEditReview>,
+        admit: &impl Fn(&Connection) -> Result<(), StoreOpError>,
+    ) -> rusqlite::Result<Result<Checked, SecretEditError>> {
+        if let Err(error) = admit(conn) {
+            return Ok(Err(error.into()));
+        }
+        if !super::secret_edit_init::initialized(conn)? {
+            return Err(rusqlite_err("secret edit metadata is not initialized"));
+        }
+        if let Some((saved_mac, incarnation, revision)) = conn.query_row(
+            "SELECT request_mac, incarnation, revision FROM secret_edit_receipts WHERE caller=?1 AND edit_id=?2",
+            params![caller, edit.edit_id],
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?, super::get_sql_uint::<u64>(r, 2)?)),
+        ).optional()? {
+            return Ok(if request_mac.as_slice().ct_eq(&saved_mac).into() {
+                Ok(Checked::Complete(SecretEditReply { already_edited: true, incarnation, revision }))
+            } else {
+                Err(SecretEditError::InvalidParams)
+            });
+        }
+        if let Err(refusal) = edit.validate_shape() {
+            return Ok(Err(refusal));
+        }
+        if review.is_some_and(|review| {
+            review.caller != caller
+                || review.edit_id != edit.edit_id
+                || !bool::from(review.request_mac.ct_eq(&request_mac))
+        }) {
+            return Ok(Err(SecretEditError::InvalidParams));
+        }
+        self.check_secret_edit_row(conn, edit, caller, request_mac, review)
+    }
+
+    fn check_secret_edit_row(
+        &self,
+        conn: &Connection,
+        edit: &SecretEdit<'_>,
+        caller: &str,
+        request_mac: [u8; 32],
+        review: Option<&SecretEditReview>,
+    ) -> rusqlite::Result<Result<Checked, SecretEditError>> {
+        let Some((row, old_material)) = self.read_secret_edit_row(conn, edit.name)? else {
+            let error = if review.is_some() {
+                SecretEditError::RowChanged { row: None }
+            } else {
+                StoreOpError::NotFound.into()
+            };
+            return Ok(Err(error));
+        };
+        if row.incarnation != edit.incarnation
+            || row.revision != edit.revision
+            || review.is_some_and(|review| review.row != row)
+        {
+            return Ok(Err(SecretEditError::RowChanged {
+                row: Some(Box::new(row)),
+            }));
+        }
+        let name = SyncName::Secret(edit.name);
+        if let Err(refusal) = SyncChangeReview::Person(edit.items).check(self, conn, name)? {
+            return Ok(Err(refusal.into()));
+        }
+        if let Err(refusal) = serving_home_role_conn(conn).local_create_allowed() {
+            return Ok(Err(refusal.into()));
+        }
+        let (scope, replacement) = match edit_contents(edit, &row.scope) {
+            Ok(contents) => contents,
+            Err(error) => return Ok(Err(error)),
+        };
+        let added = difference(&scope, &row.scope)?;
+        let removed = difference(&row.scope, &scope)?;
+        let added_ports =
+            (!added.is_empty()).then(|| added.iter().any(SecretScope::names_port_or_address));
+        if let Some(refusal) = self.secret_write_scope_refusal(
+            conn,
+            edit.name,
+            &scope,
+            replacement.as_ref(),
+            added_ports,
+            |conn, name| Ok(phone::setting_enabled(conn, name)),
+        )? {
+            return Ok(Err(refusal.into()));
+        }
+        let current = SecretEditReview {
+            row,
+            added,
+            removed,
+            replaces_value: replacement.is_some(),
+            synced: self.has_live_sync_items(conn, name)?,
+            request_mac,
+            caller: caller.to_owned(),
+            edit_id: edit.edit_id.to_owned(),
+        };
+        if review.is_some_and(|review| !review.matches(&current)) {
+            return Ok(Err(SecretEditError::RowChanged {
+                row: Some(Box::new(current.row)),
+            }));
+        }
+        Ok(Ok(Checked::Pending(Box::new(CheckedEdit {
+            review: current,
+            scope,
+            material: replacement.unwrap_or(old_material),
+        }))))
+    }
+
+    fn read_secret_edit_row(
+        &self,
+        conn: &Connection,
+        name: &str,
+    ) -> rusqlite::Result<Option<(SecretEditRow, SecretMaterial)>> {
+        let Some((incarnation, scope)) = super::fleet_records::secrets::secret_scope(conn, name)?
+        else {
+            return Ok(None);
+        };
+        let (blob, revision, unproven) = conn.query_row(
+            "SELECT envelope, revision, unproven FROM agent_secrets WHERE name=?1",
+            [name],
+            |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    super::get_sql_uint::<u64>(r, 1)?,
+                    r.get(2)?,
+                ))
+            },
+        )?;
+        let Ok(material) = agent_secret::open(&self.key, &incarnation, name, &scope, &blob) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            SecretEditRow {
+                name: name.to_owned(),
+                incarnation,
+                revision,
+                scope,
+                unproven,
+                this_computer_only: super::this_computer_only::secret_marked(conn, name)?,
+            },
+            material,
+        )))
+    }
+
+    fn write_secret_edit(
+        &self,
+        tx: &Transaction<'_>,
+        edit: &SecretEdit<'_>,
+        caller: &str,
+        checked: CheckedEdit,
+    ) -> rusqlite::Result<Result<SecretEditReply, SecretEditError>> {
+        let unchanged = checked.review.unchanged();
+        let CheckedEdit {
+            review,
+            scope,
+            material,
+        } = checked;
+        let (incarnation, revision) = if unchanged {
+            (review.row.incarnation, review.row.revision)
+        } else {
+            let name = SyncName::Secret(edit.name);
+            if let Err(refusal) = SyncChangeReview::Person(edit.items).prepare(self, tx, name)? {
+                return Ok(Err(refusal.into()));
+            }
+            let sync = self.sync_local_before_tx(tx, name)?;
+            let row = &review.row;
+            let new_incarnation = self.reseal_secret_edit(tx, row, &scope, &material)?;
+            self.sync_local_edit_finish_tx(tx, sync, &new_incarnation)?;
+            let revision = row.revision + 1;
+            phone::audit(
+                tx,
+                &self.audit_key,
+                AuditOp::SecretEdit,
+                Some(format!("secret|{}", edit.name)),
+                caller,
+                &[new_incarnation.as_bytes(), &revision.to_le_bytes()],
+            )?;
+            (new_incarnation, revision)
+        };
+        tx.execute(
+            "INSERT INTO secret_edit_receipts (caller, edit_id, request_mac, incarnation, revision)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                caller,
+                edit.edit_id,
+                &review.request_mac[..],
+                incarnation,
+                super::sql_i64(revision)?
+            ],
+        )?;
+        Ok(Ok(SecretEditReply {
+            already_edited: false,
+            incarnation,
+            revision,
+        }))
+    }
+
+    fn reseal_secret_edit(
+        &self,
+        tx: &Transaction<'_>,
+        row: &SecretEditRow,
+        scope: &SecretScope,
+        material: &SecretMaterial,
+    ) -> rusqlite::Result<String> {
+        let now = now_ms();
+        let renew = row.unproven && !matches!(scope, SecretScope::LocalProgram { .. });
+        let incarnation = if renew {
+            mint_rule_id()?
+        } else {
+            row.incarnation.clone()
+        };
+        let lineage = if matches!(scope, SecretScope::LocalProgram { .. }) {
+            None
+        } else if renew {
+            Some(mint_rule_id()?)
+        } else {
+            let lineage: Option<String> = tx.query_row(
+                "SELECT COALESCE(lineage, held_item || '@' || held_version) FROM agent_secrets WHERE name=?1",
+                [&row.name], |r| r.get(0),
+            )?;
+            Some(match lineage {
+                Some(lineage) => lineage,
+                None => mint_rule_id()?,
+            })
+        };
+        let envelope = agent_secret::seal(&self.key, &incarnation, &row.name, scope, material)
+            .map_err(|_| rusqlite_err("secret seal failed"))?;
+        let scope_json = scope
+            .scope_json()
+            .map_err(|_| rusqlite_err("secret scope encoding failed"))?;
+        let (host, prefix, location, origin) = phone::columns(scope);
+        if renew {
+            rules::cancel_incarnation_preparations(tx, &row.incarnation, now)?;
+            end_secret_permissions_tx(self, tx, &row.name, &row.incarnation, false, now)?;
+        }
+        rules::change(self, tx, &row.incarnation, (!renew).then_some(scope), now)?;
+        tx.execute(
+            "UPDATE agent_secrets SET incarnation=?2, host=?3, path_prefix=?4, location=?5,
+             origin=?6, scope_json=?7, key_id=?8, envelope=?9, revision=?10, lineage=?11,
+             unproven=0, held_item=CASE WHEN ?12 THEN NULL ELSE held_item END,
+             held_version=CASE WHEN ?12 THEN NULL ELSE held_version END WHERE name=?1",
+            params![
+                row.name,
+                incarnation,
+                host,
+                prefix,
+                location,
+                origin,
+                scope_json,
+                self.key_id.to_hex(),
+                envelope,
+                super::sql_i64(row.revision + 1)?,
+                lineage,
+                renew
+            ],
+        )?;
+        if renew {
+            super::secret_coverage::seed_rules(tx, &incarnation, scope)?;
+        }
+        clear_release_replies(tx, &row.incarnation)?;
+        Ok(incarnation)
+    }
+}
+
+fn edit_contents(
+    edit: &SecretEdit<'_>,
+    live: &SecretScope,
+) -> Result<(SecretScope, Option<SecretMaterial>), SecretEditError> {
+    let scope = match edit.scope {
+        None => live.clone(),
+        Some(fields) => {
+            let (location, allowed): (_, &[_]) = match live {
+                SecretScope::ApiKey { location, .. }
+                | SecretScope::ApiKeyRules { location, .. } => (
+                    Some(location.as_str()),
+                    &["host", "path_prefix", "port", "rules"],
+                ),
+                SecretScope::SiteLogin { .. } | SecretScope::SiteLoginOrigins { .. } => {
+                    (None, &["origin", "origins"])
+                }
+                SecretScope::LocalProgram { .. } => return Err(SecretEditError::InvalidParams),
+            };
+            if fields
+                .as_object()
+                .is_none_or(|fields| fields.keys().any(|key| !allowed.contains(&key.as_str())))
+            {
+                return Err(SecretEditError::InvalidParams);
+            }
+            SecretScope::from_input(live.kind(), fields, location)?.canonicalized()?
+        }
+    };
+    let replacement = edit
+        .material_b64url
+        .map(|material| agent_secret::decode_put_material(&scope, material))
+        .transpose()?;
+    Ok((scope, replacement))
+}
+
+fn difference(scope: &SecretScope, previous: &SecretScope) -> rusqlite::Result<Vec<SecretScope>> {
+    let keys = canonical_rules(previous)?;
+    single_rules(scope)
+        .into_iter()
+        .filter_map(|rule| match canonical_rules(&rule) {
+            Ok(key) if key.iter().any(|key| !keys.contains(key)) => Some(Ok(rule)),
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect()
+}
+
+pub(super) fn clear_release_replies(
+    tx: &Transaction<'_>,
+    incarnation: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE secret_release_receipts SET enc=X'', ciphertext=X'', expires_at_ms=0
+         WHERE incarnation=?1 AND expires_at_ms > 0",
+        [incarnation],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "store_secret_edit_tests.rs"]
+mod tests;

@@ -1,0 +1,434 @@
+use super::*;
+use crate::secret::Secret;
+use crate::store::sync_local::tests::{count, item_meta, item_value, stop_audit};
+use crate::store::{taxonomy_tests::rig, AuditCtx};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde_json::json;
+
+const NAME: &str = "reports";
+const CALLER: &str = "operator";
+const FIRST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const NEXT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+const HOUSE: &str = "header:X-Api-Key";
+
+fn api(fields: Value) -> SecretScope {
+    SecretScope::from_input("agent_api_key", &fields, Some(HOUSE))
+        .unwrap()
+        .canonicalized()
+        .unwrap()
+}
+
+fn encoded(material: &SecretMaterial) -> String {
+    URL_SAFE_NO_PAD.encode(agent_secret::deposit_plaintext(material).expose())
+}
+
+fn new_material() -> SecretMaterial {
+    SecretMaterial::ApiKey(Secret::new(b"fixture-replacement-token-f731".to_vec()))
+}
+
+fn put(
+    store: &EncryptedStore,
+    scope: &SecretScope,
+    material: &SecretMaterial,
+    marked: bool,
+) -> String {
+    store
+        .fenced_write(|tx| {
+            store.insert_prepared_secret_tx(
+                tx,
+                NAME,
+                scope,
+                material,
+                marked,
+                AuditCtx::admin(AuditOp::SecretStore),
+            )
+        })
+        .unwrap()
+}
+
+fn admit(_: &Connection) -> Result<(), StoreOpError> {
+    Ok(())
+}
+
+fn question(store: &EncryptedStore, edit: &SecretEdit<'_>) -> Box<SecretEditReview> {
+    match store.review_secret_edit(edit, CALLER, &admit).unwrap() {
+        SecretEditOutcome::Confirm(review) => review,
+        SecretEditOutcome::Complete(_) => panic!("a changed secret needs confirmation"),
+    }
+}
+
+fn complete(store: &EncryptedStore, edit: &SecretEdit<'_>) -> SecretEditReply {
+    match store.review_secret_edit(edit, CALLER, &admit).unwrap() {
+        SecretEditOutcome::Complete(reply) => reply,
+        SecretEditOutcome::Confirm(_) => panic!("this edit should not need confirmation"),
+    }
+}
+
+fn metadata(store: &EncryptedStore) -> (String, i64, i64, i64, bool) {
+    store.with_raw_conn(|conn| conn.query_row(
+        "SELECT incarnation, revision, record_version, created_at_ms, this_computer_only FROM agent_secrets WHERE name=?1",
+        [NAME], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )).unwrap()
+}
+
+#[test]
+fn replacement_reseals_and_spends_forwarded_release_receipts_in_the_sync_write() {
+    let (_root, store) = rig("edit-receipts", 38);
+    let scope = api(json!({"host":"api.test"}));
+    let original = SecretMaterial::ApiKey(Secret::new(b"fixture-original-token-e9".to_vec()));
+    let incarnation = put(&store, &scope, &original, false);
+    let before = metadata(&store);
+    let (own_item, version) = item_meta(&store, SyncName::Secret(NAME)).unwrap();
+    store.fenced_write(|tx| {
+        tx.execute("UPDATE agent_secrets SET held_item=?1, held_version=?2 WHERE name=?3", params![own_item, version, NAME])?;
+        tx.execute("INSERT INTO secret_release_receipts VALUES ('sender','old','aad',?1,'once','grant',X'12',X'34',9999999999999)", [&incarnation])?;
+        tx.execute("INSERT INTO secret_release_receipts VALUES ('sender','separate','aad','different','once','grant',X'12',X'34',9999999999999)", [])?;
+        Ok(())
+    }).unwrap();
+    let next = new_material();
+    let b64url = encoded(&next);
+    let edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: None,
+        material_b64url: Some(&b64url),
+        items: None,
+    };
+    let review = question(&store, &edit);
+    assert_eq!(metadata(&store), before);
+    assert_eq!(count(&store, "secret_edit_receipts"), 0);
+    let audit_before = store.read_audit(None).unwrap();
+
+    stop_audit(&store, true);
+    assert!(store
+        .commit_secret_edit(&edit, CALLER, &review, &admit)
+        .is_err());
+    assert_eq!(metadata(&store), before);
+    assert_eq!(
+        item_meta(&store, SyncName::Secret(NAME)),
+        Some((own_item.clone(), version))
+    );
+    assert_eq!(count(&store, "secret_edit_receipts"), 0);
+    stop_audit(&store, false);
+
+    let reply = store
+        .commit_secret_edit(&edit, CALLER, &review, &admit)
+        .unwrap();
+    assert_eq!(
+        reply,
+        SecretEditReply {
+            already_edited: false,
+            incarnation: incarnation.clone(),
+            revision: 2
+        }
+    );
+    assert_eq!(metadata(&store), (before.0, 2, before.2, before.3, false));
+    assert_eq!(
+        item_meta(&store, SyncName::Secret(NAME)),
+        Some((own_item.clone(), version + 1))
+    );
+    store.with_raw_conn(|conn| {
+        let held: (String, i64, String, Vec<u8>) = conn.query_row(
+            "SELECT held_item, held_version, lineage, envelope FROM agent_secrets WHERE name=?1",
+            [NAME], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        assert_eq!((&held.0, held.1, held.2), (&own_item, version + 1, format!("{own_item}@{version}")));
+        assert_eq!(agent_secret::open(&store.key, &incarnation, NAME, &scope, &held.3).unwrap(), next);
+        let receipt = |nonce| conn.query_row("SELECT expires_at_ms, length(enc), length(ciphertext) FROM secret_release_receipts WHERE nonce=?1", [nonce], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)));
+        assert_eq!(receipt("old")?, (0, 0, 0));
+        assert_eq!(receipt("separate")?, (9999999999999, 1, 1));
+        Ok(())
+    }).unwrap();
+    let audit = store.read_audit(None).unwrap();
+    assert_eq!(audit.len(), audit_before.len() + 1);
+    assert_eq!(
+        audit.iter().filter(|row| row.op == "secret_edit").count(),
+        1
+    );
+    assert!(complete(&store, &edit).already_edited);
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+}
+
+#[test]
+fn canonical_noop_records_only_a_caller_bound_receipt_that_survives_deletion() {
+    let (_root, store) = rig("edit-noop", 38);
+    let scope = api(json!({"rules":[{"host":"api.test"},{"host":"x.test"}]}));
+    let incarnation = put(&store, &scope, &new_material(), true);
+    let same = json!({"rules":[{"host":"x.test"},{"host":"api.test"}]});
+    let edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&same),
+        material_b64url: None,
+        items: None,
+    };
+    let audit = store.read_audit(None).unwrap();
+    let row = metadata(&store);
+    let writes = store.subscribe_writes();
+    assert_eq!(
+        complete(&store, &edit),
+        SecretEditReply {
+            already_edited: false,
+            incarnation: incarnation.clone(),
+            revision: 1
+        }
+    );
+    assert_eq!(metadata(&store), row);
+    assert_eq!(item_meta(&store, SyncName::Secret(NAME)), None);
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+    assert_eq!(count(&store, "secret_edit_receipts"), 1);
+    assert!(!writes.has_changed().unwrap());
+
+    store.secret_operator_delete_audited(NAME, CALLER).unwrap();
+    let audit = store.read_audit(None).unwrap();
+    assert_eq!(
+        complete(&store, &edit),
+        SecretEditReply {
+            already_edited: true,
+            incarnation: incarnation.clone(),
+            revision: 1
+        }
+    );
+    assert!(matches!(
+        store.review_secret_edit(&edit, "local-desktop", &admit),
+        Err(SecretEditError::Store(StoreOpError::NotFound))
+    ));
+    let different = SecretEdit {
+        scope: Some(&json!({"host":"api.test"})),
+        ..edit
+    };
+    assert!(matches!(
+        store.review_secret_edit(&different, CALLER, &admit),
+        Err(SecretEditError::InvalidParams)
+    ));
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+}
+
+#[test]
+fn the_commit_rechecks_the_mark_admission_and_disappearance() {
+    let (_root, store) = rig("edit-raced", 38);
+    let incarnation = put(
+        &store,
+        &api(json!({"host":"api.test"})),
+        &new_material(),
+        false,
+    );
+    let target = json!({"host":"x.test"});
+    let edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&target),
+        material_b64url: None,
+        items: None,
+    };
+    let review = question(&store, &edit);
+    let audit = store.read_audit(None).unwrap();
+    let lost = |_: &Connection| Err(StoreOpError::NotFound);
+    assert!(matches!(
+        store.commit_secret_edit(&edit, CALLER, &review, &lost),
+        Err(SecretEditError::Store(StoreOpError::NotFound))
+    ));
+    store
+        .fenced_write(|tx| {
+            tx.execute(
+                "UPDATE agent_secrets SET this_computer_only=1 WHERE name=?1",
+                [NAME],
+            )
+        })
+        .unwrap();
+    assert!(
+        matches!(store.commit_secret_edit(&edit, CALLER, &review, &admit), Err(SecretEditError::RowChanged { row: Some(row) }) if row.this_computer_only && row.revision == 1)
+    );
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+    assert_eq!(count(&store, "secret_edit_receipts"), 0);
+    store.secret_operator_delete_audited(NAME, CALLER).unwrap();
+    assert!(matches!(
+        store.commit_secret_edit(&edit, CALLER, &review, &admit),
+        Err(SecretEditError::RowChanged { row: None })
+    ));
+    assert_eq!(count(&store, "secret_edit_receipts"), 0);
+}
+
+fn multi_host(store: &EncryptedStore, enabled: bool) {
+    store
+        .set_secret_multi_host_audited(enabled, AuditCtx::admin(AuditOp::SecretMultiHostSet))
+        .unwrap();
+}
+
+fn local_grant(store: &EncryptedStore, id: &str, incarnation: &str, covered: Option<&str>) {
+    store.fenced_write(|tx| tx.execute(
+        "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,
+          coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,covered)
+         VALUES (?1,?2,?3,'reserved:prefrontal-core','head','H','scope','permanent',0,1,'fixture',?4)",
+        params![id, NAME, incarnation, covered],
+    )).unwrap();
+}
+
+#[test]
+fn removal_shrinks_reviewed_sets_and_readding_does_not_restore_them() {
+    let (_root, store) = rig("edit-coverage", 38);
+    let two = json!({"rules":[{"host":"api.test"},{"host":"x.test"}]});
+    let one = json!({"host":"api.test"});
+    let incarnation = put(&store, &api(two.clone()), &new_material(), true);
+    let rule_id = |rule: &str| {
+        store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT local_id FROM agent_secret_rules WHERE rule=?1 AND incarnation=?2",
+                    params![rule, incarnation],
+                    |r| r.get::<_, String>(0),
+                )
+            })
+            .unwrap()
+    };
+    let kept = rule_id(r#"{"host":"api.test"}"#);
+    let removed = rule_id(r#"{"host":"x.test"}"#);
+    local_grant(
+        &store,
+        "partial",
+        &incarnation,
+        Some(&json!([kept, removed]).to_string()),
+    );
+    local_grant(
+        &store,
+        "empty",
+        &incarnation,
+        Some(&json!([removed]).to_string()),
+    );
+    local_grant(&store, "unreadable", &incarnation, Some("not json"));
+    let leave = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&one),
+        material_b64url: None,
+        items: None,
+    };
+    let review = question(&store, &leave);
+    assert_eq!(review.removed(), &[api(json!({"host":"x.test"}))]);
+    assert_eq!(
+        store
+            .commit_secret_edit(&leave, CALLER, &review, &admit)
+            .unwrap()
+            .revision,
+        2
+    );
+
+    let return_rule = SecretEdit {
+        edit_id: NEXT,
+        revision: 2,
+        scope: Some(&two),
+        ..leave
+    };
+    assert!(matches!(
+        store.review_secret_edit(&return_rule, CALLER, &admit),
+        Err(SecretEditError::Store(
+            StoreOpError::SecretMultiHostDisabled
+        ))
+    ));
+    multi_host(&store, true);
+    let review = question(&store, &return_rule);
+    multi_host(&store, false);
+    assert!(matches!(
+        store.commit_secret_edit(&return_rule, CALLER, &review, &admit),
+        Err(SecretEditError::Store(
+            StoreOpError::SecretMultiHostDisabled
+        ))
+    ));
+    assert_eq!(metadata(&store).1, 2);
+    multi_host(&store, true);
+    assert_eq!(
+        store
+            .commit_secret_edit(&return_rule, CALLER, &review, &admit)
+            .unwrap()
+            .revision,
+        3
+    );
+
+    assert_eq!(rule_id(r#"{"host":"api.test"}"#), kept);
+    assert_ne!(rule_id(r#"{"host":"x.test"}"#), removed);
+    assert_eq!(count(&store, "secret_grants"), 2);
+    assert_eq!(item_meta(&store, SyncName::Secret(NAME)), None);
+    assert!(metadata(&store).4);
+    store
+        .with_raw_conn(|conn| {
+            for (id, value) in [
+                ("partial", json!([kept]).to_string()),
+                ("unreadable", "not json".into()),
+            ] {
+                let actual: String = conn.query_row(
+                    "SELECT covered FROM secret_grants WHERE grant_id=?1",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(actual, value);
+            }
+            Ok(())
+        })
+        .unwrap();
+    store
+        .set_secret_this_computer_only_approved(
+            NAME,
+            crate::store::this_computer_only::ReviewedRow::default(),
+            false,
+            None,
+            CALLER,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .unwrap();
+    assert!(!metadata(&store).4);
+    assert_eq!(
+        item_value(&store, SyncName::Secret(NAME))["scope"],
+        api(two).use_fields()
+    );
+}
+
+#[test]
+fn a_local_program_value_edit_keeps_its_unsigned_permission_with_the_switch_off() {
+    let (_root, store) = rig("edit-local-program", 38);
+    let fields = json!({"program":"sudo","use":"sudo_password","targets":[{"user":"root"}]});
+    let scope = SecretScope::from_input("local_program", &fields, None).unwrap();
+    let original = SecretMaterial::LocalProgram(Secret::new("fixture-old-password".into()));
+    let incarnation = put(&store, &scope, &original, false);
+    local_grant(&store, "sudo", &incarnation, None);
+    let password = SecretMaterial::LocalProgram(Secret::new("fixture-new-password".into()));
+    let b64url = encoded(&password);
+    let edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&fields),
+        material_b64url: Some(&b64url),
+        items: None,
+    };
+    assert!(matches!(
+        store.review_secret_edit(&edit, CALLER, &admit),
+        Err(SecretEditError::InvalidParams)
+    ));
+    let edit = SecretEdit {
+        scope: None,
+        ..edit
+    };
+    let review = question(&store, &edit);
+    let reply = store
+        .commit_secret_edit(&edit, CALLER, &review, &admit)
+        .unwrap();
+    assert_eq!(reply.incarnation, incarnation);
+    assert_eq!(reply.revision, 2);
+    assert_eq!(count(&store, "secret_grants"), 1);
+    store
+        .with_raw_conn(|conn| {
+            let (_, found) = store.read_secret_edit_row(conn, NAME)?.unwrap();
+            assert_eq!(found, password);
+            Ok(())
+        })
+        .unwrap();
+}

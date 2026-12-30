@@ -67,7 +67,7 @@ impl SecretHomeRole {
 
     /// Whether a new agent secret may be created on this vault, and the refusal when it
     /// may not. Only a vault that serves secrets itself (single or home) may hold them.
-    fn local_create_allowed(&self) -> Result<(), StoreOpError> {
+    pub(in crate::store) fn local_create_allowed(&self) -> Result<(), StoreOpError> {
         match self {
             SecretHomeRole::Single | SecretHomeRole::Home { .. } => Ok(()),
             SecretHomeRole::Remote { home_member } => Err(StoreOpError::SecretHomeElsewhere {
@@ -411,28 +411,33 @@ impl EncryptedStore {
         Ok(())
     }
 
-    fn secret_put_scope_refusal(
+    pub(in crate::store) fn secret_write_scope_refusal(
         &self,
         conn: &rusqlite::Connection,
         name: &str,
         scope: &SecretScope,
-        material: &SecretMaterial,
+        material: Option<&SecretMaterial>,
+        website_addition_needs_ports: Option<bool>,
         enabled: impl Fn(&rusqlite::Connection, &str) -> rusqlite::Result<bool>,
     ) -> rusqlite::Result<Option<StoreOpError>> {
         use super::phone::{needs_multi_host, BASIC_AUTH_SETTING, MULTI_HOST_SETTING};
 
-        if needs_multi_host(scope) && !enabled(conn, MULTI_HOST_SETTING)? {
-            return Ok(Some(StoreOpError::SecretMultiHostDisabled));
+        if let Some(needs_ports) = website_addition_needs_ports {
+            if needs_multi_host(scope) && !enabled(conn, MULTI_HOST_SETTING)? {
+                return Ok(Some(StoreOpError::SecretMultiHostDisabled));
+            }
+            if scope.is_basic_auth() && !enabled(conn, BASIC_AUTH_SETTING)? {
+                return Ok(Some(StoreOpError::SecretBasicAuthDisabled));
+            }
+            if needs_ports && !self.takes_port_rules(conn)? {
+                return Ok(Some(StoreOpError::SecretPortUnsupported));
+            }
         }
-        if scope.is_basic_auth() && !enabled(conn, BASIC_AUTH_SETTING)? {
-            return Ok(Some(StoreOpError::SecretBasicAuthDisabled));
-        }
-        if self.port_rule_unsupported(conn, scope)? {
-            return Ok(Some(StoreOpError::SecretPortUnsupported));
-        }
-        Ok(agent_secret::validate_new_key(name, scope, material)
-            .err()
-            .map(secret_store_error))
+        Ok(material.and_then(|material| {
+            agent_secret::validate_new_key(name, scope, material)
+                .err()
+                .map(secret_store_error)
+        }))
     }
 
     /// Validate already-decoded portable material. Unlike an ordinary put, restore
@@ -451,9 +456,14 @@ impl EncryptedStore {
             return Ok(false);
         }
         Ok(self
-            .secret_put_scope_refusal(conn, name, scope, material, |conn, name| {
-                Ok(read_setting_conn(conn, name)?.as_deref() == Some("true"))
-            })?
+            .secret_write_scope_refusal(
+                conn,
+                name,
+                scope,
+                Some(material),
+                Some(scope.names_port_or_address()),
+                |conn, name| Ok(read_setting_conn(conn, name)?.as_deref() == Some("true")),
+            )?
             .is_none())
     }
 
@@ -503,11 +513,14 @@ impl EncryptedStore {
             {
                 return Ok(Err(StoreOpError::SecretLocalProgramsDisabled));
             }
-            if let Some(refusal) =
-                self.secret_put_scope_refusal(tx, &put.name, &scope, &material, |conn, name| {
-                    Ok(super::phone::setting_enabled(conn, name))
-                })?
-            {
+            if let Some(refusal) = self.secret_write_scope_refusal(
+                tx,
+                &put.name,
+                &scope,
+                Some(&material),
+                Some(scope.names_port_or_address()),
+                |conn, name| Ok(super::phone::setting_enabled(conn, name)),
+            )? {
                 return Ok(Err(refusal));
             }
             let exists: bool = tx.query_row(

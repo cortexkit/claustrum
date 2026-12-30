@@ -35,6 +35,7 @@ mod approval;
 #[path = "store_secret_delete_elsewhere.rs"]
 pub(super) mod delete_elsewhere;
 pub(super) use approval::delete_synced_secret_rows_tx;
+pub(super) use approval::end_secret_permissions_tx;
 pub(super) use approval::revoke_local_permission;
 #[path = "store_flow_entry_approval.rs"]
 mod entry_approval;

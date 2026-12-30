@@ -75,6 +75,7 @@ crates/credentials-core/src/store_grants.rs ck-list-same-key/login/v1\0 ck-list-
 crates/credentials-core/src/store_handles.rs cortexkit-credentials/handle/v1 cortexkit-credentials/handle/v1
 crates/credentials-core/src/store_key_deposit.rs ck-key-deposit/v1 ck-key-deposit/v1
 crates/credentials-core/src/store_replacement.rs cortexkit-credentials/replacement-token-fence/v1\0 cortexkit-credentials/replacement-token-fence/v1\0
+crates/credentials-core/src/store_secret_edit.rs claustrum/secret-edit-receipt/v1 claustrum/secret-edit-receipt/v1
 crates/credentials-core/src/store_secret_fleet_page_tests.rs ck-key-deposit/v1 ck-key-deposit/v1
 crates/credentials-core/src/store_tests.rs cortexkit-credentials/audit-payload-key/v1 cortexkit-credentials/audit-payload-key/v1
 crates/credentials-core/src/sync_key.rs claustrum/vault-sync-key/v1\0 claustrum/vault-sync-key/v1\0

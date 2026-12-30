@@ -353,6 +353,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "replacement_token_fence",
                 "restore_receipts",
                 "secret_edit_initialization",
+                "secret_edit_receipts",
                 "terminal_history_outbox",
             ]
             .map(str::to_owned),
@@ -364,6 +365,8 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
         let names = rows(conn, "SELECT name FROM pragma_table_info('fleet_pending_shown_revokes') ORDER BY cid")?;
         let expected = "fleet_id grant_id target_computer_id pairing_fingerprint grant_digest display_json expires_at_ms pressed_at_ms revoke_id revoke_digest confirmed_at_ms";
         assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
+        let names = rows(conn, "SELECT name FROM pragma_table_info('secret_edit_receipts') ORDER BY cid")?;
+        assert_eq!(names, ["caller", "edit_id", "request_mac", "incarnation", "revision"].map(|name| vec![Value::Text(name.into())]));
         check_shapes(conn, true)
     })
     .unwrap();

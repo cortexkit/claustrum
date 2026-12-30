@@ -792,12 +792,20 @@ impl SecretPut {
         let scope =
             SecretScope::from_input(&self.kind, &Value::Object(fields), self.location.as_deref())?
                 .canonicalized()?;
-        let bytes = base64_url_no_pad(&self.material_b64url)?;
-        let framed = super::Secret::new(bytes);
-        let material = super::decode_deposit_plaintext(scope.kind(), &framed)?;
-        validate_material_for_scope(&scope, &material)?;
+        let material = decode_put_material(&scope, &self.material_b64url)?;
         Ok((scope, material))
     }
+}
+
+/// Decode the operator's unpadded base64url deposit plaintext for an already validated scope.
+pub fn decode_put_material(
+    scope: &SecretScope,
+    material_b64url: &str,
+) -> Result<SecretMaterial, ValidationError> {
+    let framed = super::Secret::new(base64_url_no_pad(material_b64url)?);
+    let material = super::decode_deposit_plaintext(scope.kind(), &framed)?;
+    validate_material_for_scope(scope, &material)?;
+    Ok(material)
 }
 
 /// Strict unpadded base64url: trailing bits must be zero and no padding character may

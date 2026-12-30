@@ -91,6 +91,7 @@ pub enum AuditOp {
     SecretPhoneRegister,
     SecretPhoneReplace,
     SecretStore,
+    SecretEdit,
     SecretGrantCreate,
     SecretDelete,
     SecretGrantRevoke,
@@ -382,6 +383,7 @@ impl AuditOp {
             AuditOp::SecretPhoneRegister => "secret_phone_register",
             AuditOp::SecretPhoneReplace => "secret_phone_replace",
             AuditOp::SecretStore => "secret_store",
+            AuditOp::SecretEdit => "secret_edit",
             AuditOp::SecretGrantCreate => "secret_grant_create",
             AuditOp::SecretDelete => "secret_delete",
             AuditOp::SecretGrantRevoke => "secret_grant_revoke",
@@ -1077,6 +1079,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::SecretPhoneRegister => AuditOp::SecretPhoneRegister.as_str(),
                 AuditOp::SecretPhoneReplace => AuditOp::SecretPhoneReplace.as_str(),
                 AuditOp::SecretStore => AuditOp::SecretStore.as_str(),
+                AuditOp::SecretEdit => AuditOp::SecretEdit.as_str(),
                 AuditOp::SecretGrantCreate => AuditOp::SecretGrantCreate.as_str(),
                 AuditOp::SecretDelete => AuditOp::SecretDelete.as_str(),
                 AuditOp::SecretGrantRevoke => AuditOp::SecretGrantRevoke.as_str(),
@@ -1199,6 +1202,7 @@ mod vocabulary_documentation_tests {
         }
 
         assert_documented(section, "audit_log.op", value(AuditOp::Put));
+        assert_documented(section, "audit_log.op", value(AuditOp::SecretEdit));
         assert_documented(
             section,
             "audit_log.op",

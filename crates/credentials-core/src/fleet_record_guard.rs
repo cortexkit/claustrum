@@ -80,8 +80,8 @@ pub(crate) use secret_permission_rows::{fleet_secret_permission_rows, secret_sco
 pub(crate) use secret_release::{flow_matches as fleet_flow_holder_matches, signed_scope};
 pub(crate) use secret_removal::{
     fleet_secret_records_ready, grants_ended_with_secret, remove_deleted_credential_grants,
-    remove_deleted_secret_grants, remove_flow_install_grants, remove_secret_grant,
-    remove_secret_row, SecretRemoval,
+    remove_deleted_secret_grants, remove_emptied_secret_grants, remove_flow_install_grants,
+    remove_secret_grant, remove_secret_row, SecretRemoval,
 };
 pub use secret_switch::{
     SecretSwitchPlan, SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS,

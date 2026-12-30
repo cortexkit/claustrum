@@ -234,6 +234,21 @@ pub(crate) fn remove_deleted_secret_grants(
     end_grants(tx, ended, machine, now)
 }
 
+/// Apply the same whole-grant revoke as deletion, but only to grants that lost their last rule.
+pub(crate) fn remove_emptied_secret_grants(
+    tx: &FleetRecordTransaction<'_, '_>,
+    incarnation: &str,
+    emptied: &BTreeSet<String>,
+    now: u64,
+) -> rusqlite::Result<()> {
+    if emptied.is_empty() {
+        return Ok(());
+    }
+    let mut ended = grants_ended_with_secret(tx, incarnation, now)?;
+    ended.retain(|(grant, _)| emptied.contains(&grant.key.id));
+    end_grants(tx, ended, None, now)
+}
+
 /// Remove every accepted fleet grant this computer holds for a key under Sign-ins & keys that
 /// is being removed, the same way as [`remove_deleted_secret_grants`]. A key saved later under
 /// the same id gets its own incarnation, so none of these grants could be used again. That

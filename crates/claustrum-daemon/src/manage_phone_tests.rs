@@ -1754,6 +1754,17 @@ mod phone_website_edits {
 
 #[test]
 fn phone_program_places_keep_paths_whole_and_only_shorten_the_computer_name() {
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../credentials-module/tests/fixtures/program-input-v1/phone-questions.json"
+    ))
+    .unwrap();
+    let field = |key: &str| samples[key].as_str().unwrap();
+    for (case, file) in [("confirm", Some(field("file"))), ("remove", None)] {
+        let question =
+            program_change_summary(field("name"), field("path"), file, Some(field("computer")))
+                .unwrap();
+        assert_eq!(question, field(case));
+    }
     let path = format!("/{}", "p".repeat(131));
     let names =
         decode_computer_names(&json!({"self":{"name":format!("Work\n{}", "X".repeat(90))}}));

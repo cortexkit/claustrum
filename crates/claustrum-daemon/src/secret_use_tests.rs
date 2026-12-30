@@ -1044,12 +1044,21 @@ fn program_input_place(
     (place, incarnation)
 }
 
+fn program_input_refusal_samples() -> Value {
+    serde_json::from_str(include_str!(
+        "../../credentials-module/tests/fixtures/program-input-v1/refusals.json"
+    ))
+    .unwrap()
+}
+
 #[test]
 fn program_input_checks_caller_shape_origin_platform_home_and_switch_in_order() {
     use credentials_core::audit::{AuditCtx, AuditOp};
     let (_root, store) = rig("program-input-order");
     let aft = principal("aft");
-    let invalid = json!({"transport":"invalid_params"});
+    let samples = program_input_refusal_samples();
+    let result = &samples["use_result"];
+    let invalid = json!({"transport":samples["use_transport_error"]["code"]});
     let run = |who: Option<&Principal>, p: &Value, supported| {
         let Err(refused) = preflight_program_input(&store, None, who, p, supported, || 1000) else {
             panic!("the call should have been refused before reading its file");
@@ -1075,10 +1084,7 @@ fn program_input_checks_caller_shape_origin_platform_home_and_switch_in_order() 
         Some(principal("cerebellum")),
         Some(principal("basal")),
     ] {
-        assert_eq!(
-            run(who.as_ref(), &call, false),
-            SecretError::NotFound.body()
-        );
+        assert_eq!(run(who.as_ref(), &call, false), result["wrong_caller"]);
     }
     for bad_start in [
         json!(null),
@@ -1097,26 +1103,18 @@ fn program_input_checks_caller_shape_origin_platform_home_and_switch_in_order() 
     assert_eq!(run(Some(&aft), &remote, false), invalid);
     assert!(sender_call("secret.use", Some(&aft), &call).is_none());
     assert_eq!(
-        run(Some(&aft), &call, false)["error"]["code"],
-        "unsupported_platform"
+        run(Some(&aft), &call, false),
+        result["unsupported_platform"]
     );
-    assert_eq!(
-        run(Some(&aft), &call, true),
-        json!({"error":{
-            "code":"secret_home_elsewhere","class":"permanent","remedy_member":home
-        }})
-    );
+    assert_eq!(run(Some(&aft), &call, true), result["home_elsewhere"]);
     store
         .set_secret_home_audited(None, AuditCtx::admin(AuditOp::SecretHomeSet))
         .unwrap();
-    assert_eq!(
-        run(Some(&aft), &call, true),
-        SecretError::SecretLocalProgramsDisabled.body()
-    );
+    assert_eq!(run(Some(&aft), &call, true), result["switch_off"]);
     assert!(store.recent_auth_events(100).unwrap().is_empty());
 
     programs_on(&store);
-    assert_eq!(run(Some(&aft), &call, true), not_found_because("no_fonso"));
+    assert_eq!(run(Some(&aft), &call, true), result["no_fonso"]);
     call["stamp"] = json!(stamp(ScopeKind::Head));
     assert_eq!(run(Some(&aft), &call, true), invalid);
     call["target"]["workdir"] = json!("/work/example");
@@ -1127,18 +1125,15 @@ fn program_input_checks_caller_shape_origin_platform_home_and_switch_in_order() 
     );
     call["coverage"] = json!("scope");
     call["target"]["purpose"] = json!("x".repeat(513));
-    assert_eq!(
-        run(Some(&aft), &call, true),
-        json!({"error": {
-            "code":"limit_exceeded", "class":"permanent"
-        }})
-    );
+    assert_eq!(run(Some(&aft), &call, true), result["card_limit"]);
 }
 
 #[tokio::test]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn program_input_checks_key_before_machine_and_never_stores_a_card() {
     let _fixture = PROGRAM_INPUT_FIXTURES.lock().await;
+    let samples = program_input_refusal_samples();
+    let result = &samples["use_result"];
     for mode in ["forwarded", "fleet"] {
         let (root, store) = rig(&format!("program-input-no-card-{mode}"));
         put_basic(&store, "key");
@@ -1158,16 +1153,10 @@ async fn program_input_checks_key_before_machine_and_never_stores_a_card() {
         let mut call = program_input_params();
         for name in ["absent", "broken", "login"] {
             call["name"] = json!(name);
-            assert_eq!(
-                ask(None, call.clone()).await,
-                not_found_because("unknown_name")
-            );
+            assert_eq!(ask(None, call.clone()).await, result["unknown_name"]);
         }
         call["name"] = json!("key");
-        assert_eq!(
-            ask(None, call.clone()).await,
-            SecretError::SecretSetupIncomplete.body()
-        );
+        assert_eq!(ask(None, call.clone()).await, result["missing_machine_id"]);
         let native = program_input_fixture(&root, "archive-tool", program_input_bytes());
         let (place, _) =
             program_input_place(&store, &db, "key", &native, &native, program_input_bytes());
@@ -1235,10 +1224,7 @@ async fn program_input_checks_key_before_machine_and_never_stores_a_card() {
         )
         .unwrap();
         std::fs::remove_file(native).unwrap();
-        assert_eq!(
-            ask(Some(MACHINE), call).await,
-            json!({"error":{"code":"start_used","class":"permanent"}})
-        );
+        assert_eq!(ask(Some(MACHINE), call).await, result["start_used"]);
     }
 }
 
@@ -1279,30 +1265,30 @@ async fn program_input_resolves_before_reading_and_does_not_expose_unlisted_file
         call["target"]["sha256"] = json!(place.confirmed.sha256);
         call
     };
-    let stale = json!({"error":{"code":"program_stale","class":"transient"}});
-    let not_listed = json!({"error":{"code":"program_not_listed","class":"permanent"}});
-    let refused =
-        |reason| json!({"error":{"code":"program_refused","class":"permanent","reason":reason}});
+    let samples = program_input_refusal_samples();
+    let stale = &samples["use_result"]["stale"];
+    let not_listed = &samples["use_result"]["not_listed"];
+    let refused = |reason: &str| &samples["file_refusals"][reason];
 
-    assert_eq!(ask(call(&accepted, &oversized)).await, stale);
-    assert_eq!(ask(call(&oversized, &oversized)).await, not_listed);
-    assert_eq!(ask(call(&absent, &absent)).await, not_listed);
-    assert_eq!(ask(call(&accepted, &absent)).await, refused("missing"));
+    assert_eq!(&ask(call(&accepted, &oversized)).await, stale);
+    assert_eq!(&ask(call(&oversized, &oversized)).await, not_listed);
+    assert_eq!(&ask(call(&absent, &absent)).await, not_listed);
+    assert_eq!(&ask(call(&accepted, &absent)).await, refused("missing"));
     let not_a_directory = accepted.join("unreachable");
     assert_eq!(
-        ask(call(&accepted, &not_a_directory)).await,
+        &ask(call(&accepted, &not_a_directory)).await,
         refused("missing")
     );
     let looped = accepted.with_file_name("loop-link");
     symlink(&looped, &looped).unwrap();
-    assert_eq!(ask(call(&accepted, &looped)).await, refused("unreadable"));
+    assert_eq!(&ask(call(&accepted, &looped)).await, refused("unreadable"));
 
     fs::remove_file(&accepted).unwrap();
-    assert_eq!(ask(call(&oversized, &chosen)).await, refused("unreadable"));
+    assert_eq!(&ask(call(&oversized, &chosen)).await, refused("unreadable"));
     fs::remove_file(&chosen).unwrap();
-    assert_eq!(ask(call(&oversized, &chosen)).await, refused("missing"));
+    assert_eq!(&ask(call(&oversized, &chosen)).await, refused("missing"));
     symlink(&oversized, &chosen).unwrap();
-    assert_eq!(ask(call(&oversized, &chosen)).await, refused("too_large"));
+    assert_eq!(&ask(call(&oversized, &chosen)).await, refused("too_large"));
     let other_tool = principal("cerebellum");
     assert_eq!(
         program_input_ask(
@@ -1315,7 +1301,7 @@ async fn program_input_resolves_before_reading_and_does_not_expose_unlisted_file
         SecretError::NotFound.body()
     );
     assert_eq!(
-        program_input_ask(
+        &program_input_ask(
             &store,
             &aft,
             Some("another-machine"),
@@ -1353,9 +1339,9 @@ async fn program_input_judges_written_and_places_separately_and_value_last() {
     call["target"]["program"] = json!(file);
     call["target"]["written"] = json!(file);
     call["target"]["sha256"] = json!(place.confirmed.sha256);
-    let shell_refused =
-        json!({"error":{"code":"program_refused","class":"permanent","reason":"shell"}});
-    assert_eq!(ask(call.clone()).await, shell_refused);
+    let samples = program_input_refusal_samples();
+    let shell_refused = &samples["file_refusals"]["shell"];
+    assert_eq!(&ask(call.clone()).await, shell_refused);
     program_input_place(&store, &db, "key", &file, &file, program_input_bytes());
     assert_eq!(
         ask(call.clone()).await,
@@ -1363,7 +1349,7 @@ async fn program_input_judges_written_and_places_separately_and_value_last() {
     );
     let mut from_shell = call.clone();
     from_shell["target"]["written"] = json!(shell);
-    assert_eq!(ask(from_shell).await, shell_refused);
+    assert_eq!(&ask(from_shell).await, shell_refused);
     let places = store.list_secret_program_places(owner).unwrap();
     let good = places
         .iter()
@@ -1394,19 +1380,13 @@ async fn program_input_judges_written_and_places_separately_and_value_last() {
     call["name"] = json!("multiline");
     assert_eq!(
         ask(call.clone()).await,
-        json!({"error":{"code":"program_value_unusable","class":"permanent"}})
+        samples["use_result"]["value_unusable"]
     );
     call["target"]["sha256"] = json!("0".repeat(64));
-    assert_eq!(
-        ask(call.clone()).await,
-        json!({"error":{"code":"program_stale","class":"transient"}})
-    );
+    assert_eq!(ask(call.clone()).await, samples["use_result"]["stale"]);
     // Neither a wrong sent hash nor an unusable value can turn a list row red.
     fs::write(&file, [program_input_bytes(), b"changed"].concat()).unwrap();
-    assert_eq!(
-        ask(call).await,
-        json!({"error":{"code":"program_changed","class":"permanent"}})
-    );
+    assert_eq!(ask(call).await, samples["use_result"]["changed"]);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

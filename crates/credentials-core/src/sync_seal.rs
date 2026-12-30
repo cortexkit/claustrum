@@ -190,6 +190,7 @@ impl FeaturesEntry {
             box_id: box_id.into(),
             machine_id: box_id.into(),
             capabilities: vec![
+                PROGRAM_INPUT_CAPABILITY.into(),
                 crate::agent_secret::PORT_RULE_CAPABILITY.into(),
                 ACCOUNT_ID_CAPABILITY.into(),
                 CREDENTIAL_LINEAGE_CAPABILITY.into(),

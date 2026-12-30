@@ -1025,6 +1025,323 @@ async fn a_route_rebound_during_a_confirmed_prompt_changes_nothing_and_sends_not
     }
 }
 
+mod phone_website_edits {
+    use super::*;
+
+    const EDIT_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const NOOP_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+
+    fn body(incarnation: &str) -> Value {
+        json!({"edit_id":EDIT_ID,"name":SECRET,"incarnation":incarnation,"revision":1,
+            "scope":{"host":"x.test","path_prefix":"/reports"}})
+    }
+
+    #[tokio::test]
+    async fn asks_once_at_every_level_and_shows_the_whole_added_rule() {
+        for (i, level) in LEVELS.into_iter().enumerate() {
+            let rig = rig(185 + i as u8);
+            level.apply(&rig.store);
+            let incarnation = secret(&rig.store, SECRET);
+            let before = audit_len(&rig.store);
+            let reply = call(&rig, SECRET_EDIT, body(&incarnation)).await;
+            assert_eq!(
+                reply,
+                json!({"status":"edited","incarnation":incarnation,"revision":2})
+            );
+            let requests = requests(&rig);
+            assert_eq!(requests.len(), 1);
+            assert_one_phone_request(&requests[0], SECRET_EDIT);
+            assert_eq!(
+                requests[0]["summary"],
+                "Edit deploy-key: add x.test/reports; remove 1 website rule."
+            );
+            let audit = rig.store.read_audit(None).unwrap();
+            assert_eq!(audit.len(), before + 1);
+            let last = audit.iter().max_by_key(|row| row.seq).unwrap();
+            assert_eq!(last.op, "secret_edit");
+            assert_eq!(last.actor, format!("operator_device:fed-phone:{PHONE}"));
+            assert!(!format!("{last:?}").contains(std::str::from_utf8(KEY_CANARY).unwrap()));
+        }
+    }
+
+    #[tokio::test]
+    async fn requires_a_paired_production_phone_and_checks_edits_before_asking() {
+        assert!(is_op(SECRET_EDIT));
+        let rig = rig(189);
+        let incarnation = secret(&rig.store, SECRET);
+        let body = body(&incarnation);
+        let before = audit_len(&rig.store);
+        let mut caller = phone();
+        caller.class = ApproverClass::App;
+        caller.peer_build = None;
+        let app_roster =
+            json!({"devices":[{"class":"app","fingerprint":PHONE,"pairing_id":"app-fixture"}]});
+        let refused = call_as(&rig, &caller, Ok(app_roster), SECRET_EDIT, body.clone())
+            .await
+            .unwrap();
+        assert_eq!(code(&refused), "not_found");
+        caller.class = ApproverClass::Phone;
+        for (pairing, expected) in [
+            (json!({"devices":[]}), "phone_not_registered"),
+            (roster(), "phone_not_attested"),
+        ] {
+            let refused = call_as(&rig, &caller, Ok(pairing), SECRET_EDIT, body.clone())
+                .await
+                .unwrap();
+            assert_eq!(code(&refused), expected);
+        }
+        for (field, invalid) in [
+            ("scope", json!(null)),
+            ("scope", json!({"host":"x.test","kind":"agent_api_key"})),
+            (
+                "scope",
+                json!({"host":"x.test","location":"authorization_bearer"}),
+            ),
+            ("items", json!([])),
+            ("material_b64url", json!("not-a-value")),
+            ("v", json!(1)),
+            ("enrollment_token", json!("not-a-token")),
+        ] {
+            let mut request = body.clone();
+            request[field] = invalid;
+            assert_eq!(
+                code(&call(&rig, SECRET_EDIT, request).await),
+                "invalid_params",
+                "{field}"
+            );
+        }
+        let mut stale = body.clone();
+        stale["revision"] = json!(2);
+        stale["scope"]["kind"] = json!("agent_api_key");
+        let reply = call(&rig, SECRET_EDIT, stale).await;
+        assert_eq!(code(&reply), "row_changed");
+        assert_eq!(reply["error"]["class"], "permanent");
+        assert_eq!(reply["error"]["row"]["incarnation"], incarnation);
+        assert_eq!(reply["error"]["row"]["revision"], 1);
+        let mut gated = body;
+        gated["scope"] =
+            json!({"rules":[{"host":"x.test"},{"host":"x.test","path_prefix":"/reports"}]});
+        assert_eq!(
+            code(&call(&rig, SECRET_EDIT, gated).await),
+            "secret_multi_host_disabled"
+        );
+        assert!(requests(&rig).is_empty());
+        assert_eq!(audit_len(&rig.store), before);
+    }
+
+    #[tokio::test]
+    async fn timeout_or_route_rebind_leaves_no_edit() {
+        let rig = rig_with(190, Some(Err("timeout")), |_, _| None);
+        let incarnation = secret(&rig.store, SECRET);
+        let before = audit_len(&rig.store);
+        assert_eq!(
+            call(&rig, SECRET_EDIT, body(&incarnation)).await,
+            json!({"error":{
+                "code":"approval_unavailable","class":"transient","reason":"timeout"
+            }})
+        );
+        assert_eq!(requests(&rig).len(), 1);
+        assert_eq!(audit_len(&rig.store), before);
+        assert_eq!(
+            rig.store
+                .secret_edit_listed_row(SECRET, None)
+                .unwrap()
+                .unwrap()["revision"],
+            1
+        );
+
+        let rig = rig_with(191, Some(Ok(confirmed())), |_, epochs| {
+            Some(Box::new(move || {
+                epochs.lock().unwrap().insert(CHANNEL, EPOCH + 1);
+            }) as Hook)
+        });
+        let incarnation = secret(&rig.store, SECRET);
+        let before = audit_len(&rig.store);
+        assert_eq!(
+            call_as(
+                &rig,
+                &phone(),
+                Ok(roster()),
+                SECRET_EDIT,
+                body(&incarnation)
+            )
+            .await,
+            None
+        );
+        assert_eq!(requests(&rig).len(), 1);
+        assert_eq!(audit_len(&rig.store), before);
+        assert_eq!(
+            rig.store
+                .secret_edit_listed_row(SECRET, None)
+                .unwrap()
+                .unwrap()["revision"],
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn rechecks_the_home_and_row_after_the_answer() {
+        for remove in [false, true] {
+            let hook_audit = Arc::new(AtomicUsize::new(0));
+            let observed = hook_audit.clone();
+            let db = Arc::new(std::sync::OnceLock::<std::path::PathBuf>::new());
+            let hook_db = db.clone();
+            let rig = rig_with(192, Some(Ok(confirmed())), move |store, _| {
+                Some(Box::new(move || {
+                    if remove {
+                        store
+                            .secret_operator_delete_audited(SECRET, "fixture")
+                            .unwrap();
+                    } else {
+                        // The normal setter refuses to move a vault while it has saved keys.
+                        // Install the new serving role to exercise the edit's write-side check.
+                        rusqlite::Connection::open(hook_db.get().unwrap()).unwrap().execute(
+                            "INSERT INTO settings(name,value,updated_at_ms) VALUES('secrets.home_member',?1,0)",
+                            [HOME],
+                        ).unwrap();
+                    }
+                    observed.store(audit_len(&store), Ordering::SeqCst);
+                }) as Hook)
+            });
+            db.set(rig.db.clone()).unwrap();
+            let incarnation = secret(&rig.store, SECRET);
+            if !remove {
+                rig.store
+                    .set_federation_self_member_audited(
+                        &this_computer(),
+                        AuditCtx::admin(AuditOp::FederationSelfSet),
+                    )
+                    .unwrap();
+            }
+            let reply = call(&rig, SECRET_EDIT, body(&incarnation)).await;
+            assert_eq!(reply["error"]["class"], "permanent");
+            if remove {
+                assert_eq!(code(&reply), "row_changed");
+                assert!(reply["error"].get("row").is_none());
+            } else {
+                assert_eq!(code(&reply), "secret_home_elsewhere");
+            }
+            assert_eq!(requests(&rig).len(), 1);
+            assert_eq!(audit_len(&rig.store), hook_audit.load(Ordering::SeqCst));
+        }
+    }
+
+    #[tokio::test]
+    async fn changed_and_unchanged_receipts_survive_deletion_and_restart_on_a_new_route() {
+        use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+
+        const SEED: u8 = 193;
+        let rig = rig(SEED);
+        let incarnation = secret(&rig.store, SECRET);
+        let before = audit_len(&rig.store);
+        let changed = body(&incarnation);
+        let mut noop = changed.clone();
+        noop["edit_id"] = json!(NOOP_ID);
+        noop["scope"] = json!({"host":"x.test"});
+        assert_eq!(
+            call(&rig, SECRET_EDIT, noop.clone()).await,
+            json!({
+                "status":"edited","incarnation":incarnation,"revision":1
+            })
+        );
+        assert!(requests(&rig).is_empty());
+        assert_eq!(audit_len(&rig.store), before);
+        assert_eq!(
+            call(&rig, SECRET_EDIT, changed.clone()).await["status"],
+            "edited"
+        );
+        assert_eq!(requests(&rig).len(), 1);
+        rig.store
+            .secret_operator_delete_audited(SECRET, "fixture")
+            .unwrap();
+        let audit = audit_len(&rig.store);
+        let descriptor = StorageDescriptor {
+            module_id: credentials_core::MODULE_ID.into(),
+            storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: rig.db.to_str().unwrap().into(),
+            },
+        };
+        let Rig {
+            db,
+            _root,
+            admin,
+            surface,
+            store,
+            stand,
+            epochs,
+        } = rig;
+        drop((admin, surface, store, stand, epochs));
+        let key = MasterKey::from_bytes([SEED; MASTER_KEY_LEN]);
+        let admin_key = AdminMacKey::derive(&key);
+        let key_id = key.key_id();
+        let store = Arc::new(EncryptedStore::open(open_sqlite(&descriptor).unwrap(), key).unwrap());
+        let engine = Arc::new(RefreshEngine::new(
+            store.clone(),
+            Vec::new(),
+            Arc::new(crate::test_support::NoHttp),
+        ));
+        let admin = AdminSurface::new(
+            engine,
+            admin_key,
+            credentials_core::vault_id_for(db.parent().unwrap()).unwrap(),
+            key_id,
+        );
+        let stand = StandIn::attach(&admin, Ok(confirmed()), None);
+        let epochs = Arc::new(Mutex::new(std::collections::HashMap::from([(
+            CHANNEL + 1,
+            EPOCH + 1,
+        )])));
+        let route = Route {
+            channel: CHANNEL + 1,
+            epoch: EPOCH + 1,
+            epochs: &epochs,
+            class: ApproverClass::Phone,
+        };
+        let replay = |phone, roster, body| {
+            serve_with_roster(
+                &admin,
+                phone,
+                &route,
+                (SECRET_EDIT, body),
+                (
+                    std::future::ready(Ok(roster)),
+                    tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE,
+                ),
+                (
+                    std::future::ready(ComputerNames::default()),
+                    std::future::ready(ModuleNames::default()),
+                ),
+            )
+        };
+        let original = phone();
+        assert_eq!(
+            replay(&original, roster(), &noop).await.unwrap(),
+            json!({"status":"already_edited","incarnation":incarnation,"revision":1})
+        );
+        assert_eq!(
+            replay(&original, roster(), &changed).await.unwrap(),
+            json!({"status":"already_edited","incarnation":incarnation,"revision":2})
+        );
+        let mut mismatched = changed.clone();
+        mismatched["scope"] = noop["scope"].clone();
+        assert_eq!(
+            code(&replay(&original, roster(), &mismatched).await.unwrap()),
+            "invalid_params"
+        );
+        let mut other = phone();
+        other.fingerprint = "2".repeat(32);
+        let other_roster = json!({"devices":[{"class":"phone","fingerprint":other.fingerprint,"pairing_id":"other-fixture"}]});
+        assert_eq!(
+            code(&replay(&other, other_roster, &changed).await.unwrap()),
+            "not_found"
+        );
+        assert!(stand.requests.lock().unwrap().is_empty());
+        assert_eq!(audit_len(&store), audit);
+    }
+}
+
 #[test]
 fn phone_program_places_keep_paths_whole_and_only_shorten_the_computer_name() {
     let path = format!("/{}", "p".repeat(131));
@@ -1074,6 +1391,9 @@ mod phone_program_places {
     const HEADER: &[u8] = b"\x7fELF synthetic program ";
     #[cfg(target_os = "macos")]
     const HEADER: &[u8] = b"\xcf\xfa\xed\xfe synthetic program ";
+
+    // A list showing program places uses one background reader across all vaults.
+    static LIST_REFRESH_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn write_program(file: &Path, revision: u8) {
         fs::write(file, [HEADER, &[revision]].concat()).unwrap();
@@ -1165,10 +1485,7 @@ mod phone_program_places {
         reply
     }
 
-    #[tokio::test]
-    async fn confirms_the_file_shown_in_the_phone_list_and_retries_without_asking() {
-        let rig = rig_with_machine(173, Some(Ok(confirmed())), |_, _| None, Some(MACHINE));
-        let fixture = fixture(&rig).await;
+    async fn register_listing_phone(rig: &Rig) {
         rig.store.record_secrets_sync(false).unwrap();
         let sender = credentials_core::kem::generate_key().unwrap();
         let (deposit, _) = credentials_core::kem::public_half(&sender).unwrap();
@@ -1189,6 +1506,99 @@ mod phone_program_places {
             ).await,
             PhoneAnswer::Reply(reply) if reply == json!({"status":"stored"})
         ));
+    }
+
+    async fn finish_list_refresh() {
+        // On this test's current-thread runtime, the refresh is the only task
+        // that can outlive the list handler. If none started, there is nothing to join.
+        let metrics = tokio::runtime::Handle::current().metrics();
+        while metrics.num_alive_tasks() != 0 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn assert_list_saw_cache_and_refreshed(rig: &Rig, fixture: &Fixture, reply: Value) {
+        let listed = &reply["secrets"][0]["programs"][0];
+        assert_eq!(listed["place_id"], fixture.place.place_id, "{reply}");
+        assert_eq!(listed["state"], "ok", "the list replies from the cache");
+        finish_list_refresh().await;
+        let page = rig.admin.secret_page().await;
+        let next = rig
+            .store
+            .secret_desktop_list_with(page.inputs(), || 0)
+            .unwrap();
+        assert_eq!(next["secrets"][0]["programs"][0]["state"], "missing");
+    }
+
+    #[tokio::test]
+    async fn desktop_list_refreshes_the_program_state_for_the_next_list() {
+        let _serial = LIST_REFRESH_TEST.lock().await;
+        let rig = rig_with_machine(175, None, |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        fs::remove_file(&fixture.file).unwrap();
+        let PhoneAnswer::Reply(reply) = rig
+            .admin
+            .serve_trusted_desktop_secrets(secret_phone::LIST_OP, &json!({}))
+            .await
+        else {
+            panic!("expected a desktop list");
+        };
+        assert_list_saw_cache_and_refreshed(&rig, &fixture, reply).await;
+    }
+
+    #[tokio::test]
+    async fn phone_list_refreshes_the_program_state_for_the_next_list() {
+        let _serial = LIST_REFRESH_TEST.lock().await;
+        let rig = rig_with_machine(176, None, |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        register_listing_phone(&rig).await;
+        fs::remove_file(&fixture.file).unwrap();
+        let reply = phone_list(&rig).await;
+        assert_list_saw_cache_and_refreshed(&rig, &fixture, reply).await;
+    }
+
+    #[tokio::test]
+    async fn terminal_list_refreshes_the_program_state_for_the_next_list() {
+        use crate::admin_surface::AdminOutcome;
+        use credentials_core::admin_auth::{TranscriptParts, ADMIN_NONCE_LEN};
+
+        let _serial = LIST_REFRESH_TEST.lock().await;
+        let seed = 177;
+        let rig = rig_with_machine(seed, None, |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        fs::remove_file(&fixture.file).unwrap();
+        let body = r#"{"op":"secret.list","v":1}"#;
+        rig.admin
+            .record_bind(CHANNEL, subc_protocol::Principal::Direct);
+        let AdminOutcome::Challenge { nonce_hex, .. } = rig.admin.challenge(CHANNEL) else {
+            panic!("expected a terminal challenge");
+        };
+        assert_eq!(nonce_hex.len(), 2 * ADMIN_NONCE_LEN);
+        let nonce =
+            std::array::from_fn(|i| u8::from_str_radix(&nonce_hex[2 * i..2 * i + 2], 16).unwrap());
+        let key = MasterKey::from_bytes([seed; MASTER_KEY_LEN]);
+        let tag = AdminMacKey::derive(&key).sign(&TranscriptParts {
+            vault_id: &credentials_core::vault_id_for(rig.db.parent().unwrap()).unwrap(),
+            key_id: key.key_id(),
+            nonce: &nonce,
+            op_body: body.as_bytes(),
+        });
+        let AdminOutcome::Ok(reply) = rig
+            .admin
+            .execute(CHANNEL, body.as_bytes(), &hex(&tag))
+            .await
+        else {
+            panic!("expected a terminal list");
+        };
+        assert_list_saw_cache_and_refreshed(&rig, &fixture, reply).await;
+    }
+
+    #[tokio::test]
+    async fn confirms_the_file_shown_in_the_phone_list_and_retries_without_asking() {
+        let _serial = LIST_REFRESH_TEST.lock().await;
+        let rig = rig_with_machine(173, Some(Ok(confirmed())), |_, _| None, Some(MACHINE));
+        let fixture = fixture(&rig).await;
+        register_listing_phone(&rig).await;
         let ticket = rig
             .store
             .begin_secret_program_reading(fixture.owner(), &fixture.place.place_id)
@@ -1198,6 +1608,7 @@ mod phone_program_places {
             .complete_secret_program_reading(ticket, &observed)
             .unwrap();
         let page = phone_list(&rig).await;
+        finish_list_refresh().await;
         let listed = &page["secrets"][0]["programs"][0];
         assert_eq!(listed["state"], "changed", "{page}");
         let mut confirm = fixture.remove();

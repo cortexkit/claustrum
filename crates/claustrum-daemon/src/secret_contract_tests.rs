@@ -1021,12 +1021,21 @@ async fn secret_list_request_and_result_key_sets_match_the_contract() {
         let expected = (secret["kind"] == "agent_api_key").then(|| json!([]));
         assert_eq!(secret.get("programs"), expected.as_ref());
     }
-    // The live list adds revisions and program places to the published example.
+    // The live list adds to the published example: revisions, program places, and what an
+    // edit would keep.
     let reply = secret_shape(&listed);
     let golden = secret_shape(&secret_golden("list.result"));
     assert!(golden.is_subset(&reply), "the reply lacks a golden key: {listed}");
     let newer: std::collections::BTreeSet<String> = reply.difference(&golden).cloned().collect();
-    let expected_newer = ["secrets[].programs".into(), "secrets[].revision".into()].into();
+    let expected_newer = [
+        "secrets[].edit_keeps",
+        "secrets[].edit_keeps.automations",
+        "secrets[].edit_keeps.permissions",
+        "secrets[].programs",
+        "secrets[].revision",
+    ]
+    .map(String::from)
+    .into();
     assert_eq!(newer, expected_newer, "unexpected keys on the live list");
     // The permanent grant omits its expiry; the hour grant carries one.
     let grants: Vec<&serde_json::Value> = listed["secrets"]

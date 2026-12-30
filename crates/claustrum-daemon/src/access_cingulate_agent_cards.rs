@@ -343,15 +343,17 @@ pub(super) async fn run_pass(
     if !candidates.is_empty() {
         let initial = async {
             if candidates.iter().any(|card| !card.program_input) {
+                // Boxed like the reads below: a pass runs deep inside a request, and these
+                // calls held inline fill most of a thread's stack in a debug build.
                 Some(
-                    FilingReadiness::read(
+                    Box::pin(FilingReadiness::read(
                         cingulate,
                         store,
                         candidates
                             .iter()
                             .any(|card| card.has_hour && card.attempts == 0),
                         candidates.iter().any(|card| card.unsent_login),
-                    )
+                    ))
                     .await,
                 )
             } else {
@@ -360,7 +362,7 @@ pub(super) async fn run_pass(
         };
         let (initial, program_ready) = tokio::join!(initial, async {
             candidates.iter().any(|card| card.program_input)
-                && cingulate.program_input_ready().await
+                && Box::pin(cingulate.program_input_ready()).await
         });
         let mut filed_in_pass = false;
         for card in candidates {
@@ -375,7 +377,13 @@ pub(super) async fn run_pass(
             // app or Approvals to change. Cards without an hour grant keep the original snapshot.
             let current;
             let readiness = if card.has_hour && filed_in_pass {
-                current = FilingReadiness::read(cingulate, store, unsent, card.unsent_login).await;
+                current = Box::pin(FilingReadiness::read(
+                    cingulate,
+                    store,
+                    unsent,
+                    card.unsent_login,
+                ))
+                .await;
                 Some(&current)
             } else {
                 initial.as_ref()

@@ -55,6 +55,12 @@ pub fn project_legacy_secret_list(result: &mut Value) {
     }
 }
 
+/// The rows of `permissions.list` as they were before they named the websites that a
+/// permission still covers.
+pub fn project_legacy_permissions(result: &mut Value) {
+    remove_covers(result);
+}
+
 fn remove_covers(row: &mut Value) {
     for array in ["grants", "flow_grants", "fleet_grants"] {
         if let Some(grants) = row.get_mut(array).and_then(Value::as_array_mut) {

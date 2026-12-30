@@ -265,6 +265,46 @@ fn a_marked_value_edit_publishes_only_after_clearing_the_mark() {
 }
 
 #[test]
+fn edit_admission_stays_current_until_the_sqlite_commit() {
+    use std::sync::{Arc, Mutex, TryLockError};
+
+    let (_root, store) = rig("edit-route-guard", 38);
+    let incarnation = put(
+        &store,
+        &api(json!({"host":"api.test"})),
+        &new_material(),
+        true,
+    );
+    let scope = json!({"host":"x.test"});
+    let edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&scope),
+        material_b64url: None,
+        items: None,
+    };
+    let review = question(&store, &edit);
+    let route = Arc::new(Mutex::new(()));
+    let on_commit = Arc::clone(&route);
+    store
+        .with_raw_writer_mut(|conn| {
+            // A rebind must still be excluded when SQLite starts the commit, not
+            // just when the store checks the request at the start of the write.
+            conn.commit_hook(Some(move || {
+                !matches!(on_commit.try_lock(), Err(TryLockError::WouldBlock))
+            }))
+        })
+        .unwrap();
+    let reply = store
+        .commit_secret_edit(&edit, CALLER, &review, &|_| Ok(route.lock().unwrap()))
+        .unwrap();
+    assert_eq!(reply.revision, 2);
+    assert!(route.try_lock().is_ok());
+}
+
+#[test]
 fn the_commit_rechecks_the_mark_admission_and_disappearance() {
     let (_root, store) = rig("edit-raced", 38);
     let incarnation = put(
@@ -285,7 +325,7 @@ fn the_commit_rechecks_the_mark_admission_and_disappearance() {
     };
     let review = question(&store, &edit);
     let audit = store.read_audit(None).unwrap();
-    let lost = |_: &Connection| Err(StoreOpError::NotFound);
+    let lost = |_: &Connection| Err::<(), _>(StoreOpError::NotFound);
     assert!(matches!(
         store.commit_secret_edit(&edit, CALLER, &review, &lost),
         Err(SecretEditError::Store(StoreOpError::NotFound))

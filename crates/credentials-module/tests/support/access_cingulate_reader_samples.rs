@@ -690,7 +690,8 @@ async fn removal_calls(f: &Fixture, grants: &[String; 3]) -> Vec<Value> {
     // `permissions.revoke` names a permission row as `permissions.list` lists it. The local
     // operator sends both as signed admin ops, as `ck auth permissions` does.
     let list = json!({"op":"permissions.list","v":1});
-    let listed = admin(f, &list).await;
+    let mut listed = admin(f, &list).await;
+    crate::test_support::project_legacy_permissions(&mut listed);
     let mut steps = vec![call(OP_ADMIN_OP, &list, &listed)];
     let id = permission_id(&listed).unwrap_or_else(|| grants[2].clone());
     let params = json!({"op":"permissions.revoke","v":1,"id":id});

@@ -5,6 +5,16 @@ use crate::program_place_reading::valid_program_path;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::fmt::Write as _;
 
+#[path = "store_secret_program_places/operations.rs"]
+mod operations;
+#[path = "store_secret_program_places/wire.rs"]
+mod wire;
+pub use operations::{
+    ProgramPlaceOperationError, ProgramPlaceSelection, ProgramPlaceUpdate, ProgramPlaceUpdatePlan,
+    ProgramPlaceUpdateTarget,
+};
+pub use wire::AdminSecretProgramOp;
+
 #[path = "store_secret_program_places/reading.rs"]
 mod reading;
 pub use reading::{SecretProgramLastReading, SecretProgramPlaceState, SecretProgramReadingTicket};

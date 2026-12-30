@@ -67,6 +67,233 @@ fn is_hex_id(id: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn program_place_updates_read_again_and_audit_only_committed_changes() {
+    use std::{
+        fs,
+        os::unix::fs::{symlink, PermissionsExt},
+    };
+    use ProgramPlaceUpdatePlan::{Change, Unchanged};
+    use ProgramPlaceUpdateTarget::{Add, Confirm};
+
+    let (root, store) = rig("program-place-operations", 52);
+    store
+        .set_secret_local_programs_audited(
+            true,
+            crate::audit::AuditCtx::admin(crate::audit::AuditOp::SecretLocalProgramsSet),
+        )
+        .unwrap();
+    let incarnation = put(&store, &api_key("sample", "authorization_bearer"));
+    let owner = owner("sample", &incarnation);
+    let root = fs::canonicalize(&*root).unwrap();
+    let make = |name| {
+        let file = root.join(name);
+        #[cfg(target_os = "linux")]
+        let content = b"\x7fELF synthetic program";
+        #[cfg(target_os = "macos")]
+        let content = b"\xcf\xfa\xed\xfe synthetic program";
+        fs::write(&file, content).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        file
+    };
+    let a = make("backup-a");
+    let b = make("backup-b");
+    let chosen = root.join("backup-tool");
+    let point_to = |file: &Path| {
+        if chosen.is_symlink() {
+            fs::remove_file(&chosen).unwrap();
+        }
+        symlink(file, &chosen).unwrap();
+    };
+    let path = chosen.to_str().unwrap();
+    point_to(&a);
+    let audit = || {
+        store
+            .with_raw_conn(|conn| {
+                conn.prepare(
+                    "SELECT op, credential_id, actor, payload_hash FROM audit_log
+                      WHERE op LIKE 'secret_program_%' ORDER BY seq",
+                )?
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+    };
+    let selected = store.check_secret_program(path).await.unwrap();
+    assert_eq!(selected.file, a.to_str().unwrap());
+    assert!(audit().is_empty());
+    let first = ProgramPlaceSelection {
+        file: &selected.file,
+        sha256: &selected.sha256,
+    };
+    let second = ProgramPlaceSelection {
+        file: b.to_str().unwrap(),
+        ..first
+    };
+    let add = Add { path };
+
+    // The target changed to the same bytes at a different resolved path before the first read.
+    point_to(&b);
+    assert!(matches!(
+        store.prepare_secret_program_update(owner, add, first).await,
+        Err(ProgramPlaceOperationError::Place(
+            SecretProgramPlaceError::ProgramChanged
+        ))
+    ));
+    point_to(&a);
+    let Change(plan) = store
+        .prepare_secret_program_update(owner, add, first)
+        .await
+        .unwrap()
+    else {
+        panic!("a new place needs confirmation");
+    };
+    point_to(&b);
+    assert!(matches!(
+        store
+            .finish_secret_program_update(plan, "fixture", || NOW, || true)
+            .await,
+        Err(ProgramPlaceOperationError::Place(
+            SecretProgramPlaceError::ProgramChanged
+        ))
+    ));
+    assert!(store.list_secret_program_places(owner).unwrap().is_empty());
+    assert!(audit().is_empty());
+
+    point_to(&a);
+    let Change(plan) = store
+        .prepare_secret_program_update(owner, add, first)
+        .await
+        .unwrap()
+    else {
+        panic!("a refused add must not leave a place");
+    };
+    assert!(matches!(
+        store
+            .finish_secret_program_update(plan, "fixture", || NOW, || false)
+            .await,
+        Err(ProgramPlaceOperationError::RouteClosed)
+    ));
+    assert!(store.list_secret_program_places(owner).unwrap().is_empty());
+    let Change(plan) = store
+        .prepare_secret_program_update(owner, add, first)
+        .await
+        .unwrap()
+    else {
+        panic!("a closed route must not leave a place");
+    };
+    let place = store
+        .finish_secret_program_update(plan, "fixture", || NOW, || true)
+        .await
+        .unwrap();
+    assert_eq!(
+        place.body(),
+        serde_json::json!({"path":path,"place_id":place.place_id,
+        "file":selected.file,"size":selected.size,"sha256":selected.sha256,"state":"ok"})
+    );
+    let confirm = Confirm {
+        place_id: &place.place_id,
+    };
+
+    point_to(&b);
+    let Unchanged(retry) = store
+        .prepare_secret_program_update(owner, add, first)
+        .await
+        .unwrap()
+    else {
+        panic!("a lost add reply must not ask again");
+    };
+    assert_eq!(retry.confirmation_id, place.confirmation_id);
+    assert_eq!(retry.body()["state"], "changed");
+    assert_eq!(retry.body()["found"]["file"], second.file);
+    assert!(matches!(
+        store
+            .prepare_secret_program_update(owner, add, second)
+            .await,
+        Err(ProgramPlaceOperationError::Place(
+            SecretProgramPlaceError::ProgramChanged
+        ))
+    ));
+    let Change(plan) = store
+        .prepare_secret_program_update(owner, confirm, second)
+        .await
+        .unwrap()
+    else {
+        panic!("a new file needs confirmation");
+    };
+    point_to(&a);
+    assert!(matches!(
+        store
+            .finish_secret_program_update(plan, "fixture", || NOW, || true)
+            .await,
+        Err(ProgramPlaceOperationError::Place(
+            SecretProgramPlaceError::ProgramChanged
+        ))
+    ));
+    assert_eq!(
+        store.list_secret_program_places(owner).unwrap()[0].body(),
+        place.body()
+    );
+
+    point_to(&b);
+    let Change(plan) = store
+        .prepare_secret_program_update(owner, confirm, second)
+        .await
+        .unwrap()
+    else {
+        panic!("a refused confirmation must not change the pinned file");
+    };
+    let changed = store
+        .finish_secret_program_update(plan, "fixture", || NOW, || true)
+        .await
+        .unwrap();
+    assert_eq!(changed.place_id, place.place_id);
+    assert_ne!(changed.confirmation_id, place.confirmation_id);
+    assert_eq!(changed.confirmed.file, second.file);
+    let Unchanged(retry) = store
+        .prepare_secret_program_update(owner, confirm, second)
+        .await
+        .unwrap()
+    else {
+        panic!("a lost confirm reply must not ask again");
+    };
+    assert_eq!(retry.confirmation_id, changed.confirmation_id);
+    for expected in [true, false] {
+        assert_eq!(
+            store.remove_secret_program_audited(owner, &place.place_id, "fixture", true, || true),
+            Ok(expected)
+        );
+    }
+    let mut fields = Vec::new();
+    for field in [incarnation.as_bytes(), place.place_id.as_bytes()] {
+        fields.extend_from_slice(&32u64.to_le_bytes());
+        fields.extend_from_slice(field);
+    }
+    let hash = crate::store::sha256_hex_of_bytes(&fields);
+    assert_eq!(
+        audit(),
+        [
+            "secret_program_add",
+            "secret_program_confirm",
+            "secret_program_remove"
+        ]
+        .map(|op| (
+            op.into(),
+            "secret|sample".into(),
+            "fixture".into(),
+            hash.clone()
+        ))
+    );
+}
+
 #[test]
 fn program_reading_completion_keeps_the_later_read_and_the_current_confirmation() {
     use crate::program_place_reading::{ProgramReading, ProgramRefusal};

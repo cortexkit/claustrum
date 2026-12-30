@@ -45,6 +45,10 @@ use credentials_core::federation::{
 use credentials_core::key::KeyId;
 use credentials_core::secret::Secret;
 use credentials_core::settings::TerminalWidening;
+use credentials_core::store::secret_program_places::{
+    AdminSecretProgramOp, ProgramPlaceOperationError, ProgramPlaceSelection,
+    ProgramPlaceUpdatePlan, ProgramPlaceUpdateTarget, SecretProgramPlaceOwner,
+};
 use credentials_core::store::{
     flow_entries::FlowPinCarryPlan, parse_declared_grants, DeclaredGrantSet, EncryptedStore,
     IncarnationFence, SettingsRefSet, ShownRevokeRequest, StoreOpError,
@@ -1532,6 +1536,21 @@ impl AdminSurface {
         // Operator permissions calls use the same authenticated transcript as admin writes.
         // The provider's public parameters remain unchanged for Cingulate.
         if let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(op_body) {
+            if body["op"]
+                .as_str()
+                .is_some_and(AdminSecretProgramOp::recognizes)
+            {
+                let Ok(op) = serde_json::from_slice::<AdminSecretProgramOp>(op_body) else {
+                    return refused("invalid_params", "permanent", None);
+                };
+                if !op.is_v1() {
+                    return refused("invalid_params", "permanent", None);
+                }
+                return match self.execute_secret_program(channel, epoch, op).await {
+                    Ok(reply) => AdminOutcome::Ok(reply),
+                    Err(error) => program_place_refusal(error),
+                };
+            }
             // Only this read is available here, not the other phone or desktop
             // operations. Recheck the bind after refreshing peer reports.
             if body["op"] == crate::secret_phone::LIST_OP {
@@ -1692,6 +1711,87 @@ impl AdminSurface {
     /// The question before a key is sent to another computer, with that computer's name.
     /// `None` when nobody is asked, or when the name isn't known: the store's own wording
     /// then names the member id.
+    async fn execute_secret_program(
+        &self,
+        channel: u16,
+        epoch: u32,
+        op: AdminSecretProgramOp,
+    ) -> Result<serde_json::Value, ProgramPlaceOperationError> {
+        use AdminSecretProgramOp::{Add, Check, Confirm, Remove};
+        use ProgramPlaceUpdateTarget as Target;
+        let live = || self.while_direct(channel, epoch, || ()).is_some();
+        if !live() {
+            return Err(ProgramPlaceOperationError::RouteClosed);
+        }
+        let store = self.engine.store();
+        let owner = |name, incarnation| SecretProgramPlaceOwner {
+            machine_id: self.fleet_machine.as_deref(),
+            name,
+            incarnation,
+        };
+        let (owner, target, selection) = match &op {
+            Check { path, .. } => {
+                return Ok(store.check_secret_program(path).await?.check_body(path))
+            }
+            Remove {
+                name,
+                incarnation,
+                place_id,
+                ..
+            } => {
+                let removed = store.remove_secret_program_audited(
+                    owner(name, incarnation),
+                    place_id,
+                    ROUTE_ADMIN_ACTOR,
+                    true,
+                    live,
+                )?;
+                return Ok(serde_json::json!({"removed":removed}));
+            }
+            Add {
+                name,
+                incarnation,
+                path,
+                file,
+                sha256,
+                ..
+            } => (
+                owner(name, incarnation),
+                Target::Add { path },
+                ProgramPlaceSelection { file, sha256 },
+            ),
+            Confirm {
+                name,
+                incarnation,
+                place_id,
+                file,
+                sha256,
+                ..
+            } => (
+                owner(name, incarnation),
+                Target::Confirm { place_id },
+                ProgramPlaceSelection { file, sha256 },
+            ),
+        };
+        let place = match store
+            .prepare_secret_program_update(owner, target, selection)
+            .await?
+        {
+            ProgramPlaceUpdatePlan::Unchanged(place) => place,
+            ProgramPlaceUpdatePlan::Change(change) => {
+                store
+                    .finish_secret_program_update(
+                        change,
+                        ROUTE_ADMIN_ACTOR,
+                        crate::secret_phone::approval_clock(),
+                        live,
+                    )
+                    .await?
+            }
+        };
+        Ok(serde_json::json!({"program":place.body()}))
+    }
+
     async fn transfer_question(&self, op: &AdminOpBody) -> Option<String> {
         use crate::manage_phone::{Fill, Sentence};
         let AdminOpBody::TransferSend {
@@ -2816,6 +2916,14 @@ fn approval_unavailable(reason: &str) -> AdminOutcome {
     refused("approval_unavailable", "transient", None).with_detail(&format!("reason={reason}"))
 }
 
+fn program_place_refusal(error: ProgramPlaceOperationError) -> AdminOutcome {
+    let reply = refused(error.code(), error.class(), error.remedy_member());
+    match error.reason() {
+        Some(reason) => reply.with_detail(&format!("reason={reason}")),
+        None => reply,
+    }
+}
+
 impl AdminOutcome {
     /// Append `detail` to a refusal's text; any other outcome is returned unchanged.
     pub(crate) fn with_detail(self, detail: &str) -> Self {
@@ -3226,6 +3334,190 @@ mod tests {
         let body = op.to_bytes().unwrap();
         let (tag, _) = challenge_and_sign(rig, 5, std::str::from_utf8(&body).unwrap());
         rig.admin.execute(5, &body, &tag).await
+    }
+
+    #[test]
+    fn program_place_refusal_details_are_exact_for_terminal() {
+        use credentials_core::program_place_reading::ProgramRefusal;
+        use credentials_core::store::secret_program_places::SecretProgramPlaceError as E;
+        use ProgramPlaceOperationError as O;
+        const HOME: &str = "fed-computer:22222222222222222222222222222222";
+        for (error, expected) in [
+            (E::InvalidParams.into(), "invalid_params/permanent"),
+            (E::WrongKind.into(), "invalid_params/permanent"),
+            (E::NotFound.into(), "not_found/permanent"),
+            (E::RowChanged.into(), "row_changed/permanent"),
+            (E::ProgramChanged.into(), "program_changed/permanent"),
+            (
+                E::TooManyPrograms.into(),
+                "limit_exceeded/permanent: reason=too_many_programs",
+            ),
+            (
+                E::SetupIncomplete.into(),
+                "secret_setup_incomplete/permanent",
+            ),
+            (E::Store.into(), "store_error/transient"),
+            (
+                O::Refused(ProgramRefusal::Missing),
+                "program_refused/permanent: reason=missing",
+            ),
+            (
+                O::Refused(ProgramRefusal::Unreadable),
+                "program_refused/permanent: reason=unreadable",
+            ),
+            (
+                O::Refused(ProgramRefusal::TooLarge),
+                "program_refused/permanent: reason=too_large",
+            ),
+            (
+                O::Refused(ProgramRefusal::PathUnsafe),
+                "program_refused/permanent: reason=path_unsafe",
+            ),
+            (O::ValueUnusable, "program_value_unusable/permanent"),
+            (O::UnsupportedPlatform, "unsupported_platform/permanent"),
+            (O::Disabled, "secret_local_programs_disabled/permanent"),
+            (
+                O::RouteClosed,
+                "approval_unavailable/transient: reason=route_closed",
+            ),
+            (
+                O::RemoteSetupIncomplete(None),
+                "remote_setup_incomplete/permanent",
+            ),
+            (
+                O::HomeElsewhere(HOME.into()),
+                concat!(
+                    "secret_home_elsewhere/permanent: remedy_member=",
+                    "fed-computer:22222222222222222222222222222222"
+                ),
+            ),
+        ] {
+            assert_eq!(approval_refusal(program_place_refusal(error)), expected);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn program_place_ops_require_the_admin_mac_and_use_closed_v1_bodies() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
+        use serde_json::json;
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        const MACHINE: &str = "11111111111111111111111111111111";
+        const HOME: &str = "fed-computer:22222222222222222222222222222222";
+        let mut rig = rig(158);
+        rig.admin.fleet_machine = Some(MACHINE.into());
+        rig.admin.record_bind(5, Principal::Direct);
+        let send = |body: serde_json::Value| {
+            let body = body.to_string();
+            let rig = &rig;
+            async move {
+                let (tag, _) = challenge_and_sign(rig, 5, &body);
+                rig.admin.execute(5, body.as_bytes(), &tag).await
+            }
+        };
+        let path = rig._root.join("backup-tool");
+        #[cfg(target_os = "linux")]
+        let bytes = b"\x7fELF synthetic program";
+        #[cfg(target_os = "macos")]
+        let bytes = b"\xcf\xfa\xed\xfe synthetic program";
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let check = json!({"op":"admin.secret_program_check","v":1,"path":path});
+        let check_body = check.to_string();
+        let (tag, _) = challenge_and_sign(&rig, 5, &check_body);
+        let wrong_tag = hex(&[0; 32]);
+        assert_eq!(
+            approval_refusal(
+                rig.admin
+                    .execute(5, check_body.as_bytes(), &wrong_tag)
+                    .await
+            ),
+            "auth failed"
+        );
+        assert_eq!(
+            approval_refusal(rig.admin.execute(5, check_body.as_bytes(), &tag).await),
+            "secret_local_programs_disabled/permanent"
+        );
+
+        rig.store
+            .set_federation_self_member_audited(
+                &format!("fed-computer:{MACHINE}"),
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        rig.store
+            .set_secret_home_audited(Some(HOME), AuditCtx::admin(AuditOp::SecretHomeSet))
+            .unwrap();
+        let sha = "00".repeat(32);
+        for body in [
+            check.clone(),
+            json!({"op":"admin.secret_program_add","v":1,"name":"fixture","incarnation":MACHINE,"path":path,"file":path,"sha256":sha}),
+            json!({"op":"admin.secret_program_confirm","v":1,"name":"fixture","incarnation":MACHINE,"place_id":MACHINE,"file":path,"sha256":sha}),
+        ] {
+            assert_eq!(
+                approval_refusal(send(body).await),
+                format!("secret_home_elsewhere/permanent: remedy_member={HOME}")
+            );
+        }
+        rig.store
+            .set_secret_home_audited(None, AuditCtx::admin(AuditOp::SecretHomeSet))
+            .unwrap();
+        rig.store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        let AdminOutcome::Ok(checked) = send(check.clone()).await else {
+            panic!("expected a reading")
+        };
+        assert_eq!(checked["size"], bytes.len());
+        let put =
+            AdminOpBody::SecretPut(credentials_core::admin_ops::SecretPutBody::programs_only(
+                "fixture".into(),
+                URL_SAFE_NO_PAD.encode(
+                    deposit_plaintext(&SecretMaterial::ApiKey(b"test-only".to_vec().into()))
+                        .expose(),
+                ),
+                None,
+            ));
+        let AdminOutcome::Ok(created) = execute_direct(&rig, &put).await else {
+            panic!("expected a saved key");
+        };
+        let add = json!({"op":"admin.secret_program_add","v":1,"name":"fixture","incarnation":created["incarnation"],"path":path,"file":checked["file"],"sha256":checked["sha256"]});
+        let AdminOutcome::Ok(added) = send(add.clone()).await else {
+            panic!("expected a place")
+        };
+        assert_eq!(added["program"]["state"], "ok");
+        let confirm = json!({"op":"admin.secret_program_confirm","v":1,"name":"fixture","incarnation":created["incarnation"],"place_id":added["program"]["place_id"],"file":checked["file"],"sha256":checked["sha256"]});
+        let remove = json!({"op":"admin.secret_program_remove","v":1,"name":"fixture","incarnation":created["incarnation"],"place_id":added["program"]["place_id"]});
+        for mut body in [check, add, confirm.clone(), remove.clone()] {
+            body["v"] = json!(2);
+            assert_eq!(
+                approval_refusal(send(body.clone()).await),
+                "invalid_params/permanent"
+            );
+            body["v"] = json!(1);
+            body["extra"] = json!(true);
+            assert_eq!(
+                approval_refusal(send(body).await),
+                "invalid_params/permanent"
+            );
+        }
+        assert!(matches!(send(confirm).await, AdminOutcome::Ok(reply) if reply == added));
+        rig.store
+            .set_secret_local_programs_audited(
+                false,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        for expected in [true, false] {
+            assert!(
+                matches!(send(remove.clone()).await, AdminOutcome::Ok(reply) if reply == json!({"removed":expected}))
+            );
+        }
     }
 
     const ACCOUNT_SIGNING_ID: &str = "signing:ck-account-machine:1";

@@ -18,6 +18,7 @@ pub fn valid_program_path(path: &str) -> bool {
         && !path.chars().any(|c| {
             c.is_control()
                 || (c != ' ' && c.is_whitespace())
+                || c == '\u{2800}'
                 || CodePointMapData::<props::GeneralCategory>::new().get(c)
                     == props::GeneralCategory::Format
                 || CodePointSetData::new::<props::DefaultIgnorableCodePoint>().contains(c)
@@ -159,6 +160,7 @@ mod tests {
             "/a\u{a0}b",
             "/a\u{200b}b",
             "/a\u{202e}b",
+            "/a\u{2800}b",
             "/a\u{3164}b",
             "/a\u{fe0f}b",
         ] {

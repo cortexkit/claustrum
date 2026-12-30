@@ -3,6 +3,7 @@ use super::{SecretProgramFile, SecretProgramPlace, SecretProgramPlaceOwner};
 use crate::program_place_reading::{
     read_program_path, ProgramFileIdentity, ProgramReadError, ProgramReading, ProgramRefusal,
 };
+use rusqlite::Connection;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SecretProgramPlaceState {
@@ -103,19 +104,28 @@ impl EncryptedStore {
         ticket: SecretProgramReadingTicket,
         reading: &ProgramReading,
     ) -> PlaceResult<bool> {
-        let state = match reading.refusal() {
-            Some(ProgramRefusal::Missing) => SecretProgramPlaceState::Missing,
-            Some(_) => SecretProgramPlaceState::Refused,
-            None => match as_file(reading) {
-                Some(file) if file == ticket.place.confirmed => SecretProgramPlaceState::Ok,
-                Some(_) => SecretProgramPlaceState::Changed,
-                None => return Err(Refusal::InvalidParams),
-            },
-        };
-        self.epoch_fenced_transaction(|tx| {
-            let identity = reading.identity();
-            let changed = tx.execute(
-                "UPDATE secret_program_places SET reading_completed = ?5, reading_file = ?6,
+        self.epoch_fenced_transaction(|tx| store_reading(tx, &ticket, reading))
+            .map_err(|_| Refusal::Store)?
+    }
+}
+
+pub(super) fn store_reading(
+    tx: &Connection,
+    ticket: &SecretProgramReadingTicket,
+    reading: &ProgramReading,
+) -> super::TxResult<bool> {
+    let state = match reading.refusal() {
+        Some(ProgramRefusal::Missing) => SecretProgramPlaceState::Missing,
+        Some(_) => SecretProgramPlaceState::Refused,
+        None => match as_file(reading) {
+            Some(file) if file == ticket.place.confirmed => SecretProgramPlaceState::Ok,
+            Some(_) => SecretProgramPlaceState::Changed,
+            None => return Ok(Err(Refusal::InvalidParams)),
+        },
+    };
+    let identity = reading.identity();
+    let changed = tx.execute(
+        "UPDATE secret_program_places SET reading_completed = ?5, reading_file = ?6,
                      reading_device = ?7, reading_inode = ?8, reading_size = ?9,
                      reading_ctime = ?10, reading_ctime_nsec = ?11, reading_sha256 = ?12,
                      reading_rule_version = ?13, reading_state = ?14, reading_reason = ?15
@@ -123,31 +133,55 @@ impl EncryptedStore {
                    AND confirmation_id = ?4 AND reading_completed < ?5
                    AND EXISTS (SELECT 1 FROM agent_secrets WHERE incarnation = ?3
                                AND kind = 'agent_api_key' AND state = 'active')",
-                params![
-                    ticket.place.place_id,
-                    ticket.machine_id,
-                    ticket.incarnation,
-                    ticket.place.confirmation_id,
-                    ticket.sequence,
-                    reading.file(),
-                    identity.map(|id| id.device as i64),
-                    identity.map(|id| id.inode as i64),
-                    identity.map(|id| sql_i64(id.size)).transpose()?,
-                    identity.map(|id| id.ctime),
-                    identity.map(|id| id.ctime_nsec),
-                    reading.sha256(),
-                    reading.rule_version,
-                    state.as_str(),
-                    reading.refusal().map(ProgramRefusal::code),
-                ],
-            )?;
-            Ok(Ok(changed != 0))
-        })
-        .map_err(|_| Refusal::Store)?
-    }
+        params![
+            ticket.place.place_id,
+            ticket.machine_id,
+            ticket.incarnation,
+            ticket.place.confirmation_id,
+            ticket.sequence,
+            reading.file(),
+            identity.map(|id| id.device as i64),
+            identity.map(|id| id.inode as i64),
+            identity.map(|id| sql_i64(id.size)).transpose()?,
+            identity.map(|id| id.ctime),
+            identity.map(|id| id.ctime_nsec),
+            reading.sha256(),
+            reading.rule_version,
+            state.as_str(),
+            reading.refusal().map(ProgramRefusal::code),
+        ],
+    )?;
+    Ok(Ok(changed != 0))
 }
 
-fn as_file(reading: &ProgramReading) -> Option<SecretProgramFile> {
+pub(super) fn initialize_reading(
+    tx: &Connection,
+    owner: SecretProgramPlaceOwner<'_>,
+    place: &SecretProgramPlace,
+    reading: &ProgramReading,
+) -> super::TxResult<bool> {
+    let Some(machine_id) = owner.machine_id else {
+        return Ok(Err(Refusal::SetupIncomplete));
+    };
+    let sequence = tx.query_row(
+        "UPDATE secret_program_places SET reading_started = reading_started + 1
+         WHERE place_id = ?1 RETURNING reading_started",
+        [&place.place_id],
+        |row| row.get(0),
+    )?;
+    store_reading(
+        tx,
+        &SecretProgramReadingTicket {
+            place: place.clone(),
+            machine_id: machine_id.into(),
+            incarnation: owner.incarnation.into(),
+            sequence,
+        },
+        reading,
+    )
+}
+
+pub(super) fn as_file(reading: &ProgramReading) -> Option<SecretProgramFile> {
     Some(SecretProgramFile {
         file: reading.file()?.to_owned(),
         size: reading.identity()?.size,

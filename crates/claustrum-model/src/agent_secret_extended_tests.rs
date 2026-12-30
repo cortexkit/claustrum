@@ -242,7 +242,7 @@ fn extended_and_legacy_rows_require_their_own_body_versions() {
 }
 
 #[test]
-fn extended_v3_statement_vectors_use_real_builders_and_pin_jcs_and_digest() {
+fn multi_host_statement_vectors_use_real_builders_and_pin_jcs_and_digest() {
     const REQUEST: &str = "01HF7YAT000000000000000001";
     const HOME: &str = "fed-computer:22222222222222222222222222222222";
     const INCARNATION: &str = "00000000000000000000000000000149";
@@ -286,24 +286,46 @@ fn extended_v3_statement_vectors_use_real_builders_and_pin_jcs_and_digest() {
                 .as_str()
                 .or_else(|| setup["asking_member_id"].as_str())
                 .unwrap();
-            let flow = FlowIdentity {
-                flow_id: case["params"]["flow"]["flow_id"]
-                    .as_str()
-                    .unwrap_or("daily-fetch")
-                    .to_owned(),
-                version: 7,
-                code_hash: "0123456789abcdef".repeat(4),
-                install_id: "install-A".into(),
-            };
             let mut statement = if flow_case {
+                let request = case.get("params").or_else(|| setup.get("pending_request"));
+                let (flow, methods) = if kind == "agent_api_key" {
+                    let request = request.unwrap();
+                    (
+                        serde_json::from_value(request["flow"].clone()).unwrap(),
+                        Some(
+                            serde_json::from_value::<Vec<String>>(request["methods"].clone())
+                                .unwrap(),
+                        ),
+                    )
+                } else {
+                    (
+                        FlowIdentity {
+                            flow_id: "daily-fetch".into(),
+                            version: 7,
+                            code_hash: "0123456789abcdef".repeat(4),
+                            install_id: "install-A".into(),
+                        },
+                        None,
+                    )
+                };
+                // The reserved-tag refusal is based on the stored scope, before narrowing.
+                let reviewed = if kind == "agent_api_key" && case.get("statement").is_some() {
+                    Some(requested_api_flow_scope(
+                        &scope,
+                        &request.unwrap()["target"],
+                        stored["location"].as_str().unwrap(),
+                    ))
+                } else {
+                    None
+                };
                 let result = flow_approval_statement_for_asker(
                     REQUEST,
                     HOME,
                     INCARNATION,
                     name,
                     &flow,
-                    &scope,
-                    (kind == "agent_api_key").then_some(["POST".into(), "GET".into()].as_slice()),
+                    reviewed.as_ref().unwrap_or(&scope),
+                    methods.as_deref(),
                     EXPIRY,
                     asker,
                 );
@@ -376,4 +398,23 @@ fn extended_v3_statement_vectors_use_real_builders_and_pin_jcs_and_digest() {
     }
     assert_eq!(statements, 22);
     assert_eq!(refusals, 4);
+}
+
+fn requested_api_flow_scope(stored: &SecretScope, target: &Value, location: &str) -> SecretScope {
+    let host = target["host"].as_str().unwrap();
+    let path = target["path"].as_str().unwrap();
+    let target = UseTarget::ApiKey {
+        scheme: target["scheme"].as_str().unwrap().into(),
+        host: host.into(),
+        port: target["port"].as_u64().unwrap().try_into().unwrap(),
+        path: path.into(),
+        query: None,
+    };
+    target.validate().unwrap();
+    assert!(target.matches(stored));
+    let mut rule = json!({"host":host});
+    if path != "/" {
+        rule["path_prefix"] = json!(path);
+    }
+    SecretScope::from_input("agent_api_key", &rule, Some(location)).unwrap()
 }

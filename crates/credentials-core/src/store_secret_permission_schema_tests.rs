@@ -348,7 +348,11 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
         let expected = "fleet_id grant_id target_computer_id pairing_fingerprint grant_digest display_json expires_at_ms pressed_at_ms revoke_id revoke_digest confirmed_at_ms";
         assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
         let names = rows(conn, "SELECT name FROM pragma_table_info('secret_program_places') ORDER BY cid")?;
-        let expected = "place_id incarnation machine_id path confirmed_file confirmed_size confirmed_sha256 confirmed_at_ms confirmation_id";
+        let expected = "place_id incarnation machine_id path confirmed_file confirmed_size \
+                        confirmed_sha256 confirmed_at_ms confirmation_id reading_started \
+                        reading_completed reading_file reading_device reading_inode reading_size \
+                        reading_ctime reading_ctime_nsec reading_sha256 reading_rule_version \
+                        reading_state reading_reason";
         assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
         check_shapes(conn, true)
     })

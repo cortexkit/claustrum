@@ -68,6 +68,163 @@ fn is_hex_id(id: &str) -> bool {
 }
 
 #[test]
+fn program_reading_completion_keeps_the_later_read_and_the_current_confirmation() {
+    use crate::program_place_reading::{ProgramReading, ProgramRefusal};
+
+    let (root, store) = rig("program-place-reading-order", 51);
+    let incarnation = put(&store, &api_key("sample", "authorization_bearer"));
+    let owner = owner("sample", &incarnation);
+    let path = root.join("chosen");
+    let a = file(root.join("file-a"));
+    let b = file(root.join("file-b"));
+    let place = store
+        .add_secret_program_place(owner, path.to_str().unwrap(), &a, NOW)
+        .unwrap()
+        .place;
+    let begin = || {
+        store
+            .begin_secret_program_reading(owner, &place.place_id)
+            .unwrap()
+    };
+    let list = || store.list_secret_program_places(owner).unwrap().remove(0);
+
+    let missing = ProgramReading::refused(ProgramRefusal::Missing);
+    let refused = ProgramReading::refused(ProgramRefusal::TooLarge);
+    let writes = store.subscribe_writes();
+    assert!(store
+        .complete_secret_program_reading(begin(), &missing)
+        .unwrap());
+    let older = begin();
+    let newer = begin();
+    assert_eq!(
+        list().last_reading.unwrap().state,
+        SecretProgramPlaceState::Missing
+    );
+    assert!(store
+        .complete_secret_program_reading(newer, &refused)
+        .unwrap());
+    assert!(!store
+        .complete_secret_program_reading(older, &missing)
+        .unwrap());
+    let current = list();
+    assert_eq!(current.confirmed, a);
+    assert_eq!(current.confirmation_id, place.confirmation_id);
+    assert!(
+        !writes.has_changed().unwrap(),
+        "cache writes are not events"
+    );
+    assert_eq!(
+        current.last_reading.unwrap(),
+        SecretProgramLastReading {
+            state: SecretProgramPlaceState::Refused,
+            reading: refused.clone(),
+        }
+    );
+
+    let held = begin();
+    let second = store
+        .confirm_secret_program_place(owner, &place.place_id, &place.confirmation_id, &b, NOW)
+        .unwrap()
+        .place;
+    let third = store
+        .confirm_secret_program_place(owner, &place.place_id, &second.confirmation_id, &a, NOW)
+        .unwrap()
+        .place;
+    // The bytes and time are the same as when the held reading began, but the
+    // confirmation is different. No completed reading for it has been stored yet.
+    assert!(!store
+        .complete_secret_program_reading(held, &missing)
+        .unwrap());
+    assert_eq!(list(), third);
+    assert!(list().last_reading.is_none());
+    assert!(store
+        .complete_secret_program_reading(begin(), &refused)
+        .unwrap());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn program_place_state_uses_the_chosen_path_but_never_changes_the_confirmation() {
+    use crate::program_place_reading::check_program_path;
+    use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let (root, store) = rig("program-place-reading-state", 51);
+    let root = fs::canonicalize(&*root).unwrap();
+    let incarnation = put(&store, &api_key("sample", "authorization_bearer"));
+    let owner = owner("sample", &incarnation);
+    let a = root.join("first-target");
+    let b = root.join("other-target");
+    let chosen = root.join("chosen");
+    let bytes = if cfg!(target_os = "linux") {
+        b"\x7fELF synthetic"
+    } else {
+        b"\xcf\xfa\xed\xfe synthetic"
+    };
+    let make = |path: &Path| {
+        fs::write(path, bytes).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    make(&a);
+    make(&b);
+    symlink(&a, &chosen).unwrap();
+    let path = chosen.to_str().unwrap();
+    let first = check_program_path(path).await.unwrap();
+    assert_eq!(first.refusal(), None);
+    let confirmed = SecretProgramFile {
+        file: first.file().unwrap().to_owned(),
+        size: first.identity().unwrap().size,
+        sha256: first.sha256().unwrap().to_owned(),
+    };
+    let place = store
+        .add_secret_program_place(owner, path, &confirmed, NOW)
+        .unwrap()
+        .place;
+    let refresh = || async {
+        let ticket = store
+            .begin_secret_program_reading(owner, &place.place_id)
+            .unwrap();
+        let observed = ticket.read(true).await.unwrap();
+        assert!(store
+            .complete_secret_program_reading(ticket, &observed)
+            .unwrap());
+        let mut current = store.list_secret_program_places(owner).unwrap().remove(0);
+        let cached = current.last_reading.take().unwrap();
+        assert_eq!(current, place);
+        cached
+    };
+
+    let initial = refresh().await;
+    assert_eq!(initial.state, SecretProgramPlaceState::Ok);
+    assert!(initial.found().is_none());
+
+    fs::remove_file(&chosen).unwrap();
+    symlink(&b, &chosen).unwrap();
+    let changed = refresh().await;
+    assert_eq!(changed.state, SecretProgramPlaceState::Changed);
+    assert_eq!(
+        changed.found().unwrap(),
+        SecretProgramFile {
+            file: b.to_str().unwrap().into(),
+            ..confirmed.clone()
+        }
+    );
+
+    fs::remove_file(&chosen).unwrap();
+    symlink(&a, &chosen).unwrap();
+    let replacement = root.join("replacement");
+    make(&replacement);
+    fs::rename(&replacement, &a).unwrap();
+    let unchanged = refresh().await;
+    assert_ne!(unchanged.reading.identity(), initial.reading.identity());
+    assert_eq!(unchanged.state, SecretProgramPlaceState::Ok);
+    assert!(unchanged.found().is_none());
+
+    fs::remove_file(&a).unwrap();
+    assert_eq!(refresh().await.state, SecretProgramPlaceState::Missing);
+}
+
+#[test]
 fn places_keep_the_chosen_path_and_distinguish_each_confirmation_even_at_one_time() {
     let (root, store) = rig("program-place-confirm", 51);
     let incarnation = put(&store, &api_key("sample", "authorization_bearer"));

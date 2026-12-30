@@ -1,8 +1,13 @@
 //! Machine-local program place metadata. No file is opened here.
 
 use super::{rusqlite_err, sql_i64, EncryptedStore};
+use crate::program_place_reading::valid_program_path;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::fmt::Write as _;
+
+#[path = "store_secret_program_places/reading.rs"]
+mod reading;
+pub use reading::{SecretProgramLastReading, SecretProgramPlaceState, SecretProgramReadingTicket};
 
 const MAX_PLACES_PER_SECRET_PER_MACHINE: usize = 16;
 
@@ -28,6 +33,7 @@ pub struct SecretProgramPlace {
     pub confirmed: SecretProgramFile,
     pub confirmed_at_ms: i64,
     pub confirmation_id: String,
+    pub last_reading: Option<SecretProgramLastReading>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,7 +133,9 @@ fn scoped_places<'a>(
     // the place query on the read-only path.
     let mut stmt = conn.prepare_cached(
         "SELECT p.place_id, p.path, p.confirmed_file, p.confirmed_size, p.confirmed_sha256,
-                p.confirmed_at_ms, p.confirmation_id
+                p.confirmed_at_ms, p.confirmation_id, p.reading_file, p.reading_device,
+                p.reading_inode, p.reading_size, p.reading_ctime, p.reading_ctime_nsec,
+                p.reading_sha256, p.reading_rule_version, p.reading_state, p.reading_reason
          FROM secret_program_places p JOIN agent_secrets s ON s.incarnation = p.incarnation
          WHERE p.incarnation = ?1 AND p.machine_id = ?2 AND s.name = ?3
                AND s.kind = 'agent_api_key' AND s.state = 'active'
@@ -151,14 +159,11 @@ fn scoped_places<'a>(
                 },
                 confirmed_at_ms: row.get(5)?,
                 confirmation_id: row.get(6)?,
+                last_reading: reading::decode(row, 7)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Ok((machine_id, places)))
-}
-
-fn absolute(path: &str) -> bool {
-    std::path::Path::new(path).is_absolute()
 }
 
 fn mint_place_identifier() -> rusqlite::Result<String> {
@@ -173,7 +178,7 @@ fn mint_place_identifier() -> rusqlite::Result<String> {
 }
 
 fn valid_file(file: &SecretProgramFile) -> bool {
-    absolute(&file.file)
+    valid_program_path(&file.file)
         && i64::try_from(file.size).is_ok()
         && file.sha256.len() == 64
         && file
@@ -189,7 +194,7 @@ pub(super) fn add_place_tx(
     file: &SecretProgramFile,
     now_ms: i64,
 ) -> TxResult<SecretProgramPlaceWrite> {
-    if !absolute(path) || !valid_file(file) {
+    if !valid_program_path(path) || !valid_file(file) {
         return Ok(Err(Refusal::InvalidParams));
     }
     let (machine_id, places) = match scoped_places(tx, owner)? {
@@ -216,6 +221,7 @@ pub(super) fn add_place_tx(
         confirmed: file.clone(),
         confirmed_at_ms: now_ms,
         confirmation_id: mint_place_identifier()?,
+        last_reading: None,
     };
     tx.execute(
         "INSERT INTO secret_program_places (
@@ -272,9 +278,14 @@ pub(super) fn confirm_place_tx(
     place.confirmation_id = mint_place_identifier()?;
     place.confirmed = file.clone();
     place.confirmed_at_ms = now_ms;
+    place.last_reading = None;
     tx.execute(
         "UPDATE secret_program_places SET confirmed_file = ?4, confirmed_size = ?5,
-            confirmed_sha256 = ?6, confirmed_at_ms = ?7, confirmation_id = ?8
+             confirmed_sha256 = ?6, confirmed_at_ms = ?7, confirmation_id = ?8,
+             reading_file = NULL, reading_device = NULL, reading_inode = NULL,
+             reading_size = NULL, reading_ctime = NULL, reading_ctime_nsec = NULL,
+             reading_sha256 = NULL, reading_rule_version = NULL,
+             reading_state = NULL, reading_reason = NULL
          WHERE incarnation = ?1 AND machine_id = ?2 AND place_id = ?3",
         params![
             owner.incarnation,

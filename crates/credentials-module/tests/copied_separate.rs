@@ -315,6 +315,7 @@ mod unix {
         let (folder, record) = prepared(&f.data(), STAMP);
         let parent = folder.parent().unwrap();
         private_dir(&parent.join("other-vault"));
+        let (_, sibling_record) = prepared(&f.data(), "cortexkit.before-99999999-999998");
         let other_data = f.home.join("other-data");
         private_dir(&other_data);
         let (other_folder, other_record) = prepared(&other_data, STAMP);
@@ -332,6 +333,7 @@ mod unix {
             (folder.as_path(), record_traversal.as_path(), ID),
             (folder.as_path(), &parent.join("key-name"), ID),
             (folder.as_path(), other_record.as_path(), ID),
+            (folder.as_path(), sibling_record.as_path(), ID),
             (folder.as_path(), record.as_path(), &format!("{ID}\n")),
             (folder.as_path(), record.as_path(), &ID.to_uppercase()),
             (folder.as_path(), record.as_path(), "--record"),
@@ -348,6 +350,7 @@ mod unix {
             "alias",
             "live-root-not-sibling",
             "live-vault-overlap",
+            "live-vault-inside",
             "shared-root",
             "shared-folder",
             "nonempty",
@@ -384,6 +387,13 @@ mod unix {
                     let live = f.data().join("cortexkit");
                     private_dir(&live);
                     symlink(f.data(), live.join("claustrum")).unwrap();
+                }
+                "live-vault-inside" => {
+                    let live = f.data().join("cortexkit");
+                    private_dir(&live);
+                    let vault = parent.join("elsewhere");
+                    private_dir(&vault);
+                    symlink(&vault, live.join("claustrum")).unwrap();
                 }
                 "shared-root" => {
                     fs::set_permissions(parent, fs::Permissions::from_mode(0o750)).unwrap()

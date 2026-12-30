@@ -724,6 +724,71 @@ async fn program_input_last_read_retries_current_checks_after_concurrent_changes
 }
 
 #[tokio::test]
+async fn program_input_fleet_pause_during_release_read_keeps_the_approval_unspent() {
+    for changed_file in [false, true] {
+        let now = 1_000;
+        let run = Run::new(true, now).await;
+        run.ready();
+        let question = run.ask(&run.call, now).await;
+        let id = question["request_id"].as_str().unwrap();
+        run.approve(id, now + 1);
+
+        let store = &run.fixture.rig.store;
+        let mut holds = store.test_hold_program_release_reads();
+        let release = run.ask(&run.call, now + 2);
+        tokio::pin!(release);
+        let resume = tokio::select! {
+            signal = holds.recv() => signal.unwrap(),
+            _ = &mut release => panic!("the release did not wait for a full read"),
+        };
+        store.fleet_guard_watch_unsupported();
+        drop(holds);
+        resume.send(()).unwrap();
+        assert_eq!(
+            release.await,
+            json!({"error":{"code":"grant_revocations_pending","class":"transient"}})
+        );
+        assert_eq!(run.count("SELECT count(*) FROM secret_filed_requests"), 1);
+        assert_eq!(
+            run.count("SELECT count(*) FROM secret_program_open_starts WHERE approved_at_ms IS NOT NULL"),
+            1
+        );
+        assert_eq!(
+            run.count("SELECT count(*) FROM secret_program_spent_starts"),
+            0
+        );
+        assert_eq!(
+            run.count("SELECT count(*) FROM audit_log WHERE op='secret_local_release'"),
+            0
+        );
+
+        run.enable(false);
+        let mut other_start = run.call.clone();
+        other_start["target"]["start_id"] = json!("b".repeat(32));
+        assert_eq!(
+            run.ask(&other_start, now + 2).await["error"]["code"],
+            "secret_local_programs_disabled"
+        );
+        run.enable(true);
+        if changed_file {
+            run.new_bytes(&run.path, b"changed during the pause");
+        }
+        store.fleet_records_caught_up(MIGRATION_FLEET, 1).unwrap();
+        let retry = run.ask(&run.call, now + 3).await;
+        if changed_file {
+            assert_eq!(retry["error"]["code"], "program_changed");
+            assert_eq!(
+                run.count("SELECT count(*) FROM secret_program_spent_starts"),
+                0
+            );
+        } else {
+            assert_released(retry, ORIGINAL_VALUE);
+            assert_start_used(run.ask(&run.call, now + 4).await);
+        }
+    }
+}
+
+#[tokio::test]
 async fn program_input_release_keeps_approval_across_a_website_edit_and_an_unused_switch_change() {
     for fleet in [false, true] {
         let now = 1_000;

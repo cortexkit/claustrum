@@ -3,7 +3,7 @@ use super::{
     check_start,
     lifecycle::end_request,
     spent_program_start_forget_at_ms, OpenProgramInput, ProgramInputInspection, ProgramInputKey,
-    ProgramInputPlace, ProgramInputTarget, ProgramStart,
+    ProgramInputPause, ProgramInputPlace, ProgramInputTarget, ProgramStart,
 };
 use crate::agent_secret::{
     self, AskingScope, SecretError, SecretSender, SecretUseRefusal, UseStatementMode,
@@ -30,6 +30,7 @@ pub struct ProgramInputFiling<'a> {
     pub target: &'a ProgramInputTarget,
     pub inspection: &'a ProgramInputInspection,
     pub expected_request: Option<&'a str>,
+    pub ready_to_file: bool,
 }
 
 pub enum ProgramInputFilingOutcome {
@@ -37,6 +38,7 @@ pub enum ProgramInputFilingOutcome {
     FleetCard(OpenCard),
     Retry,
     StartUsed,
+    Paused(ProgramInputPause),
     Released(Secret<Vec<u8>>),
 }
 
@@ -175,7 +177,13 @@ impl EncryptedStore {
             target,
             inspection,
             expected_request,
+            ready_to_file,
         } = *filing;
+        let fleet = permission_mode_is_fleet(tx)?;
+        let unready = !ready_to_file && expected_request.is_none();
+        if unready && !fleet {
+            return Ok(Ok(Outcome::Reply(OpenCard::approval_required(None))));
+        }
         if !matches!(
             serving_home_role_conn(tx),
             SecretHomeRole::Single | SecretHomeRole::Home { .. }
@@ -183,7 +191,6 @@ impl EncryptedStore {
         {
             return Ok(Ok(Outcome::Retry));
         }
-        let fleet = permission_mode_is_fleet(tx)?;
         if fleet && computer_was_removed(tx)? {
             return Ok(Ok(Outcome::Retry));
         }
@@ -194,6 +201,12 @@ impl EncryptedStore {
             || agent_secret::validate_program_input_key(value.expose()).is_err()
         {
             return Ok(Ok(Outcome::Retry));
+        }
+        if let Some(pause) = self.paused_program_start(tx, fleet, scope, key, target, now)? {
+            return Ok(Ok(Outcome::Paused(pause)));
+        }
+        if unready {
+            return Ok(Ok(Outcome::Reply(OpenCard::approval_required(None))));
         }
         let call_digest = target.call_digest(&key.name);
         let start = check_start(tx, scope, &target.start_id, call_digest, now)?;

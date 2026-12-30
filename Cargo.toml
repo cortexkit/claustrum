@@ -63,7 +63,7 @@ subc-control = "0.52.11"
 # whole build, which changes how the policy and manifest readers see non-integers.
 fusiform-protocol = { version = "0.110", default-features = false }
 
-cortexkit-store = "0.5.6"
+cortexkit-store = "=0.5.15"
 # 0.1.4: `durable_replace`, the crash-durable replace every temp-then-rename publish
 # in this workspace goes through (MoveFileExW write-through on Windows).
 cortexkit-lease = "0.1.4"

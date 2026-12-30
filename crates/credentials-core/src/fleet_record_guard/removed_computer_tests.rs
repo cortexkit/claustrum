@@ -43,6 +43,9 @@ async fn assert_gone(f: &Fixture, now: i64) {
 #[tokio::test]
 async fn a_bots_permission_counts_only_while_the_computer_is_in_the_account() {
     let f = token_fixture();
+    f.store
+        .record_confirmed_account("fixture-account-alpha")
+        .unwrap();
     let key = f.accept(grant_input(1), 20).await;
     let request = demo_request();
     let plan = assert_token_allowed(&f, &request, 21);
@@ -95,6 +98,9 @@ async fn a_bots_permission_counts_only_while_the_computer_is_in_the_account() {
         .unwrap();
     assert_token_refused(&f, &request, 23, GrantNotInEffect);
     assert_eq!(f.list(Some(AGENT), 23), [not_counting(listed[0].clone())]);
+    f.store
+        .record_confirmed_account("fixture-account-beta")
+        .unwrap();
     f.store.record_removal_from_account(false).unwrap();
     assert_token_refused(&f, &request, 24, GrantPaused);
     assert_eq!(f.list(Some(AGENT), 24), [catching_up(listed[0].clone())]);
@@ -121,6 +127,9 @@ async fn a_bots_permission_taken_away_on_a_removed_computer_stays_away_after_its
     for way in ["the list", "a signed revoke", "an event"] {
         let f = token_fixture();
         let key = f.accept(grant_input(1), 20).await;
+        f.store
+            .record_confirmed_account("fixture-account-beta")
+            .unwrap();
         f.store.record_removal_from_account(true).unwrap();
         match way {
             "the list" => assert_eq!(
@@ -150,6 +159,9 @@ async fn a_bots_permission_taken_away_on_a_removed_computer_stays_away_after_its
             }
         }
         assert_gone(&f, 32).await;
+        f.store
+            .record_confirmed_account("fixture-account-alpha")
+            .unwrap();
         f.store.record_removal_from_account(false).unwrap();
         assert_gone(&f, 33).await;
     }

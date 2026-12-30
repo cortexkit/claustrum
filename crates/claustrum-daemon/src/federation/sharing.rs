@@ -316,6 +316,15 @@ async fn apply(
         if let Some(removed) = removed_from_account {
             store.record_removal_from_account(removed)?;
         }
+        // The account id is local bookkeeping, not part of the roster we publish.
+        if let Some(account) = body
+            .pointer("/self/confirmed_account_id")
+            .and_then(Value::as_str)
+        {
+            store
+                .record_confirmed_account(account)
+                .map_err(|error| StoreOpError::Store(error.code().into()))?;
+        }
         removals.record(&store, reconciled.tombstones.clone());
         if reconciled.enabled {
             super::transfer::ensure_transfer_key(&store, "vault")?;
@@ -567,6 +576,12 @@ async fn reconcile(
     let mut warned_mismatch = false;
     let mut writes = store.subscribe_writes();
     let mut enables = store.login_sharing_enables();
+    let has_group = || {
+        store
+            .fleet_current_id()
+            .is_ok_and(|fleet| !fleet.is_empty())
+    };
+    let mut named = has_group();
     'watching: loop {
         let outcome = {
             let attempt = watch(
@@ -583,6 +598,13 @@ async fn reconcile(
                     result = &mut attempt => break result,
                     changed = writes.changed() => {
                         if changed.is_err() { return; }
+                        if !named && has_group() {
+                            // The unnamed vault keeps no account. Read the roster again once
+                            // it has a group, even if Connected Devices sends no new frame.
+                            named = true;
+                            publisher.clear();
+                            continue 'watching;
+                        }
                         // Write notices coalesce, so an off-then-on pair can look
                         // like no change at all. Every turn-on is counted instead,
                         // and any change that ends at on rereads the roster.

@@ -3881,9 +3881,25 @@ async fn fleet_guard_watch_refusal_pauses_shared_use_but_loss_and_tokenless_book
         detail: None,
     };
     let mut rig = ResyncRig::new(Some(FLEET)).await;
+    let account = "fixture-account-before-downgrade";
+    rig.surface
+        .store()
+        .record_confirmed_account(account)
+        .unwrap();
     rig.end_watch(refused("unknown_method")).await;
     assert!(!rig.allowed());
     rig.check_update_notice(true).await;
+    let health = serde_json::to_value(crate::health_check::probe_report(&rig.surface)).unwrap();
+    assert!(!health.to_string().contains(account));
+    assert_eq!(
+        rig.surface
+            .store()
+            .fleet_list_for_callosum()
+            .unwrap()
+            .1
+            .as_deref(),
+        Some(account)
+    );
     rig.quiet().await;
 
     let book = json!({"box_id": MACHINE, "fleet_id": FLEET, "devices": [], "computers": []});
@@ -4009,8 +4025,32 @@ async fn fleet_guard_resync_retries_the_same_question_after_delivery_goes_quiet(
 async fn fleet_guard_resync_counts_the_deferred_answer_after_the_removal_recheck() {
     let mut rig = ResyncRig::new(Some(FLEET)).await;
     let book = resync_book(Some(json!(FLEET)), "N", None);
+    let store = rig.surface.store().clone();
+    store
+        .record_confirmed_account("fixture-account-beta")
+        .unwrap();
+    rig.book(book.clone()).await;
+    let (prior_request, reply) = rig.call(None).await;
+    reply.send(Ok(json!({}))).unwrap();
+    rig.cut(Some(&prior_request), 5).await;
+    assert!(rig.allowed());
+
+    store.record_removal_from_account(true).unwrap();
+    rig.book(resync_book(Some(Value::Null), "N", None)).await;
+    assert!(!rig.allowed());
+    rig.quiet().await;
+    store
+        .record_confirmed_account("fixture-account-alpha")
+        .unwrap();
+    store.record_removal_from_account(false).unwrap();
     rig.book(book.clone()).await;
     let (request, reply) = rig.call(None).await;
+    assert_ne!(
+        request, prior_request,
+        "the returning book must catch up again"
+    );
+    rig.cut(Some(&prior_request), 7).await;
+    assert!(!rig.allowed());
     reply.send(Ok(json!({}))).unwrap();
     rig.book(json!({"box_id": MACHINE})).await;
     let signer = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();

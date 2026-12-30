@@ -463,6 +463,10 @@ fn check_start(
 }
 
 #[cfg(test)]
+#[path = "store_secret_program_use/filing_tests.rs"]
+mod filing_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
@@ -482,11 +486,11 @@ mod tests {
         })
     }
 
-    fn target() -> ProgramInputTarget {
+    pub(super) fn target() -> ProgramInputTarget {
         serde_json::from_value(members()).unwrap()
     }
 
-    fn scope() -> AskingScope {
+    pub(super) fn scope() -> AskingScope {
         AskingScope {
             owner: "reserved:prefrontal".into(),
             kind: "head".into(),
@@ -522,7 +526,7 @@ mod tests {
         Ok(())
     }
 
-    fn save_program_key(store: &EncryptedStore) -> &'static str {
+    pub(super) fn save_program_key(store: &EncryptedStore) -> &'static str {
         let incarnation = "ed85172015ae4c53bef5c40dbfa859c9";
         let blob = agent_secret::seal(
             &store.key,
@@ -542,8 +546,9 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    async fn program_input_selects_the_first_confirmed_place_and_keeps_a_bound_place() {
+    async fn program_input_keeps_the_bound_place_and_never_files_after_reconfirmation() {
         use super::super::secret_program_places::SecretProgramFile;
+        use crate::audit::{AuditCtx, AuditOp};
         use std::{
             fs,
             os::unix::fs::{symlink, PermissionsExt},
@@ -652,6 +657,31 @@ mod tests {
                 .await
                 .unwrap_err(),
             ProgramInputError::Changed
+        );
+
+        store
+            .set_federation_self_member_audited(
+                "fed-computer:22222222222222222222222222222222",
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        let filing = ProgramInputFiling {
+            scope: &scope(),
+            agent_id: "cedar",
+            key: &key(),
+            target: &target,
+            inspection: &first,
+            expected_request: None,
+        };
+        assert!(
+            matches!(store.file_program_input(&filing, || 1000).unwrap(), ProgramInputFilingOutcome::Retry),
+            "a confirmation changed since the caller checked the file, so the caller must reread it instead of asking the person"
         );
     }
 

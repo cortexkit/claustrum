@@ -5,7 +5,6 @@ use crate::audit::{AlarmReason, AuditCtx, AuditEntry, AuditOp, AuditRecord};
 use crate::envelope::{self, RecordBinding};
 use crate::store::{append_audit_tx, StoreOpError};
 use crate::MasterKey;
-use cortexkit_store::StoreError;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 use std::{fmt, path::Path};
@@ -134,7 +133,7 @@ impl From<StoreOpError> for RecoveryRowError {
 
 impl From<rusqlite::Error> for RecoveryRowError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Store(StoreError::Backend(error.to_string()).into())
+        Self::Store(StoreOpError::from_sqlite(error))
     }
 }
 

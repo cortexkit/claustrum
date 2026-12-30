@@ -181,7 +181,7 @@ impl Drop for StartupHold {
 
 impl Carrier {
     /// Re-evaluate the fleet records with the local store alone, then return the
-    /// carrier's task. `None` means that the store failed.
+    /// carrier's task, or the store error that stopped startup.
     ///
     /// A KeyBook read can need replies that only the daemon's main loop hands over, so it
     /// happens in the returned task, which must be spawned and never awaited before that
@@ -192,20 +192,20 @@ impl Carrier {
         surface: &Arc<ReadSurface>,
         client: Option<OutboundClient>,
         retry_interval: Duration,
-    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+    ) -> Result<
+        impl std::future::Future<Output = ()> + Send + 'static,
+        credentials_core::StoreOpError,
+    > {
         let carrier = &surface.fleet_carrier;
         let writes = surface.subscribe_writes();
         let hold = StartupHold::acquire(surface).await;
         let callosum = carrier.callosum(client.as_ref());
-        if !carrier
+        carrier
             .recheck_with_keys(surface, &callosum, Recheck::Startup, ready(None))
-            .await
-        {
-            return None;
-        }
+            .await?;
         carrier.startup_read_pending.store(true, Ordering::Relaxed);
         let surface = Arc::clone(surface);
-        Some(async move {
+        Ok(async move {
             let rechecked_at = now_ms();
             // A successful read turns this into a `Startup` re-evaluation. A failed one must
             // not send every report again: the pass above has just queued them all.
@@ -317,6 +317,7 @@ impl Carrier {
             keybook::read(&callosum, guard, surface.store()),
         )
         .await
+        .is_ok()
     }
 
     pub(crate) async fn change_desktop_key(
@@ -344,7 +345,8 @@ impl Carrier {
         else {
             return transient("store_error");
         };
-        self.recheck_with_keys(surface, &callosum, Recheck::LocalChange, ready(Some(keys)))
+        let _ = self
+            .recheck_with_keys(surface, &callosum, Recheck::LocalChange, ready(Some(keys)))
             .await;
         if !proved {
             return json!({"error":{"code":"key_not_proven","class":"permanent"}});
@@ -358,9 +360,9 @@ impl Carrier {
         callosum: &Callosum,
         trigger: Recheck,
         keys: impl std::future::Future<Output = Option<FleetKeyBook>>,
-    ) -> bool {
+    ) -> Result<(), credentials_core::StoreOpError> {
         let Some(guard) = surface.fleet_record_guard() else {
-            return true;
+            return Ok(());
         };
         if trigger == Recheck::Adopted {
             self.adoption_pending.store(true, Ordering::Relaxed);
@@ -379,19 +381,18 @@ impl Carrier {
         } else {
             trigger
         };
-        if guard
+        if let Err(error) = guard
             .recheck(surface.store(), now_ms, trigger, ready(keys), &sink)
             .await
-            .is_err()
         {
             tracing::warn!(target: "ck_claustrum::callosum_fleet::lifecycle", "fleet record re-evaluation failed");
-            return false;
+            return Err(error);
         }
         self.adoption_pending.store(false, Ordering::Relaxed);
         if have_keys {
             self.startup_read_pending.store(false, Ordering::Relaxed);
         }
-        true
+        Ok(())
     }
 
     pub(crate) fn adoption_pending(&self) -> bool {

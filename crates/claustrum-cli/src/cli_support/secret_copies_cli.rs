@@ -32,11 +32,8 @@ pub(super) fn run(global: &GlobalArgs, verb: &str, args: &[String]) -> Result<()
     let reply = match admin_client::secret_copies(global, conn, json!({"op":op, "v":2, (field):id}))
     {
         RouteCommit::Committed(body) => body,
-        RouteCommit::VaultClosed(_) => {
-            return Err(CliError::VaultClosed(
-                "The vault is locked. Unlock it to check saved-key permissions.".into(),
-            ))
-        }
+        RouteCommit::VaultClosed(message) => return Err(CliError::VaultClosed(message)),
+        RouteCommit::VaultRestarting(message) => return Err(CliError::Io(message)),
         RouteCommit::Refused(message) | RouteCommit::LocalFailure(message) => {
             return Err(CliError::Io(message));
         }

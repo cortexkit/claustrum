@@ -229,7 +229,7 @@ impl Vault {
 
     /// The task of a start, over the moves that are open now.
     async fn start(&self, agents: &Arc<Script>) {
-        let open = open_moves(&self.store).await;
+        let open = open_moves(&self.store).await.unwrap();
         self.run(open, agents).await;
     }
 

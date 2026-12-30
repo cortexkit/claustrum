@@ -1332,13 +1332,16 @@ impl RefreshEngine {
                         })
                         .await;
                     match saved {
-                        Err(StoreOpError::Store(_))
+                        Err(StoreOpError::Store(_) | StoreOpError::DatabaseDamaged(_))
                             if first_try.elapsed() + SAVE_RETRY_PAUSE < SAVE_RETRY_LIMIT =>
                         {
                             tokio::time::sleep(SAVE_RETRY_PAUSE).await;
                         }
                         Err(error) => {
-                            if matches!(error, StoreOpError::Store(_)) {
+                            if matches!(
+                                error,
+                                StoreOpError::Store(_) | StoreOpError::DatabaseDamaged(_)
+                            ) {
                                 let credential_id: String =
                                     credential_id.escape_debug().take(128).collect();
                                 tracing::error!(

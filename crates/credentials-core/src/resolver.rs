@@ -223,6 +223,8 @@ pub enum MasterKeyError {
     KeyPathUnsafe(String),
     /// The recorded backend or format is not supported by this build.
     KeySourceInvalid(String),
+    /// The vault's database could not be inspected because SQLite reported damage.
+    StoreDamaged(String),
     /// A file override disagrees with the recorded backend or master-key file path.
     KeySourceConflict { recorded: String, requested: String },
     /// Bootstrap could not write the new key to the chosen store.
@@ -381,7 +383,9 @@ impl std::fmt::Display for MasterKeyError {
             ),
             MasterKeyError::KeyPathInvalid(m) => write!(f, "operator key path is unusable: {m}"),
             MasterKeyError::KeyPathUnsafe(m) => write!(f, "unsafe operator key file: {m}"),
-            MasterKeyError::KeySourceInvalid(m) => write!(f, "invalid key-source: {m}"),
+            MasterKeyError::KeySourceInvalid(m) | MasterKeyError::StoreDamaged(m) => {
+                write!(f, "invalid key-source: {m}")
+            }
             MasterKeyError::KeySourceConflict { recorded, requested } => write!(
                 f,
                 "key-source records {recorded}, but the override requests {requested}; remove the conflicting --key-path / CK_MASTER_KEY_PATH override"

@@ -7,7 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use credentials_core::store::{EncryptedStore, SyncOff};
+use credentials_core::store::{EncryptedStore, StoreOpError, SyncOff};
 
 #[derive(Clone, Copy)]
 pub(crate) enum HealthNotice {
@@ -19,12 +19,18 @@ pub(crate) enum HealthNotice {
 }
 
 pub(crate) fn health_notice(store: &EncryptedStore) -> Option<HealthNotice> {
-    let active = store.active_sync_conditions().ok()?;
+    read_health_notice(store).ok().flatten()
+}
+
+pub(crate) fn read_health_notice(
+    store: &EncryptedStore,
+) -> Result<Option<HealthNotice>, StoreOpError> {
+    let active = store.active_sync_conditions()?;
     if active.is_empty() {
-        return None;
+        return Ok(None);
     }
     if active.len() == 1 && active.contains("key_missing") {
-        return Some(HealthNotice::WaitingForKey);
+        return Ok(Some(HealthNotice::WaitingForKey));
     }
     let (code, advice) = if active.contains("own_item_unreadable") {
         ("sync_item_unreadable", "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`.")
@@ -40,19 +46,25 @@ pub(crate) fn health_notice(store: &EncryptedStore) -> Option<HealthNotice> {
             "Saved keys aren't syncing with one of your computers. `ck auth sync status` says why.",
         )
     };
-    Some(HealthNotice::Degraded { code, advice })
+    Ok(Some(HealthNotice::Degraded { code, advice }))
 }
 
 /// A setting that keeps saved keys from syncing. It is the person's choice, so it never
 /// degrades the vault's health.
 pub(crate) fn setting_detail(store: &EncryptedStore) -> Option<&'static str> {
-    match store.sync_off().ok()?? {
-        SyncOff::SecretsSync => Some("saved keys and secrets sync is off"),
-        SyncOff::LoginSharing => {
+    read_setting_detail(store).ok().flatten()
+}
+
+pub(crate) fn read_setting_detail(
+    store: &EncryptedStore,
+) -> Result<Option<&'static str>, StoreOpError> {
+    Ok(match store.sync_off()? {
+        Some(SyncOff::SecretsSync) => Some("saved keys and secrets sync is off"),
+        Some(SyncOff::LoginSharing) => {
             Some("saved keys and secrets don't sync, because login sharing is off")
         }
-        SyncOff::MemberMapping | SyncOff::NotStarted => None,
-    }
+        Some(SyncOff::MemberMapping | SyncOff::NotStarted) | None => None,
+    })
 }
 
 /// What the sync writer last found for one outgoing stream: whether the contents it

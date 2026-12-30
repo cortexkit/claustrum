@@ -290,11 +290,15 @@ fn surface() -> RouteTarget {
 #[tokio::test(start_paused = true)]
 async fn a_locked_vault_answers_every_class_of_request_with_vault_locked() {
     let mut vault = LockedVault::start("classes").await;
+    assert_closed_refusals(&mut vault, SENTENCE).await;
+}
+
+async fn assert_closed_refusals(vault: &mut LockedVault, sentence: &str) {
     vault.bind(5, 1, surface()).await;
     let response = |reply: Value| (FrameType::Response, json!({ "result": reply }));
     let error = json!({"error": {"code": "vault_locked", "class": "transient"}});
     let error_in_words = json!({"error": {
-        "code": "vault_locked", "class": "transient", "message": SENTENCE,
+        "code": "vault_locked", "class": "transient", "message": sentence,
     }});
     let admin = (
         FrameType::Error,
@@ -380,6 +384,46 @@ async fn a_locked_vault_answers_every_class_of_request_with_vault_locked() {
         (ty, body["code"].as_str()),
         (FrameType::Error, Some("unavailable"))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_damaged_vault_keeps_refusing_after_a_good_copy_appears() {
+    let (root, dir) = folder("damaged-no-retry");
+    let key = resolver::bootstrap(&ResolverConfig {
+        data_dir: dir.clone(),
+        source: KeySource::OperatorPath {
+            path: root.join("master.key"),
+        },
+    })
+    .unwrap();
+    let descriptor = descriptor(&dir);
+    let sql = cortexkit_store::open_sqlite(&descriptor).unwrap();
+    EncryptedStore::migrate_with_key(&sql, &key).unwrap();
+    drop(EncryptedStore::open(sql, key).unwrap());
+
+    let path = dir.join("store.db");
+    let good = std::fs::read(&path).unwrap();
+    let mut damaged = good.clone();
+    // The first page carries the database header and then the schema b-tree header.
+    // Damage the latter while keeping SQLite's signature intact.
+    damaged[100] = 0;
+    std::fs::write(&path, damaged).unwrap();
+    let mut vault = LockedVault::run(root, dir, None).await;
+    let health = vault.health().await;
+    let sentence = "The Credential Vault can't open its database, because the file is damaged. Run `ck doctor` before you change anything.";
+    assert!(crate::health_summary::fits(sentence));
+    assert_eq!(health["summary"], sentence);
+    assert_eq!(health["status"], "failing");
+    assert_eq!(health["metrics"], json!({"damaged": "store_damaged"}));
+    assert_ne!(health["ready"], true);
+    assert_closed_refusals(&mut vault, sentence).await;
+
+    // A restore made outside the module doesn't make this process open the store.
+    std::fs::write(&path, &good).unwrap();
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert_eq!(vault.health().await, health);
+    assert_eq!(std::fs::read(path).unwrap(), good);
+    assert_closed_refusals(&mut vault, sentence).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -702,12 +746,12 @@ async fn a_closed_vault_follows_its_record_to_another_place_of_the_key() {
 #[tokio::test]
 async fn a_vault_that_was_never_set_up_does_not_wait_for_a_key() {
     let (_root, dir) = folder("never-set-up");
-    assert!(super::closed(&dir).await.is_none());
+    assert!(super::closed(&dir).await.unwrap().is_none());
     let key_file = dir.with_file_name("absent.key");
     // A setup that stopped before it wrote the key. `password` stands for a sealed key file
     // that was never written either.
     for source in [format!("file:{}", key_file.display()), "password".into()] {
         std::fs::write(dir.join("key-source"), format!("version:1\n{source}\n")).unwrap();
-        assert!(super::closed(&dir).await.is_none(), "{source}");
+        assert!(super::closed(&dir).await.unwrap().is_none(), "{source}");
     }
 }

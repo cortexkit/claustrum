@@ -2852,6 +2852,13 @@ To go on as soon as the vault opens, keep the refused route open and wait for it
 Keep a slow retry beside it in case the notice is lost.
 (`locked_frames_tests.rs` checks each shape.)
 
+**A damaged database.** If SQLite reports damage or says the file is not a database at start,
+the vault stays registered but isn't ready. Health is `failing`, `metrics.damaged` is
+`store_damaged`, and `summary` tells the operator to run `ck doctor`. Routes get the same
+refusal codes, classes, and shapes as when the vault is locked. A refusal with a message
+says the database is damaged. The vault releases the store and its writer lease. It doesn't
+repair or replace the file, and it won't try to open it again until the next start.
+
 `storeReadable: false` **omits** the metric counts rather than reporting zeros — a
 database outage must not be plottable as "0 active credentials", which is
 indistinguishable from an empty vault.

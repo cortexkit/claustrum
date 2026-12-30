@@ -58,8 +58,10 @@ pub(crate) enum Attempt {
 pub(crate) async fn start(
     surface: &Arc<ReadSurface>,
     admin: &Arc<AdminSurface>,
-) -> Option<impl Future<Output = ()> + Send + 'static> {
-    surface.fleet_record_guard()?;
+) -> Result<Option<impl Future<Output = ()> + Send + 'static>, crate::ModuleError> {
+    if surface.fleet_record_guard().is_none() {
+        return Ok(None);
+    }
     let left_behind = on_store(surface, |surface| {
         let now = wall_ms();
         if surface.store().automatic_switch_state(now)? == AutomaticSwitchState::Switched {
@@ -74,9 +76,12 @@ pub(crate) async fn start(
     })
     .await;
     if let Err(error) = left_behind {
+        if error.is_damaged() {
+            return Err(crate::ModuleError::DamagedStore);
+        }
         tracing::warn!(target: "claustrum", %error, "could not clear an unfinished secrets switch; trying again at the next start");
     }
-    Some(run(Arc::clone(surface), Arc::clone(admin)))
+    Ok(Some(run(Arc::clone(surface), Arc::clone(admin))))
 }
 
 async fn run(surface: Arc<ReadSurface>, admin: Arc<AdminSurface>) {

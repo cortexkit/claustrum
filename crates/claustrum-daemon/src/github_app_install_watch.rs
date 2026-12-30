@@ -227,7 +227,9 @@ impl GitHubAppAdmin {
             Ok(Ok(material)) => material,
             // A failed read says nothing about the App. All the others mean that it is gone,
             // belongs to another Fonso now, or can't be used.
-            Ok(Err(StoreOpError::Store(_))) | Err(_) => return Look::Unknown,
+            Ok(Err(StoreOpError::Store(_) | StoreOpError::DatabaseDamaged(_))) | Err(_) => {
+                return Look::Unknown
+            }
             Ok(Err(_)) => return Look::Done,
         };
         let Ok(http) = self.http() else {

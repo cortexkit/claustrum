@@ -1281,8 +1281,8 @@ fn grants(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         reportln!("{NO_TABLES}")?;
         return Ok(());
     };
-    let permissions = permissions::Permissions::read(global, &mut listing, None, false)
-        .map_err(|message| CliError::Io(message.to_owned()))?;
+    let permissions =
+        permissions::Permissions::read(global, &mut listing, None, false).map_err(CliError::Io)?;
     if listing
         .secrets
         .iter()

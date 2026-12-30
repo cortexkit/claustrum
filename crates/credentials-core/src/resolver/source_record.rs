@@ -468,14 +468,28 @@ fn inspect_store<T>(
         let snapshot = conn.unchecked_transaction()?;
         inspect(&snapshot)
     };
-    run().map(Some).map_err(|e| inspection_error(&e))
+    run()
+        .map(Some)
+        .map_err(|e| sqlite_inspection_error(&path, &e))
 }
 
 pub(super) fn inspection_error(path: &Path, error: &dyn std::fmt::Display) -> MasterKeyError {
-    MasterKeyError::KeySourceInvalid(format!(
+    MasterKeyError::KeySourceInvalid(inspection_message(path, error))
+}
+
+pub(super) fn sqlite_inspection_error(path: &Path, error: &rusqlite::Error) -> MasterKeyError {
+    if crate::store::sqlite_error_is_damaged(error) {
+        MasterKeyError::StoreDamaged(inspection_message(path, error))
+    } else {
+        inspection_error(path, error)
+    }
+}
+
+fn inspection_message(path: &Path, error: &dyn std::fmt::Display) -> String {
+    format!(
         "cannot determine whether {} was keyed: {error}",
         path.display()
-    ))
+    )
 }
 
 /// The entry points share environment handling as well as record parsing.

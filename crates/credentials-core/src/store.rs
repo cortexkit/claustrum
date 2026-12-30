@@ -1373,6 +1373,8 @@ pub enum StoreOpError {
     CredentialMoving,
     LoginMove(LoginMoveRefusal),
     Store(String),
+    /// SQLite reported corruption or a file that is not a database.
+    DatabaseDamaged(String),
 }
 
 /// What a person reads who marks the secret of another computer "this computer only".
@@ -1597,7 +1599,9 @@ impl std::fmt::Display for StoreOpError {
                 "credential_moving/transient: this sign-in is on its way to another computer; ck auth status shows where",
             ),
             StoreOpError::LoginMove(refusal) => write!(f, "{refusal}"),
-            StoreOpError::Store(m) => write!(f, "storage error: {m}"),
+            StoreOpError::Store(m) | StoreOpError::DatabaseDamaged(m) => {
+                write!(f, "storage error: {m}")
+            }
         }
     }
 }
@@ -1605,6 +1609,20 @@ impl std::fmt::Display for StoreOpError {
 impl std::error::Error for StoreOpError {}
 
 impl StoreOpError {
+    pub fn is_damaged(&self) -> bool {
+        matches!(self, Self::DatabaseDamaged(_))
+    }
+
+    /// Preserve damage for callers that receive SQLite errors directly, not through the store.
+    pub(crate) fn from_sqlite(error: rusqlite::Error) -> Self {
+        let message = error.to_string();
+        if sqlite_error_is_damaged(&error) {
+            StoreError::Damaged(message).into()
+        } else {
+            StoreError::Backend(message).into()
+        }
+    }
+
     /// Stable refusal code for typed operator refusals.
     pub fn wire_code(&self) -> Option<&'static str> {
         match self {
@@ -1710,6 +1728,7 @@ pub const CREDENTIAL_MOVING: &str = "credential_moving";
 impl From<StoreError> for StoreOpError {
     fn from(e: StoreError) -> Self {
         match e {
+            error @ StoreError::Damaged(_) => StoreOpError::DatabaseDamaged(error.to_string()),
             StoreError::Fenced {
                 holder_epoch,
                 db_epoch,
@@ -1734,6 +1753,51 @@ impl From<StoreError> for StoreOpError {
             }
             other => StoreOpError::Store(other.to_string()),
         }
+    }
+}
+
+/// The same result-code rule used by the store for its own SQLite calls.
+pub fn sqlite_error_is_damaged(error: &rusqlite::Error) -> bool {
+    cortexkit_store::sqlite_error_is_damaged(error)
+}
+
+/// Used by startup health and the CLI without exposing the underlying SQLite diagnostic.
+pub const STORE_DAMAGE_ADVICE: &str = "The Credential Vault can't open its database, because the file is damaged. Run `ck doctor` before you change anything.";
+
+#[cfg(test)]
+mod sqlite_damage_tests {
+    use super::*;
+    use rusqlite::ffi;
+
+    #[test]
+    fn sqlite_corrupt_and_extended_corrupt_are_damage() {
+        for code in [ffi::SQLITE_CORRUPT, ffi::SQLITE_CORRUPT_INDEX] {
+            let error = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            assert!(sqlite_error_is_damaged(&error));
+            assert!(StoreOpError::from_sqlite(error).is_damaged());
+        }
+    }
+
+    #[test]
+    fn sqlite_notadb_is_damage() {
+        let error = rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_NOTADB), None);
+        assert!(sqlite_error_is_damaged(&error));
+        assert!(StoreOpError::from_sqlite(error).is_damaged());
+    }
+
+    #[test]
+    fn sqlite_damage_is_not_inferred_from_other_error_codes_or_messages() {
+        for code in [ffi::SQLITE_CANTOPEN, ffi::SQLITE_FULL, ffi::SQLITE_ERROR] {
+            let error = rusqlite::Error::SqliteFailure(
+                ffi::Error::new(code),
+                Some("database disk image is malformed".into()),
+            );
+            assert!(!sqlite_error_is_damaged(&error));
+            assert!(!StoreOpError::from_sqlite(error).is_damaged());
+        }
+        assert!(!sqlite_error_is_damaged(
+            &rusqlite::Error::QueryReturnedNoRows
+        ));
     }
 }
 
@@ -2482,7 +2546,7 @@ impl EncryptedStore {
     /// The store must have had [`EncryptedStore::migrate`] applied first.
     pub fn open(store: SqliteStore, key: MasterKey) -> Result<Self, StoreOpError> {
         let audit_key = load_or_create_audit_key(&store, &key)?;
-        let encrypted = Self::from_open_store(store, key, audit_key);
+        let encrypted = Self::from_open_store(store, key, audit_key)?;
         encrypted.start_sync_store()?;
         encrypted.sweep_pending_enrollments_on_open(now_ms())?;
         Ok(encrypted)
@@ -2515,16 +2579,22 @@ impl EncryptedStore {
         }
         let audit_key = load_existing_audit_key(&store, &key)?;
         migrations::configure_durability(&store)?;
-        Ok(Self::from_open_store(store, key, audit_key))
+        Self::from_open_store(store, key, audit_key)
     }
 
-    fn from_open_store(store: SqliteStore, key: MasterKey, audit_key: Zeroizing<[u8; 32]>) -> Self {
+    fn from_open_store(
+        store: SqliteStore,
+        key: MasterKey,
+        audit_key: Zeroizing<[u8; 32]>,
+    ) -> Result<Self, StoreOpError> {
         let opened_at_ms = now_ms();
         let key_id = key.key_id();
-        let gates = store
-            .with_conn(store_agent_secrets::mapping_gates_from_conn)
-            .ok();
-        EncryptedStore {
+        let gates = match store.with_conn(store_agent_secrets::mapping_gates_from_conn) {
+            Ok(gates) => Some(gates),
+            Err(error) if error.is_damaged() => return Err(error.into()),
+            Err(_) => None,
+        };
+        Ok(EncryptedStore {
             store,
             opened_at_ms,
             writes: tokio::sync::watch::channel(()).0,
@@ -2560,7 +2630,7 @@ impl EncryptedStore {
             next_push_record: Mutex::default(),
             #[cfg(test)]
             restore_test_hooks: Default::default(),
-        }
+        })
     }
 
     /// Reconcile recovery state using the same master key that opened this store.

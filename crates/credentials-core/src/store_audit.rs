@@ -321,12 +321,13 @@ fn verify_store_snapshot_inner(
     #[cfg(test)] between_checks: impl FnOnce(),
 ) -> rusqlite::Result<StoreVerification> {
     let snapshot = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-    let database = quick_check(&snapshot).unwrap_or_else(|e| match e.sqlite_error_code() {
+    let database = quick_check(&snapshot).unwrap_or_else(|e| {
         // Severe damage stops quick_check with one of these errors instead of a report.
-        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
+        if super::sqlite_error_is_damaged(&e) {
             StoreDatabaseCheck::Damage(vec![e.to_string()])
+        } else {
+            StoreDatabaseCheck::Unfinished(e)
         }
-        _ => StoreDatabaseCheck::Unfinished(e),
     });
     #[cfg(test)]
     between_checks();

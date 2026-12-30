@@ -229,21 +229,23 @@ impl Permissions {
         listing: &mut OperatorSecretListing,
         key: Option<&MasterKey>,
         with_inventory: bool,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, String> {
         use admin_client::RouteCommit;
         let result = global
             .subc_conn
             .as_deref()
             .map(|conn| admin_client::secret_list(global, conn, key));
         match result {
-            Some(RouteCommit::Committed(body)) => Self::from_page(body, listing, with_inventory),
+            Some(RouteCommit::Committed(body)) => {
+                Self::from_page(body, listing, with_inventory).map_err(str::to_owned)
+            }
             None | Some(RouteCommit::NoLiveModule(_)) if !listing.fleet_permissions => {
                 Ok(Self::default())
             }
-            Some(RouteCommit::VaultClosed(_)) => {
-                Err("The vault is locked. Unlock it to check saved-key permissions.")
+            Some(RouteCommit::VaultClosed(message) | RouteCommit::VaultRestarting(message)) => {
+                Err(message)
             }
-            _ => Err(INCOMPLETE),
+            _ => Err(INCOMPLETE.into()),
         }
     }
 

@@ -578,7 +578,7 @@ fn source_rereads_use_one_read_only_snapshot_without_quarantining_a_damaged_row(
                     .execute("UPDATE credentials SET state = 'corrupt'", [])
                     .unwrap_err()
                     .sqlite_error_code(),
-                Some(ErrorCode::ReadOnly)
+                Some(rusqlite::ErrorCode::ReadOnly)
             );
         })
         .unwrap();

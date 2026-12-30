@@ -666,8 +666,9 @@ impl EncryptedStore {
 
     /// Create missing purpose keys only; damaged or operator-rotated keys are never
     /// replaced by startup. Each created credential has its own birth audit row.
-    pub fn ensure_fleet_keys(&self, now_ms: i64) -> Result<(), FleetError> {
-        self.fleet_write(|tx| {
+    pub fn ensure_fleet_keys(&self, now_ms: i64) -> Result<(), StoreError> {
+        self.fenced_write(|tx| {
+            let key_error = |_| rusqlite_err("cannot prepare fleet key");
             for id in [RECORD_KEY_ID, WRAP_KEY_ID, BUS_KEY_ID]
                 .into_iter()
                 .chain(crate::signing::BUS_SIGNING_KEY_IDS)
@@ -675,12 +676,12 @@ impl EncryptedStore {
                 let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1)", [id], |r| r.get(0))?;
                 if exists { continue; }
                 let (kind, pem) = if id.starts_with("signing:") {
-                    (CredentialKind::SigningKey, generate_record_key()?)
+                    (CredentialKind::SigningKey, generate_record_key().map_err(key_error)?)
                 } else {
-                    (CredentialKind::KemKey, crate::kem::generate_key().map_err(|_| FleetError::StoreError)?)
+                    (CredentialKind::KemKey, crate::kem::generate_key().map_err(|_| rusqlite_err("cannot prepare fleet key"))?)
                 };
                 let record = VaultRecord::new_static(kind, "vault", pem.into_bytes(), None);
-                let blob = self.seal_record(id, &record).map_err(|_| FleetError::StoreError)?;
+                let blob = self.seal_record(id, &record).map_err(|_| rusqlite_err("cannot prepare fleet key"))?;
                 tx.execute("INSERT INTO credentials (credential_id, record_version, key_id, envelope, state, updated_at_ms, created_at_ms, created_by) VALUES (?1, 1, ?2, ?3, 'active', ?4, ?4, 'vault')",
                     rusqlite::params![id, self.key_id.to_hex(), blob, now_ms])?;
                 write_token_end_tx(tx, id, &record)?;

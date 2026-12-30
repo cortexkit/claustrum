@@ -10,9 +10,12 @@ use std::{
     time::Duration,
 };
 
+use cortexkit_store::StoreError;
+use credentials_core::recovery::RecoveryHealError;
 use credentials_core::resolver::{
-    self, ClosedState, ClosedVault, Custody, KeySource, ResolverConfig, StartLook,
+    self, ClosedState, ClosedVault, Custody, KeySource, MasterKeyError, ResolverConfig, StartLook,
 };
+use credentials_core::store::{StoreOpError, STORE_DAMAGE_ADVICE};
 use serde_json::{json, Value};
 use subc_protocol::{
     session::{
@@ -29,6 +32,13 @@ use crate::{
     read_surface::ReadSurface, route_error_frame, route_result_frame, send, wrap_result, Egress,
     ModuleError, RouteEpochs,
 };
+
+pub(crate) struct Connection<'a> {
+    pub ingress: &'a mut mpsc::Receiver<Result<Frame, ModuleError>>,
+    pub deferred: &'a mut VecDeque<Result<Frame, ModuleError>>,
+    pub control: &'a RegistrationClaims,
+    pub egress: &'a Egress,
+}
 
 /// The parts of the frame loop that already work before any route is served.
 pub(crate) struct StartupFrames<'a> {
@@ -102,8 +112,138 @@ fn pause(vault: &ClosedVault) -> Duration {
     })
 }
 
+pub(crate) enum ClosedReason {
+    Locked(ClosedVault),
+    Damaged,
+}
+
 /// Why the vault is closed now. A change of the reason shows up here.
-pub(crate) type Closed = watch::Receiver<ClosedVault>;
+pub(crate) type Closed = watch::Receiver<ClosedReason>;
+
+pub(crate) fn store_error(step: &str, error: StoreError) -> ModuleError {
+    if error.is_damaged() {
+        ModuleError::DamagedStore
+    } else {
+        ModuleError::Message(format!("{step}: {error}"))
+    }
+}
+
+pub(crate) fn store_op_error(step: &str, error: StoreOpError) -> ModuleError {
+    if error.is_damaged() {
+        ModuleError::DamagedStore
+    } else {
+        ModuleError::Message(format!("{step}: {error}"))
+    }
+}
+
+pub(crate) fn key_error(error: MasterKeyError) -> ModuleError {
+    if matches!(error, MasterKeyError::StoreDamaged(_)) {
+        ModuleError::DamagedStore
+    } else {
+        ModuleError::Message(format!("master key: {error}"))
+    }
+}
+
+pub(crate) fn recovery_heal_error(
+    error: RecoveryHealError,
+) -> Result<RecoveryHealError, ModuleError> {
+    if error == RecoveryHealError::DatabaseDamaged {
+        Err(ModuleError::DamagedStore)
+    } else {
+        Ok(error)
+    }
+}
+
+pub(crate) fn fleet_bootstrap_error(error: StoreError) -> ModuleError {
+    if error.is_damaged() {
+        ModuleError::DamagedStore
+    } else {
+        ModuleError::Message("bootstrap fleet keys: store_error".into())
+    }
+}
+
+pub(crate) fn fleet_recheck_error(error: StoreOpError) -> ModuleError {
+    if error.is_damaged() {
+        ModuleError::DamagedStore
+    } else {
+        ModuleError::Message("fleet guard startup re-evaluation failed".into())
+    }
+}
+
+pub(crate) async fn stop_config_on_damage<T>(
+    result: Result<T, ModuleError>,
+    config: &mut crate::AbortOnDrop,
+) -> Result<T, ModuleError> {
+    if matches!(result, Err(ModuleError::DamagedStore)) {
+        // Join the config task so it drops its store reference before we answer as damaged.
+        config.0.abort();
+        let _ = (&mut config.0).await;
+    }
+    result
+}
+
+/// Keep retrying the local bus independently of hub setup and route admission.
+/// Dropping the sender on loop exit cancels the worker.
+pub(crate) fn start_grant_revokes(
+    surface: &ReadSurface,
+    outbound: &federation::OutboundClient,
+    connection_path: &Path,
+) -> tokio::sync::oneshot::Sender<()> {
+    let (stop, revoke_stop) = tokio::sync::oneshot::channel();
+    let connection_path = connection_path.to_owned();
+    let catalog_client = outbound.clone();
+    let machine = surface
+        .fleet_record_guard()
+        .map(|guard| guard.machine_id().to_owned());
+    let grant_revokes =
+        crate::grant_revoke_consumer::Consumer::new(Arc::clone(surface.store()), Arc::default());
+    tokio::spawn(grant_revokes.run(
+        async move || {
+            catalog_client
+                .control_request(&json!({"op":"catalog.list"}), federation::HOME_OP_DEADLINE)
+                .await
+                .map_err(|_| ())
+        },
+        async move || crate::grant_revoke_consumer::connect_local(&connection_path).await,
+        move || machine.clone(),
+        revoke_stop,
+    ));
+    stop
+}
+
+/// These rows explain why a reconciled login needs re-authentication. An ordinary
+/// failure to record the explanation does not undo the reconciliation or stop the vault.
+pub(crate) fn record_reconciliation_reasons(
+    engine: &credentials_core::engine::RefreshEngine,
+    outcomes: &[credentials_core::engine::Reconciliation],
+) -> Result<(), ModuleError> {
+    for outcome in outcomes {
+        if let credentials_core::engine::Reconciliation::NeedsReauth {
+            credential_id,
+            reason,
+        } = outcome
+        {
+            if engine
+                .store()
+                .record_auth_event(
+                    credential_id,
+                    credentials_core::store::AuthObservation {
+                        kind: crate::AuthEventKind::ReconcileNeedsReauth.as_str(),
+                        provider_status: None,
+                        detail: Some(reason.as_str()),
+                        reporter_source: None,
+                        principal: None,
+                    },
+                    None,
+                )
+                .is_err_and(|error| error.is_damaged())
+            {
+                return Err(ModuleError::DamagedStore);
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Select the recorded backend using the same custody and file-override rules as `ck auth`.
 pub(crate) fn resolver_config_from_args(
@@ -115,7 +255,7 @@ pub(crate) fn resolver_config_from_args(
     let custody = Custody::read(&data_dir, data_home);
     let source = custody
         .select_source_for_startup(key_path.as_deref())
-        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
+        .map_err(key_error)?;
     Ok((ResolverConfig { data_dir, source }, custody))
 }
 
@@ -123,17 +263,20 @@ pub(crate) fn resolver_config_from_args(
 /// Otherwise why the vault is closed, and a wait that ends when the vault can get its key.
 pub(crate) async fn closed(
     data_dir: &Path,
-) -> Option<(Closed, impl Future<Output = ()> + Send + 'static)> {
-    let key_path = crate::key_path_from_args(std::env::args_os().skip(1)).ok()?;
+) -> Result<Option<(Closed, impl Future<Output = ()> + Send + 'static)>, ModuleError> {
+    let Ok(key_path) = crate::key_path_from_args(std::env::args_os().skip(1)) else {
+        return Ok(None);
+    };
     let data_dir = data_dir.to_owned();
     let data_home = crate::copied::effective_data_home();
     let look = {
         let data_dir = data_dir.clone();
         move || Custody::read(&data_dir, &data_home).look_before_start(key_path.as_deref())
     };
-    let first = tokio::task::spawn_blocking(look.clone()).await;
-    let Ok(Ok(StartLook::Closed(vault, error))) = first else {
-        return None;
+    let (vault, error) = match tokio::task::spawn_blocking(look.clone()).await {
+        Ok(Ok(StartLook::Closed(vault, error))) => (vault, error),
+        Ok(Err(MasterKeyError::StoreDamaged(_))) => return Err(ModuleError::DamagedStore),
+        _ => return Ok(None),
     };
     // The precise error is for the log only: it can name the key's id.
     if vault.state == ClosedState::PasswordNeeded {
@@ -141,10 +284,13 @@ pub(crate) async fn closed(
     } else {
         tracing::warn!(target: "claustrum", ?error, "the vault is closed and waits for its key");
     }
-    let (reason, closed) = watch::channel(vault);
+    let (reason, closed) = watch::channel(ClosedReason::Locked(vault));
     let opened = async move {
         loop {
-            let pause = pause(&reason.borrow());
+            let pause = match &*reason.borrow() {
+                ClosedReason::Locked(vault) => pause(vault),
+                ClosedReason::Damaged => unreachable!("damage ends the key checks"),
+            };
             tokio::time::sleep(pause).await;
             let (look, data_dir) = (look.clone(), data_dir.clone());
             // `ck auth recover` puts the key back before it has finished, and a start needs
@@ -154,16 +300,20 @@ pub(crate) async fn closed(
             match tokio::task::spawn_blocking(look).await {
                 Ok((Ok(StartLook::KeyFound), false)) => return,
                 Ok((Ok(StartLook::Closed(vault, _)), _)) => {
-                    reason.send_replace(vault);
+                    reason.send_replace(ClosedReason::Locked(vault));
+                }
+                Ok((Err(MasterKeyError::StoreDamaged(_)), _)) => {
+                    reason.send_replace(ClosedReason::Damaged);
+                    std::future::pending::<()>().await;
                 }
                 _ => {}
             }
         }
     };
-    Some((closed, opened))
+    Ok(Some((closed, opened)))
 }
 
-/// The frame loop of a vault without its master key: it answers everything and keeps
+/// The frame loop of a vault that cannot open: it answers everything and keeps
 /// nothing. There is no store, no lease and no proof of who asks, so every request gets the
 /// same refusal, whoever sends it.
 pub(crate) struct LockedFrames<'a> {
@@ -181,7 +331,10 @@ struct LockedRoute {
 
 impl LockedFrames<'_> {
     fn sentence(&self) -> String {
-        self.closed.borrow().sentence()
+        match &*self.closed.borrow() {
+            ClosedReason::Locked(vault) => vault.sentence(),
+            ClosedReason::Damaged => STORE_DAMAGE_ADVICE.into(),
+        }
     }
 
     /// Answer until `opened` ends, then close the routes that are open, so their users
@@ -191,7 +344,20 @@ impl LockedFrames<'_> {
         &mut self,
         opened: impl Future<Output = ()>,
     ) -> Result<bool, ModuleError> {
+        self.serve_queued_until(VecDeque::new(), opened).await
+    }
+
+    async fn serve_queued_until(
+        &mut self,
+        deferred: VecDeque<Result<Frame, ModuleError>>,
+        opened: impl Future<Output = ()>,
+    ) -> Result<bool, ModuleError> {
         let mut routes = HashMap::<u16, LockedRoute>::new();
+        for frame in deferred {
+            if !self.serve(frame?, &mut routes).await? {
+                return Ok(false);
+            }
+        }
         tokio::pin!(opened);
         loop {
             tokio::select! {
@@ -284,7 +450,10 @@ impl LockedFrames<'_> {
                     Ok(ModuleControlRequest::HealthCheck {}) => frame_with(
                         header,
                         FrameType::Response,
-                        &json!(locked_health(&self.closed.borrow())),
+                        &json!(match &*self.closed.borrow() {
+                            ClosedReason::Locked(vault) => locked_health(vault),
+                            ClosedReason::Damaged => damaged_health(),
+                        }),
                     )?,
                     Ok(ModuleControlRequest::RouteBind { scope, .. })
                         if scope
@@ -320,6 +489,38 @@ impl LockedFrames<'_> {
     }
 }
 
+pub(crate) async fn serve_damaged(
+    ingress: &mut mpsc::Receiver<Result<Frame, ModuleError>>,
+    control: &RegistrationClaims,
+    egress: &Egress,
+    deferred: VecDeque<Result<Frame, ModuleError>>,
+) -> Result<(), ModuleError> {
+    let (_reason, closed) = watch::channel(ClosedReason::Damaged);
+    LockedFrames {
+        ingress,
+        control,
+        egress,
+        closed,
+    }
+    .serve_queued_until(deferred, std::future::pending())
+    .await?;
+    Ok(())
+}
+
+/// Unlike waiting for a key, database damage cannot clear while this process runs.
+/// A failing report describes that loss; it still answers the supervisor's probe.
+fn damaged_health() -> HealthAnswer {
+    crate::health_check::answer(
+        HealthReport {
+            status: HealthStatus::Failing,
+            detail: None,
+            metrics: Some(json!({ "damaged": "store_damaged" })),
+            summary: Some(STORE_DAMAGE_ADVICE.into()),
+        },
+        ["store_damaged"],
+    )
+}
+
 /// Degraded, never failing: restarting the vault doesn't help, only a person does.
 fn locked_health(vault: &ClosedVault) -> HealthAnswer {
     let (code, sentence) = vault.advice(true);
@@ -339,7 +540,7 @@ fn locked_health(vault: &ClosedVault) -> HealthAnswer {
 }
 
 /// Refuse one route request as `vault_locked`, class `transient`, in the shape that this
-/// operation's refusals already have, because some readers accept no other member.
+/// operation's refusals already have. Older clients can treat an unknown code as permanent.
 fn locked_answer(
     header: EnvelopeHeader,
     body: &[u8],

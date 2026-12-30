@@ -3234,6 +3234,15 @@ impl<'a> From<PublicKeyAuthorization<'a>> for KeyAddress<'a> {
     }
 }
 
+fn optional_startup_read<T>(
+    result: Result<Option<T>, StoreOpError>,
+) -> Result<Option<T>, StoreOpError> {
+    match result {
+        Err(error) if error.is_damaged() => Err(error),
+        other => Ok(other.ok().flatten()),
+    }
+}
+
 impl ReadSurface {
     pub(crate) fn engine(&self) -> &RefreshEngine {
         &self.engine
@@ -3273,11 +3282,34 @@ impl ReadSurface {
         }
     }
 
+    #[cfg(test)]
     pub fn new(engine: Arc<RefreshEngine>, limiter: FetchLimiter) -> Self {
         // Compute the initial snapshot once at construction (boot time, off any
         // probe path) so the very first health.check has real data, not a
         // placeholder. The background refresher keeps it fresh thereafter.
         let initial = Self::compute_health(&engine, None);
+        Self::with_health(engine, limiter, initial)
+    }
+
+    pub(crate) fn new_for_startup(
+        engine: Arc<RefreshEngine>,
+        limiter: FetchLimiter,
+    ) -> Result<Self, StoreOpError> {
+        let store = engine.store();
+        let initial = HealthSnapshot {
+            vault: store.health_snapshot_for_startup()?,
+            hub: None,
+            sync_notice: optional_startup_read(sync_status::read_health_notice(store))?,
+            sync_setting: optional_startup_read(sync_status::read_setting_detail(store))?,
+        };
+        Ok(Self::with_health(engine, limiter, initial))
+    }
+
+    fn with_health(
+        engine: Arc<RefreshEngine>,
+        limiter: FetchLimiter,
+        initial: HealthSnapshot,
+    ) -> Self {
         let remote = Arc::new(crate::federation::RemoteReader::new(
             Arc::clone(engine.store()),
             Vec::<String>::new(),
@@ -3419,7 +3451,9 @@ impl ReadSurface {
                 let code = match error {
                     RecoveryHealError::UnopenablePending => "recovery_change_unfinished",
                     RecoveryHealError::UnopenableConfirmed => "recovery_key_unreadable",
-                    RecoveryHealError::Io => "recovery_write_failed",
+                    RecoveryHealError::Io | RecoveryHealError::DatabaseDamaged => {
+                        "recovery_write_failed"
+                    }
                 };
                 (code, Cow::Borrowed(error.health_detail()))
             }),

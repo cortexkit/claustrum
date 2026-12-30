@@ -1,5 +1,6 @@
 use super::{
-    valid_program_path, ProgramFileIdentity, ProgramReadError, ProgramReading, ProgramRefusal,
+    valid_program_path, ProgramFileIdentity, ProgramReadError, ProgramReadSource, ProgramReading,
+    ProgramRefusal,
 };
 use rustix::fs::{open, Mode, OFlags};
 use secret_rules::program_place::{
@@ -19,6 +20,7 @@ const MAX_PROGRAM_READS: usize = 4;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum ReadKey {
+    List,
     Place(String),
     Check(String),
 }
@@ -72,17 +74,30 @@ async fn run_worker(
     }
 }
 
+fn read_lane(path: &str, source: ProgramReadSource<'_>) -> (&'static Arc<ReadSlots>, ReadKey) {
+    static FOREGROUND: OnceLock<Arc<ReadSlots>> = OnceLock::new();
+    static LIST: OnceLock<Arc<ReadSlots>> = OnceLock::new();
+    match source {
+        // All lists share one key, even past the deadline if the syscall
+        // hasn't returned. Foreground operations never need that slot.
+        ProgramReadSource::List => (LIST.get_or_init(Arc::default), ReadKey::List),
+        ProgramReadSource::Place(id) => (
+            FOREGROUND.get_or_init(Arc::default),
+            ReadKey::Place(id.to_owned()),
+        ),
+        ProgramReadSource::Check => (
+            FOREGROUND.get_or_init(Arc::default),
+            ReadKey::Check(path.to_owned()),
+        ),
+    }
+}
+
 pub(super) async fn read_program_path(
     path: &str,
-    place_id: Option<&str>,
+    source: ProgramReadSource<'_>,
     cached: Option<&ProgramReading>,
 ) -> Result<ProgramReading, ProgramReadError> {
-    static SLOTS: OnceLock<Arc<ReadSlots>> = OnceLock::new();
-    let slots = SLOTS.get_or_init(Arc::default);
-    let key = place_id.map_or_else(
-        || ReadKey::Check(path.to_owned()),
-        |id| ReadKey::Place(id.to_owned()),
-    );
+    let (slots, key) = read_lane(path, source);
     let path = path.to_owned();
     let cached = cached.cloned();
     run_worker(slots, key, move |deadline| {

@@ -154,6 +154,18 @@ type HeldWorker = (
     tokio::task::JoinHandle<Result<ProgramReading, ProgramReadError>>,
 );
 
+#[test]
+fn program_place_list_has_one_lane_that_does_not_take_a_foreground_slot() {
+    let (list, first) = read_lane("/sample/one", ProgramReadSource::List);
+    let (other_list, second) = read_lane("/sample/two", ProgramReadSource::List);
+    assert!(Arc::ptr_eq(list, other_list));
+    assert_eq!(first, second);
+    let (foreground, _) = read_lane("/sample/one", ProgramReadSource::Place("one"));
+    let (check, _) = read_lane("/sample/one", ProgramReadSource::Check);
+    assert!(!Arc::ptr_eq(list, foreground));
+    assert!(Arc::ptr_eq(foreground, check));
+}
+
 fn hold_worker(slots: &Arc<ReadSlots>, id: &str) -> HeldWorker {
     let slots = Arc::clone(slots);
     let key = ReadKey::Place(id.to_owned());

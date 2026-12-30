@@ -454,11 +454,11 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
             (FrameType::Response, absent.clone())
         );
         assert_eq!(journey.status_reads(), status_before);
-        let phone = journey.phone(LIST, json!({})).await;
-        let (ty, desktop) = journey.desktop(LIST, json!({})).await;
+        let mut phone = journey.phone(LIST, json!({})).await;
+        let (ty, mut desktop) = journey.desktop(LIST, json!({})).await;
         assert_eq!(ty, FrameType::Response);
         let list_op = json!({"op":LIST,"v":1});
-        let (ty, operator) = journey.signed_admin(&list_op).await;
+        let (ty, mut operator) = journey.signed_admin(&list_op).await;
         assert_eq!(ty, FrameType::Response);
         let expected = json!([
             expected_shown(&offers[0].0, 0),
@@ -488,7 +488,7 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
             STATUS,
             Reply::RouteRefusal("unavailable".into()),
         );
-        let (ty, unavailable) = journey.signed_admin(&list_op).await;
+        let (ty, mut unavailable) = journey.signed_admin(&list_op).await;
         assert_eq!(ty, FrameType::Response);
         let mut operator_without_shown = operator.clone();
         operator_without_shown["result"]
@@ -547,7 +547,7 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
             journey.signed_admin(&shown_admin).await,
             (FrameType::Response, revoked.clone())
         );
-        let removing = journey.phone(LIST, json!({})).await;
+        let mut removing = journey.phone(LIST, json!({})).await;
         let mut expected = expected;
         for row in expected.as_array_mut().unwrap() {
             row["can_revoke"] = json!(false);
@@ -566,6 +566,15 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
         }
         assert_eq!(removing["result"]["shown_grants"], expected);
 
+        for reply in [
+            &mut phone,
+            &mut desktop,
+            &mut operator,
+            &mut unavailable,
+            &mut removing,
+        ] {
+            secret_page::project_legacy_secret_list(&mut reply["result"]);
+        }
         samples.insert(route, json!({"offers":transport,"list":{"request":{"method":LIST,"params":{}},
             "phone":phone,"desktop":desktop,"authenticated_operator":{"op_body":list_op,"reply":operator,
                 "unavailable_reply":unavailable}},"revokes":removes,"removing":removing,
@@ -621,10 +630,11 @@ async fn fleet_guard_shown_full_routes_and_fresh_operator_page() {
         .db()
         .execute("DROP TABLE fleet_pending_shown_revokes", [])
         .unwrap();
-    let (_, incomplete) = journey.desktop(LIST, json!({})).await;
+    let (_, mut incomplete) = journey.desktop(LIST, json!({})).await;
     let mut expected = intact;
     expected["result"]["shown_grants_incomplete"] = json!(true);
     assert_eq!(incomplete, expected);
+    secret_page::project_legacy_secret_list(&mut incomplete["result"]);
     samples.insert(
         "incomplete_kept_revocations",
         json!({"request":{"method":LIST,"params":{}},"reply":incomplete}),
@@ -764,7 +774,7 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
         );
     }
     assert_key_released(&use_key().await);
-    let offline_page = journey.phone(LIST, json!({})).await;
+    let mut offline_page = journey.phone(LIST, json!({})).await;
     assert_eq!(offline_page["result"]["mode"], "fleet");
     assert_eq!(
         offline_page["result"]["shown_grants"]
@@ -832,7 +842,8 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
         STATUS,
         Reply::RouteRefusal("unavailable".into()),
     );
-    let restarted_page = guard_reply(&reopened, &restarted, PHONE_CHANNEL, LIST, json!({})).await;
+    let mut restarted_page =
+        guard_reply(&reopened, &restarted, PHONE_CHANNEL, LIST, json!({})).await;
     assert_eq!(
         restarted_page["result"]["shown_grants"],
         offline_page["result"]["shown_grants"]
@@ -867,7 +878,8 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
     journey
         .stand
         .answer(TARGET_MODULE, keybook::PEERS, Reply::Ok(studio_roster()));
-    let confirmed_page = guard_reply(&reopened, &restarted, PHONE_CHANNEL, LIST, json!({})).await;
+    let mut confirmed_page =
+        guard_reply(&reopened, &restarted, PHONE_CHANNEL, LIST, json!({})).await;
     assert!(
         confirmed_page["result"].get("shown_grants").is_none(),
         "{confirmed_page}"
@@ -876,6 +888,9 @@ async fn flush_shown_revokes(journey: &ShownJourney, offers: &[(RecordKey, Vec<u
     assert!(journey.phone(LIST, json!({})).await["result"]
         .get("shown_grants")
         .is_none());
+    for page in [&mut offline_page, &mut restarted_page, &mut confirmed_page] {
+        secret_page::project_legacy_secret_list(&mut page["result"]);
+    }
     json!({"offline_roster":roster,"cancellations":cancellations,"offline_page":offline_page,"restarted_page":restarted_page,"confirmed_page":confirmed_page})
 }
 
@@ -893,7 +908,7 @@ async fn promotion_after_pairing(journey: &ShownJourney) -> Value {
     let offered = journey.guard(SHOWN, &bytes).await;
     assert_eq!(offered, wrap_result(json!({})));
     journey.answer_applied(&key, "applied");
-    let shown = journey.phone(LIST, json!({})).await;
+    let mut shown = journey.phone(LIST, json!({})).await;
     assert_eq!(
         shown["result"]["shown_grants"],
         json!([expected_shown(&key, 0)])
@@ -939,11 +954,13 @@ async fn promotion_after_pairing(journey: &ShownJourney) -> Value {
             .len(),
         1
     );
-    let checked = journey.phone(LIST, json!({})).await;
+    let mut checked = journey.phone(LIST, json!({})).await;
     assert!(checked["result"].get("shown_grants").is_none());
     assert!(checked["result"]["other_computers"]
         .to_string()
         .contains(&key.id));
+    secret_page::project_legacy_secret_list(&mut shown["result"]);
+    secret_page::project_legacy_secret_list(&mut checked["result"]);
     json!({"offer":{"method":SHOWN,"params":params(&bytes),"reply":offered},"shown_page":shown,
         "paired_signer":roster,"ordinary_delivery":{"method":DELIVER,"params":params(&bytes),"reply":reply},"checked_page":checked})
 }

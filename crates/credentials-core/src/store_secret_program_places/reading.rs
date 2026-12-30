@@ -1,7 +1,8 @@
 use super::{params, rusqlite_err, scoped_places, sql_i64, EncryptedStore, PlaceResult, Refusal};
 use super::{SecretProgramFile, SecretProgramPlace, SecretProgramPlaceOwner};
 use crate::program_place_reading::{
-    read_program_path, ProgramFileIdentity, ProgramReadError, ProgramReading, ProgramRefusal,
+    read_program_path, ProgramFileIdentity, ProgramReadError, ProgramReadSource, ProgramReading,
+    ProgramRefusal,
 };
 use rusqlite::Connection;
 
@@ -57,8 +58,17 @@ impl SecretProgramReadingTicket {
         let cached = self.place.last_reading.as_ref().filter(|_| allow_cached);
         read_program_path(
             &self.place.path,
-            Some(&self.place.place_id),
+            ProgramReadSource::Place(&self.place.place_id),
             cached.map(|last| &last.reading),
+        )
+        .await
+    }
+
+    pub(super) async fn read_for_list(&self) -> Result<ProgramReading, ProgramReadError> {
+        read_program_path(
+            &self.place.path,
+            ProgramReadSource::List,
+            self.place.last_reading.as_ref().map(|last| &last.reading),
         )
         .await
     }

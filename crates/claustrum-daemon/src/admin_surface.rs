@@ -1578,6 +1578,7 @@ impl AdminSurface {
                         if reply["mode"] == "fleet" && page.machine.is_none() {
                             return Err(credentials_core::agent_secret::SecretError::StoreError);
                         }
+                        store.refresh_listed_program_places(page.machine.as_deref(), &reply);
                         Ok(crate::secret_phone::limit_shown_grants(reply))
                     })
                 }) else {

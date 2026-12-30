@@ -259,6 +259,8 @@ fn case(label: &str, login: bool, used: bool, agent: bool, page: FleetPageInputs
     assert_eq!(store.verify_audit_chain().unwrap(), None);
 
     // The phone route serializes every successful reply inside a `result` envelope.
+    let mut reply = reply;
+    crate::test_support::secret_page::project_legacy_secret_list(&mut reply);
     let bytes = serde_json::to_vec(&json!({"result": reply})).unwrap();
     json!({
         "case": label,

@@ -337,8 +337,8 @@ fn phone_program_only_deposit_stores_the_explicit_empty_scope_and_lists_local_ma
     assert_eq!(
         reply["program_secrets"],
         json!([
-            {"name":"program-deposit", "kind":"agent_api_key", "incarnation":stored["incarnation"], "state":"active"},
-            {"name":"program-local", "kind":"agent_api_key", "incarnation":local, "state":"active", "this_computer_only":true},
+            {"name":"program-deposit", "kind":"agent_api_key", "incarnation":stored["incarnation"], "state":"active", "revision":1, "programs":[]},
+            {"name":"program-local", "kind":"agent_api_key", "incarnation":local, "state":"active", "revision":1, "programs":[], "this_computer_only":true},
         ])
     );
 }

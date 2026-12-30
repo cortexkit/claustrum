@@ -4,6 +4,9 @@ use crate::store::taxonomy_tests::{reopen, rig};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use std::path::Path;
 
+#[path = "store_secret_program_place_list_tests.rs"]
+mod list_tests;
+
 const HERE: &str = "11111111111111111111111111111111";
 const AWAY: &str = "22222222222222222222222222222222";
 const NOW: i64 = 123;
@@ -202,8 +205,30 @@ async fn program_place_updates_read_again_and_audit_only_committed_changes() {
     let confirm = Confirm {
         place_id: &place.place_id,
     };
+    let listed_place = || {
+        use crate::store::FleetPageInputs;
+        store
+            .secret_desktop_list_with(
+                FleetPageInputs {
+                    machine: Some(HERE),
+                    ..Default::default()
+                },
+                || NOW,
+            )
+            .unwrap()["secrets"][0]["programs"][0]
+            .clone()
+    };
 
     point_to(&b);
+    assert_eq!(
+        store.check_secret_program(path).await.unwrap().file,
+        second.file
+    );
+    assert_eq!(
+        listed_place()["state"],
+        "ok",
+        "check must not update a place"
+    );
     let Unchanged(retry) = store
         .prepare_secret_program_update(owner, add, first)
         .await
@@ -222,6 +247,7 @@ async fn program_place_updates_read_again_and_audit_only_committed_changes() {
             SecretProgramPlaceError::ProgramChanged
         ))
     ));
+    assert_eq!(listed_place(), retry.body());
     let Change(plan) = store
         .prepare_secret_program_update(owner, confirm, second)
         .await
@@ -238,10 +264,31 @@ async fn program_place_updates_read_again_and_audit_only_committed_changes() {
             SecretProgramPlaceError::ProgramChanged
         ))
     ));
-    assert_eq!(
-        store.list_secret_program_places(owner).unwrap()[0].body(),
-        place.body()
-    );
+    assert_eq!(listed_place(), place.body());
+
+    // A replacement value over the program-input limit does not invalidate its place.
+    use crate::store::{SecretEdit, SecretEditOutcome};
+    let material = URL_SAFE_NO_PAD
+        .encode(deposit_plaintext(&SecretMaterial::ApiKey(vec![b'q'; 1_025].into())).expose());
+    let edit = SecretEdit {
+        edit_id: "01HF7YB0000000000000000001",
+        name: owner.name,
+        incarnation: owner.incarnation,
+        revision: 1,
+        scope: None,
+        material_b64url: Some(&material),
+        items: None,
+    };
+    let admit = |_: &Connection| Ok(());
+    let SecretEditOutcome::Confirm(review) =
+        store.review_secret_edit(&edit, "fixture", &admit).unwrap()
+    else {
+        panic!("a new value needs confirmation");
+    };
+    store
+        .commit_secret_edit(&edit, "fixture", &review, &admit)
+        .unwrap();
+    assert_eq!(listed_place(), place.body());
 
     point_to(&b);
     let Change(plan) = store

@@ -115,12 +115,18 @@ impl ProgramReading {
 
 /// Read a chosen path afresh, without touching any place or its cache.
 pub async fn check_program_path(path: &str) -> Result<ProgramReading, ProgramReadError> {
-    read_program_path(path, None, None).await
+    read_program_path(path, ProgramReadSource::Check, None).await
+}
+
+pub(crate) enum ProgramReadSource<'a> {
+    Check,
+    Place(&'a str),
+    List,
 }
 
 pub(crate) async fn read_program_path(
     path: &str,
-    place_id: Option<&str>,
+    source: ProgramReadSource<'_>,
     cached: Option<&ProgramReading>,
 ) -> Result<ProgramReading, ProgramReadError> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -128,11 +134,14 @@ pub(crate) async fn read_program_path(
         if !valid_program_path(path) {
             return Err(ProgramReadError::InvalidPath);
         }
-        unix::read_program_path(path, place_id, cached).await
+        unix::read_program_path(path, source, cached).await
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (path, place_id, cached);
+        if let ProgramReadSource::Place(place_id) = source {
+            let _ = place_id;
+        }
+        let _ = (path, cached);
         Err(ProgramReadError::UnsupportedPlatform)
     }
 }

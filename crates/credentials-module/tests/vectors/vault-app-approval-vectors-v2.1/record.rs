@@ -198,18 +198,6 @@ impl Item {
                 let name = seed_secret_statement(&db, fixed, NOW);
                 let host = statement["use"]["host"].as_str().unwrap();
                 let prefix = statement["use"]["path_prefix"].as_str();
-                let rule = agent_secret::SecretRule {
-                    host: host.into(),
-                    path_prefix: prefix.map(str::to_owned),
-                    port: None,
-                };
-                // This fixture inserts a sealed row directly. Give its website a
-                // local id so the newly filed request can review it and be reused.
-                db.execute(
-                    "INSERT INTO agent_secret_rules (incarnation, local_id, rule) VALUES (?1, ?2, ?3)",
-                    rusqlite::params![statement["secret"]["incarnation"].as_str().unwrap(),
-                        "00000000000000000000000000000001", serde_json::to_string(&rule).unwrap()],
-                ).unwrap();
                 (name, host.into(), prefix.unwrap_or("/").into())
             }
         };

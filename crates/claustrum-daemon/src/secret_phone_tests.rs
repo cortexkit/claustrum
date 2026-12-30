@@ -883,10 +883,8 @@ async fn phone_program_only_deposit_matches_recorded_aad_and_list_on_all_routes(
         "../../credentials-module/tests/fixtures/program-secret-deposit-v1/deposit-aad.json"
     ))
     .unwrap();
-    let mut sample: Value = serde_json::from_str(include_str!(
-        "../../credentials-module/tests/fixtures/program-secret-deposit-v1/list.json"
-    ))
-    .unwrap();
+    let recorded =
+        include_str!("../../credentials-module/tests/fixtures/program-secret-deposit-v1/list.json");
     let (root, store) = rig("program-only-deposit");
     let set_enabled = |enabled| {
         store
@@ -994,6 +992,14 @@ async fn phone_program_only_deposit_matches_recorded_aad_and_list_on_all_routes(
     assert!(incarnation
         .bytes()
         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    let mut sample: Value = serde_json::from_str(recorded).unwrap();
+    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+        sample = phone_reply(&store, LIST_OP, &json!({})).await;
+        sample["program_secrets"][0]["incarnation"] = json!("11111111111111111111111111111111");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../credentials-module/tests/fixtures/program-secret-deposit-v1/list.json");
+        std::fs::write(path, serde_json::to_string_pretty(&sample).unwrap() + "\n").unwrap();
+    }
     sample["program_secrets"][0]["incarnation"] = json!(incarnation);
     check_lists(sample.clone()).await;
     assert_eq!(

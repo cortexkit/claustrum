@@ -16,6 +16,26 @@ use crate::record::{AgentSsh, AgentSshTarget, CredentialKind, VaultRecord};
 use crate::store::fleet_records::{RecordKey, StoredAction};
 use crate::EncryptedStore;
 
+/// Preserve published samples of lists taken before secret revisions and program places.
+/// Validate the live fields before removing the two members those samples predate.
+pub fn project_legacy_secret_list(result: &mut Value) {
+    for array in ["secrets", "program_secrets"] {
+        if let Some(rows) = result.get_mut(array) {
+            for row in rows.as_array_mut().expect("listed secrets") {
+                let expected = (row["kind"] == "agent_api_key").then(|| json!([]));
+                let fields = row.as_object_mut().expect("secret row");
+                let actual = fields.remove("programs");
+                let revision = fields.remove("revision").and_then(|value| value.as_u64());
+                assert_eq!(actual, expected, "programs on legacy sample row {row}");
+                assert!(
+                    revision.is_some_and(|number| number > 0),
+                    "listed secret revision must be positive: {row}"
+                );
+            }
+        }
+    }
+}
+
 /// Put the vault in fleet permission mode on `fleet` after a committed switch. With
 /// `caught_up` a qualifying `fleet.records_caught_up` receipt has arrived since.
 pub fn switched(store: &EncryptedStore, fleet: &str, caught_up: bool) {

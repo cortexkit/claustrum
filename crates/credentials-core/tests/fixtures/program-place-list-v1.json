@@ -1,0 +1,97 @@
+{
+  "reply": {
+    "result": {
+      "program_secrets": [
+        {
+          "incarnation": "00000000000000000000000000000002",
+          "kind": "agent_api_key",
+          "name": "only",
+          "programs": [
+            {
+              "file": "/opt/sample/backup-a",
+              "path": "/opt/sample/gone",
+              "place_id": "00000000000000000000000000000003",
+              "reason": "missing",
+              "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+              "size": 37,
+              "state": "missing"
+            },
+            {
+              "file": "/opt/sample/backup-a",
+              "path": "/opt/sample/refused",
+              "place_id": "00000000000000000000000000000004",
+              "reason": "path_unsafe",
+              "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+              "size": 37,
+              "state": "refused"
+            }
+          ],
+          "revision": 1,
+          "state": "active"
+        }
+      ],
+      "secrets": [
+        {
+          "flow_grants": [],
+          "grants": [],
+          "host": "x.test",
+          "incarnation": "00000000000000000000000000000003",
+          "kind": "agent_api_key",
+          "location": "authorization_bearer",
+          "name": "empty",
+          "programs": [],
+          "revision": 1,
+          "state": "active"
+        },
+        {
+          "flow_grants": [],
+          "grants": [],
+          "incarnation": "00000000000000000000000000000004",
+          "kind": "site_login",
+          "name": "login",
+          "origin": "https://x.test",
+          "revision": 1,
+          "state": "active"
+        },
+        {
+          "flow_grants": [],
+          "grants": [],
+          "host": "x.test",
+          "incarnation": "00000000000000000000000000000001",
+          "kind": "agent_api_key",
+          "location": "authorization_bearer",
+          "name": "web",
+          "programs": [
+            {
+              "file": "/opt/sample/backup-a",
+              "path": "/opt/sample/working",
+              "place_id": "00000000000000000000000000000001",
+              "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+              "size": 37,
+              "state": "ok"
+            },
+            {
+              "file": "/opt/sample/backup-a",
+              "found": {
+                "file": "/opt/sample/backup-b",
+                "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+                "size": 37
+              },
+              "path": "/opt/sample/moved",
+              "place_id": "00000000000000000000000000000002",
+              "sha256": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+              "size": 37,
+              "state": "changed"
+            }
+          ],
+          "revision": 1,
+          "state": "active"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "secret.list",
+    "params": {}
+  }
+}

@@ -21,6 +21,8 @@ pub use wire::AdminSecretProgramOp;
 #[path = "store_secret_program_places/reading.rs"]
 mod reading;
 pub use reading::{SecretProgramLastReading, SecretProgramPlaceState, SecretProgramReadingTicket};
+#[path = "store_secret_program_places/list_refresh.rs"]
+mod list_refresh;
 
 const MAX_PLACES_PER_SECRET_PER_MACHINE: usize = 16;
 

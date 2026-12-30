@@ -483,7 +483,7 @@ impl EncryptedStore {
         clock: impl FnOnce() -> i64,
         terminal: bool,
     ) -> Result<Value, SecretError> {
-        use super::secret_program_places::{attach_cached_programs, cached_program_inventory};
+        use super::secret_program_places::cached_program_inventory;
         let mut retirement = None;
         let answer = self
             .fenced_write(|tx| {
@@ -497,9 +497,6 @@ impl EncryptedStore {
                 }
                 let now = clock();
                 let mut reply = self.secret_list_tx(tx, now, page)?;
-                if terminal {
-                    attach_cached_programs(tx, page.machine, &mut reply)?;
-                }
                 self.attach_secret_sync(tx, page, &mut reply)?;
                 retirement = self.attach_shown_grants(tx, page, now, &mut reply);
                 Ok(Ok(reply))
@@ -534,7 +531,9 @@ impl EncryptedStore {
         page: FleetPageInputs<'_>,
     ) -> rusqlite::Result<Value> {
         sweep(tx, &self.audit_key, now)?;
-        self.secret_list_rows_tx(tx, now, page)
+        let mut reply = self.secret_list_rows_tx(tx, now, page)?;
+        super::secret_program_places::attach_cached_programs(tx, page.machine, &mut reply)?;
+        Ok(reply)
     }
 
     fn secret_list_rows_tx(

@@ -1017,17 +1017,17 @@ async fn secret_list_request_and_result_key_sets_match_the_contract() {
     assert_eq!(listed["secrets"][0]["grants"][0]["agent_id"], "agent-A");
     for secret in listed["secrets"].as_array().unwrap() {
         assert!(secret["flow_grants"].as_array().unwrap().is_empty());
+        assert!(secret["revision"].as_u64().is_some_and(|revision| revision > 0));
+        let expected = (secret["kind"] == "agent_api_key").then(|| json!([]));
+        assert_eq!(secret.get("programs"), expected.as_ref());
     }
-    // The doc's `list.result` may not yet carry the flow row, so its keys must all be the
-    // real reply's, and anything the reply adds on top must be exactly the flow array and
-    // the agent-id key that arrived with it: a further unlisted key fails here.
+    // The live list adds revisions and program places to the published example.
     let reply = secret_shape(&listed);
     let golden = secret_shape(&secret_golden("list.result"));
     assert!(golden.is_subset(&reply), "the reply lacks a golden key: {listed}");
     let newer: std::collections::BTreeSet<String> = reply.difference(&golden).cloned().collect();
-    // Every key the reply answers is one the golden names, so nothing may be left over.
-    let expected_newer = std::collections::BTreeSet::new();
-    assert_eq!(newer, expected_newer, "the reply answers keys §15 does not");
+    let expected_newer = ["secrets[].programs".into(), "secrets[].revision".into()].into();
+    assert_eq!(newer, expected_newer, "unexpected keys on the live list");
     // The permanent grant omits its expiry; the hour grant carries one.
     let grants: Vec<&serde_json::Value> = listed["secrets"]
         .as_array()
@@ -1060,7 +1060,8 @@ async fn secret_list_flow_grant_rows_carry_the_golden_keys_and_no_expiry() {
             "granted"
         );
     }
-    let listed = flow.phone("secret.list", json!({})).await;
+    let mut listed = flow.phone("secret.list", json!({})).await;
+    crate::test_support::project_legacy_secret_list(&mut listed);
     assert_secret_reply_matches("list.result.flow", &listed);
     // Neither grant has released anything yet, so neither row carries `last_use_ms`: the
     // reply leaves it out until the first release.

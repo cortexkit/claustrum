@@ -438,12 +438,13 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
     assert!(row(&connectors["result"]["rows"], "id", PLAIN_KEY)
         .get("this_computer_only")
         .is_none());
-    let secrets = listing(&rig, "secret.list").await;
+    let mut secrets = listing(&rig, "secret.list").await;
     assert_marked_rows(
         &secrets["result"]["secrets"],
         "name",
         &[LOCAL_SECRET, NEW_SECRET, SECRET_NAME],
     );
+    crate::test_support::project_legacy_secret_list(&mut secrets["result"]);
     record(
         "listings",
         json!({"connectors.list":{"params":{}, "reply":connectors},

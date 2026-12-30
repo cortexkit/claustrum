@@ -12847,11 +12847,59 @@ delivery and import regardless of whether the giver confirms it.
 
 **Refusals.** An authenticated admin call's typed refusal is a normal
 `Response` containing the same refusal as on the desktop carrier. Status and
-cancel errors contain `code` and `class`. Start errors also contain `origin`
-(`local` or `sender`) and `prompt_shown`, and include `retry_at_ms` only for
-`transfer_receiver_busy`. A refusal before local confirmation does not change
-the receiving attempt or progress record. Failed authentication, a locked vault or
-an operation that cannot be decoded still uses an `Error` frame.
+cancel errors contain `code` and `class`. Once the start handler runs, its
+errors also contain `origin` (`local` or `sender`) and `prompt_shown`, and
+include `retry_at_ms` only for `transfer_receiver_busy`. A refusal before local
+confirmation does not change the receiving attempt or progress record.
+Failed admin authentication, a locked vault or an admin operation body that
+cannot be decoded still uses an `Error` frame on the admin carrier.
+
+The table covers refusals on the admitted Desktop route. A peer refusal can
+carry any of the peer transfer codes, even when a current peer would not
+normally use that code to answer an offer. The last two columns before the
+explanation apply only to start.
+
+<!-- recovery-transfer-desktop-refusals:begin -->
+| Code | Class | Operations | Start origin | Can show the question | When it happens |
+| --- | --- | --- | --- | --- | --- | --- |
+| `account_password_missing` | `permanent` | start | local | yes | This computer could not ask for confirmation because the account password is missing. |
+| `approval_declined` | `permanent` | start | local | yes | The local confirmation was declined. |
+| `approval_unavailable` | `transient` | start | local | yes | The local confirmation service was unavailable or could not return a usable answer. |
+| `invalid_params` | `permanent` | status, start, cancel | local, sender | no | A request is malformed, a start ID was reused, or the peer refused the offer request as invalid. |
+| `not_found` | `permanent` | start | sender | no | The peer did not expose the requested object on this route. |
+| `recovery_busy` | `transient` | start | local | no | This computer cannot admit another start because an incompatible call, attempt or pending cancellations occupy it, or the start-ID table is full. |
+| `recovery_change_unfinished` | `transient` | start | local | yes | This vault has a pending key change or lost permission to write its store. |
+| `recovery_key_changed` | `permanent` | start | local | yes | The locally kept recovery key changed while start was checking the selection. |
+| `recovery_key_exists` | `permanent` | start | local | no | This computer already keeps a different readable key and replacement was not requested. |
+| `recovery_key_unreadable` | `permanent` | start | local | no | This computer cannot read its kept key and replacement was not requested. |
+| `request_unknown` | `permanent` | status, cancel | — | — | The ID cannot be read or cancelled, including when a different carrier owns the cancellation. |
+| `store_error` | `transient` | status, start, cancel | local, sender | yes (local only) | The local vault could not read or update transfer state, or the sender reported a store failure. |
+| `transfer_approval_invalid` | `permanent` | start | sender | no | The peer rejected the proof of approval for the transfer. |
+| `transfer_approvals_unavailable` | `transient` | start | sender | no | The peer could not use its approval service. |
+| `transfer_binding_changed` | `permanent` | start | sender | no | The peer found that the paired computer or bound signing key had changed. |
+| `transfer_capacity` | `transient` | start | sender | no | The peer has no room for another transfer. |
+| `transfer_clock` | `permanent` | start | sender | no | The sender's offer or the peer's view of the request is outside the acceptable clock skew. |
+| `transfer_computer_removed` | `permanent` | start | local | yes | This computer was removed from the account. |
+| `transfer_expired` | `permanent` | start | sender | no | The peer found that the transfer deadline had passed. |
+| `transfer_key_unavailable` | `permanent` | start | sender | no | The peer cannot provide the requested recovery key. |
+| `transfer_name_unusable` | `permanent` | start | sender | no | The offered name cannot be used to form the local confirmation question. |
+| `transfer_no_reader` | `permanent` | start | sender | no | The peer has no eligible way for a person to answer its approval question. |
+| `transfer_process_changed` | `permanent` | start | sender | no | The peer does not recognize the selected vault process. |
+| `transfer_receiver_busy` | `transient` | start | sender | no | The sender already has a live reservation for this receiver and supplies an earliest retry time. |
+| `transfer_reply_invalid` | `permanent` | start | sender | no | The sender's reply could not be decoded or did not match the selected offer. |
+| `transfer_request_conflict` | `permanent` | start | sender | no | The peer found a different transfer under the same request ID. |
+| `transfer_request_unknown` | `transient` | start | sender | no | The peer did not have the requested transfer. |
+| `transfer_sender_changed` | `permanent` | start | sender | yes | The sender's binding no longer matches the pairing, keys or roster evidence used to select it. |
+| `transfer_sender_unavailable` | `transient` | start | sender | no | The sender or the route to it did not answer in time or was not available. |
+| `transfer_version` | `permanent` | start | sender | no | The peer does not support the transfer protocol version in the request. |
+| `vault_locked` | `transient` | status, start, cancel | absent | no | The closed vault refused the call before running the transfer handler. |
+| `vault_update_needed` | `permanent` | start | sender | no | The sender does not expose the required transfer operation. |
+<!-- recovery-transfer-desktop-refusals:end -->
+
+A closed vault does not ask a question or include `origin` or `prompt_shown` in
+its Desktop start reply, so an app must not require `origin`. An app must handle
+an unknown refusal code according to its `class`.
+
 [Pinned refusal frame bodies](../crates/credentials-module/tests/fixtures/recovery-transfer-v1/local-refusal-frames.jsonl)
 are listed one body per line, without the frame header or line terminator.
 

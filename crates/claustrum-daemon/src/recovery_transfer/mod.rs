@@ -38,6 +38,9 @@ mod roster;
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(test, unix))]
+pub(crate) use peer::tests::local_start::desktop_reply_samples::locked_sample_replies;
+
 use approvals::PhoneProofs;
 use publications::Publications;
 use roster::{Computer, Roster};

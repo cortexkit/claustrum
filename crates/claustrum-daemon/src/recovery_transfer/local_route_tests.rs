@@ -112,56 +112,22 @@ async fn recovery_transfer_local_carriers_pin_status_and_refusal_frames() {
     assert!(legacy.get("progress").is_none());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn recovery_transfer_local_carriers_pin_locked_frames() {
-    use crate::{federation::outbound::RegistrationClaims, startup_frames::LockedFrames};
-    use credentials_core::{resolver::{self, PasswordStore, StartLook, VaultPassword}, secret::Secret};
-    use subc_protocol::{session::ModuleControlRequest, BindIdentity, RouteTarget};
-
-    let root = TestTempDir::new("locked-local-transfer");
-    let dir = root.path();
-    let passwords = PasswordStore::system();
-    let password = VaultPassword::new(&Secret::new("a fixture vault password".to_owned())).unwrap();
-    passwords.bootstrap(dir, &password).unwrap();
-    passwords.restart_computer_for_test(dir);
-    let StartLook::Closed(vault, _) = resolver::look_before_start(dir, None).unwrap() else {
-        panic!("the fixture vault must be locked");
-    };
-    let (_state, closed) = watch::channel(vault);
-    let (incoming, mut ingress) = mpsc::channel(8);
-    let (route, mut replies) = mpsc::channel(8);
-    let (control, _controls) = mpsc::channel(8);
-    let egress = Egress { route, control };
-    let claims = RegistrationClaims::new(egress.control.clone());
-    let mut locked = LockedFrames { ingress: &mut ingress, egress: &egress, control: &claims, closed };
-    let send = |channel, epoch, corr, value: Value| {
-        incoming.try_send(Ok(Frame::build_with_version(PROTOCOL_VERSION, FrameType::Request,
-            control_flags(), channel, epoch, corr, serde_json::to_vec(&value).unwrap()).unwrap())).unwrap();
-    };
-    let bind = ModuleControlRequest::RouteBind {
-        route_channel: DESKTOP, epoch: 1,
-        target: RouteTarget::ManagementSurface { module_id: credentials_core::MODULE_ID.into() },
-        identity: BindIdentity::new("terminal", "test"),
-        principal: Some(Principal::Direct), consumer_capabilities: None,
-        role_versions: None, admission_facts: None, scope: None, call_mode: None,
-    };
-    send(0, 0, 1, serde_json::to_value(bind).unwrap());
-    send(DESKTOP, 1, 2, json!({"method": STATUS, "params": {}}));
-    send(DESKTOP, 1, 3, json!({"method": CANCEL, "params": {"request_id": REQUEST}}));
-    send(DESKTOP, 1, 4, json!({"method": OP_ADMIN_CHALLENGE, "params": {}}));
-    send(DESKTOP, 1, 5, json!({"method": OP_ADMIN_OP, "params": {
-        "op_body": "{\"op\":\"recovery.transfer_status\",\"v\":2}", "tag_hex": ""
-    }}));
-    send(DESKTOP, 1, 6, json!({"method": START, "params": {}}));
-    drop(incoming);
-    assert!(!locked.serve_until(std::future::pending()).await.unwrap());
-    for (corr, ty, line) in [(2, FrameType::Response, 4), (3, FrameType::Response, 4),
-        (4, FrameType::Error, 5), (5, FrameType::Error, 5), (6, FrameType::Response, 4)] {
-        let frame = replies.try_recv().unwrap();
-        assert_eq!(frame.header.corr, corr);
+    let replies = crate::recovery_transfer::locked_sample_replies(DESKTOP, vec![
+        json!({"method": STATUS, "params": {}}),
+        json!({"method": CANCEL, "params": {"request_id": REQUEST}}),
+        json!({"method": OP_ADMIN_CHALLENGE, "params": {}}),
+        json!({"method": OP_ADMIN_OP, "params": {
+            "op_body": "{\"op\":\"recovery.transfer_status\",\"v\":2}", "tag_hex": ""
+        }}),
+        json!({"method": START, "params": {}}),
+    ]).await;
+    for (frame, (ty, line)) in replies.into_iter().zip([(FrameType::Response, 4),
+        (FrameType::Response, 4), (FrameType::Error, 5), (FrameType::Error, 5), (FrameType::Response, 4)]) {
         pinned(frame, ty, line);
     }
-    assert!(replies.try_recv().is_err());
 }
 
 #[tokio::test]

@@ -82,6 +82,28 @@ impl ReceivingPeer {
         &self.store
     }
 
+    #[cfg(test)]
+    fn with_sample_clock<T>(&self, f: impl FnOnce(&super::clock::SampleClock) -> T) -> Option<T> {
+        let receiving = self.evidence.upgrade()?.receiving()?;
+        receiving.sample_clock.get().map(f)
+    }
+
+    pub(super) fn now(&self) -> Option<TimeSample> {
+        #[cfg(test)]
+        if let Some(now) = self.with_sample_clock(super::clock::SampleClock::sample) {
+            return Some(now);
+        }
+        TimeSample::now()
+    }
+
+    pub(super) fn request_id(&self, random: &SystemRandom) -> Result<String, Failure> {
+        #[cfg(test)]
+        if let Some(id) = self.with_sample_clock(super::clock::SampleClock::request_id) {
+            return Ok(id);
+        }
+        random_id(random)
+    }
+
     pub(crate) async fn offer(&self, from: &str, expected: &str) -> Result<VerifiedOffer, Failure> {
         if !valid_member_id(from) || !is_lower_hex_16_bytes(expected) {
             return Err(Failure::Peer(refusal(RefusalCode::InvalidParams)));
@@ -90,7 +112,7 @@ impl ReceivingPeer {
         let call = collect(CollectRequest::Offer {
             recovery_key_id: expected.to_owned(),
         });
-        let sent = TimeSample::now().ok_or(Failure::Store)?;
+        let sent = self.now().ok_or(Failure::Store)?;
         #[cfg(test)]
         let sent = TimeSample {
             wall_ms: self.offer_wall.unwrap_or(sent.wall_ms),
@@ -103,7 +125,7 @@ impl ReceivingPeer {
         let expected = expected.to_owned();
         tokio::task::spawn_blocking(move || {
             peer.check(&candidate)?;
-            let now = TimeSample::now().ok_or(Failure::Store)?;
+            let now = peer.now().ok_or(Failure::Store)?;
             #[cfg(test)]
             let now = TimeSample {
                 wall_ms: peer.offer_wall.unwrap_or(now.wall_ms),

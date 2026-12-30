@@ -40,6 +40,53 @@ impl TimeSample {
     }
 }
 
+#[cfg(test)]
+pub(super) struct SampleClock {
+    wall_ms: std::sync::atomic::AtomicU64,
+    elapsed: Instant,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(test)]
+impl SampleClock {
+    pub(super) fn new(wall_ms: u64) -> Self {
+        Self {
+            wall_ms: wall_ms.into(),
+            elapsed: Instant::now(),
+            next_id: 1.into(),
+        }
+    }
+
+    pub(super) fn sample(&self) -> TimeSample {
+        TimeSample {
+            wall_ms: self.wall_ms.load(std::sync::atomic::Ordering::Relaxed),
+            elapsed: Instant::now(),
+        }
+    }
+
+    pub(super) fn timing_sample(&self) -> TimeSample {
+        // Start timing is visible to the client. Outbound call deadlines still
+        // need the running elapsed clock to time network calls correctly.
+        TimeSample {
+            elapsed: self.elapsed,
+            ..self.sample()
+        }
+    }
+
+    pub(super) fn set_wall(&self, wall_ms: u64) {
+        self.wall_ms
+            .store(wall_ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(super) fn request_id(&self) -> String {
+        format!(
+            "{:032x}",
+            self.next_id
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct StatementTimes {
     pub(super) issued_at_ms: u64,

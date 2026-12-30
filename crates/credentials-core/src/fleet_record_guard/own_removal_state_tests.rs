@@ -104,7 +104,7 @@ fn repeated_offer_reads_warn_only_once_about_the_same_bad_removal() {
 }
 
 #[tokio::test]
-async fn hold_readdresses_a_completed_off_target_removal_once_until_the_signed_return() {
+async fn shown_removal_status_follows_the_readdressed_record_until_its_signed_return() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
     let (_dir, descriptor, store) = secret_rig();
@@ -120,9 +120,24 @@ async fn hold_readdresses_a_completed_off_target_removal_once_until_the_signed_r
                 "UPDATE fleet_secret_off_target_removal_intents
              SET record_digest = ?1, record = ?2, completed_at_ms = 9, open_request = NULL",
                 params![old_key.digest, old.canonical_bytes().unwrap()],
+            )?;
+            let display = json!({"name":"sample","holder":{"kind":"agent","agent_id":"fixture","workers":false},
+                "duration":"permanent","methods":null,"sign_in":false});
+            tx.test_execute(
+                "INSERT INTO fleet_pending_shown_revokes (fleet_id, grant_id, target_computer_id,
+                   pairing_fingerprint, grant_digest, display_json, pressed_at_ms, revoke_id, revoke_digest)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 3, ?7, ?8)",
+                params![FLEET, grant, OTHER, "ab".repeat(16), "cd".repeat(32),
+                    display.to_string(), old_key.id, old_key.digest],
             )
         })
         .unwrap();
+    let status_key = |store: &EncryptedStore| {
+        let probes = store.fleet_shown_revoke_probes().unwrap();
+        assert_eq!(probes.len(), 1);
+        probes.into_iter().next().unwrap().revoke.unwrap()
+    };
+    assert_eq!(status_key(&store), old_key);
     let hold = "held";
     submit_removal_book(&store, Some(hold));
     assert_eq!(unresolved(&store), 1);
@@ -138,11 +153,18 @@ async fn hold_readdresses_a_completed_off_target_removal_once_until_the_signed_r
     let revoke = revoke_record(&first);
     assert_eq!(revoke.computers, Computers::Fleet);
     assert_eq!(revoke.issued_at_ms, 3);
+    let new_key = record_key(&Record::Revoke(revoke.clone()));
+    assert_eq!(
+        status_key(&store),
+        new_key,
+        "removal status must follow the fleet-wide record instead of waiting on the old one"
+    );
 
     let store = restart(store, &descriptor);
     store.prepare_local_fleet_revokes(MACHINE).unwrap();
     let current = offer(&store);
     assert_eq!(current.record, first.record);
+    assert_eq!(status_key(&store), new_key);
     let completed = store
         .with_fleet_record_read(|tx| {
             tx.test_query(

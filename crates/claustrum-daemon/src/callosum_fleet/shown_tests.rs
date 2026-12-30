@@ -1139,6 +1139,109 @@ async fn shown_revoke_background_status_waits_five_minutes_or_for_a_reconnect() 
     assert_eq!(calls(), 3);
 }
 
+#[test]
+fn shown_removal_status_does_not_miss_a_new_removal_when_the_watch_changes_mid_pass() {
+    use tokio::sync::oneshot;
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let vault = RouteRig::on_machine(MACHINE);
+            secret_page::switched(&vault.store, FLEET, true);
+            let carrier = &vault.surface.fleet_carrier;
+            seed_waiting_revoke(&vault.db(), 1);
+            vault
+                .db()
+                .execute(
+                    "UPDATE fleet_pending_shown_revokes SET expires_at_ms = 1",
+                    [],
+                )
+                .unwrap();
+
+            let (reading, roster_requested) = oneshot::channel();
+            let (release_roster, held_roster) = oneshot::channel();
+            let (replying, roster_returned) = oneshot::channel();
+            let (unblock, blocked) = std::sync::mpsc::channel::<()>();
+            let roster = Mutex::new(Some((reading, held_roster, replying, blocked)));
+            let (status, mut status_requests) = tokio::sync::mpsc::unbounded_channel();
+            carrier
+                .stub
+                .set(Arc::new(move |call| {
+                    match call.request["method"].as_str().unwrap() {
+                        keybook::PEERS => {
+                            let first = roster.lock().unwrap().take();
+                            Box::pin(async move {
+                                if let Some((reading, held, replying, blocked)) = first {
+                                    reading.send(()).unwrap();
+                                    held.await.unwrap();
+                                    // Queue settlement behind a blocker so the test can put the
+                                    // new removal immediately after the final empty-store check.
+                                    tokio::task::spawn_blocking(move || {
+                                        let _ = blocked.recv();
+                                    });
+                                    replying.send(()).unwrap();
+                                }
+                                Ok(studio_roster())
+                            })
+                        }
+                        STATUS => {
+                            status
+                                .send(call.request["params"]["records"].clone())
+                                .unwrap();
+                            Box::pin(ready(Ok(json!({"records":[]}))))
+                        }
+                        method => panic!("unexpected callosum method {method}"),
+                    }
+                }))
+                .unwrap_or_else(|_| panic!("new stub"));
+
+            let mut run = std::pin::pin!(Carrier::run_revokes(
+                vault.surface.clone(),
+                None,
+                Duration::from_secs(60)
+            ));
+            tokio::select! { biased;
+                signal = roster_requested => signal.unwrap(),
+                _ = run.as_mut() => panic!("revoke sender exited"),
+                _ = tokio::time::sleep(Duration::from_secs(120)) => panic!("status pass did not read the roster"),
+            }
+            assert!(
+                status_requests.try_recv().is_err(),
+                "the old removal has expired"
+            );
+            carrier.set_test_book(
+                &vault.surface,
+                &fixture_watch_book(&vault.surface, &json!({"devices":[]}), &studio_roster()),
+            );
+            poll_revoke_sender(run.as_mut()).await;
+            release_roster.send(()).unwrap();
+            tokio::select! { biased;
+                signal = roster_returned => signal.unwrap(),
+                _ = run.as_mut() => panic!("revoke sender exited"),
+                _ = tokio::time::sleep(Duration::from_secs(120)) => panic!("status pass did not resume after the roster reply"),
+            }
+            let store = vault.store.clone();
+            let db = vault.db();
+            let new = tokio::task::spawn_blocking(move || {
+                assert!(store.fleet_shown_revoke_probes().unwrap().is_empty());
+                seed_waiting_revoke(&db, 2)
+            });
+            unblock.send(()).unwrap();
+            let new = new.await.unwrap();
+
+            completed_revoke_pass(run.as_mut(), &vault.surface).await;
+            assert_eq!(
+                status_requests.try_recv().ok(),
+                Some(json!([{"id":new.id,"digest":new.digest}])),
+                "the watch event must trigger another pass so the new removal is not left waiting"
+            );
+        });
+}
+
 #[tokio::test]
 async fn kept_shown_revokes_take_status_batch_space_before_unpressed_grants() {
     let journey = ShownJourney::new().await;

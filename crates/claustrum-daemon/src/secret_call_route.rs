@@ -222,3 +222,104 @@ impl LocalCall<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::{
+        agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
+        audit::{AuditCtx, AuditOp},
+        secret::SecretBytes,
+        test_support::secret_page,
+    };
+    use serde_json::json;
+    use subc_protocol::scope::{ScopeAttributes, ScopeKind, ScopeStamp};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_after_switching_to_fleet_must_check_support_before_filing_an_hour_card() {
+        const COMPUTER: &str = "22222222222222222222222222222222";
+        const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let (_, admin, store, db, _root) = crate::tests::scoped_rig_with_db(244);
+        let admin = Arc::new(
+            Arc::try_unwrap(admin)
+                .ok()
+                .unwrap()
+                .with_fleet_machine(Some(COMPUTER)),
+        );
+        store
+            .set_federation_self_member_audited(
+                &format!("fed-computer:{COMPUTER}"),
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        store
+            .secret_put_audited(
+                &SecretPut {
+                    port: None,
+                    name: "key".into(),
+                    kind: "agent_api_key".into(),
+                    host: Some("x.test".into()),
+                    path_prefix: None,
+                    location: Some("header:X-Api-Key".into()),
+                    origin: None,
+                    rules: None,
+                    origins: None,
+                    program: None,
+                    r#use: None,
+                    targets: None,
+                    material_b64url: URL_SAFE_NO_PAD.encode(
+                        deposit_plaintext(&SecretMaterial::ApiKey(SecretBytes::new(
+                            b"vault-test-material-k8r4j6n2x9c5".to_vec(),
+                        )))
+                        .expose(),
+                    ),
+                },
+                "operator",
+            )
+            .unwrap();
+        let principal = |module_id: &str| Principal::Reserved {
+            module_id: module_id.into(),
+        };
+        let stamp = ScopeStamp::new(principal("prefrontal-core"), "H", 1, ScopeKind::Head)
+            .with_attributes(ScopeAttributes::new().with_agent_id(Some("agent-A".into())));
+        let params = json!({"name":"key", "stamp":stamp,
+            "target":{"scheme":"https","host":"x.test","path":"/build"}});
+        let aft = principal("aft");
+        let mut call = LocalCall {
+            admin: &admin,
+            store: &store,
+            principal: Some(&aft),
+            method: "secret.use",
+            params: &params,
+            readiness: CardReadiness {
+                own: OwnCardLifetime::Unknown,
+                fleet: FleetCardMode::Unknown,
+            },
+        };
+        let Err(lookup @ CardLookup::OwnLifetime) = call.attempt(false).await.unwrap() else {
+            panic!("a new caller-filed card must first learn its lifetime");
+        };
+
+        // The vault can switch while the capability lookup is outside the store transaction.
+        secret_page::switched(&store, FLEET, true);
+        call.look_up_card(lookup).await;
+        assert!(
+            matches!(
+                call.attempt(false).await.unwrap(),
+                Err(CardLookup::FleetMode)
+            ),
+            "the caller's card capability cannot let the vault file an unsupported fleet card"
+        );
+        let filed: i64 = rusqlite::Connection::open(db)
+            .unwrap()
+            .query_row("SELECT count(*) FROM secret_agent_cards", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            filed, 0,
+            "no fleet card appears before its capability check"
+        );
+    }
+}

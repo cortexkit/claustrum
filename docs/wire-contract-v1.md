@@ -6346,7 +6346,7 @@ compared, so a request can be sent again after a lost reply; the row and its
 `manage.secret_edit` accepts only a paired `fed-phone:` route whose authenticated bind
 carries `peer_build: "production"`. A `fed-app:` route receives `not_found`. Send the
 whole new website list in `scope`, not just the changed websites. The body does not take
-`material_b64url`.
+`material_b64url`. To add a first website, put `location` inside `scope`, not at the top level.
 After phone admission and body decoding, the edit checks, their order, and the replies
 are those of `admin.secret_edit`. The check uses the `items` reviewed for this row,
 regardless of their order in the request. A changed scope asks Verify it's you once on
@@ -6443,6 +6443,7 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 | `invalid_params` | `permanent` | malformed body, missing field, bearer, `items` where refused |
 | `manage_home_elsewhere` | `permanent` | the row is a copy; `error.detail` is `{"home_computer":"fed-computer:<32 hex>"}` |
 | `row_changed` | `permanent` | the row's `incarnation` differs from the request |
+| `last_website` | `permanent` | `manage.secret_edit` would remove every website |
 | reviewed-set codes | as Desktop | a stale or conflicting set: `not_found`, `statement_outdated`, `sync_conflict_unresolved`; `sync_update_needed` |
 | `this_computer_only_not_applicable` | `permanent` | a this-computer-only operation on a row that sync never shares: a sign-in made in the browser, a signing key, or a local-program secret that belongs to another computer |
 | `approval_declined` | `permanent` | the person declined; `error.reason`, optional `error.retry_after_ms` |
@@ -6957,10 +6958,17 @@ both are absent on a secret that isn't synced or is marked this computer only. A
 without the capability `manage-desktop/v1` leaves them out on a `fed-app:` route, and also
 `programs_elsewhere`. The device sends `sync.items` back as the
 reviewed set of [`manage.secret_set_this_computer_only`](#phone-changes-manage).
+`program_secrets`, when present, lists the API keys saved for programs without a website.
+They have no website fields or `location`. Adding a first website moves the key to `secrets`
+and keeps its program places and confirmations on the computer that made the edit.
+Adding the first website ends the key's places and open program requests on other computers;
+programs there must be allowed again. Computers that were too old to receive the programs-only
+key can receive it as a new website key if they support its website scope.
+
 `waiting_computers` is a sorted, nonempty array of member
 ids (`fed-computer:<32 hex>`): computers that are paired and share their secrets with this
 one at the moment, but don't have this secret yet, because their vault is too old to read
-its port or IP address. It is absent when there are none. `unusable_reason` stands only
+its port, IP address, or programs-only scope. It is absent when there are none. `unusable_reason` stands only
 beside `state: "corrupt"`. Its values so far are `address_refused`, for a row that was stored
 under earlier rules and whose address isn't allowed any more, and `other_computer`, for a
 secret for a local program that came here with the vault of
@@ -13402,9 +13410,12 @@ in `message` and a ` min_length=16` suffix only for `too_short`.
 `revision` from `secret.list`, a new ULID as `edit_id`, and at least one of
 `scope` or `material_b64url`. The revision starts at 1. The rules object is the
 whole new list: `host` with optional `path_prefix` and `port`, or `rules`, for
-an API key; `origin` or `origins` for a login. There are no other members in
-`scope`. The kind and placement do not change. A local-program password here
-can take a new value only; signing keys and other computers' local-program
+an API key; `origin` or `origins` for a login. A programs-only API key may get its
+first website; `scope.location` is required then and follows the same rules as
+`admin.secret_put`. The wire format provides no default for `scope.location`.
+`location` is refused for all other edits, and `scope` has no other members.
+The kind and this-computer-only mark do not change. A local-program password
+here can take a new value only; signing keys and other computers' local-program
 passwords are not editable. Use the same material encoding and scope limits
 as for `admin.secret_put`. Include `items` for a synced name as for
 `admin.secret_delete`; the edit does not choose between conflicting values.
@@ -13416,6 +13427,18 @@ If the summary cannot fit in 200 characters, `limit_exceeded` is returned
 without asking. The settings for several websites, Basic sign-in, and reader
 support for ports or addresses gate additions that need them, not removals or
 value-only edits. The local-program setting does not gate an edit.
+
+After admission, the edit checks receipts and request shape, then looks up the row
+and checks its incarnation, revision, reviewed sync set, and serving role. It then
+checks the scope and material before asking. An allowed `scope` with empty `rules`
+for an existing website API key or empty `origins` for a login is refused as
+`last_website` (`permanent`) before checking the value and without changing anything.
+An older computer could not read the resulting key and would keep using the old one.
+A programs-only key given an empty website list still gets `invalid_params`. When the
+edit adds a first website, the existing value (or its replacement) must also pass the
+website-key checks from `admin.secret_put`; the same refusals apply.
+Changing only the websites leaves open and approved program requests on this
+computer in place. Changing the value ends those requests.
 
 Success is `{"status":"edited","incarnation":…, "revision":…}`. With only a
 canonically unchanged scope, the revision stays the same and there is no

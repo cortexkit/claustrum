@@ -31,11 +31,15 @@ struct Run {
 
 impl Run {
     async fn new(fleet: bool, now: i64) -> Self {
+        Self::with_legacy_key(fleet, now, seed_review_key).await
+    }
+
+    async fn with_legacy_key(fleet: bool, now: i64, seed: impl FnOnce(&Fixture)) -> Self {
         let fixture = Fixture::on_machine(MIGRATION_MACHINE).await;
         if fleet {
             fleet_agent_card_seed(&fixture);
         } else {
-            seed_review_key(&fixture);
+            seed(&fixture);
             fixture
                 .rig
                 .store
@@ -249,6 +253,10 @@ impl Run {
     }
 
     fn edit_value(&self, value: &str) {
+        self.edit(None, Some(value));
+    }
+
+    fn edit(&self, scope: Option<&Value>, value: Option<&str>) {
         use credentials_core::{
             agent_secret::{deposit_plaintext, SecretMaterial},
             secret::Secret,
@@ -259,19 +267,21 @@ impl Run {
             .try_into()
             .unwrap();
         let edit_id = format!("01HF7YAT00{revision:016}");
-        let material = BASE64_URL_SAFE_NO_PAD.encode(
-            deposit_plaintext(&SecretMaterial::ApiKey(Secret::new(
-                value.as_bytes().to_vec(),
-            )))
-            .expose(),
-        );
+        let material = value.map(|value| {
+            BASE64_URL_SAFE_NO_PAD.encode(
+                deposit_plaintext(&SecretMaterial::ApiKey(Secret::new(
+                    value.as_bytes().to_vec(),
+                )))
+                .expose(),
+            )
+        });
         let edit = SecretEdit {
             edit_id: &edit_id,
             name: KEY_NAME,
             incarnation: &self.incarnation,
             revision,
-            scope: None,
-            material_b64url: Some(&material),
+            scope,
+            material_b64url: material.as_deref(),
             items: None,
         };
         let admit = |_: &rusqlite::Connection| Ok(());
@@ -284,6 +294,78 @@ impl Run {
         store
             .commit_secret_edit(&edit, "fixture", &review, &admit)
             .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn program_input_first_website_keeps_places_and_requests_but_a_new_value_ends_requests() {
+    use credentials_core::{
+        admin_approval::ApprovalContext,
+        admin_ops::{apply, AdminOpBody, SecretPutBody},
+        agent_secret::{deposit_plaintext, SecretMaterial},
+    };
+
+    for approved in [false, true] {
+        let now = 1_000;
+        let run = Run::with_legacy_key(false, now, |fixture| {
+            let store = &fixture.rig.store;
+            store
+                .set_secret_local_programs_audited(
+                    true,
+                    AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+                )
+                .unwrap();
+            let material = SecretMaterial::ApiKey(ORIGINAL_VALUE.as_bytes().to_vec().into());
+            apply(
+                store,
+                AdminOpBody::SecretPut(SecretPutBody::programs_only(
+                    KEY_NAME.into(),
+                    BASE64_URL_SAFE_NO_PAD.encode(deposit_plaintext(&material).expose()),
+                    None,
+                )),
+                "fixture",
+                ApprovalContext::Exempt,
+            )
+            .unwrap();
+        })
+        .await;
+        run.ready();
+        let store = &run.fixture.rig.store;
+        let first = run.ask(&run.call, now).await;
+        let id = first["request_id"].as_str().unwrap();
+        if approved {
+            run.approve(id, now + 1);
+        }
+        let places = store.list_secret_program_places(run.owner()).unwrap();
+        assert_eq!(places.len(), 1);
+
+        run.edit(
+            Some(&json!({"host":"x.test", "location":"authorization_bearer"})),
+            None,
+        );
+        assert_eq!(
+            store.list_secret_program_places(run.owner()).unwrap(),
+            places
+        );
+        if !approved {
+            assert_eq!(run.ask(&run.call, now + 2).await["request_id"], id);
+            run.approve(id, now + 3);
+        }
+        assert_released(run.ask(&run.call, now + 4).await, ORIGINAL_VALUE);
+
+        let mut next = run.call.clone();
+        next["target"]["start_id"] = json!("b".repeat(32));
+        let next_question = run.ask(&next, now + 5).await;
+        let old_id = next_question["request_id"].as_str().unwrap();
+        if approved {
+            run.approve(old_id, now + 6);
+        }
+        run.edit_value("fixture-replacement-key");
+        let replacement = run.ask(&next, now + 7).await;
+        assert_eq!(replacement["status"], "approval_required");
+        assert_ne!(replacement["request_id"], old_id);
+        run.approve(replacement["request_id"].as_str().unwrap(), now + 8);
+        assert_released(run.ask(&next, now + 9).await, "fixture-replacement-key");
     }
 }
 

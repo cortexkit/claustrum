@@ -1,8 +1,8 @@
 use base64::Engine;
 use credentials_core::{
     admin_ops::{AdminOpBody, SecretEditArgs, ADMIN_OP_SCHEMA_V1},
-    agent_secret::{self, SecretRule, SecretScope, ValidationError},
-    store::SyncInventory,
+    agent_secret::{self, SecretRule, SecretScope, UnusableKeyReason, ValidationError},
+    store::{StoreOpError, SyncInventory},
 };
 use serde_json::{json, Value};
 
@@ -12,7 +12,7 @@ use super::{
 use crate::cli_support::report::reportln;
 use crate::{
     admin_client::{self, RouteCommit},
-    required, resolver_config, CliError, GlobalArgs,
+    optional, resolver_config, CliError, GlobalArgs,
 };
 
 pub(super) const VALUE_FLAGS: &[&str] = &[
@@ -21,6 +21,7 @@ pub(super) const VALUE_FLAGS: &[&str] = &[
     "--remove-host",
     "--add-origin",
     "--remove-origin",
+    "--location",
 ];
 
 const EVERY_PATH: &str = "(every path)";
@@ -34,12 +35,12 @@ pub(super) fn copied_annotation_words(args: &[String]) -> usize {
 }
 
 pub(super) fn run(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
-    let name = required(args, "--name")?;
+    let name = super::secret_name(args)?;
     agent_secret::validate_name(&name)
         .map_err(|_| CliError::Usage("invalid secret name".into()))?;
     let new_value = args.iter().any(|arg| arg == "--new-value");
     let change = Changes::from_args(args);
-    if change.is_empty() && !new_value {
+    if change.is_empty() && change.location.is_none() && !new_value {
         return Err(CliError::Usage(
             "specify a website change or --new-value".into(),
         ));
@@ -137,6 +138,13 @@ fn bad_reply() -> CliError {
     CliError::LocalFailure("the vault returned an invalid secret edit or list result".into())
 }
 
+fn last_website() -> CliError {
+    CliError::route_refused("last_website/permanent".into()).with_hint(
+        "A saved key needs at least one website. Save a new key instead, or delete this one."
+            .into(),
+    )
+}
+
 fn route_reply(outcome: RouteCommit) -> Result<Value, CliError> {
     match outcome {
         RouteCommit::Committed(body) => {
@@ -150,13 +158,17 @@ fn route_reply(outcome: RouteCommit) -> Result<Value, CliError> {
                         .ok_or_else(bad_reply)
                 };
                 let code = word("code")?;
-                let refusal = CliError::route_refused(format!("{code}/{}", word("class")?));
-                return Err(if code == "row_changed" {
-                    refusal.with_hint(
+                let class = word("class")?;
+                let refusal = CliError::route_refused(format!("{code}/{class}"));
+                return Err(match code {
+                    "last_website" => last_website(),
+                    "row_changed" => refusal.with_hint(
                         "The secret changed. Check its current rules before trying again.".into(),
-                    )
-                } else {
-                    super::explain_put_refusal(refusal)
+                    ),
+                    "secret_key_unusable" if class == "permanent" => {
+                        explain_unusable_key(error, refusal)
+                    }
+                    _ => super::explain_put_refusal(refusal),
                 });
             }
             Ok(body)
@@ -168,6 +180,16 @@ fn route_reply(outcome: RouteCommit) -> Result<Value, CliError> {
         RouteCommit::Indeterminate(message) => Err(CliError::RouteIndeterminate(message)),
         RouteCommit::Refused(message) => Err(CliError::route_refused(message)),
     }
+}
+
+fn explain_unusable_key(error: &Value, fallback: CliError) -> CliError {
+    use UnusableKeyReason::{PlaceholderText, TooShort, UnsendableCharacter};
+    [TooShort, PlaceholderText, UnsendableCharacter]
+        .into_iter()
+        .find(|reason| error["reason"].as_str() == Some(reason.as_str()))
+        .map_or(fallback, |reason| {
+            super::explain_put_refusal(CliError::Store(StoreOpError::SecretKeyUnusable(reason)))
+        })
 }
 
 fn listed_row<'a>(page: &'a Value, name: &str) -> Result<&'a Value, CliError> {
@@ -230,6 +252,7 @@ struct Changes<'a> {
     remove_host: Vec<&'a str>,
     add_origin: Vec<&'a str>,
     remove_origin: Vec<&'a str>,
+    location: Option<String>,
 }
 
 impl<'a> Changes<'a> {
@@ -239,6 +262,7 @@ impl<'a> Changes<'a> {
             remove_host: repeated(args, "--remove-host"),
             add_origin: repeated(args, "--add-origin"),
             remove_origin: repeated(args, "--remove-origin"),
+            location: optional(args, "--location"),
         }
     }
 
@@ -255,10 +279,17 @@ impl<'a> Changes<'a> {
     }
 
     fn apply(&self, live: &SecretScope) -> Result<Option<Value>, CliError> {
+        if self.location.is_some()
+            && (!matches!(live, SecretScope::ProgramsOnly) || self.add_host.is_empty())
+        {
+            return Err(CliError::Usage(
+                "--location is only for adding the first website to a programs-only key.".into(),
+            ));
+        }
         if self.is_empty() {
             return Ok(None);
         }
-        let (fields, location) = match live {
+        let (mut fields, location) = match live {
             SecretScope::ApiKey {
                 host,
                 path_prefix,
@@ -276,7 +307,12 @@ impl<'a> Changes<'a> {
             SecretScope::SiteLoginOrigins { origins } if !self.has_hosts() => {
                 (self.origins(origins.clone(), live)?, None)
             }
-            SecretScope::LocalProgram { .. } | SecretScope::ProgramsOnly => {
+            SecretScope::ProgramsOnly if !self.has_origins() => {
+                let location = self.location.as_deref().unwrap_or(super::BEARER);
+                super::validate_api_key_location(location)?;
+                (self.hosts(Vec::new(), live)?, Some(location))
+            }
+            SecretScope::LocalProgram { .. } => {
                 return Err(CliError::Usage("this secret takes --new-value only".into()));
             }
             _ => {
@@ -285,6 +321,13 @@ impl<'a> Changes<'a> {
                 ))
             }
         };
+        if !matches!(live, SecretScope::ProgramsOnly)
+            && ["rules", "origins"]
+                .iter()
+                .any(|field| fields[*field].as_array().is_some_and(Vec::is_empty))
+        {
+            return Err(last_website());
+        }
         SecretScope::from_input(live.kind(), &fields, location).map_err(|error| {
             let reason = match error {
                 ValidationError::InvalidParams => "the resulting list must have at least one valid, distinct website rule or origin",
@@ -292,6 +335,9 @@ impl<'a> Changes<'a> {
             };
             CliError::Usage(reason.into())
         })?;
+        if matches!(live, SecretScope::ProgramsOnly) {
+            fields["location"] = json!(location);
+        }
         Ok(Some(fields))
     }
 
@@ -452,17 +498,87 @@ mod tests {
     }
 
     #[test]
+    fn secret_edit_first_website_has_a_location_and_uses_either_name_form() {
+        for (name, flags, location) in [
+            (&["fixture"][..], &[][..], "authorization_bearer"),
+            (
+                &["--name", "fixture"][..],
+                &["--location", "header:X-Key"][..],
+                "header:X-Key",
+            ),
+        ] {
+            let mut args = vec!["secret", "edit"];
+            args.extend_from_slice(name);
+            args.extend(["--add-host", "x.test/one"]);
+            args.extend_from_slice(flags);
+            let invocation = parse(&args).unwrap();
+            let args = &invocation.args[1..];
+            assert_eq!(super::super::secret_name(args).unwrap(), "fixture");
+            let change = Changes::from_args(args);
+            assert_eq!(
+                change.apply(&SecretScope::ProgramsOnly).unwrap(),
+                Some(json!({"host":"x.test", "path_prefix":"/one", "location":location}))
+            );
+        }
+
+        let live = listed_scope(&json!({"kind":"agent_api_key", "location":"header:X-Key",
+            "host":"x.test"}))
+        .unwrap();
+        let flags = ["--add-host", "x.test/one", "--location", "header:Other"].map(str::to_owned);
+        let error = Changes::from_args(&flags).apply(&live).unwrap_err();
+        assert!(matches!(error, CliError::Usage(_)));
+        assert!(error
+            .to_string()
+            .contains("only for adding the first website"));
+    }
+
+    #[test]
+    fn secret_edit_last_website_is_a_permanent_refusal_for_both_kinds() {
+        for (row, flag, value) in [
+            (
+                json!({"kind":"agent_api_key", "host":"x.test", "location":"header:X-Key"}),
+                "--remove-host",
+                "x.test",
+            ),
+            (
+                json!({"kind":"site_login", "origin":"https://x.test"}),
+                "--remove-origin",
+                "https://x.test",
+            ),
+        ] {
+            let args = [flag, value].map(str::to_owned);
+            let error = Changes::from_args(&args)
+                .apply(&listed_scope(&row).unwrap())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("last_website/permanent"), "{error}");
+            assert!(error.contains("A saved key needs at least one website. Save a new key instead, or delete this one."), "{error}");
+        }
+    }
+
+    #[test]
+    fn secret_edit_reports_the_same_unusable_key_reason_as_put() {
+        let body = agent_secret::SecretError::UnusableKey(UnusableKeyReason::TooShort).body();
+        let error = route_reply(RouteCommit::Committed(body)).unwrap_err();
+        assert!(error.to_string().contains("This key is too short."));
+    }
+
+    #[test]
     fn secret_edit_arguments_never_echo_value_and_help_names_the_live_prompt() {
         for pasted in [
             "fixture-not-a-flag",
             "--new-value=fixture-not-a-flag",
             "--fixture-not-a-flag",
         ] {
-            let Err(error) = parse(&["secret", "edit", "--name", "row", "--new-value", pasted])
-            else {
-                panic!("a value was accepted from an argument");
-            };
-            assert!(!error.to_string().contains("fixture-not-a-flag"));
+            for name in [&["--name", "row"][..], &["row"][..]] {
+                let mut args = vec!["secret", "edit"];
+                args.extend_from_slice(name);
+                args.extend(["--new-value", pasted]);
+                let Err(error) = parse(&args) else {
+                    panic!("a value was accepted from an argument");
+                };
+                assert!(!error.to_string().contains("fixture-not-a-flag"));
+            }
         }
         assert!(parse(&[
             "secret",

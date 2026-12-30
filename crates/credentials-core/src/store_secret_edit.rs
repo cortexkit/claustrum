@@ -46,6 +46,7 @@ pub enum SecretEditError {
     Store(StoreOpError),
     Deposit(SecretError),
     InvalidParams,
+    LastWebsite,
     LimitExceeded,
     RowChanged { row: Option<Box<SecretEditRow>> },
 }
@@ -56,6 +57,7 @@ impl std::fmt::Display for SecretEditError {
             Self::Store(error) => error.fmt(f),
             Self::Deposit(error) => f.write_str(error.code()),
             Self::InvalidParams => f.write_str("invalid_params"),
+            Self::LastWebsite => f.write_str("last_website"),
             Self::LimitExceeded => f.write_str("limit_exceeded"),
             Self::RowChanged { .. } => f.write_str("row_changed"),
         }
@@ -384,6 +386,16 @@ impl EncryptedStore {
             Ok(contents) => contents,
             Err(error) => return Ok(Err(error)),
         };
+        let adds_first_website = matches!(row.scope, SecretScope::ProgramsOnly)
+            && !matches!(scope, SecretScope::ProgramsOnly);
+        let material_to_check = replacement
+            .as_ref()
+            .or(adds_first_website.then_some(&old_material));
+        if adds_first_website && replacement.is_none() {
+            if let Err(error) = agent_secret::validate_material_for_scope(&scope, &old_material) {
+                return Ok(Err(error.into()));
+            }
+        }
         let added = difference(&scope, &row.scope)?;
         let removed = difference(&row.scope, &scope)?;
         let added_ports =
@@ -392,7 +404,7 @@ impl EncryptedStore {
             conn,
             target.name,
             &scope,
-            replacement.as_ref(),
+            material_to_check,
             added_ports,
             |conn, name| Ok(phone::setting_enabled(conn, name)),
         )? {
@@ -636,34 +648,51 @@ fn edit_contents(
 ) -> Result<(SecretScope, Option<SecretMaterial>), SecretEditError> {
     let scope = match edit.scope {
         None => live.clone(),
-        Some(fields) => {
-            let (location, allowed): (_, &[_]) = match live {
-                SecretScope::ApiKey { location, .. }
-                | SecretScope::ApiKeyRules { location, .. } => (
-                    Some(location.as_str()),
-                    &["host", "path_prefix", "port", "rules"],
-                ),
-                SecretScope::SiteLogin { .. } | SecretScope::SiteLoginOrigins { .. } => {
-                    (None, &["origin", "origins"])
-                }
-                SecretScope::LocalProgram { .. } | SecretScope::ProgramsOnly => {
-                    return Err(SecretEditError::InvalidParams)
-                }
-            };
-            if fields
-                .as_object()
-                .is_none_or(|fields| fields.keys().any(|key| !allowed.contains(&key.as_str())))
-            {
-                return Err(SecretEditError::InvalidParams);
-            }
-            SecretScope::from_input(live.kind(), fields, location)?.canonicalized()?
-        }
+        Some(fields) => edit_scope(live, fields)?,
     };
     let replacement = edit
         .material_b64url
         .map(|material| agent_secret::decode_put_material(&scope, material))
         .transpose()?;
     Ok((scope, replacement))
+}
+
+fn edit_scope(live: &SecretScope, fields: &Value) -> Result<SecretScope, SecretEditError> {
+    const API_FIELDS: &[&str] = &["host", "path_prefix", "port", "rules"];
+    let object = fields.as_object().ok_or(SecretEditError::InvalidParams)?;
+    if matches!(live, SecretScope::ProgramsOnly) {
+        let mut websites = object.clone();
+        let location = websites
+            .remove("location")
+            .ok_or(SecretEditError::InvalidParams)?;
+        let location = location.as_str().ok_or(SecretEditError::InvalidParams)?;
+        if websites
+            .keys()
+            .any(|key| !API_FIELDS.contains(&key.as_str()))
+        {
+            return Err(SecretEditError::InvalidParams);
+        }
+        return Ok(
+            SecretScope::from_input(live.kind(), &Value::Object(websites), Some(location))?
+                .canonicalized()?,
+        );
+    }
+    let (location, allowed, list): (_, &[_], _) = match live {
+        SecretScope::ApiKey { location, .. } | SecretScope::ApiKeyRules { location, .. } => {
+            (Some(location.as_str()), API_FIELDS, "rules")
+        }
+        SecretScope::SiteLogin { .. } | SecretScope::SiteLoginOrigins { .. } => {
+            (None, &["origin", "origins"], "origins")
+        }
+        _ => return Err(SecretEditError::InvalidParams),
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(SecretEditError::InvalidParams);
+    }
+    if fields[list].as_array().is_some_and(Vec::is_empty) {
+        return Err(SecretEditError::LastWebsite);
+    }
+    Ok(SecretScope::from_input(live.kind(), fields, location)?.canonicalized()?)
 }
 
 fn difference(scope: &SecretScope, previous: &SecretScope) -> rusqlite::Result<Vec<SecretScope>> {

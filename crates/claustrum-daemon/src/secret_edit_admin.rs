@@ -394,6 +394,7 @@ impl AdminSurface {
             SecretEditError::Store(error) => store_refusal(&error),
             SecretEditError::Deposit(error) => error.body(),
             SecretEditError::InvalidParams => refusal("invalid_params", "permanent"),
+            SecretEditError::LastWebsite => refusal("last_website", "permanent"),
             SecretEditError::LimitExceeded => refusal("limit_exceeded", "permanent"),
             SecretEditError::RowChanged { row } => {
                 let mut reply = refusal("row_changed", "permanent");

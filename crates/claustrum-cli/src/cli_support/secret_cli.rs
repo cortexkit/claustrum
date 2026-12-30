@@ -115,7 +115,7 @@ pub(crate) fn flag_spec(verb: &str) -> Option<(&'static [&'static str], bool)> {
         "delete" => (DELETE_FLAGS, true),
         "this-computer-only" => (THIS_COMPUTER_ONLY_FLAGS, false),
         "put" => (put_flags(), true),
-        "edit" => (edit::VALUE_FLAGS, false),
+        "edit" => (edit::VALUE_FLAGS, true),
         "revoke" => (REVOKE_FLAGS, false),
         "list" | "grants" => (&[], false),
         "copies-check" => (&["--fingerprint"], false),
@@ -207,7 +207,7 @@ pub fn help_text() -> &'static str {
     "ck auth secret <verb> [flags]\n\
      \n\
       \x20 --kind <kind>                api-key, site-login or local-program\n\
-      \x20 --name <name>                secret name; put also takes it first\n\
+      \x20 --name <name>                put, edit or delete can take the name first\n\
       \x20 --host <host[:port]>         api key: the approved host or IP address\n\
       \x20 --rule <host[:port][/path]>  api key: repeat for each approved rule\n\
       \x20 --path-prefix <path>         api key: prefix without a trailing /\n\
@@ -215,8 +215,6 @@ pub fn help_text() -> &'static str {
       \x20                             is authorization_bearer\n\
       \x20 --origin <https://host>      site login: repeat for each origin\n\
       \x20 --material-file <path>       read the material from a 0600 file\n\
-      \x20 --add-host / --remove-host   edit: add or remove a whole website rule\n\
-      \x20 --add-origin / --remove-origin  edit: add or remove a login origin\n\
       \x20 --new-value                  edit: prompt for a replacement value\n\
       \x20 --program <sudo>             local program that receives the value\n\
       \x20 --use <use>                  optional; must match --program\n\
@@ -233,6 +231,7 @@ pub fn help_text() -> &'static str {
       \n\
       VERBS\n\
       put creates a secret. edit changes websites or replaces a value.\n\
+       See ck auth help secret edit for the website flags.\n\
       list shows secrets, scopes and permissions. grants shows\n\
       who has each permission. delete removes a secret with its grants and pending\n\
       requests. revoke ends one grant. home set <member-id>|self names the\n\
@@ -1029,7 +1028,7 @@ fn frame_plaintext(material: &Material) -> credentials_core::secret::Secret<Vec<
     credentials_core::secret::Secret::new(out)
 }
 
-/// The secret name: positional for `put` and `delete`, or `--name`. Both at once is a
+/// The secret name: positional for `put`, `edit` and `delete`, or `--name`. Both at once is a
 /// mistake worth naming, because the two could differ.
 fn secret_name(args: &[String]) -> Result<String, CliError> {
     let positional = args.first().filter(|arg| !arg.starts_with("--")).cloned();

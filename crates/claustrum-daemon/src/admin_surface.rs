@@ -3557,7 +3557,10 @@ mod tests {
         rig.admin.execute(5, &body, &tag).await
     }
 
-    async fn terminal_edit_fixture(rig: &Rig) -> credentials_core::admin_ops::SecretEditArgs {
+    async fn terminal_edit_fixture(
+        rig: &Rig,
+        programs_only: bool,
+    ) -> credentials_core::admin_ops::SecretEditArgs {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
         use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
         let material = |text: &[u8]| {
@@ -3565,11 +3568,26 @@ mod tests {
                 .encode(deposit_plaintext(&SecretMaterial::ApiKey(text.to_vec().into())).expose())
         };
         rig.admin.record_bind(5, Principal::Direct);
-        let put = serde_json::from_value(serde_json::json!({
+        let mut put = serde_json::json!({
             "op":"admin.secret_put", "v":2, "kind":"agent_api_key", "name":"edit-fixture",
             "host":"x.test", "location":"authorization_bearer", "material_b64url":material(b"initial-fixture-key"),
-        })).unwrap();
-        let AdminOutcome::Ok(created) = execute_direct(rig, &put).await else {
+        });
+        if programs_only {
+            rig.store
+                .set_secret_local_programs_audited(
+                    true,
+                    AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+                )
+                .unwrap();
+            put["v"] = serde_json::json!(4);
+            put["programs_only"] = serde_json::json!(true);
+            let fields = put.as_object_mut().unwrap();
+            fields.remove("host");
+            fields.remove("location");
+        }
+        let AdminOutcome::Ok(created) =
+            execute_direct(rig, &serde_json::from_value(put).unwrap()).await
+        else {
             panic!("failed to save the test secret");
         };
         credentials_core::admin_ops::SecretEditArgs {
@@ -3578,8 +3596,8 @@ mod tests {
             name: "edit-fixture".into(),
             incarnation: created["incarnation"].as_str().unwrap().into(),
             revision: 1,
-            scope: None,
-            material_b64url: Some(material(b"replacement-fixture-key")),
+            scope: programs_only.then(|| serde_json::json!({"host":"x.test", "path_prefix":"/reports/full", "location":"authorization_bearer"})),
+            material_b64url: (!programs_only).then(|| material(b"replacement-fixture-key")),
             items: None,
         }
     }
@@ -3587,9 +3605,11 @@ mod tests {
     #[tokio::test]
     async fn terminal_secret_edit_asks_before_writing_and_replays_without_asking() {
         use crate::operator_confirmation::StandIn;
-        for ask_for_widening in [false, true] {
+        for (programs_only, ask_for_widening) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
             let rig = rig(203);
-            let edit = terminal_edit_fixture(&rig).await;
+            let edit = terminal_edit_fixture(&rig, programs_only).await;
             if ask_for_widening {
                 raise_terminal_approval(&rig.store);
             }
@@ -3606,7 +3626,12 @@ mod tests {
             {
                 let requests = stand.requests.lock().unwrap();
                 assert_eq!(requests.len(), 1);
-                assert_eq!(requests[0].summary, "Edit edit-fixture: replace the value.");
+                let expected = if programs_only {
+                    "Edit edit-fixture: add x.test/reports/full."
+                } else {
+                    "Edit edit-fixture: replace the value."
+                };
+                assert_eq!(requests[0].summary, expected);
                 let request = serde_json::json!(requests[0]);
                 assert_eq!(request["route_channel"], 5);
                 assert_eq!(request["route_epoch"], 0);
@@ -3637,7 +3662,7 @@ mod tests {
     #[tokio::test]
     async fn terminal_secret_edit_returns_typed_stale_rows_but_plain_confirmation_refusals() {
         let rig = rig(204);
-        let edit = terminal_edit_fixture(&rig).await;
+        let edit = terminal_edit_fixture(&rig, false).await;
         let mut stale = edit.clone();
         stale.revision += 1;
         let before = rig.store.audit_tip().unwrap();
@@ -3649,6 +3674,15 @@ mod tests {
         assert_eq!(refusal["error"]["class"], "permanent");
         assert_eq!(refusal["error"]["row"]["name"], edit.name);
         assert_eq!(refusal["error"]["row"]["revision"], edit.revision);
+        let mut last_website = edit.clone();
+        last_website.scope = Some(serde_json::json!({"rules":[]}));
+        let AdminOutcome::Ok(refusal) =
+            execute_direct(&rig, &AdminOpBody::SecretEdit(last_website)).await
+        else {
+            panic!("the terminal asked before refusing the last website")
+        };
+        assert_eq!(refusal["error"]["code"], "last_website");
+        assert_eq!(refusal["error"]["class"], "permanent");
         assert_eq!(
             approval_refusal(execute_direct(&rig, &AdminOpBody::SecretEdit(edit)).await),
             "approval_unavailable/transient: reason=unsupported_platform"
@@ -3660,7 +3694,7 @@ mod tests {
     async fn terminal_secret_edit_does_not_write_after_a_rebind() {
         use crate::operator_confirmation::StandIn;
         let rig = rig(205);
-        let edit = terminal_edit_fixture(&rig).await;
+        let edit = terminal_edit_fixture(&rig, false).await;
         let before = rig.store.audit_tip().unwrap();
         let (_, mut prompts) = StandIn::hold(&rig.admin);
         let op = AdminOpBody::SecretEdit(edit);

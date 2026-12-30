@@ -451,6 +451,10 @@ fn doctor_custody_unsafe_name_severity_depends_on_selected_source() {
             .summary()
             .contains("send a doctor report and do not delete vault-key-name"));
         assert!(!finding.summary().contains("malformed name fixture"));
+        assert_eq!(
+            finding.detail(),
+            Some("Without the record, the vault may use the old key names.")
+        );
     };
     check(Severity::Warning);
 
@@ -493,6 +497,8 @@ fn doctor_custody_unsafe_name_is_reported_without_the_vault_folder() {
     assert!(finding
         .summary()
         .contains("start the CortexKit service, which makes it"));
+    // The record is fine here, so nothing may suggest that it's lost.
+    assert_eq!(finding.detail(), None);
     assert!(!vault.dir().exists());
 }
 
@@ -596,6 +602,15 @@ fn doctor_custody_mismatch_advice_only_uses_proven_store_state() {
     write_private(&db, b"this is not SQLite");
     assert_uncertain_mismatch(&vault.check(Mode::Quick));
     assert_uncertain_mismatch(&vault.check(Mode::Full));
+
+    // A store that SQLite doesn't even open says nothing about its key, either.
+    #[cfg(unix)]
+    {
+        let elsewhere = vault.dir().join("moved.db");
+        fs::rename(&db, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &db).unwrap();
+        assert_uncertain_mismatch(&vault.check(Mode::Full));
+    }
 }
 
 #[cfg(unix)]

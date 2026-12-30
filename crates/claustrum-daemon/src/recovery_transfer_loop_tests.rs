@@ -807,11 +807,12 @@ impl Pair {
     }
 
     async fn start(&mut self) -> String {
-        let selection = self.selection(1);
-        let client = self.receiver.wire.clone();
+        let mut ids = (1..).map(|n| 0x100 + n);
         let (corr, question, started) = bounded("the import question", async {
             loop {
-                let (client, selection) = (client.clone(), selection.clone());
+                // An id belongs to one start, so every try has its own.
+                let selection = self.selection(ids.next().unwrap());
+                let client = self.receiver.wire.clone();
                 let mut started = tokio::spawn(async move { client.local(START, selection).await });
                 tokio::select! {
                     prompt = self.receiver.prompts.recv() => {

@@ -347,6 +347,7 @@ pub(crate) enum RecoveryAdminOp {
         request_id: String,
         recovery_key_id: String,
     },
+    Transfer(crate::recovery_transfer::local::Operation),
 }
 
 impl RecoveryAdminOp {
@@ -369,6 +370,25 @@ impl RecoveryAdminOp {
                 request_id,
                 recovery_key_id,
             },
+            AdminOpBody::RecoveryTransferStatus(args) => {
+                Self::Transfer(crate::recovery_transfer::local::Operation::Status {
+                    request_id: args.request_id,
+                    start_id: args.start_id,
+                })
+            }
+            AdminOpBody::RecoveryTransferCancel(args) => Self::Transfer(
+                crate::recovery_transfer::local::Operation::Cancel(args.request_id),
+            ),
+            AdminOpBody::RecoveryTransferStart(args) => {
+                Self::Transfer(crate::recovery_transfer::local::Operation::Start(
+                    crate::recovery_transfer::local::StartParams {
+                        from: args.from,
+                        expect_id: args.expect_id,
+                        replace: args.replace,
+                        start_id: args.start_id,
+                    },
+                ))
+            }
             other => return ControlFlow::Continue(other),
         })
     }
@@ -1669,6 +1689,15 @@ impl AdminSurface {
         let version = validate_op(&op);
         let op = RecoveryAdminOp::split(op);
         if let Err(error) = version {
+            if let ControlFlow::Break(RecoveryAdminOp::Transfer(transfer)) = &op {
+                return self
+                    .while_direct(channel, epoch, || {
+                        AdminOutcome::Ok(transfer.invalid_params_body())
+                    })
+                    .unwrap_or_else(|| {
+                        AdminOutcome::Refused("admin ops require the same direct bind".into())
+                    });
+            }
             return AdminDispatch::Local(Err(error)).into_admin_outcome();
         }
         let op = match op {
@@ -1960,6 +1989,19 @@ impl AdminSurface {
             return None;
         }
         Some(start())
+    }
+
+    pub(crate) fn direct_route_live(
+        &self,
+        channel: u16,
+        epoch: u32,
+    ) -> impl Fn() -> bool + Send + 'static {
+        let binds = Arc::clone(&self.binds);
+        move || {
+            binds.lock().get(&channel).is_some_and(|bind| {
+                bind.epoch == epoch && matches!(bind.principal, Principal::Direct)
+            })
+        }
     }
 
     pub(crate) async fn dispatch(

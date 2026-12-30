@@ -51,6 +51,42 @@ pub fn jcs(value: &Value) -> Vec<u8> {
     serde_json::to_vec(&value).unwrap()
 }
 
+/// Synthetic transfer with distinct endpoints and intentionally colliding display suffixes.
+pub fn recovery_transfer(fingerprint: &str, receiver_name: &str) -> ApproverText {
+    use crate::recovery_transfer::{CardBinding, Endpoint};
+
+    let binding = CardBinding {
+        request_id: "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        sender: &Endpoint {
+            computer: MEMBER.into(),
+            machine_id: MACHINE.into(),
+            name: "Vault giver".into(),
+        },
+        receiver: &Endpoint {
+            computer: "fed-computer:33333333333333333333333322222222".into(),
+            machine_id: "0000000000000000000000000000000b".into(),
+            name: receiver_name.into(),
+        },
+        fleet_id: FLEET,
+        recovery_key_id: "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+        receive_key_sha256: &"cd".repeat(32),
+        request_sha256: &"ef".repeat(32),
+    };
+    let statement = binding.build(NOW as u64, EXPIRY as u64).unwrap();
+    ApproverText {
+        input: jcs(&json!({
+            "v": "ck-vault-recovery-transfer-envelope/v1",
+            "decision": "allow",
+            "device_fingerprint": fingerprint,
+            "issued_at_ms": NOW,
+            "request_id": binding.request_id,
+            "statement_sha256": statement.sha256(),
+        })),
+        statements: vec![statement.bytes().to_vec()],
+        ..Default::default()
+    }
+}
+
 // ---- permission records ----------------------------------------------------------------
 
 pub fn permission(fingerprint: &str, input: GrantInput) -> ApproverText {

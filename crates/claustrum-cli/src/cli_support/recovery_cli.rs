@@ -175,6 +175,8 @@ pub(super) fn flag_spec(subcommand: &str) -> FlagSpec {
                 "--words-stdin",
                 "--password-stdin",
                 "--passkey-secret-stdin",
+                "--from-other-computer",
+                "--json",
             ],
         ),
         "passkey-file" => (&[], &["--phone"]),
@@ -211,6 +213,26 @@ pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(),
         {
             Err(CliError::Usage("--format accepts only lines".into()))
         }
+        Some("import") if options.has_flag("--from-other-computer") => {
+            if options.optional("--recovery-file").is_some()
+                || [
+                    "--words-stdin",
+                    "--password-stdin",
+                    "--passkey-secret-stdin",
+                ]
+                .into_iter()
+                .any(|flag| options.has_flag(flag))
+            {
+                return Err(CliError::Usage(
+                    "--from-other-computer cannot be used with a recovery file or stdin flags"
+                        .into(),
+                ));
+            }
+            Ok(())
+        }
+        Some("import") if options.has_flag("--json") => Err(CliError::Usage(
+            "--json requires --from-other-computer".into(),
+        )),
         Some("import") => guard_input_flags(options),
         Some("passkey-file") if !options.has_flag("--phone") => Err(CliError::Usage(
             "--phone is required; without it, make the file in the desktop app".into(),
@@ -258,6 +280,9 @@ pub(super) fn cmd_recovery_key(
     match args.first().map(String::as_str) {
         Some("create") => cmd_create(globals, options),
         Some("export") => cmd_export(globals, options),
+        Some("import") if options.has_flag("--from-other-computer") => {
+            super::recovery_transfer::run(globals, options)
+        }
         Some("import") => cmd_import(globals, options),
         Some("passkey-file") => cmd_phone_passkey_file(globals),
         _ => unreachable!("recovery-key arguments were validated by the parser"),
@@ -353,15 +378,25 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             On Windows, keep stderr on the console if you redirect stdout."
         }
         "recovery-key import" => {
-            "ck auth recovery-key import --expect-id <32 hex> [flags]\n\n\
+            "ck auth recovery-key import --expect-id <32 hex> [flags]\n\
+            ck auth recovery-key import --from-other-computer\n\
+            \x20           [--expect-id <32 hex>] [--replace] [--json]\n\n\
             \x20 --expect-id <32 hex>   key id from ck auth status, or from your paper\n\
             \x20 --recovery-file <file> use a password or passkey file instead of words\n\
             \x20 --words-stdin          read words from stdin (no --recovery-file)\n\
             \x20 --password-stdin       read password from stdin (requires --recovery-file)\n\
             \x20 --passkey-secret-stdin read the passkey secret from stdin\n\
-            \x20 --replace              allow replacing the kept recovery key\n\n\
-            NOTES\n\
-            Stop the vault module before running this command. A vault is required.\n\
+            \x20 --replace              allow replacing the kept recovery key\n\
+            \x20 --from-other-computer  request a key from a connected computer\n\
+            \x20 --json                 write one result for --from-other-computer\n\n\
+            FROM ANOTHER COMPUTER\n\
+            Leave the vault running. Verify it's you when asked here. The command\n\
+            reports whether the request was filed; it doesn't wait for the other\n\
+            computer to approve. See ck auth status for progress or to find the key\n\
+            ID to select with --expect-id when other computers keep different keys.\n\
+            This form does not read recovery material from stdin or a file.\n\n\
+            FROM WORDS OR A FILE\n\
+            Stop the vault module before importing from words or a file.\n\
             By default, words and passwords use a hidden prompt (terminal required).\n\
             With --words-stdin or --password-stdin, supply up to 4096 bytes then EOF.\n\
             One final LF or CRLF is removed. No prompt or terminal is needed.\n\n\
@@ -382,7 +417,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             SUBCOMMANDS\n\
             \x20 create   create or replace a recovery key (words or password file)\n\
             \x20 export   write a password-protected recovery key file\n\
-            \x20 import   use another vault's recovery key (prompt or stdin)\n\
+            \x20 import   use a key from another computer, a prompt or stdin\n\
             \x20 passkey-file  ask your phone to make a recovery passkey file\n\n\
             Create and export work whether the vault module is running or stopped."
         }

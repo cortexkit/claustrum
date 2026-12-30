@@ -23,6 +23,11 @@
       "about": "Someone asked to link another account to yours. If that wasn’t you, stop the request in Alfonso."
     },
     {
+      "code": "account_password_missing",
+      "group": "settings",
+      "about": "Your account on this computer has no password, so the vault can’t verify it’s you. Set an account password and try again."
+    },
+    {
       "code": "account_removal_requested",
       "group": "permission",
       "about": "Someone asked to remove a device from your account. If that wasn’t you, stop the request in Alfonso."
@@ -153,9 +158,19 @@
       "about": "This vault doesn’t have a recovery key. Set one up before you need to restore the vault."
     },
     {
+      "code": "recovery_key_changed",
+      "group": "settings",
+      "about": "The recovery key on this computer changed while the request was open. Check the vault’s status to see which key is kept."
+    },
+    {
       "code": "recovery_key_elsewhere",
       "group": "settings",
       "about": "Another computer has a recovery key this vault doesn’t use yet. Use the same recovery key here."
+    },
+    {
+      "code": "recovery_key_exists",
+      "group": "settings",
+      "about": "This computer already keeps a different recovery key. Only replace it if you mean to; your cloud backups may still need the old key."
     },
     {
       "code": "recovery_key_unreadable",
@@ -307,6 +322,96 @@
       "about": "This vault can’t read a change made on another computer. Update CortexKit here."
     },
     {
+      "code": "transfer_approval_invalid",
+      "group": "permission",
+      "about": "The vault on the other computer couldn’t verify the approval. Check that the device you’re using to approve is still connected there and try again."
+    },
+    {
+      "code": "transfer_approvals_unavailable",
+      "group": "wait",
+      "about": "The vault on the other computer couldn’t check whether it could ask for approval. Check Alfonso on that computer and try again."
+    },
+    {
+      "code": "transfer_binding_changed",
+      "group": "connection",
+      "about": "The vault could no longer verify the connection to the other computer. Check Connected Devices in Alfonso before trying again."
+    },
+    {
+      "code": "transfer_capacity",
+      "group": "limit",
+      "about": "The vault on the other computer is too busy to take another request. Try again after its open requests have finished."
+    },
+    {
+      "code": "transfer_clock",
+      "group": "settings",
+      "about": "The clocks on this computer and the other computer may disagree. Check the date and time on both computers and try again."
+    },
+    {
+      "code": "transfer_computer_removed",
+      "group": "connection",
+      "about": "This computer is no longer connected to the other computer. Reconnect it in Alfonso before trying again."
+    },
+    {
+      "code": "transfer_expired",
+      "group": "wait",
+      "about": "The time to approve the request ran out. Ask again if you still need the recovery key."
+    },
+    {
+      "code": "transfer_key_unavailable",
+      "group": "settings",
+      "about": "The requested recovery key isn’t available to share from the other computer. Check the recovery key on that computer before trying again."
+    },
+    {
+      "code": "transfer_name_unusable",
+      "group": "input",
+      "about": "The vault couldn’t use the computer names supplied by the other computer. Check the names in Connected Devices and try again."
+    },
+    {
+      "code": "transfer_no_reader",
+      "group": "permission",
+      "about": "Nobody can approve this on the other computer right now. Open Alfonso there and try again."
+    },
+    {
+      "code": "transfer_process_changed",
+      "group": "connection",
+      "about": "The vault on the other computer restarted during the request. Once it’s running, try again."
+    },
+    {
+      "code": "transfer_receiver_busy",
+      "group": "wait",
+      "about": "A request from this computer is already open on the other computer. Try again when it closes, or decline the open request there."
+    },
+    {
+      "code": "transfer_reply_invalid",
+      "group": "update",
+      "about": "The vault couldn’t verify the reply from the other computer. Check that Alfonso is up to date on both computers and try again."
+    },
+    {
+      "code": "transfer_request_conflict",
+      "group": "wait",
+      "about": "The vault on the other computer already has different details for this request. Check the vault’s status before trying again."
+    },
+    {
+      "code": "transfer_request_unknown",
+      "group": "wait",
+      "about": "The vault on the other computer couldn’t find the request. Check the vault’s status before trying again."
+    },
+    {
+      "code": "transfer_sender_changed",
+      "group": "connection",
+      "about": "The information about the other computer changed during the request. Check Connected Devices in Alfonso before trying again."
+    },
+    {
+      "code": "transfer_sender_unavailable",
+      "group": "connection",
+      "about": "The vault on the other computer didn’t answer. Make sure that computer is online and its vault is open, then try again."
+    },
+    {
+      "code": "transfer_version",
+      "group": "update",
+      "about": "The vault software on the other computer doesn’t support this request. Update it there and try again."
+    },
+    {
       "code": "vault_folder_moved",
       "group": "vault_locked",
       "about": "The vault’s key only works at the folder’s original location. Put the folder back at its original path. A shortcut won’t work."
@@ -330,6 +435,11 @@
       "code": "vault_stalled",
       "group": "defect",
       "about": "The vault stopped checking its own status. Restart the vault."
+    },
+    {
+      "code": "vault_update_needed",
+      "group": "update",
+      "about": "The vault software on the other computer doesn’t support this request. Update it there and try again."
     },
     {
       "code": "writer_changed",

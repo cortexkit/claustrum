@@ -2304,6 +2304,12 @@ pub mod push_keys;
 mod bot_grants_view;
 #[path = "store_fleet_records.rs"]
 pub mod fleet_records;
+#[path = "store_recovery_transfer.rs"]
+mod recovery_transfer_store;
+pub use recovery_transfer_store::{
+    RecoveryTransferProgress, RecoveryTransferProgressCode, RecoveryTransferProgressState,
+    RecoveryTransferWithdrawal, RecoveryTransferWithdrawalError,
+};
 #[path = "store_grant_revoke.rs"]
 pub mod grant_revoke;
 pub use bot_grants_view::{BotGrantBinding, BotGrantsSnapshot};

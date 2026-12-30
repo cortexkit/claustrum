@@ -143,7 +143,7 @@ operate on the store as a whole:
 |------|------------------------|
 | `bootstrap` | creates the vault; there is no daemon yet |
 | `rotate-master-key` | re-wraps every record and the sealed audit key in one transaction |
-| `recovery-key import`, `recover`, `recovery-key create --replace --discard-pending` | manage recovery material or restore master-key custody under the lease; see [section 10](#10-backups-and-restore) |
+| `recovery-key import`, `recover`, `recovery-key create --replace --discard-pending` | import from a connected computer or manage recovery material under the lease; see [section 10](#10-backups-and-restore) |
 
 Every other write verb commits through the running daemon, and falls back to the offline
 lease path automatically when no daemon is reachable. If the vault is restarting or
@@ -2797,6 +2797,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `invalidate` | Mark a credential as needing re-authentication. |
 | `rotate_master_key` | Re-wrap the vault under a new master key. |
 | `recovery_key_change_discarded` | Discard an unfinished recovery-key change without keeping a new key. The pending deletion and audit row commit together; the actor is the repairing CLI or `operator_app:alfonso-desktop`. |
+| `recovery_key_transfer_approved` | The giving vault accepted an authenticated approval to transfer a recovery key. It is not a file export or proof of release or import. The actor is `vault`, the alarm is `admin_write`, and `payload_hash` is the exact statement's SHA-256. The target is `recovery-transfer\|<computer>\|<machine_id>\|<recovery_key_id>\|<request_id>\|<card>\|<route>\|<fingerprint>`: the receiving computer's two IDs, the key and request IDs, the card ID encoded as unpadded base64url, the answer route (`phone` or `local_desktop`), and the SHA-256 fingerprint of the approver's key. |
 | `refresh_commit` | Commit new tokens from a vault-owned refresh. |
 | `credential.installation_token` | Release a checked GitHub clone token to `reserved:entorhinal`. The target is `opaque:cortexkit-github\|<installation_id>:<repository>`. No token or payload hash is stored. |
 | `github_app.relay_slot_open` | Record a confirmed GitHub App relay slot open; the payload holds a keyed digest of the slot. |
@@ -3177,7 +3178,7 @@ too old. The older daemon rejects the unknown operation in memory; the refusal
 names the operation, not the password. Exit 47 means to update the vault or
 stop it before rerunning the command.
 
-**Stop the vault module before running `ck auth recover`, `recovery-key import`
+**Stop the vault module before running `ck auth recover`, importing from words or a file,
 or `recovery-key create --replace --discard-pending`.** Keep it stopped until
 the command finishes. An import or recovery command that needs the writer
 lease exits 3 if the vault holds it; the pending-change repair exits 46.
@@ -3279,6 +3280,58 @@ means the import was kept. If a change is pending, let the vault heal it on rest
 it remains pending, you can discard the unfinished change from the app before trying
 again. See [the import wire contract](wire-contract-v1.md#19e-desktop-recovery-key-import-recoverykey_import)
 for the resend rules.
+
+**Import from a connected computer.** Leave the destination vault running and run
+`ck auth recovery-key import --from-other-computer`. Verify it's you when asked here.
+Once the request is filed, answer on a device the giving computer trusts. The command
+names the giving computer as the place to answer if only its desktop can answer.
+It doesn't wait for that answer; check `ck auth status` for the outcome. Leaving the
+command does not cancel the request. If your computers keep different keys, use
+`--expect-id <32 hex>` to select one; the IDs do not tell you which key is newer.
+An existing different or unreadable key requires `--replace`. The names shown for
+offers in `ck auth status` are the names used on this computer; the question and
+receipt use the names from the giving computer.
+
+For example, after you run `ck auth recovery-key import --from-other-computer`
+and answer the question here, the terminal may say “Waiting for approval:
+Studio (aaaaaaaa) to Home (cccccccc). Answer on Studio (aaaaaaaa) or on a phone
+connected to it by 30 December, 14:05 UTC+01:00.” The time is shown in this
+computer's time zone. After answering, run `ck auth status` to see whether the
+key was stored.
+
+During setup, ask whether to import from another computer. Only if the person chooses
+that option, call this command once with `--json`.
+Do not pass recovery material, repeat the request, or replace a key automatically.
+`waiting` means filed, `approved` or `committing` means not yet kept, and `stored` means
+the import completed. `already_kept` means no import was needed. An unconfirmed result
+means check status rather than assume the vault did nothing. A request can still be
+allowed later on a device the giving computer trusts. On any refusal, offer import
+from words or a file instead.
+
+`ck auth status --json` includes `recovery_transfer` when there is an outcome or
+progress to report. A `stored` outcome is historical and does not say which key
+is kept now. A restarted vault can report an uncommitted attempt as `interrupted`,
+or an uncertain commit as `unfinished`. Check the current key and
+`recovery_change_pending` before trying again. `cancelled` says what happened on
+this computer, not whether the other computer saw the cancellation. If the vault
+does not answer the status query, only a recorded final outcome appears; absence
+of progress does not mean an import is safe to repeat.
+
+After Approvals reconnects, a still-running giving vault can read the same card by ID,
+even if the answer no longer appears in the feed. A restarted giving vault does not
+resume the request. If the receiver already kept the key, a lost acknowledgement does
+not undo the import. The giver may still show the request as approved, so use the
+receiver's status to check what it kept.
+
+**Before enabling connected import.** Two isolated vault loops exercised against test
+stand-ins do not establish that production Connected Devices and Approvals work together.
+Before enabling it, the release owner must verify replay of the checked-in
+[Connected Devices roster](../crates/credentials-module/tests/fixtures/callosum/paired-devices-v11/)
+and [Approvals exchanges](../crates/credentials-module/tests/fixtures/cingulate/),
+including the card read after reconnect, and confirm that a directly paired production
+phone presents its own verified, attested approval key. Enable the feature only with
+the release owner's clearance after a trial with two real computers and a separate
+backup and restore trial.
 
 **Offline import in a terminal or during setup.** For a terminal import, start the
 provisioned destination vault to read `fleet_recovery_key_id` from `ck auth status --json`.
@@ -3497,6 +3550,12 @@ computer until the Connected Devices watch answers. This is not the portable rec
 for a [replaced computer](#this-computer-was-replaced). Revoke the handles that should stay
 dead rather than deleting rows, and re-check keys other machines remember
 ([section 11](#keys-other-machines-see-rotate-with---replace)).
+
+A whole-database snapshot also contains any `recovery.transfer_withdrawals` and
+`recovery.transfer_progress` settings. They contain only public bookkeeping, never key
+material or permission to resume a transfer. Recovery that resets fleet records clears both.
+An ordinary reopen can use pending withdrawals only to clean up old approval cards; receiver
+progress is status information, not a way to restart a request or acknowledge an import.
 
 After `ck auth recover`, the permissions of your Fonsos, bots and automations come back by
 themselves. They stay on hold until Connected Devices has delivered them and every revocation

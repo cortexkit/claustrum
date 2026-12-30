@@ -1,0 +1,112 @@
+{
+  "cases": [
+    {
+      "case": "open-watch",
+      "request": {
+        "method": "consent.watch_pending",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ]
+        }
+      }
+    },
+    {
+      "case": "hidden-from-list",
+      "reply": {
+        "code": "elicitation_operator_required",
+        "message": "operator surface required"
+      },
+      "request": {
+        "method": "consent.list_pending",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ]
+        }
+      }
+    },
+    {
+      "case": "hidden-from-get",
+      "reply": {
+        "code": "elicitation_requester_refused",
+        "message": "requester reserved:callosum is refused"
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "hidden-from-allow",
+      "reply": {
+        "code": "elicitation_operator_required",
+        "message": "operator surface required"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "hidden-from-decline",
+      "reply": {
+        "code": "elicitation_operator_required",
+        "message": "operator surface required"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "decline",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "hidden-from-history",
+      "reply": {
+        "code": "elicitation_operator_required",
+        "message": "operator surface required"
+      },
+      "request": {
+        "method": "consent.history",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "limit": 1
+        }
+      }
+    },
+    {
+      "case": "watch-refused",
+      "reply": {
+        "code": "elicitation_operator_required",
+        "message": "operator surface required"
+      }
+    }
+  ],
+  "tag": "vault-recovery-transfer-served-v1"
+}

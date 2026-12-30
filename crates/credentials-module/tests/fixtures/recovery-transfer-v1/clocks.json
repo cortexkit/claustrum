@@ -1,0 +1,182 @@
+{
+  "resend": [
+    {
+      "age_ms": 119999,
+      "may_send": true
+    },
+    {
+      "age_ms": 120000,
+      "may_send": false
+    },
+    {
+      "age_ms": 120001,
+      "may_send": false
+    }
+  ],
+  "seal": [
+    {
+      "accepted": false,
+      "span_ms": 0
+    },
+    {
+      "accepted": true,
+      "span_ms": 1
+    },
+    {
+      "accepted": true,
+      "span_ms": 9999
+    },
+    {
+      "accepted": true,
+      "span_ms": 10000
+    },
+    {
+      "accepted": false,
+      "span_ms": 10001
+    }
+  ],
+  "skew": [
+    {
+      "accepted": false,
+      "issue": 1699999879999,
+      "now": 1700000000000
+    },
+    {
+      "accepted": true,
+      "issue": 1699999880000,
+      "now": 1700000000000
+    },
+    {
+      "accepted": true,
+      "issue": 1699999880001,
+      "now": 1700000000000
+    },
+    {
+      "accepted": true,
+      "issue": 1700000119999,
+      "now": 1700000000000
+    },
+    {
+      "accepted": true,
+      "issue": 1700000120000,
+      "now": 1700000000000
+    },
+    {
+      "accepted": false,
+      "issue": 1700000120001,
+      "now": 1700000000000
+    }
+  ],
+  "statement": [
+    {
+      "accepted": true,
+      "receiver_skew_ms": -119000,
+      "signed_end": 1700003481000,
+      "signed_issue": 1699999881000,
+      "statement": {
+        "expires_at_ms": 1700003481000,
+        "fleet_id": "05050505050505050505050505050505",
+        "issued_at_ms": 1700000000000,
+        "receive_key_sha256": "2ba29d7a750f3c3f33e352d25d6c8f52f76d3aef8a82033abce94f132b0fa0d9",
+        "receiver": {
+          "computer": "fed-computer:03030303030303030303030303030303",
+          "machine_id": "04040404040404040404040404040404",
+          "name": "X2"
+        },
+        "recovery_key_id": "06060606060606060606060606060606",
+        "request_id": "08080808080808080808080808080808",
+        "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+        "sender": {
+          "computer": "fed-computer:01010101010101010101010101010101",
+          "machine_id": "02020202020202020202020202020202",
+          "name": "X1"
+        },
+        "v": "ck-vault-recovery-transfer-statement/v1"
+      }
+    },
+    {
+      "accepted": true,
+      "receiver_skew_ms": 119000,
+      "signed_end": 1700000179000,
+      "signed_issue": 1700000119000,
+      "statement": {
+        "expires_at_ms": 1700000060000,
+        "fleet_id": "05050505050505050505050505050505",
+        "issued_at_ms": 1700000000000,
+        "receive_key_sha256": "2ba29d7a750f3c3f33e352d25d6c8f52f76d3aef8a82033abce94f132b0fa0d9",
+        "receiver": {
+          "computer": "fed-computer:03030303030303030303030303030303",
+          "machine_id": "04040404040404040404040404040404",
+          "name": "X2"
+        },
+        "recovery_key_id": "06060606060606060606060606060606",
+        "request_id": "08080808080808080808080808080808",
+        "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+        "sender": {
+          "computer": "fed-computer:01010101010101010101010101010101",
+          "machine_id": "02020202020202020202020202020202",
+          "name": "X1"
+        },
+        "v": "ck-vault-recovery-transfer-statement/v1"
+      }
+    },
+    {
+      "accepted": false,
+      "receiver_skew_ms": -119000,
+      "signed_end": 1700003481000,
+      "signed_issue": 1699999881000,
+      "statement": {
+        "expires_at_ms": 1700003481001,
+        "fleet_id": "05050505050505050505050505050505",
+        "issued_at_ms": 1700000000000,
+        "receive_key_sha256": "2ba29d7a750f3c3f33e352d25d6c8f52f76d3aef8a82033abce94f132b0fa0d9",
+        "receiver": {
+          "computer": "fed-computer:03030303030303030303030303030303",
+          "machine_id": "04040404040404040404040404040404",
+          "name": "X2"
+        },
+        "recovery_key_id": "06060606060606060606060606060606",
+        "request_id": "08080808080808080808080808080808",
+        "request_sha256": "98d895f4c33126f1df1f22c7de63350402f0ba66232dfa7afb0864f78271650d",
+        "sender": {
+          "computer": "fed-computer:01010101010101010101010101010101",
+          "machine_id": "02020202020202020202020202020202",
+          "name": "X1"
+        },
+        "v": "ck-vault-recovery-transfer-statement/v1"
+      }
+    }
+  ],
+  "validity": [
+    {
+      "accepted": false,
+      "end": 1699999999999,
+      "issue": 1700000000000
+    },
+    {
+      "accepted": false,
+      "end": 1700000000000,
+      "issue": 1700000000000
+    },
+    {
+      "accepted": true,
+      "end": 1700000000001,
+      "issue": 1700000000000
+    },
+    {
+      "accepted": true,
+      "end": 1700003599999,
+      "issue": 1700000000000
+    },
+    {
+      "accepted": true,
+      "end": 1700003600000,
+      "issue": 1700000000000
+    },
+    {
+      "accepted": false,
+      "end": 1700003600001,
+      "issue": 1700000000000
+    }
+  ]
+}

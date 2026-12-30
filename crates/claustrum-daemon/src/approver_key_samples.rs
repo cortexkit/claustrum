@@ -7,6 +7,7 @@ use super::*;
 const DIR: &str = "tests/fixtures/approver-key-v1";
 const LIFT_DIR: &str = "tests/fixtures/approver-sign-lift-v1";
 const TAP_DIR: &str = "tests/fixtures/approver-tap-key-v1.1";
+const TRANSFER_DIR: &str = "tests/fixtures/recovery-transfer-v1";
 
 #[derive(Default)]
 struct Recorder(Vec<Value>);
@@ -46,6 +47,57 @@ impl Recorder {
             "body": body,
         }));
         body
+    }
+}
+
+#[tokio::test]
+async fn recovery_transfer_approver_sign_pins_producer_samples() {
+    let mut record = Recorder::default();
+    let mut f = TransferRig::new().await;
+    let params = params(&f.text);
+    let mut retired = Rig::new(148);
+    retired.create().await;
+    record
+        .call(&mut retired, "no-live-request", SIGN, params.clone())
+        .await;
+    let mut extra = params.clone();
+    extra["tap_statement_b64url"] = json!("dGFw");
+    record
+        .call(&mut f.rig, "extra-signing-part", SIGN, extra)
+        .await;
+    f.answer(Reply::RouteRefusal("elicitation_not_found".into()));
+    record
+        .call(&mut f.rig, "card-missing", SIGN, params.clone())
+        .await;
+    f.answer(Reply::RouteRefusal("elicitation_not_owner".into()));
+    record
+        .call(&mut f.rig, "approvals-unavailable", SIGN, params.clone())
+        .await;
+    f.answer(Reply::Ok(f.pending.clone()));
+    let signed = record.call(&mut f.rig, "signed", SIGN, params).await;
+    verified(&signed["result"], &f.text.input, &f.public_key);
+    let cases = json!({
+        "format": "recovery-transfer-approver-sign-v1",
+        "public_key_b64url": URL_SAFE_NO_PAD.encode(&f.public_key),
+        "key_fingerprint": fingerprint(&f.public_key),
+        "cases": record.0,
+    });
+    let dir = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join(TRANSFER_DIR);
+    let bytes = format!("{}\n", serde_json::to_string_pretty(&cases).unwrap());
+    let sums = format!("{}  approver-sign.json\n", fingerprint(bytes.as_bytes()));
+    for (name, bytes) in [
+        ("approver-sign.json", bytes),
+        ("approver-sign.sha256", sums),
+    ] {
+        if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+            fs::write(dir.join(name), bytes).unwrap();
+        } else {
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), bytes);
+        }
     }
 }
 

@@ -174,6 +174,7 @@ mod provider_login;
 mod put_prompt;
 #[path = "cli_support/recovery_cli.rs"]
 mod recovery_cli;
+mod recovery_transfer;
 #[path = "cli_support/route_client.rs"]
 mod route_client;
 

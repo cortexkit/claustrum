@@ -460,6 +460,7 @@ fn recovery_import_validates_usage_before_touching_a_missing_store() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.starts_with("ck auth recovery-key import --expect-id <32 hex>"));
     assert!(help.contains("--recovery-file <file>") && help.contains("--replace"));
+    assert!(help.contains("--from-other-computer") && help.contains("--json"));
     for flag in ["--words-stdin", "--password-stdin"] {
         assert_eq!(
             help.lines()
@@ -492,6 +493,45 @@ fn recovery_import_validates_usage_before_touching_a_missing_store() {
     );
     assert!(!vault.data.exists());
     assert!(!vault.key_path.exists());
+}
+
+#[test]
+fn recovery_import_peer_form_never_takes_material_or_uses_an_offline_vault() {
+    let vault = Vault::new("peer-offline");
+    let command = ["recovery-key", "import", "--from-other-computer", "--json"];
+    for input in [
+        &["--words-stdin"][..],
+        &["--password-stdin"],
+        &["--passkey-secret-stdin"],
+        &["--recovery-file", "missing-file"],
+    ] {
+        let output = vault.output(&[&command[..], input].concat());
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            err.contains("cannot be used with a recovery file or stdin flags"),
+            "{err}"
+        );
+    }
+    let output = vault.output(&command);
+    assert_eq!(output.status.code(), Some(1));
+    let fixture = include_str!("fixtures/recovery-transfer-v1/cli-results.jsonl");
+    let sample = fixture
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|sample| sample["case"] == "vault_not_running")
+        .unwrap();
+    let expected_stdout = format!("{}\n", sample["stdout"]);
+    assert_eq!(output.stdout, expected_stdout.as_bytes());
+    let expected = "The vault isn't running on this computer. Run `ck module start claustrum` and try again. (vault_not_running)\n";
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+
+    let output = vault.output(&command[..3]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    assert!(!vault.data.exists());
 }
 
 #[test]

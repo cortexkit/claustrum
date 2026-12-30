@@ -96,6 +96,45 @@ pub struct VaultSharingSnapshot {
 
 pub(crate) type PairingSnapshots = tokio::sync::watch::Sender<Option<Arc<VaultSharingSnapshot>>>;
 
+#[derive(Clone, Copy)]
+struct PairingPublisher<'a> {
+    snapshots: Option<&'a PairingSnapshots>,
+    transfer: Option<&'a crate::recovery_transfer::PeerEvidence>,
+}
+
+impl PairingPublisher<'_> {
+    fn observed(self, body: &Value) {
+        if let Some(transfer) = self.transfer {
+            let snapshot = (body.get("code").is_none() && body.get("error").is_none())
+                .then(|| decode_snapshot(body))
+                .flatten();
+            let removed = snapshot
+                .as_ref()
+                .and_then(|_| decode_removed_from_account(body));
+            transfer.pairing_body_observed(snapshot, removed, Some(body));
+        }
+    }
+
+    fn clear(self) {
+        if let Some(transfer) = self.transfer {
+            transfer.pairing_observed(None, None);
+        }
+        if let Some(snapshots) = self.snapshots {
+            snapshots.send_replace(None);
+        }
+    }
+}
+
+struct TransferPairingWatch<'a>(Option<&'a crate::recovery_transfer::PeerEvidence>);
+
+impl Drop for TransferPairingWatch<'_> {
+    fn drop(&mut self) {
+        if let Some(transfer) = self.0 {
+            transfer.pairing_observed(None, None);
+        }
+    }
+}
+
 pub fn decode_snapshot(body: &Value) -> Option<VaultSharingSnapshot> {
     check_snapshot(body).ok()
 }
@@ -498,18 +537,30 @@ pub(crate) async fn run_with_pairing_snapshots(
     client: OutboundClient,
     hub_pairings: Option<PairingSnapshots>,
 ) {
+    run_observing(store, client, hub_pairings, None).await;
+}
+
+pub(crate) async fn run_observing(
+    store: Arc<EncryptedStore>,
+    client: OutboundClient,
+    hub_pairings: Option<PairingSnapshots>,
+    transfer: Option<Arc<crate::recovery_transfer::PeerEvidence>>,
+) {
     let removals = Arc::new(PendingRemovals::default());
     // Keep the removal queue alive across reconnects and login-sharing changes.
     tokio::select! {
         _ = removals.run(Arc::clone(&store)) => {},
-        _ = reconcile(store, client, hub_pairings, &removals) => {},
+        _ = reconcile(store, client, PairingPublisher {
+            snapshots: hub_pairings.as_ref(),
+            transfer: transfer.as_deref(),
+        }, &removals) => {},
     }
 }
 
 async fn reconcile(
     store: Arc<EncryptedStore>,
     client: OutboundClient,
-    hub_pairings: Option<PairingSnapshots>,
+    publisher: PairingPublisher<'_>,
     removals: &Arc<PendingRemovals>,
 ) {
     let mut retries = RetryState::default();
@@ -523,7 +574,7 @@ async fn reconcile(
                 &client,
                 &mut retries,
                 removals,
-                hub_pairings.as_ref(),
+                publisher,
                 &mut warned_mismatch,
             );
             tokio::pin!(attempt);
@@ -539,9 +590,7 @@ async fn reconcile(
                         if current != enables {
                             enables = current;
                             if store.login_sharing().unwrap_or(false) {
-                                if let Some(pairings) = &hub_pairings {
-                                    pairings.send_replace(None);
-                                }
+                                publisher.clear();
                                 continue 'watching;
                             }
                         }
@@ -549,9 +598,7 @@ async fn reconcile(
                 }
             }
         };
-        if let Some(pairings) = &hub_pairings {
-            pairings.send_replace(None);
-        }
+        publisher.clear();
         // Only an applied watch notice resets the backoff, so a Callosum that serves
         // the read but refuses or drops the watch is retried ever more slowly.
         let delay = match outcome {
@@ -579,9 +626,10 @@ async fn watch(
     client: &OutboundClient,
     retries: &mut RetryState,
     removals: &Arc<PendingRemovals>,
-    hub_pairings: Option<&PairingSnapshots>,
+    publisher: PairingPublisher<'_>,
     warned_mismatch: &mut bool,
 ) -> Result<(), String> {
+    let _transfer_watch = TransferPairingWatch(publisher.transfer);
     let snapshot = client
         .call(
             "callosum",
@@ -595,8 +643,9 @@ async fn watch(
             }
             _ => error.message().to_string(),
         })?;
+    publisher.observed(&snapshot);
     learn_self_member(&store, &snapshot, warned_mismatch).await?;
-    apply(Arc::clone(&store), snapshot, removals, hub_pairings).await?;
+    apply(Arc::clone(&store), snapshot, removals, publisher.snapshots).await?;
     let mut subscription = client
         .subscribe(
             "callosum",
@@ -612,8 +661,12 @@ async fn watch(
             None => return Ok(()),
         };
         first = false;
+        publisher.observed(&snapshot);
         learn_self_member(&store, &snapshot, warned_mismatch).await?;
-        apply(Arc::clone(&store), snapshot, removals, hub_pairings).await?;
+        apply(Arc::clone(&store), snapshot, removals, publisher.snapshots).await?;
+        if let Some(transfer) = publisher.transfer {
+            transfer.pairing_committed();
+        }
         if retries.applied() {
             tracing::info!(target: "federation", "vault sharing snapshot reconciliation recovered");
         }

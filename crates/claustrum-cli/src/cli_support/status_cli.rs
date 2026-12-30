@@ -6,6 +6,7 @@ use super::{
     GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
 use crate::cli_support::report::{self, reportln, requiredln};
+use crate::recovery_transfer::status_view;
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck, SyncOff};
 
 pub(super) fn request_admin_status(global: &GlobalArgs) -> Result<serde_json::Value, CliError> {
@@ -639,6 +640,8 @@ struct StatusJson<'a> {
     fleet_recovery_key_id: Option<&'a str>,
     fleet_recovery_key_conflict: bool,
     fleet_recovery_key_known: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_transfer: Option<&'a status_view::Progress>,
     #[serde(flatten)]
     catalog_copy: Option<credentials_core::charge_basis::CatalogCopyStatus>,
     /// Sign-ins on their way to another computer; absent when there is none.
@@ -706,6 +709,15 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     let serving = result["active"].as_u64().unwrap_or(0);
     use credentials_core::settings::{MediaKeysForNewKeys, TerminalWidening};
     let db = credentials_core::usable::open_store_read_only(&store_path(global)).ok();
+    let transfer_view = status_view::read(global);
+    let recorded_progress;
+    let recovery_transfer = match &transfer_view {
+        Some(view) => view.progress.as_ref(),
+        None => {
+            recorded_progress = db.as_ref().and_then(status_view::Progress::recorded_final);
+            recorded_progress.as_ref()
+        }
+    };
     let media = db
         .as_ref()
         .and_then(|db| MediaKeysForNewKeys::read(db).ok())
@@ -751,6 +763,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             fleet_recovery_key_id,
             fleet_recovery_key_conflict,
             fleet_recovery_key_known: result["fleet_recovery_key_known"].as_bool() == Some(true),
+            recovery_transfer,
             catalog_copy,
             moving: leaving
                 .iter()
@@ -825,12 +838,13 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     for line in recovery.lines() {
         reportln!("{line}")?;
     }
-    if fleet_recovery_key_conflict {
+    if fleet_recovery_key_conflict || transfer_view.as_ref().is_some_and(|view| view.conflict) {
         reportln!(
             "Your other computers keep different recovery keys. Keep them all: each key opens \
              the vault of the computer that made it. To use one for all, see \
              ck auth help recovery-key import."
         )?;
+        reportln!("To import from another computer, select a recovery key ID with --expect-id.")?;
     } else if let (Some(fleet), Some(kept)) = (fleet_recovery_key_id, recovery.key_id.as_deref()) {
         if fleet != kept {
             reportln!(
@@ -838,6 +852,16 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                  key opens the vault of the computer that made it. To use one for all, see \
                  ck auth help recovery-key import."
             )?;
+        }
+    }
+    if let Some(view) = &transfer_view {
+        for line in view.offer_lines() {
+            reportln!("{line}")?;
+        }
+    }
+    if let Some(progress) = recovery_transfer {
+        for line in progress.lines(transfer_view.as_ref()) {
+            reportln!("{line}")?;
         }
     }
     reportln!()?;

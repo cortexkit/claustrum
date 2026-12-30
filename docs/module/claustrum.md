@@ -71,7 +71,9 @@ Only the computer that holds a sign-in renews it. A sign-in that can't be renewe
 
 **Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; `ck auth reactivate --id <id>` or signing in again brings it back, but a change made on another computer doesn't. `ck auth remove --id <id>` deletes it for good.
 
-**Make a recovery key.** It opens the vault if its own key or password is lost. Run `ck auth recovery-key create` once, and write the words and the Key ID on paper. Use the same key on all your computers: then one paper opens them all. If your other computers have a key already, `ck auth status` shows its ID. To use it here:
+**Make a recovery key.** It opens the vault if its own key or password is lost. Run `ck auth recovery-key create` once, and write the words and the Key ID on paper. Use the same key on all your computers: then one paper opens them all. If your other computers have a key already, `ck auth status` shows its ID. With the vault running, run `ck auth recovery-key import --from-other-computer` and verify it's you here when asked. After the request is filed, allow it from a device the giving computer trusts. Check `ck auth status` for progress.
+
+To use the words on paper instead:
 
 1. Stop the vault: `ck module stop claustrum`.
 2. Run `ck auth recovery-key import --expect-id <Key ID>` and enter the words from the paper.
@@ -190,7 +192,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `secret` | Manage Fonso secrets and their grants; check for copies on a lost computer | `ck auth secret list` |
 | `key status` | Where the vault keeps its master key, and whether it can be read now | `ck auth key status` |
 | `recovery-key create` | Make a recovery key, or replace it with `--replace` | `ck auth recovery-key create` |
-| `recovery-key import` | Use the recovery key of your other computers here | `ck auth recovery-key import --expect-id <Key ID>` |
+| `recovery-key import` | Use the recovery key of your other computers here | `ck auth recovery-key import --from-other-computer` |
 | `recover` | Open your vault with your recovery key, for example after a lost password. `--data-dir` names a vault folder that came from another computer | `ck auth recover` |
 | `events` | Why a credential stopped working | `ck auth events --limit 50` |
 | `verify-audit` | Check that nobody changed the log; with `--store`, also check the vault's database for damage | `ck auth verify-audit --store` |

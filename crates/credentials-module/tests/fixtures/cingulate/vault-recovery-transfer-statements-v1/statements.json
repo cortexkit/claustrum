@@ -1,0 +1,57 @@
+{
+  "cases": [
+    {
+      "facts": {
+        "expires_at_ms": 1700003600000,
+        "fleet_id": "7d91e375254a9bef94a2d9ce5382e165",
+        "issued_at_ms": 1700000000000,
+        "receive_key_sha256": "89af89af89af89af89af89af89af89af89af89af89af89af89af89af89af89af",
+        "receiver": {
+          "computer": "fed-computer:cc397b399340c1ac6b296d73747a14d6",
+          "machine_id": "c42f2a834c601937fb0e503a8c139e35",
+          "name": "Lake Desk 🦆"
+        },
+        "receiver_display_id": "747a14d6",
+        "recovery_key_id": "9d46a003f15d0ec76713dcbbdcf540be",
+        "request_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "request_sha256": "532d532d532d532d532d532d532d532d532d532d532d532d532d532d532d532d",
+        "sender": {
+          "computer": "fed-computer:9a1b770246dc582398a10d395abc782d",
+          "machine_id": "290d6c6d47130e08ad8c4de6889cbd56",
+          "name": "Café Oak"
+        },
+        "sender_display_id": "5abc782d"
+      },
+      "name": "distinct-short-ids",
+      "sha256": "8c9be937ef0c0b51f9aa295648a91b47b64ca90611f98d4d372a950833ae409c",
+      "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+    },
+    {
+      "facts": {
+        "expires_at_ms": 1700003600000,
+        "fleet_id": "7d91e375254a9bef94a2d9ce5382e165",
+        "issued_at_ms": 1700000000000,
+        "receive_key_sha256": "adf0adf0adf0adf0adf0adf0adf0adf0adf0adf0adf0adf0adf0adf0adf0adf0",
+        "receiver": {
+          "computer": "fed-computer:cc397b399340c1ac6b296d735abc782d",
+          "machine_id": "c42f2a834c601937fb0e503a8c139e35",
+          "name": "Café Oak"
+        },
+        "receiver_display_id": "cc397b399340c1ac6b296d735abc782d",
+        "recovery_key_id": "9d46a003f15d0ec76713dcbbdcf540be",
+        "request_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+        "request_sha256": "ab09ab09ab09ab09ab09ab09ab09ab09ab09ab09ab09ab09ab09ab09ab09ab09",
+        "sender": {
+          "computer": "fed-computer:9a1b770246dc582398a10d395abc782d",
+          "machine_id": "290d6c6d47130e08ad8c4de6889cbd56",
+          "name": "Café Oak"
+        },
+        "sender_display_id": "9a1b770246dc582398a10d395abc782d"
+      },
+      "name": "matching-short-ids",
+      "sha256": "b5e4bcfa0bc6744b2e56b35ee725336b1bd278a5581e5b2f429cb1caba9c89aa",
+      "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiJhZGYwYWRmMGFkZjBhZGYwYWRmMGFkZjBhZGYwYWRmMGFkZjBhZGYwYWRmMGFkZjBhZGYwYWRmMGFkZjBhZGYwIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInJlY292ZXJ5X2tleV9pZCI6IjlkNDZhMDAzZjE1ZDBlYzc2NzEzZGNiYmRjZjU0MGJlIiwicmVxdWVzdF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwicmVxdWVzdF9zaGEyNTYiOiJhYjA5YWIwOWFiMDlhYjA5YWIwOWFiMDlhYjA5YWIwOWFiMDlhYjA5YWIwOWFiMDlhYjA5YWIwOWFiMDlhYjA5Iiwic2VuZGVyIjp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjlhMWI3NzAyNDZkYzU4MjM5OGExMGQzOTVhYmM3ODJkIiwibWFjaGluZV9pZCI6IjI5MGQ2YzZkNDcxMzBlMDhhZDhjNGRlNjg4OWNiZDU2IiwibmFtZSI6IkNhZsOpIE9hayJ9LCJ2IjoiY2stdmF1bHQtcmVjb3ZlcnktdHJhbnNmZXItc3RhdGVtZW50L3YxIn0"
+    }
+  ],
+  "tag": "vault-recovery-transfer-statements-v1"
+}

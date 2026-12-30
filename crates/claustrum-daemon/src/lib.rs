@@ -120,6 +120,8 @@ mod recovery_passkey_phone;
 mod recovery_passkey_route;
 mod recovery_route;
 mod recovery_status_route;
+mod recovery_transfer;
+use recovery_transfer::{local as transfer_local, peer as transfer_peer};
 mod secret_call_route;
 mod secret_copies;
 mod secret_delete_names;
@@ -1118,7 +1120,7 @@ where
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());
     let hub = start_hub(Arc::clone(&hub_health));
-    let _sharing_guards = hub_tasks::start(
+    let _sharing_guards = hub_tasks::start_observing(
         Arc::clone(surface.store()),
         outbound.clone(),
         async move {
@@ -1131,6 +1133,7 @@ where
         },
         admin.fleet_recovery(),
         admin.sync_outgoing(),
+        Some(Arc::clone(&surface.recovery_transfer_peers)),
     );
     let names_from = outbound.clone();
     let _computer_names_guard = AbortOnDrop(tokio::spawn(hub_tasks::keep_computer_names(
@@ -1152,8 +1155,12 @@ where
     let _login_move_guard = AbortOnDrop(tokio::spawn(Arc::clone(admin.login_moves()).run()));
     let _app_installation_guard =
         AbortOnDrop(tokio::spawn(Arc::clone(&admin).watch_app_installations()));
-    let _approvals =
-        access_cingulate::spawn_workers(surface.store(), &outbound, routes.phone_requests());
+    let _approvals = access_cingulate::spawn_workers(
+        surface.store(),
+        &outbound,
+        routes.phone_requests(),
+        &surface.recovery_transfer_peers,
+    );
     let _join_card_guard = access_cingulate::join::start(
         &surface,
         outbound.clone(),
@@ -1935,6 +1942,7 @@ async fn handle_frame(
                         | recovery_status_route::DISCARD
                         | federation::sync_resolve::OP
                 ) || github_installations::is_picker_op(&r.method)
+                    || transfer_local::is_op(&r.method)
             }) {
                 let bind =
                     admin.capture_operator_bind(request.header.channel, request.header.epoch);
@@ -2187,7 +2195,7 @@ struct RouteRequest {
     header: subc_protocol::EnvelopeHeader,
     grant_deadline: grant_revoke_wait::Deadline,
     body: Result<ReadRequest, serde_json::Error>,
-    bus_hub_tls_body: Option<Box<[u8]>>,
+    strict_body: Option<Box<[u8]>>,
     fleet_ticket: Option<callosum_fleet::Ticket>,
     pending_confirmation: Option<read_surface::confirmed_account_token::Pending>,
 }
@@ -2207,17 +2215,21 @@ impl RouteRequest {
     fn decode(frame: Frame) -> Self {
         let mut body = serde_json::from_slice::<ReadRequest>(&frame.body);
         federation::shown_revoke::check_raw_params(&mut body, &frame.body);
-        // Keep the original rotation request so its strict decoder can reject
+        // Keep the original request so the strict decoders can reject
         // duplicate parameter names instead of seeing a last-value-wins JSON map.
-        let bus_hub_tls_body = body
+        let strict_body = body
             .as_ref()
-            .is_ok_and(|request| request.method == OP_BUS_HUB_TLS_ROTATE)
+            .is_ok_and(|r| {
+                r.method == OP_BUS_HUB_TLS_ROTATE
+                    || transfer_peer::is_op(&r.method)
+                    || transfer_local::is_op(&r.method)
+            })
             .then(|| frame.body.into_boxed_slice());
         Self {
             header: frame.header,
             grant_deadline: grant_revoke_wait::Deadline::from_arrival(),
             body,
-            bus_hub_tls_body,
+            strict_body,
             fleet_ticket: None,
             pending_confirmation: None,
         }
@@ -2258,6 +2270,7 @@ impl std::fmt::Debug for ReadRequest {
                 | approver_key::SIGN
                 | approver_key::TAP_SIGN
         ) || login_daemon::Method::parse(&self.method).is_some()
+            || transfer_local::is_op(&self.method)
         {
             request.finish_non_exhaustive()
         } else {
@@ -2363,7 +2376,11 @@ async fn dispatch_request(
         return approver_key::serve(op, decoded, writer, surface, admin, bind, routes).await;
     }
     let method = decoded.body.as_ref().ok();
-    if let Some(body) = decoded.bus_hub_tls_body {
+    if let Some(body) = decoded.strict_body {
+        if let Some(request) = method.filter(|r| transfer_peer::is_op(&r.method)) {
+            return transfer_peer::serve(writer, header, surface, admin, &caller, request, &body)
+                .await;
+        }
         return Box::pin(bus_hub_tls::serve(
             writer,
             header,
@@ -2886,6 +2903,9 @@ async fn serve_operator(
         .await
     } else if method == recovery_import_route::IMPORT {
         recovery_import_route::serve(surface, routes, header, bind, admin, params).await
+    } else if transfer_local::is_op(&method) {
+        let params = (&params, request.strict_body.as_deref());
+        transfer_local::serve_desktop(&method, surface, routes, header, bind, admin, params).await
     } else if matches!(
         method.as_str(),
         recovery_status_route::STATUS | recovery_status_route::DISCARD
@@ -4265,6 +4285,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             callosum_fleet::DENY_CAPABILITY.to_owned(),
             approver_key::LIFT_CAPABILITY.to_owned(),
             approver_key::TAP_CAPABILITY.to_owned(),
+            transfer_local::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
             // Connected Devices also delivers the vault's grants and revokes that name only
@@ -4294,22 +4315,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         serde_json::Map::from_iter([("shares".to_owned(), json!([{
             "id": "vault",
             "label": "Use sign-ins and secrets saved here",
-            "operations": [
-                federation::ingress::OP_REMOTE_TOKEN,
-                federation::ingress::OP_REPORT_AUTH_FAILURE,
-                federation::ingress::OP_REPORT_CONDITION,
-                federation::ingress::OP_CLEAR_CONDITION,
-                federation::ingress::OP_TRANSFER_DELIVER,
-                federation::ingress::OP_SECRET_USE,
-                federation::ingress::OP_SECRET_TARGETS,
-                federation::ingress::OP_SECRET_SSH_SIGN,
-                federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
-                federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
-                federation::ingress::OP_SECRET_GRANT_STATES,
-                federation::ingress::OP_LOGIN_MOVE_READY,
-                federation::ingress::OP_LOGIN_MOVE_TAKE,
-                federation::ingress::OP_LOGIN_MOVE_CANCEL,
-            ],
+            "operations": federation::ingress::FEDERATION_OPS,
             "peer_classes": ["computer"],
         }]))]),
     ), (
@@ -4478,7 +4484,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         // out loud is that the manifest stops depending on an upstream default staying
         // what it is.
         concurrency: Concurrency::ModuleManaged,
-        operations: manage_phone::with_operations(vec![
+        operations: transfer_peer::with_operations(manage_phone::with_operations(vec![
             ManagementOperation { name: "secret.phone_keys_register".into(), description: Some("Register the public keys a phone uses to protect secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.deposit_keys".into(), description: Some("Show the public keys used to protect a deposited secret.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.deposit".into(), description: Some("Save a secret typed on this device in the vault.".into()), kind: ManagementOperationKind::Mutate },
@@ -4580,6 +4586,9 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.password_file_create".into(), description: Some("Make a password-protected recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_import".into(), description: Some("Use a recovery key from your other computers on this vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.status".into(), description: Some("Show whether this vault and its fleet keep a recovery key.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: transfer_local::STATUS.into(), description: Some("Show recovery key offers and transfers for this vault.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: transfer_local::CANCEL.into(), description: Some("Stop a recovery key transfer before it commits.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: transfer_local::START.into(), description: Some("Ask to receive a recovery key from a paired computer.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "sync.resolve".into(), description: Some("Keep one copy of a synced key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_change_discard".into(), description: Some("Discard an unfinished recovery key change without creating a key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
@@ -4864,7 +4873,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 description: Some("Stop a paired computer's sign-in from moving here, unless it has arrived.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
-        ]),
+        ])),
         config_schema: json!({ "type": "object" }),
         observability: Vec::new(),
         identity_scope: Vec::new(),
@@ -4927,6 +4936,9 @@ pub mod probe {
 
 #[cfg(test)]
 mod tests {
+    mod recovery_transfer_loop_tests {
+        include!("recovery_transfer_loop_tests.rs");
+    }
     mod incarnation_tests {
         include!("incarnation_tests.rs");
     }
@@ -5275,6 +5287,7 @@ mod tests {
                 "fleet-deny-sign/v1",
                 "approver-sign-lift/v1",
                 "approver-tap-key/v1",
+                "recovery-key-transfer/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "fleet-guard-others/v1",
@@ -5642,6 +5655,9 @@ mod tests {
             ),
             ("recovery.key_import", "Import a recovery key"),
             ("recovery.status", "Show recovery key status"),
+            ("recovery.transfer_status", "Show recovery key transfers"),
+            ("recovery.transfer_cancel", "Cancel a recovery key transfer"),
+            ("recovery.transfer_start", "Request a recovery key transfer"),
             ("sync.resolve", "Keep one copy of a synced key"),
             (
                 "recovery.key_change_discard",
@@ -5707,6 +5723,11 @@ mod tests {
             ("credential.report_condition", "Report a sign-in problem"),
             ("credential.clear_condition", "Clear a sign-in problem"),
             ("federation.remote_token", "Provide a sign-in token"),
+            ("federation.recovery_key_request", "Request a recovery key"),
+            (
+                "federation.recovery_key_collect",
+                "Read a recovery key request",
+            ),
             (
                 "federation.report_auth_failure",
                 "Report a shared sign-in rejection",
@@ -5914,6 +5935,14 @@ mod tests {
             (
                 "federation.login_move_cancel",
                 ManagementOperationKind::Mutate,
+            ),
+            (
+                federation::ingress::OP_RECOVERY_KEY_REQUEST,
+                ManagementOperationKind::Mutate,
+            ),
+            (
+                federation::ingress::OP_RECOVERY_KEY_COLLECT,
+                ManagementOperationKind::Query,
             ),
         ] {
             assert!(federation::is_federation_op(op), "{op} must be allowlisted");

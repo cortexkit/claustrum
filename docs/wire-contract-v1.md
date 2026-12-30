@@ -4555,6 +4555,91 @@ Error, as described in § 2.
 | `transfer_conflict` | permanent | Existing sender/id with a different body hash. |
 | `transfer_expired` | permanent | Identical resend of an expired transfer. |
 
+### Recovery-key transfer peer messages
+
+These are the v1 message bodies for `federation.recovery_key_request` (mutation)
+and `federation.recovery_key_collect` (query) on `claustrum/vault`. The shared
+codec does not grant transfer authority. Both operations are on the existing
+`vault` share; the carrier must authenticate a currently paired `fed-computer`
+caller. Neither operation takes bearer credentials. The vault checks the offer
+without reserving a request or filing a card. Starting repeats the checks and
+queues filing only after the signed request has been admitted. A request
+mutation never returns a seal, and a collection query neither files a card nor
+grants approval.
+
+An endpoint is exactly `{computer,machine_id,name}`. `computer` is
+`fed-computer:` and the first 16 bytes of SHA-256 of the raw 32-byte Noise
+static public key, in lowercase hex. The two endpoints must differ both by
+`computer` and by `machine_id`; a difference in one is not enough. Display the
+last eight hex characters, or both full 32-character fingerprints if those
+suffixes collide. The giver supplies both cleaned names in the offer. Keep those
+names unchanged in the request, card and seal. Names are for display, not routing.
+
+The mutation carries exactly `{body_b64url,signature_b64url}`. The decoded body
+is JCS with `v:"ck-vault-recovery-request/v1"`, `action`, `request_id`,
+`process_id`, `sender_binding_sha256`, `sender`, `receiver`, `fleet_id`,
+`sender_key_id`, `receiver_key_id`, `recovery_key_id`, `issued_at_ms` and
+`expires_at_ms`. `start` adds `receive_key_b64url` (1,184 ML-KEM public-key bytes
+followed by 32 X25519 public-key bytes); `cancel` and `ack` instead add
+`request_sha256`, the hash of the exact canonical start body alone. Sign using
+the receiver's current vault fleet-record Ed25519 key. The signing input is the
+following ASCII domain, then one NUL byte, then the exact canonical body, with
+no delimiter after it:
+
+| Action | Domain before the NUL |
+|---|---|
+| `start` | `ck-vault-recovery-start/v1` |
+| `cancel` | `ck-vault-recovery-cancel/v1` |
+| `ack` | `ck-vault-recovery-ack/v1` |
+
+The query is either `{action:"offer",recovery_key_id}` or
+`{action:"poll",process_id,request_id,request_sha256,nonce}`. A poll can also
+carry the `card_id` returned in a receipt. In all peer messages, `process_id`
+names the giver's boot, not the receiver's. Requests, nonces, machine IDs, fleets
+and recovery-key IDs are 32 lowercase hex characters; SHA-256 values are 64 and
+the fleet-record key IDs are 16. All base64url is canonical and unpadded. Peer
+signatures are raw 64-byte Ed25519 signatures, not DER.
+
+| Reply | Exact members besides `kind` |
+|---|---|
+| `offer` | `process_id,sender,receiver,fleet_id,recovery_key_id,sender_binding_sha256,issued_at_ms` |
+| `receipt` | `process_id,request_id,request_sha256,state`, plus `nonce` only on a poll reply. `waiting` and `approved` add `card_id,statement_b64url,answer_at`, where `answer_at` is `{phone,local_desktop}` (booleans). `failed` adds `reason` (a peer refusal code). `requesting`, `declined`, `expired`, `cancelled` and `delivered` add nothing. |
+| `sealed` | `context,encapsulation_b64url,ciphertext_b64url,signature_b64url` |
+
+A refusal is instead `{error:{code,class}}`. Permanent codes are
+`invalid_params`, `not_found`, `transfer_version`, `transfer_process_changed`,
+`transfer_binding_changed`, `transfer_request_conflict`, `transfer_expired`,
+`transfer_clock`, `transfer_key_unavailable`, `transfer_no_reader` and
+`transfer_approval_invalid`. Transient codes are `store_error`,
+`transfer_approvals_unavailable`, `transfer_capacity`, `transfer_request_unknown`
+and `transfer_receiver_busy`. Only `transfer_receiver_busy` adds `retry_at_ms`
+inside `error`; it is a hint in the giver's clock, not a local countdown.
+
+The seal's JCS context is its associated data. It contains exactly
+`v:"ck-vault-recovery-delivery/v1"`, `process_id`, `request_id`, `request_sha256`,
+`statement_sha256`, `card_id`, `sender`, `receiver`, `fleet_id`, `recovery_key_id`,
+`nonce`, `issued_at_ms` and `expires_at_ms`. The giver signs JCS
+`{v:"ck-vault-recovery-reply/v1",context,sealed_sha256}` with its current vault
+fleet-record key. `sealed_sha256` covers the 1,120 decoded encapsulation bytes
+and then the 72 decoded ciphertext bytes. Its window is at most 10,000 ms and
+must not extend beyond the signed request end.
+
+The signed request span is positive and at most 3,600,000 ms. A fresh offer,
+unknown start or seal permits 120,000 ms of timestamp skew in either direction,
+inclusive. A repeat with the same known ID and digest does not refresh its times.
+An early cancel may be older while its signed end is still live, but has the
+same bound on a future issue time. The receiver checks the card's positive span
+and end against the signed request's span and end, not the receiver's wall
+clock. The card's issue time is in the giver's clock. Device approval signatures
+are separate from all signatures above: strictly decode the Cingulate statement
+and envelope, and verify P-256 DER over the original envelope bytes against the
+eligible signer's current key. Neither a valid signature nor a receipt alone
+proves that a request is live or approval is authorized.
+
+See `crates/credentials-module/tests/fixtures/recovery-transfer-v1/` for written
+peer message and time samples. They do not establish that recovery transfer is
+enabled or that any phone is eligible to approve it.
+
 ### Federation audit targets
 
 The HMAC chain format is unchanged. `payload_hash` is SHA-256 of compact JSON with fields
@@ -11428,6 +11513,7 @@ once after the answer. It accepts:
 | `fleet-signature/v1`: the signing input of one `fleet-deny-lift/v1` record, with the same signer | the lift's canonical bytes | absent; [`denies`](#taking-back-a-lasting-dont-allow) stands beside it | absent |
 | `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
 | `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
+| `ck-vault-recovery-transfer-envelope/v1` | the one original transfer statement | absent | absent |
 | `ck-tap-key/v1`: the statement about [the key for everyday permissions](#the-key-for-everyday-permissions) | the same bytes as `input` | absent | absent |
 
 To sign a [v3 delete](#deleting-a-password-saved-on-another-computer), supply the
@@ -11437,6 +11523,21 @@ approved with a tap. The vault validates the exact bytes before looking up the
 target's display name, renders [the delete question](#confirming-a-delete-on-another-computer),
 and signs those same bytes. This doesn't change which fingerprint the key can
 sign for or which fingerprint a paired route accepts.
+
+**Giving a recovery key.** Supply the exact canonical transfer envelope as
+`input_b64url`, not a digest or prefixed signing input, and only its original
+statement in `statements_b64url`. All optional members must be absent. The
+envelope names the SHA-256 fingerprint of the vault-held key's raw uncompressed
+65-byte public point. The vault asks at the giving computer only for a matching
+pending request in this process. The question uses the receiving computer's
+name and ID, with both full IDs if their suffixes collide. After confirmation,
+the vault itself reads the bound card by ID. The exact card must still be
+pending and the read must be less than 1,500 ms old when signing. A missing,
+settled or replaced card, an ineligible signer, a request that has ended or any
+extra signing part gives permanent `text_not_signable`. A failed or late read
+other than `elicitation_not_found` gives transient
+`transfer_approvals_unavailable`. Success replies only with `signature_b64url`
+and does not authorize or send a recovery key.
 
 **One card, one check.** For a card with several signed things the person answers
 once and the vault signs once, over the [list text](#one-signature-for-a-whole-card)
@@ -13031,6 +13132,101 @@ Malformed selectors, item ids, candidate arrays, fingerprints and reasons are
 changed candidate id or version, is `not_found` permanent.
 Acknowledgment clears the current hand-over condition but keeps its counter
 and does not clear an unreadable retained list.
+
+## 19i. Local recovery transfers (`recovery-key-transfer/v1`)
+
+Use the daemon-stamped, unscoped `operator_app:alfonso-desktop` route. These
+methods are also authenticated direct `admin.op` operations with `v:2`: sign
+the exact operation body with `op` and `v` beside the method's parameters.
+None of the methods has an offline form or changes `recovery.status`. The
+capability also covers the transfer text accepted by `approver.sign`.
+
+**Status.** Send `{}` to read `{boot_id,offers,offers_reason,known,conflict,transfer,giving,progress}`.
+Each offer is `{sender,receiver,recovery_key_id}` and offers are ordered by the
+sender's full `computer` ID. Endpoints are `{computer,machine_id,name}`. Offer
+names are the names on this computer; they are not statements from the giver.
+`known` means every paired computer has a verified key publication, possibly
+empty. `conflict` means two verified IDs differ, even if a computer is not
+eligible to offer its key. With offers, `offers_reason` is null. Otherwise it
+is `computer_removed`, `no_computer`, `unusable`, `no_key` or `unknown`, in that
+order. A refused, timed-out or unready roster read is not proof of absence or
+ineligibility.
+
+`transfer` is null or the latest receiving attempt. Send `{request_id}` to read
+only `{boot_id,transfer}` for that live or retained receiving attempt. IDs
+are 32 lowercase hex characters. An unknown ID returns `request_unknown`.
+Every successful status reply includes the vault process's `boot_id`; no
+refusal includes it.
+
+Send `{start_id}` instead of `{request_id}` to read only
+`{boot_id,question,handoff_age_ms}` for an outstanding or handed-off start call.
+`question` is true from acceptance until the local question is answered or the
+call ends without one. `handoff_age_ms` is null before handoff and thereafter
+the larger of the elapsed time and the nonnegative wall-clock difference.
+This status names no attempt and never substitutes for the reply to the start.
+A call without a handoff, once ended, returns `request_unknown`. The vault
+remembers up to 256 start IDs per process for an hour. Reusing an ID refuses
+the new start and makes timing unavailable for that ID, and an expired ID or
+one from an earlier process returns `request_unknown`.
+
+A receiving attempt is `{request_id,recovery_key_id,sender,receiver,expires_at_ms,state,reason,answer_at,retry_at_ms}`.
+Its state is `requesting`, `waiting`, `approved`, `committing`, `imported`,
+`declined`, `expired`, `cancelled`, `failed` or `unfinished`. Only `waiting`
+means filed and awaiting an answer. `approved` is still cancellable, while
+`committing` is past the last cancellable check. `answer_at` is null until a
+filing receipt supplies `{phone,local_desktop}`. `reason` is null except for
+`failed`, `unfinished` or a cancellation not yet confirmed. `retry_at_ms`
+is null except for `transfer_receiver_busy`, where it is in the giver's clock.
+
+Each `giving` entry is `{request_id,recovery_key_id,receiver,expires_at_ms,state}`.
+Its state is `requesting`, `waiting`, `approved`, `delivered`, `declined`,
+`expired`, `cancelled` or `failed`. After a seal was released, the state stays
+`approved` until the receiver acknowledges delivery, even on cancellation or
+expiry. Giving uses the statement's end. Receiving uses the signed request end
+before it accepts the first statement, and that statement's end thereafter.
+
+`progress` is null or `{request_id,state,expires_at_ms,code?}`. It follows the
+latest in-memory attempt while the vault holds that report: `requesting`,
+`waiting`, `approved`, `committing`, `stored`, `declined`, `expired`, `failed`,
+`cancelled` or `unfinished`. Incomplete cancellation is `cancelled` here.
+Without an in-memory report, the recorded phase and deadline apply: a prior
+request in `requesting` is `interrupted` with `recovery_transfer_interrupted`,
+and a prior `committing` is `unfinished` with `recovery_change_unfinished`.
+The recorded deadline may still be the signed end if the vault stopped after
+accepting a statement but before its next progress write. Status cannot resume,
+authorize or acknowledge a transfer.
+
+**Start.** `recovery.transfer_start {from,expect_id,replace,start_id}` takes the
+full sender `computer` ID, exact recovery key ID, an explicit replacement
+boolean, and a fresh random 32-lowercase-hex call ID. The vault checks the local
+key and obtains an authenticated offer before asking the person on this
+computer. The question uses the giver's offered names. An accepted local
+question hands the attempt over to the vault: `{result:"started",transfer}`
+does not wait for the remote person or promise the card has been filed.
+The same sender, key and replacement intent joins a live attempt without
+another question; different intent is `recovery_busy`. An equal readable key
+returns `{result:"already_kept",recovery_key_id}` without contacting the sender.
+A full start-ID table returns `recovery_busy`; a reused ID returns
+`invalid_params` before any peer work or prompt.
+
+**Cancel.** Send `{request_id}` from the same carrier class that started the
+receiving attempt. An unknown request or another carrier's request returns
+`request_unknown`. Success is `{result,transfer}`. The result is `cancelled`
+if the giver confirms cancellation, `cancelling` if confirmation is pending,
+`committing` if the last cancellable check passed, or `already_final` for a
+finished attempt. On `cancelling`, the transfer retains its previous state
+with `reason:"cancel_unconfirmed"`. A cancellation accepted locally stops
+delivery and import regardless of whether the giver confirms it.
+
+**Refusals.** An authenticated admin call's typed refusal is a normal
+`Response` containing the same refusal as on the desktop carrier. Status and
+cancel errors contain `code` and `class`. Start errors also contain `origin`
+(`local` or `sender`) and `prompt_shown`, and include `retry_at_ms` only for
+`transfer_receiver_busy`. A refusal before local confirmation does not change
+the receiving attempt or progress record. Failed authentication, a locked vault or
+an operation that cannot be decoded still uses an `Error` frame.
+[Pinned refusal frame bodies](../crates/credentials-module/tests/fixtures/recovery-transfer-v1/local-refusal-frames.jsonl)
+are listed one body per line, without the frame header or line terminator.
 
 ## 20. `operator.op` — desktop vault operations
 

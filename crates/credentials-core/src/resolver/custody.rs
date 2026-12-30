@@ -13,6 +13,8 @@ use std::{
     },
 };
 
+mod republish;
+
 const KEY_SOURCE: &str = "key-source";
 const KEY_NAME: &str = "vault-key-name";
 const MACHINE_ID: &str = "machine-id";
@@ -245,6 +247,29 @@ pub enum KeyNameState {
     Unsafe(KeyNameUnsafe),
 }
 
+// A stale record contributes no authority, but a writer must distinguish it
+// from an absent path before deciding whether it may replace anything.
+#[derive(Clone, Copy)]
+enum KeyNameObservation {
+    Absent,
+    Stale {
+        record: KeyNameRecord,
+        machine_id: MachineId,
+    },
+    Matching(KeyNameRecord),
+    Unsafe(KeyNameUnsafe),
+}
+
+impl KeyNameObservation {
+    fn state(self) -> KeyNameState {
+        match self {
+            Self::Absent | Self::Stale { .. } => KeyNameState::None,
+            Self::Matching(record) => KeyNameState::Matching(record),
+            Self::Unsafe(cause) => KeyNameState::Unsafe(cause),
+        }
+    }
+}
+
 /// Combined record state, before considering the store or touching a backend.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CustodyState {
@@ -265,7 +290,7 @@ pub struct Custody {
     data_home: PathBuf,
     changed: Arc<AtomicBool>,
     scope: Option<KeyScope>,
-    key_name: KeyNameState,
+    key_name: KeyNameObservation,
     ordinary: bool,
     state: CustodyState,
     source: SourceObject,
@@ -294,20 +319,15 @@ impl Custody {
                 "the key custody was checked for another vault folder".into(),
             ));
         }
-        let changed = || {
-            MasterKeyError::KeySourceInvalid(
-                "the vault's key custody changed during the operation; try again".into(),
-            )
-        };
         if self.changed.load(Ordering::Relaxed) {
-            return Err(changed());
+            return Err(changed_custody());
         }
         let now = Self::read(vault_dir, &self.data_home);
         if self.scope != now.scope || (self.scope.is_some() && self.source != now.source) {
             // Legacy discovery can discard errors from individual stores. Once a scope
             // change is seen, no later probe in that operation may use the old names.
             self.changed.store(true, Ordering::Relaxed);
-            return Err(changed());
+            return Err(changed_custody());
         }
         if let CustodyState::Invalid { reason, .. } = now.state() {
             // Legacy recovery can repair the same kinds of records as at entry.
@@ -398,7 +418,7 @@ impl Custody {
     }
 
     pub fn key_name(&self) -> KeyNameState {
-        self.key_name
+        self.key_name.state()
     }
 
     pub fn is_ordinary(&self) -> bool {
@@ -425,9 +445,7 @@ impl Custody {
             || now.source != SourceObject::Regular(bytes)
             || now.state != CustodyState::Selected(source.clone())
         {
-            return Err(MasterKeyError::KeySourceInvalid(
-                "the vault's key custody changed during the operation; try again".into(),
-            ));
+            return Err(changed_custody());
         }
         Ok(now)
     }
@@ -436,6 +454,12 @@ impl Custody {
     pub fn source_is_readable(&self) -> bool {
         self.source_readable
     }
+}
+
+fn changed_custody() -> MasterKeyError {
+    MasterKeyError::KeySourceInvalid(
+        "the vault's key custody changed during the operation; try again".into(),
+    )
 }
 
 /// Legacy resolver input: only `key-source` was examined, not the key-name record.
@@ -541,7 +565,8 @@ fn read_checked_custody(
     max_source_bytes: Option<usize>,
 ) -> Custody {
     let root = data_home.join("cortexkit");
-    let (ordinary, key_name) = read_key_name(vault_dir, &root);
+    let (ordinary, key_name_observation) = read_key_name(vault_dir, &root);
+    let key_name = key_name_observation.state();
     let (source, record) = read_source(vault_dir, key_name == KeyNameState::None, max_source_bytes);
     let source_readable = matches!(record, SourceRecord::V1(_) | SourceRecord::V2(..));
     let record_scope = match &record {
@@ -595,7 +620,7 @@ fn read_checked_custody(
         data_home: data_home.to_owned(),
         changed: Arc::default(),
         scope,
-        key_name,
+        key_name: key_name_observation,
         ordinary,
         state,
         source,
@@ -622,20 +647,20 @@ fn canonical_leaf(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn read_key_name(vault_dir: &Path, root: &Path) -> (bool, KeyNameState) {
+fn read_key_name(vault_dir: &Path, root: &Path) -> (bool, KeyNameObservation) {
     let path = root.join(KEY_NAME);
     let metadata = fs::symlink_metadata(&path);
     let ordinary = canonical_leaf(&root.join(crate::contract::MODULE_ID))
         .and_then(|expected| canonical_leaf(vault_dir).map(|actual| actual == expected));
     if matches!(&metadata, Err(err) if err.kind() == io::ErrorKind::NotFound) {
-        return (ordinary.unwrap_or(false), KeyNameState::None);
+        return (ordinary.unwrap_or(false), KeyNameObservation::Absent);
     }
     match ordinary {
-        Ok(false) => (false, KeyNameState::None),
+        Ok(false) => (false, KeyNameObservation::Absent),
         Ok(true) => (true, read_ordinary_key_name(&path, metadata, root)),
         Err(_) => (
             false,
-            KeyNameState::Unsafe(KeyNameUnsafe::FolderComparisonFailed),
+            KeyNameObservation::Unsafe(KeyNameUnsafe::FolderComparisonFailed),
         ),
     }
 }
@@ -644,7 +669,7 @@ fn read_ordinary_key_name(
     path: &Path,
     metadata: io::Result<Metadata>,
     root: &Path,
-) -> KeyNameState {
+) -> KeyNameObservation {
     use KeyNameUnsafe as Unsafe;
     let read = || {
         let before = metadata.map_err(|_| Unsafe::Unreadable)?;
@@ -663,12 +688,15 @@ fn read_ordinary_key_name(
         let record = KeyNameRecord::decode(&raw).ok_or(Unsafe::Malformed)?;
         let id = read_machine_id(&root.join(MACHINE_ID))?;
         Ok(if record.machine_id == id {
-            KeyNameState::Matching(record)
+            KeyNameObservation::Matching(record)
         } else {
-            KeyNameState::None
+            KeyNameObservation::Stale {
+                record,
+                machine_id: id,
+            }
         })
     };
-    read().unwrap_or_else(KeyNameState::Unsafe)
+    read().unwrap_or_else(KeyNameObservation::Unsafe)
 }
 
 fn read_machine_id(path: &Path) -> Result<MachineId, KeyNameUnsafe> {

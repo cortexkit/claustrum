@@ -2434,6 +2434,12 @@ impl EncryptedStore {
         Ok(encrypted)
     }
 
+    /// Refresh the name record using the custody that opened this writer. This is
+    /// best effort: the selected key-source already lets the vault serve.
+    pub fn refresh_key_name_record(&self, custody: &crate::resolver::Custody) {
+        let _ = custody.republish_key_name(&self.store);
+    }
+
     /// Validate an offline recovery-key command's store before reading the configured key source.
     pub fn recovery_store_key_id(store: &SqliteStore) -> Result<KeyId, StoreOpError> {
         let schema = store.with_conn(read_schema_version)?;

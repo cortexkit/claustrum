@@ -503,6 +503,7 @@ fn reconcile_local(page: Page, listing: &mut OperatorSecretListing) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use credentials_core::store::OperatorSecretRow;
     use serde_json::json;
 
     fn desktop(case: &str) -> Value {

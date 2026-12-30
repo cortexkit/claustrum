@@ -302,6 +302,87 @@ fn refused_offer() -> Result<Value, OutboundError> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn hold_offers_wait_for_the_watch_to_name_the_fleet_and_stop_when_it_closes() {
+    let mut t = OfferRig::new();
+    let store = t.rig.surface.store().clone();
+    store.fleet_name_current(FLEET).unwrap();
+    let carrier = &t.rig.surface.fleet_carrier;
+    carrier.revoke_watch_opened().await;
+    t.book(Some(json!(FLEET)), Some("held")).await;
+    carrier.revoke_watch().end();
+    store.fleet_guard_watch_ended(false);
+
+    let id = t.queue(FLEET, 10, "accepted", false);
+    t.pass().await;
+    t.quiet();
+
+    t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+    t.book(None, Some("held")).await;
+    let (fleet, hold, _) = store.fleet_revoke_scope().unwrap();
+    assert_eq!(fleet, FLEET);
+    let hold = hold.unwrap();
+    assert_eq!(hold.id, "held");
+    assert_eq!(hold.fleet.as_deref(), Some(FLEET));
+    t.pass().await;
+    t.quiet();
+
+    t.book(Some(json!(FLEET)), Some("held")).await;
+    t.pass().await;
+    let _ = t.next(&id);
+    t.quiet();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_answered_in_a_hold_is_not_offered_again_when_the_hold_ends() {
+    let mut t = OfferRig::new();
+    t.rig.surface.store().fleet_name_current(FLEET).unwrap();
+    t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+    t.book(Some(json!(FLEET)), Some("held")).await;
+    let id = t.refused_off_target(FLEET, 10);
+    t.reopen_request(&id);
+
+    t.pass().await;
+    t.next(&id).1.send(accepted_offer(&id)).unwrap();
+    t.finish().await;
+    assert_eq!(t.request_result(&id), (true, Some("accepted".into())));
+
+    t.book(Some(json!(FLEET)), None).await;
+    assert!(t
+        .rig
+        .surface
+        .store()
+        .fleet_revoke_scope()
+        .unwrap()
+        .1
+        .is_none());
+    t.pass().await;
+    t.quiet();
+}
+
+#[test]
+fn a_new_watch_opening_drops_answers_from_the_previous_opening() {
+    let mut watch = RevokeWatch::default();
+    let mut ledger = RevokeLedger::default();
+    let answer = |watch: &RevokeWatch| {
+        let round = watch.view((FLEET.into(), None, 0)).round;
+        OfferKey::new(&round, "removal", Some("operator-request"))
+    };
+
+    watch.open();
+    let old = answer(&watch);
+    ledger.answered(old.clone(), true);
+    watch.end();
+    watch.open();
+    let current = answer(&watch);
+    ledger.answered(current.clone(), true);
+    ledger.keep_opening(watch.opening);
+
+    // The opening already separates offers; pruning also keeps old answers from accumulating.
+    assert!(!ledger.answered.contains(&old));
+    assert!(ledger.answered.contains(&current));
+}
+
+#[tokio::test(start_paused = true)]
 async fn revoke_offer_rounds_repeat_only_unanswered_removals_and_include_new_lower_ids() {
     let mut t = OfferRig::new();
     t.rig.surface.store().fleet_name_current(FLEET).unwrap();

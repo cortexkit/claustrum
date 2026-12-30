@@ -1229,6 +1229,10 @@ async fn fleet_guard_shown_keeps_volatile_candidates_without_other_work() {
 
     drop((surface, admin, store));
     let restarted = open_carrier(seed, &db);
+    assert!(restarted
+        .store()
+        .test_fleet_catch_up_question(FLEET)
+        .is_none());
     let groups = || {
         restarted
             .store()

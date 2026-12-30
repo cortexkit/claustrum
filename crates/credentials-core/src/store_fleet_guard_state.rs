@@ -358,6 +358,17 @@ impl EncryptedStore {
         self.fleet_guard_gate.live().startup_mark != StartupMark::Ready
     }
 
+    /// A caller trying to use a shared grant can wait for the startup book, but
+    /// waiting for Connected Devices to upgrade or to release a known hold won't help.
+    pub fn fleet_guard_waiting_for_first_book(&self) -> bool {
+        let live = self.fleet_guard_gate.live();
+        live.startup_mark != StartupMark::Unchecked
+            && !live.startup_open
+            && !live.watch_update_needed
+            && !live.resync_update_needed
+            && live.accepted.hold.is_none()
+    }
+
     /// Run once, before reading any book. The caller must compare the existing mark before
     /// writing it. A retry after a publication failure publishes the already committed pause.
     pub fn prepare_fleet_guard_startup(
@@ -773,6 +784,8 @@ enum Use {
 impl EncryptedStore {
     /// Ask inside the transaction that reads the grant. In particular, do not sample the
     /// live gate before waiting for a connection: a book can close it while waiting.
+    /// The release transaction makes its final check after provider work and records the use;
+    /// a use committed before the hold acknowledgment belongs before that acknowledgment.
     pub fn shared_fleet_allowed_in(
         &self,
         tx: &Transaction<'_>,

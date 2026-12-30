@@ -14,6 +14,7 @@ use credentials_core::{
         GitHubAppCreation, GrantOperation, SelectorKind,
     },
     test_support::fleet_records as fixtures,
+    EncryptedStore,
 };
 use p256::ecdsa::SigningKey;
 use std::{
@@ -480,6 +481,7 @@ struct FleetGrantFixture {
 impl FleetGrantFixture {
     fn new(rig: &Rig) -> Self {
         rig.store.fleet_name_current(GRANT_FLEET).unwrap();
+        rig.store.fleet_records_caught_up(GRANT_FLEET, 0).unwrap();
         rig.sql(&format!(
             "UPDATE credentials SET github_app_id = '20418', github_app_agent = 'agent_example_a',
              github_app_slug = 'plex-alfonso', github_app_created_at_ms = 0 WHERE credential_id = '{APP}'"
@@ -577,9 +579,37 @@ fn pause_grants(rig: &Rig) {
     Connection::open(&rig.path)
         .unwrap()
         .execute(
-            "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+            "UPDATE fleet_paused_fleets SET paused = 1 WHERE fleet_id = ?1",
             [GRANT_FLEET],
         )
+        .unwrap();
+}
+
+fn use_admission_book(store: &EncryptedStore, hold: Option<&str>) {
+    use credentials_core::store::fleet_guard_state::GuardBook;
+
+    let book = GuardBook::decode(
+        &json!({"box_id": GRANT_MACHINE, "fleet_id": GRANT_FLEET, "membership": "test",
+                "devices": [], "computers": [], "hold": hold}),
+        GRANT_MACHINE,
+    )
+    .unwrap();
+    store
+        .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
+        .unwrap();
+    if let Some(hold) = hold {
+        assert_eq!(store.fleet_guard_hold_ack().unwrap().unwrap().hold, hold);
+    }
+}
+
+fn use_admission_catch_up(store: &EncryptedStore) {
+    use_admission_book(store, None);
+    store
+        .fleet_guard_rechecked(store.fleet_guard_book_epoch().unwrap())
+        .unwrap();
+    let request = store.fleet_guard_catch_up_request().unwrap().unwrap();
+    store
+        .record_fleet_caught_up(Some(GRANT_FLEET), 22, Some(&request))
         .unwrap();
 }
 
@@ -726,6 +756,67 @@ async fn bot_grants_switch_view_samples_follow_signed_apply_and_revoke() {
     );
     fleet.deliver(&rig, &revoke).await;
     pin_notice("bot-grants-watch-revoke", rig.notice(1, 41, 4).await, 4, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bot_grants_watch_wakes_on_hold_and_catch_up_without_losing_bindings() {
+    let (mut rig, _) = setup_app();
+    let fleet = FleetGrantFixture::new(&rig);
+    fleet.allow_repo(&rig, "01", "org/r", None).await;
+    fleet.allow_repo(&rig, "02", "org/s", None).await;
+    rig.sql(&format!(
+        "UPDATE fleet_accepted_grants SET provenance = 'operator' WHERE grant_id = '{}'",
+        "01".repeat(16)
+    ));
+
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 41))
+        .await;
+    let initial = rig.notice(1, 41, 1).await;
+    let before = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(
+        before["bindings"][0]["resources"],
+        json!(["org/r", "org/s"])
+    );
+
+    use_admission_book(&rig.store, Some("inventory-hold"));
+    assert_eq!(
+        rig.notice(1, 41, 2).await["generation"],
+        initial["generation"]
+    );
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        before
+    );
+
+    assert_eq!(
+        rig.store
+            .secret_permissions_revoke_on_machine(
+                "fleet:agent:agent_example_a|bot:github_app:20418|repository:github:org/s",
+                "reserved:cingulate",
+                20,
+                Some(GRANT_MACHINE),
+            )
+            .unwrap(),
+        json!({"outcome":"revoked"}),
+    );
+    let changed = rig.notice(1, 41, 3).await;
+    let during = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_ne!(changed["generation"], initial["generation"]);
+    assert_eq!(changed["generation"], during["generation"]);
+    assert_eq!(during["bindings"][0]["resources"], json!(["org/r"]));
+
+    use_admission_catch_up(&rig.store);
+    assert_eq!(
+        rig.notice(1, 41, 4).await["generation"],
+        changed["generation"]
+    );
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        during
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1473,6 +1564,80 @@ async fn policy_token_grants_handoff_rechecks_removal_and_pause_without_caching(
         assert_eq!(result["mode"], "grants");
         github.counts(2, 2);
     }
+}
+
+#[tokio::test]
+async fn policy_token_grants_handoff_checks_a_published_hold_after_cache_and_provider() {
+    let (mut rig, github, _) = setup_grants().await;
+    let warm = ask(&mut rig).await;
+    assert_eq!(warm["token"], "fixture-token-1");
+    let mut other = params_with_action();
+    other["resource"] = json!("org/s");
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "aft");
+    let (posted, release) = github.stall_next_post();
+    ingress
+        .dispatch(&rig, request(OP_POLICY_TOKEN, other.clone(), 1, 10))
+        .await;
+    signal(posted).await;
+
+    // The warm request passes the initial plan, reaches the cache, then sees the
+    // same published hold as the request still blocked in the provider.
+    let store = rig.store.clone();
+    *rig.surface.policy_tokens.before_handoff.lock().unwrap() = Some(Box::new(move || {
+        use_admission_book(&store, Some("shared-use-hold"));
+    }));
+    let paused = grants_refusal("grant_paused", "transient");
+    ingress
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 11))
+        .await;
+    assert_eq!(reply(&mut rig, 11).await, paused);
+    assert_eq!(ask(&mut rig).await, paused);
+
+    release.send(()).unwrap();
+    assert_eq!(reply(&mut rig, 10).await, paused);
+    github.counts(2, 2);
+
+    use_admission_catch_up(&rig.store);
+    assert_eq!(ask(&mut rig).await, warm);
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, other).await["token"],
+        "fixture-token-3"
+    );
+    github.counts(3, 3);
+}
+
+#[tokio::test]
+async fn policy_token_provider_failure_during_a_published_hold_reports_the_pause() {
+    let (mut rig, github, _) = setup_grants().await;
+    let warm = ask(&mut rig).await;
+    assert_eq!(warm["token"], "fixture-token-1");
+    let mut other = params_with_action();
+    other["resource"] = json!("org/s");
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "aft");
+    let (posted, release) = github.stall_next_post();
+    github
+        .exchange_faults
+        .lock()
+        .unwrap()
+        .push_back((503, json!({})));
+    ingress
+        .dispatch(&rig, request(OP_POLICY_TOKEN, other.clone(), 1, 10))
+        .await;
+    signal(posted).await;
+    use_admission_book(&rig.store, Some("provider-failure-hold"));
+    release.send(()).unwrap();
+    assert_eq!(
+        reply(&mut rig, 10).await,
+        grants_refusal("grant_paused", "transient")
+    );
+
+    use_admission_catch_up(&rig.store);
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, other).await["token"],
+        "fixture-token-3"
+    );
 }
 
 #[tokio::test]

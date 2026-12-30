@@ -171,11 +171,33 @@ pub(super) fn fleet_grant_is_gated(
     store: &EncryptedStore,
     key: &super::fleet_records::RecordKey,
 ) -> rusqlite::Result<bool> {
+    Ok(fleet_grant_admission(tx, store, key)? != FleetGrantAdmission::Allowed)
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum FleetGrantAdmission {
+    Allowed,
+    FleetPaused,
+    QueuePending,
+}
+
+/// A fleet pause must not start a fresh card, even when waiting for the local queue would.
+pub(super) fn fleet_grant_admission(
+    tx: &rusqlite::Transaction<'_>,
+    store: &EncryptedStore,
+    key: &super::fleet_records::RecordKey,
+) -> rusqlite::Result<FleetGrantAdmission> {
     let fleet = super::fleet_guard_state::current_fleet(tx)?.unwrap_or_default();
     if !store.shared_fleet_allowed_in(tx, &fleet)? {
-        return Ok(true);
+        return Ok(FleetGrantAdmission::FleetPaused);
     }
-    fleet_grant_is_gated_in_snapshot(tx, store.grant_revoke_barrier().is_closed(), key)
+    Ok(
+        if fleet_grant_is_gated_in_snapshot(tx, store.grant_revoke_barrier().is_closed(), key)? {
+            FleetGrantAdmission::QueuePending
+        } else {
+            FleetGrantAdmission::Allowed
+        },
+    )
 }
 
 /// The local revocation queue alone. Callers handle the shared-fleet pause according to

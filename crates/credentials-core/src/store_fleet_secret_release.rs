@@ -27,6 +27,7 @@ pub enum FleetAgentUse {
 pub enum FleetAgentUseAttempt {
     Done(FleetAgentUse),
     NeedsCardMode,
+    SharedPaused,
 }
 
 impl FleetAgentUseAttempt {
@@ -34,6 +35,7 @@ impl FleetAgentUseAttempt {
         match self {
             Self::Done(outcome) => Ok(outcome),
             Self::NeedsCardMode => Err(SecretError::StoreError.into()),
+            Self::SharedPaused => Err(SecretError::GrantRevocationsPending.into()),
         }
     }
 }
@@ -298,17 +300,15 @@ impl EncryptedStore {
                 let mut card = None;
                 if let Some(machine) = machine {
                     let guard = FleetRecordGuard::new(machine.into());
-                    let candidates = if fresh_card {
-                        Vec::new()
-                    } else {
+                    let candidates =
                         guard.fleet_secret_use_candidates(&records, use_time(now)?, |_, row| {
                             row.subject["kind"] == "secret"
                                 && row.subject["id"] == call.name
                                 && row.holder["kind"] == "agent"
-                        })?
-                    };
+                        })?;
                     let mut selected = None;
-                    let mut gated = false;
+                    let mut queue_pending = false;
+                    let mut shared_paused = false;
                     let mut mismatched = Vec::new();
                     for state in candidates {
                         if !stamp.matches(&records, &state.row)?
@@ -317,18 +317,28 @@ impl EncryptedStore {
                             continue;
                         }
                         if !state.matches_scope(&record.scope) {
-                            mismatched.push(state);
-                        } else if grant_revoke_barrier::fleet_grant_is_gated(raw, self, &state.key)?
-                        {
-                            gated = true;
-                        } else if selected.as_ref().is_none_or(|first: &FleetSecretUse| {
-                            // One that also covers signing in is enough, and the audit then
-                            // names the permission that really allowed it.
-                            state.signs_in() && !first.signs_in()
-                        }) {
-                            selected = Some(state);
+                            if !fresh_card {
+                                mismatched.push(state);
+                            }
+                            continue;
+                        }
+                        use grant_revoke_barrier::FleetGrantAdmission::*;
+                        match grant_revoke_barrier::fleet_grant_admission(raw, self, &state.key)? {
+                            FleetPaused => shared_paused = true,
+                            _ if fresh_card => {}
+                            QueuePending => queue_pending = true,
+                            Allowed => {
+                                // Prefer permission that also covers signing in, so the
+                                // audit names the grant that really allowed it.
+                                if selected.as_ref().is_none_or(|first: &FleetSecretUse| {
+                                    state.signs_in() && !first.signs_in()
+                                }) {
+                                    selected = Some(state);
+                                }
+                            }
                         }
                     }
+                    let selected = selected.filter(|_| !shared_paused);
                     if let Some(state) = selected {
                         for state in mismatched {
                             state.hold(&records)?;
@@ -388,7 +398,10 @@ impl EncryptedStore {
                             Err(error) => return Ok(Err(error.into())),
                             Ok(None) => {}
                         }
-                        if gated {
+                        if shared_paused {
+                            return Ok(Ok(FleetAgentUseAttempt::SharedPaused));
+                        }
+                        if queue_pending {
                             return Ok(Err(SecretError::GrantRevocationsPending.into()));
                         }
                         for state in mismatched {
@@ -417,6 +430,9 @@ impl EncryptedStore {
                             Ok(CardPreparation::NeedsCardMode) => {
                                 return Ok(Ok(FleetAgentUseAttempt::NeedsCardMode));
                             }
+                            Ok(CardPreparation::SharedPaused) => {
+                                return Ok(Ok(FleetAgentUseAttempt::SharedPaused));
+                            }
                             // Without a reason of its own, `not_found` means that the call names no
                             // agent to ask for.
                             Err(refusal)
@@ -430,7 +446,10 @@ impl EncryptedStore {
                             Err(refusal) => return Ok(Err(refusal)),
                         }
                     } else {
-                        if gated {
+                        if shared_paused {
+                            return Ok(Ok(FleetAgentUseAttempt::SharedPaused));
+                        }
+                        if queue_pending {
                             return Ok(Err(SecretError::GrantRevocationsPending.into()));
                         }
                         for state in mismatched {
@@ -534,7 +553,9 @@ impl EncryptedStore {
                     self.note_agent_card_ask(open.as_ref(), now);
                     Ok(FleetSsh::Asked(open))
                 }
-                CardPreparation::NeedsCardMode => Err(SecretError::StoreError.into()),
+                CardPreparation::NeedsCardMode | CardPreparation::SharedPaused => {
+                    Err(SecretError::StoreError.into())
+                }
             })
             // The callers of SSH signing get every `not_found` without a reason.
             .map_err(|refusal| match refusal.error {

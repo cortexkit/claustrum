@@ -364,6 +364,7 @@ impl Rig {
         .unwrap();
         drop(db);
         store.set_authorization_mode_for_test("grants").unwrap();
+        store.fleet_records_caught_up(GRANT_FLEET, 0).unwrap();
 
         let stand_root = support::temp_root("bot-grant-lists");
         let stand = SharedCallosumStandIn::start(&stand_root).await;

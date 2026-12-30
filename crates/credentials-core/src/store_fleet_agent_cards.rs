@@ -71,6 +71,7 @@ pub enum FleetCardMode {
 pub(super) enum CardPreparation {
     Done(Option<OpenCard>),
     NeedsCardMode,
+    SharedPaused,
 }
 
 impl OpenCard {
@@ -221,6 +222,11 @@ pub(super) fn prepare(
     } else {
         stamp.and_then(|stamp| stamp.preparation_agent_id())
     };
+    // An identified head's card could replace a shared answer still in transit. A
+    // fleet pause is not permission to file another card. Local-only cards are independent.
+    if head.is_some() && records.fleet_is_paused(&fleet)? {
+        return Ok(Ok(CardPreparation::SharedPaused));
+    }
     let probe = head.is_some() && mode == FleetCardMode::Unknown;
     let machine = guard.machine_id();
     let epoch = sql_i64(asking.epoch)?;

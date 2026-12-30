@@ -1722,6 +1722,7 @@ pub(in crate::store) fn end_secret_permissions_tx(
     }
     if crate::store::read_schema_version(tx)? >= crate::store::SECRET_PROGRAM_PLACES_SCHEMA_VERSION
     {
+        crate::store::secret_program_use::lifecycle::end_incarnation_requests(tx, incarnation)?;
         tx.execute(
             "DELETE FROM secret_program_places WHERE incarnation=?1",
             [incarnation],

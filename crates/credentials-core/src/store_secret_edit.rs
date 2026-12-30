@@ -539,6 +539,7 @@ impl EncryptedStore {
         scope: &SecretScope,
         material: &SecretMaterial,
     ) -> rusqlite::Result<()> {
+        self.end_program_starts_for_value_change(tx, name, incarnation, material)?;
         let envelope = agent_secret::seal(&self.key, incarnation, name, scope, material)
             .map_err(|_| rusqlite_err("secret seal failed"))?;
         let scope_json = scope

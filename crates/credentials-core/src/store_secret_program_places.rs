@@ -390,6 +390,7 @@ pub(super) fn confirm_place_tx(
         return Ok(Err(Refusal::ProgramChanged));
     }
 
+    super::secret_program_use::lifecycle::end_place_requests(tx, place_id)?;
     place.confirmation_id = mint_place_identifier()?;
     place.confirmed = file.clone();
     place.confirmed_at_ms = now_ms;
@@ -432,6 +433,9 @@ pub(super) fn remove_place_tx(
         "DELETE FROM secret_program_places WHERE incarnation = ?1 AND machine_id = ?2 AND place_id = ?3",
         params![owner.incarnation, machine_id, place_id],
     )?;
+    if removed != 0 {
+        super::secret_program_use::lifecycle::end_place_requests(tx, place_id)?;
+    }
     Ok(Ok(removed != 0))
 }
 

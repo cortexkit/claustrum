@@ -332,10 +332,59 @@ fn preflight_program_input(
         Err(StampError::Unmapped) => None,
         Ok(_) | Err(StampError::Invalid) => return Err(UseAnswer::InvalidParams.into()),
     };
+    let asker = stamp.as_ref().and_then(|stamp| {
+        let agent_id = stamp_agent(stamp).filter(|agent| !agent.is_empty())?;
+        Some((asking(stamp)?.0, agent_id.to_owned()))
+    });
+    let end_on_refusal = |refused: Refused| {
+        if let Some((scope, _)) = &asker {
+            store
+                .end_refused_program_start(scope, &name, &target)
+                .map_err(|error| UseAnswer::Reply(error.body()))?;
+        }
+        Err(refused)
+    };
+    if let Err(answer) = program_input_gates(store, platform_supported) {
+        return end_on_refusal(answer.into());
+    }
+    let Some((scope, agent_id)) = &asker else {
+        store.record_secret_use_refusal(SecretSender::Aft, Some(&name), "unmapped");
+        return Err(Refused::not_found(UseRefusalReason::NoFonso));
+    };
+    if coverage != "scope" {
+        return end_on_refusal(local_error(store, &name, SecretError::InvalidParams).into());
+    }
+    if let Err(error) = target.validate_card_members() {
+        return end_on_refusal(local_error(store, &name, error).into());
+    }
+
+    match store.preflight_program_start(&name, machine, scope, &target, clock()) {
+        Err(SecretError::NotFound) => {
+            end_on_refusal(Refused::not_found(UseRefusalReason::UnknownName))
+        }
+        Err(SecretError::SecretSetupIncomplete) => {
+            end_on_refusal(UseAnswer::Reply(SecretError::SecretSetupIncomplete.body()).into())
+        }
+        Err(error) => Err(UseAnswer::Reply(error.body()).into()),
+        Ok((ProgramStart::Used, _)) => Err(program_start_used().into()),
+        Ok((start, key)) => Ok(PreparedProgramInput {
+            target,
+            key,
+            scope: scope.clone(),
+            agent_id: agent_id.clone(),
+            request_id: match start {
+                ProgramStart::Matching { request_id } => Some(request_id),
+                _ => None,
+            },
+        }),
+    }
+}
+
+fn program_input_gates(store: &EncryptedStore, platform_supported: bool) -> Result<(), UseAnswer> {
     if !platform_supported {
-        return Err(
-            UseAnswer::Reply(ProgramPlaceOperationError::UnsupportedPlatform.body()).into(),
-        );
+        return Err(UseAnswer::Reply(
+            ProgramPlaceOperationError::UnsupportedPlatform.body(),
+        ));
     }
     let home_error = match store.secret_serving_role() {
         SecretHomeRole::Single | SecretHomeRole::Home { .. } => None,
@@ -345,44 +394,12 @@ fn preflight_program_input(
         SecretHomeRole::RemoteSetupIncomplete { self_member } => Some(
             ProgramPlaceOperationError::RemoteSetupIncomplete(self_member),
         ),
-        SecretHomeRole::StoreError => {
-            return Err(UseAnswer::Reply(SecretError::StoreError.body()).into())
-        }
+        SecretHomeRole::StoreError => return Err(UseAnswer::Reply(SecretError::StoreError.body())),
     };
     if let Some(error) = home_error {
-        return Err(UseAnswer::Reply(error.body()).into());
+        return Err(UseAnswer::Reply(error.body()));
     }
-    local_enabled(store)?;
-
-    let Some((scope, agent_id)) = stamp.as_ref().and_then(|stamp| {
-        let agent_id = stamp_agent(stamp).filter(|agent| !agent.is_empty())?;
-        Some((asking(stamp)?.0, agent_id.to_owned()))
-    }) else {
-        store.record_secret_use_refusal(SecretSender::Aft, Some(&name), "unmapped");
-        return Err(Refused::not_found(UseRefusalReason::NoFonso));
-    };
-    if coverage != "scope" {
-        return Err(local_error(store, &name, SecretError::InvalidParams).into());
-    }
-    target
-        .validate_card_members()
-        .map_err(|error| local_error(store, &name, error))?;
-
-    match store.preflight_program_start(&name, machine, &scope, &target, clock()) {
-        Err(SecretError::NotFound) => Err(Refused::not_found(UseRefusalReason::UnknownName)),
-        Err(error) => Err(UseAnswer::Reply(error.body()).into()),
-        Ok((ProgramStart::Used, _)) => Err(program_start_used().into()),
-        Ok((start, key)) => Ok(PreparedProgramInput {
-            target,
-            key,
-            scope,
-            agent_id,
-            request_id: match start {
-                ProgramStart::Matching { request_id } => Some(request_id),
-                _ => None,
-            },
-        }),
-    }
+    local_enabled(store)
 }
 
 pub(crate) async fn serve_program_input(
@@ -438,13 +455,34 @@ pub(crate) async fn serve_program_input(
         }
         let reading = previous
             .as_ref()
-            .map_or(ProgramInputRead::First, ProgramInputRead::Repeat);
+            .map_or(ProgramInputRead::First, |open| open.read_mode());
         let inspection = match store
             .check_program_input_file(key.clone(), &target, reading)
             .await
         {
             Ok(inspection) => inspection,
-            Err(error) => return Ok(program_input_check_error(error)),
+            Err(error @ ProgramInputError::Key(SecretError::StoreError)) => {
+                return Ok(program_input_check_error(error));
+            }
+            Err(error) => {
+                let store = Arc::clone(store);
+                let clock = Arc::clone(&clock);
+                match blocking_task(move || {
+                    store.finish_program_file_refusal(
+                        &scope,
+                        &key,
+                        &target,
+                        request_id.as_deref(),
+                        || clock(),
+                    )
+                })
+                .await?
+                {
+                    Ok(true) => return Ok(program_input_check_error(error)),
+                    Ok(false) => continue,
+                    Err(error) => return Ok(UseAnswer::Reply(error.body())),
+                }
+            }
         };
         if let Some(readiness) = request_id.is_none().then(|| readiness.take()).flatten() {
             if !readiness.await {
@@ -474,10 +512,13 @@ pub(crate) async fn serve_program_input(
                 return Ok(UseAnswer::Reply(OpenCard::approval_required(Some(&card))));
             }
             Ok(ProgramInputFilingOutcome::StartUsed) => return Ok(program_start_used()),
-            // Until the transaction that releases the key can use this claim, a
-            // verified yes neither gives out the key nor asks again for this start.
-            Ok(ProgramInputFilingOutcome::Claimed) => {
-                return Ok(UseAnswer::Reply(SecretError::StoreError.body()))
+            Ok(ProgramInputFilingOutcome::Released(value)) => {
+                // The commit checks that the bytes are a valid one-line key
+                // before it spends the start. Only the reply carries the value.
+                let value = std::str::from_utf8(value.expose()).expect("validated program key");
+                return Ok(UseAnswer::Reply(serde_json::json!({
+                    "status": "released", "kind": "agent_api_key", "use": "program_input", "value": value,
+                })));
             }
             Err(SecretError::NotFound) => {
                 return Ok(Refused::not_found(UseRefusalReason::UnknownName).explained())

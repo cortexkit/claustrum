@@ -1,10 +1,16 @@
 use super::{
     card::{ProgramInputCardContext, ProgramInputCardError},
-    check_start, ProgramInputInspection, ProgramInputKey, ProgramInputPlace, ProgramInputTarget,
-    ProgramStart,
+    check_start,
+    lifecycle::end_request,
+    spent_program_start_forget_at_ms, OpenProgramInput, ProgramInputInspection, ProgramInputKey,
+    ProgramInputPlace, ProgramInputTarget, ProgramStart,
 };
-use crate::agent_secret::{self, AskingScope, SecretError, SecretUseRefusal, UseStatementMode};
+use crate::agent_secret::{
+    self, AskingScope, SecretError, SecretSender, SecretUseRefusal, UseStatementMode,
+};
+use crate::audit::AuditOp;
 use crate::program_place_reading::{ProgramFileIdentity, ProgramReading};
+use crate::secret::Secret;
 use crate::store::{
     fleet_records::{computer_was_removed, secrets::permission_mode_is_fleet},
     fleet_store::CURRENT_FLEET_SETTING,
@@ -31,7 +37,7 @@ pub enum ProgramInputFilingOutcome {
     FleetCard(OpenCard),
     Retry,
     StartUsed,
-    Claimed,
+    Released(Secret<Vec<u8>>),
 }
 
 impl EncryptedStore {
@@ -98,11 +104,11 @@ impl EncryptedStore {
         &self,
         id: &str,
         target: &ProgramInputTarget,
-    ) -> Result<Option<ProgramInputInspection>, SecretError> {
+    ) -> Result<Option<OpenProgramInput>, SecretError> {
         self.store
             .with_conn(|conn| {
                 conn.query_row(
-                    "SELECT place_id,confirmation_id,inspected_identity
+                    "SELECT place_id,confirmation_id,inspected_identity,approved_at_ms IS NOT NULL
                  FROM secret_program_open_starts WHERE request_id=?1",
                     [id],
                     |r| {
@@ -111,19 +117,23 @@ impl EncryptedStore {
                                 &r.get::<_, Vec<u8>>(2)?,
                             )
                             .map_err(|_| rusqlite_err("invalid program inspection"))?;
-                        Ok(ProgramInputInspection {
-                            place: ProgramInputPlace {
-                                place_id: r.get(0)?,
-                                confirmation_id: r.get(1)?,
+                        Ok(OpenProgramInput {
+                            inspection: ProgramInputInspection {
+                                place: ProgramInputPlace {
+                                    place_id: r.get(0)?,
+                                    confirmation_id: r.get(1)?,
+                                },
+                                written: target.written.clone(),
+                                observation: ProgramReading {
+                                    file: Some(target.program.clone()),
+                                    identity: Some(identity),
+                                    sha256: Some(target.sha256.clone()),
+                                    rule_version,
+                                    refusal: None,
+                                },
+                                release_read: false,
                             },
-                            written: target.written.clone(),
-                            observation: ProgramReading {
-                                file: Some(target.program.clone()),
-                                identity: Some(identity),
-                                sha256: Some(target.sha256.clone()),
-                                rule_version,
-                                refusal: None,
-                            },
+                            approved: r.get(3)?,
                         })
                     },
                 )
@@ -170,14 +180,23 @@ impl EncryptedStore {
             serving_home_role_conn(tx),
             SecretHomeRole::Single | SecretHomeRole::Home { .. }
         ) || !phone::local_programs_enabled(tx)
-            || !matches!(self.program_input_key(tx, &key.name)?,
-                Some((incarnation, true)) if incarnation == key.incarnation)
+        {
+            return Ok(Ok(Outcome::Retry));
+        }
+        let fleet = permission_mode_is_fleet(tx)?;
+        if fleet && computer_was_removed(tx)? {
+            return Ok(Ok(Outcome::Retry));
+        }
+        let Some((incarnation, value)) = self.program_input_material(tx, &key.name)? else {
+            return Ok(Ok(Outcome::Retry));
+        };
+        if incarnation != key.incarnation
+            || agent_secret::validate_program_input_key(value.expose()).is_err()
         {
             return Ok(Ok(Outcome::Retry));
         }
         let call_digest = target.call_digest(&key.name);
         let start = check_start(tx, scope, &target.start_id, call_digest, now)?;
-        let fleet = permission_mode_is_fleet(tx)?;
         let mode = if fleet { "fleet" } else { "forwarded" };
         let place = &inspection.place;
         let observed = inspection
@@ -185,8 +204,8 @@ impl EncryptedStore {
             .identity()
             .ok_or_else(|| rusqlite_err("missing program identity"))?;
         let saved_identity = encode(&(observed, inspection.observation.rule_version))?;
-        // Only the incarnation identifies the key here. A website edit changes the
-        // general row revision without changing what the program would receive.
+        // A change to the value ends the binding in the same transaction as
+        // the change. The general row revision also counts website-only edits.
         let binding = target.binding_digest(
             &key.name,
             &key.incarnation,
@@ -203,29 +222,37 @@ impl EncryptedStore {
             ProgramStart::Matching { request_id }
                 if Some(request_id.as_str()) == expected_request =>
             {
-                let (approved, bytes, expiry, still_local): (bool, Vec<u8>, i64, bool) = tx.query_row(
-                    "SELECT b.approved_at_ms IS NOT NULL,f.statement_bytes,f.request_expires_at_ms,
-                            f.mode=?2 AND json_extract(CAST(f.statement_bytes AS TEXT),'$.member_id')=?3
+                let saved: Option<(bool, Vec<u8>, i64)> = tx.query_row(
+                    "SELECT b.approved_at_ms IS NOT NULL,f.statement_bytes,f.request_expires_at_ms
                        FROM secret_program_open_starts b JOIN secret_filed_requests f USING(request_id)
-                      WHERE request_id=?1 AND machine_id=?4 AND binding_digest=?5",
+                       WHERE request_id=?1 AND f.mode=?2
+                         AND json_extract(CAST(f.statement_bytes AS TEXT),'$.member_id')=?3
+                         AND machine_id=?4 AND binding_digest=?5",
                     params![request_id, mode, member, key.machine, binding.as_slice()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                ).optional()?.ok_or_else(|| rusqlite_err("program binding changed"))?;
-                if !still_local {
-                    return Ok(Err(SecretError::ApprovalInvalid));
-                }
-                if !place_is_current(tx, key, place)? {
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ).optional()?;
+                let Some((approved, bytes, expiry)) = saved else {
+                    end_request(tx, &request_id)?;
                     return Ok(Ok(Outcome::Retry));
+                };
+                if !place_is_current(tx, key, place)? {
+                    end_request(tx, &request_id)?;
+                    return Ok(Ok(Outcome::Retry));
+                }
+                if approved {
+                    // A yes may arrive during a repeat that used the saved
+                    // identity. Only a fresh full read may spend that yes.
+                    if !inspection.release_read {
+                        return Ok(Ok(Outcome::Retry));
+                    }
+                    self.spend_program_start(tx, filing, &request_id, expiry)?;
+                    return Ok(Ok(Outcome::Released(value)));
                 }
                 tx.execute(
                     "UPDATE secret_program_open_starts SET inspected_identity=?2 WHERE request_id=?1",
                     params![request_id, saved_identity],
                 )?;
-                return Ok(Ok(if approved {
-                    Outcome::Claimed
-                } else {
-                    approval_reply(request_id, expiry, fleet, &bytes)
-                }));
+                return Ok(Ok(approval_reply(request_id, expiry, fleet, &bytes)));
             }
             ProgramStart::Unknown if expected_request.is_none() => {}
             _ => return Ok(Ok(Outcome::Retry)),
@@ -234,9 +261,6 @@ impl EncryptedStore {
             return Ok(Ok(Outcome::Retry));
         }
         let fleet_id = if fleet {
-            if computer_was_removed(tx)? {
-                return Ok(Err(SecretError::NotFound));
-            }
             let Some(fleet_id) = tx
                 .query_row(
                     "SELECT value FROM settings WHERE name=?1 AND value!=''",
@@ -307,6 +331,7 @@ impl EncryptedStore {
                     scope.owner, scope.kind, scope.scope_ref, epoch, encode(&body)?, expiry],
             )?;
         } else {
+            super::lifecycle::expire_program_requests(tx, now)?;
             tx.execute(
                 "DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2",
                 params![now, member],
@@ -328,6 +353,37 @@ impl EncryptedStore {
                 binding.as_slice(), key.machine, place.place_id, place.confirmation_id, saved_identity],
         )?;
         Ok(Ok(approval_reply(id, expiry, fleet, bytes)))
+    }
+
+    fn spend_program_start(
+        &self,
+        tx: &Transaction<'_>,
+        checked: &ProgramInputFiling<'_>,
+        request_id: &str,
+        deadline: i64,
+    ) -> rusqlite::Result<()> {
+        end_request(tx, request_id)?;
+        let scope = checked.scope;
+        tx.execute(
+            "INSERT INTO secret_program_spent_starts (asking_owner,asking_kind,asking_ref,asking_epoch,start_id,forget_at_ms)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![scope.owner, scope.kind, scope.scope_ref, sql_i64(scope.epoch)?,
+                checked.target.start_id, spent_program_start_forget_at_ms(deadline)],
+        )?;
+        let payload = encode(&json!({
+            "place_id": checked.inspection.place.place_id,
+            "program": "file",
+            "start_id": checked.target.start_id,
+            "use": "program_input",
+        }))?;
+        phone::audit(
+            tx,
+            &self.audit_key,
+            AuditOp::SecretLocalRelease,
+            Some(format!("secret|{}", checked.key.name)),
+            SecretSender::Aft.actor(),
+            &[&payload],
+        )
     }
 }
 

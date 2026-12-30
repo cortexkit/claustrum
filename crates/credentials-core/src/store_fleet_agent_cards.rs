@@ -733,6 +733,7 @@ impl EncryptedStore {
         let finished = self
             .fenced_write(|tx| {
                 hour::observe_deadline(tx, now, None)?;
+                crate::store::secret_program_use::lifecycle::expire_program_requests(tx, now)?;
                 tx.execute(
                     concat!(
                         "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND

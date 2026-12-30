@@ -20,6 +20,9 @@ pub(super) mod card;
 #[path = "store_secret_program_use/filing.rs"]
 pub(in crate::store) mod filing;
 pub use filing::{ProgramInputFiling, ProgramInputFilingOutcome};
+#[path = "store_secret_program_use/lifecycle.rs"]
+pub(super) mod lifecycle;
+use lifecycle::end_request;
 
 /// THRESHOLD: number of arguments that fit on a program card.
 const MAX_PROGRAM_INPUT_ARGS: usize = 64;
@@ -152,12 +155,29 @@ pub struct ProgramInputInspection {
     // An unchanged repeat can reuse their verdict without reading the bytes.
     written: String,
     observation: ProgramReading,
+    release_read: bool,
 }
 
 pub enum ProgramInputRead<'a> {
     First,
     Repeat(&'a ProgramInputInspection),
     Release(&'a ProgramInputPlace),
+}
+
+/// A checked request's original place and current approval state.
+pub struct OpenProgramInput {
+    inspection: ProgramInputInspection,
+    approved: bool,
+}
+
+impl OpenProgramInput {
+    pub fn read_mode(&self) -> ProgramInputRead<'_> {
+        if self.approved {
+            ProgramInputRead::Release(&self.inspection.place)
+        } else {
+            ProgramInputRead::Repeat(&self.inspection)
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -193,6 +213,11 @@ impl EncryptedStore {
         now_ms: i64,
     ) -> Result<(ProgramStart, ProgramInputKey), SecretError> {
         self.fenced_write(|tx| {
+            if fleet_records::secrets::permission_mode_is_fleet(tx)?
+                && fleet_records::computer_was_removed(tx)?
+            {
+                return Ok(Err(SecretError::NotFound));
+            }
             let Some((incarnation, value_usable)) = self.program_input_key(tx, name)? else {
                 return Ok(Err(SecretError::NotFound));
             };
@@ -222,6 +247,21 @@ impl EncryptedStore {
         conn: &rusqlite::Connection,
         name: &str,
     ) -> rusqlite::Result<Option<(String, bool)>> {
+        Ok(self
+            .program_input_material(conn, name)?
+            .map(|(incarnation, value)| {
+                (
+                    incarnation,
+                    agent_secret::validate_program_input_key(value.expose()).is_ok(),
+                )
+            }))
+    }
+
+    fn program_input_material(
+        &self,
+        conn: &rusqlite::Connection,
+        name: &str,
+    ) -> rusqlite::Result<Option<(String, crate::secret::Secret<Vec<u8>>)>> {
         let Some((incarnation, scope)) = fleet_records::secrets::secret_scope(conn, name)? else {
             return Ok(None);
         };
@@ -238,10 +278,7 @@ impl EncryptedStore {
         else {
             return Ok(None);
         };
-        Ok(Some((
-            incarnation,
-            agent_secret::validate_program_input_key(value.expose()).is_ok(),
-        )))
+        Ok(Some((incarnation, value)))
     }
 
     /// Check only a locally admitted key. File I/O is outside the store write;
@@ -252,6 +289,7 @@ impl EncryptedStore {
         target: &ProgramInputTarget,
         mode: ProgramInputRead<'_>,
     ) -> Result<ProgramInputInspection, ProgramInputError> {
+        let release_read = matches!(mode, ProgramInputRead::Release(_));
         let (bound, cached) = match mode {
             ProgramInputRead::First => (None, None),
             ProgramInputRead::Repeat(previous) => (
@@ -289,7 +327,15 @@ impl EncryptedStore {
             cached,
         })
         .await;
-        let result = select_program_input(target, bound, &tickets, &observations, value_usable);
+        #[cfg(any(test, feature = "test-support"))]
+        if release_read {
+            self.pause_program_release_read_for_test().await;
+        }
+        let result = select_program_input(target, bound, &tickets, &observations, value_usable)
+            .map(|inspection| ProgramInputInspection {
+                release_read,
+                ..inspection
+            });
         let updates: Vec<_> = tickets
             .into_iter()
             .zip(observations.places)
@@ -363,6 +409,7 @@ fn select_program_input(
         },
         written: target.written.clone(),
         observation: written.clone(),
+        release_read: false,
     })
 }
 
@@ -404,10 +451,7 @@ fn check_start(
     ).optional()?;
     match open {
         Some((request_id, _, deadline)) if deadline <= now_ms => {
-            tx.execute(
-                "DELETE FROM secret_program_open_starts WHERE request_id=?1",
-                [&request_id],
-            )?;
+            end_request(tx, &request_id)?;
             Ok(ProgramStart::Unknown)
         }
         Some((request_id, saved, _)) if saved == digest => {

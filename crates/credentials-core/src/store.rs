@@ -164,6 +164,7 @@ const REPLACEMENT_SCHEMA_VERSION: u32 = 101;
 const PENDING_SHOWN_REVOKES_SCHEMA_VERSION: u32 = 102;
 const SECRET_EDIT_SCHEMA_VERSION: u32 = 103;
 const SECRET_EDIT_RECEIPTS_SCHEMA_VERSION: u32 = 104;
+const SECRET_OPEN_APPROVALS_SCHEMA_VERSION: u32 = 105;
 
 #[path = "store_replacement.rs"]
 mod replacement;
@@ -2287,6 +2288,8 @@ mod access_switches;
 mod unused;
 pub(crate) use unused::never_held_anything;
 pub use unused::vault_never_held_anything;
+#[path = "store_secret_card_reset.rs"]
+mod secret_card_reset;
 #[path = "store_secret_coverage.rs"]
 pub(crate) mod secret_coverage;
 #[path = "store_secret_edit.rs"]

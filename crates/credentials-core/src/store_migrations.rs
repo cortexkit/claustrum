@@ -1534,6 +1534,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::SECRET_EDIT_RECEIPTS_SCHEMA_VERSION,
         statements: include_str!("secret_edit_receipts.sql"),
     },
+    Migration {
+        version: super::SECRET_OPEN_APPROVALS_SCHEMA_VERSION,
+        statements: include_str!("secret_open_approvals.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

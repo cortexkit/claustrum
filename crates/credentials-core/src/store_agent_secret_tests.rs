@@ -60,6 +60,7 @@ fn secret_migrations_create_the_pinned_secret_tables() {
             "secret_prepared_cancellations",
             "secret_prepared_records",
             "secret_release_receipts",
+            "secret_switch_card_withdrawals",
             "secret_switch_run_records",
             "secret_switch_runs",
         ]

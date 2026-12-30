@@ -270,7 +270,11 @@ pub(in crate::store) const CARDS: CardTable = CardTable {
 };
 
 /// End a card for good, whether or not the person sees it. Late approvals are refused.
-fn end(tx: &Transaction<'_>, card_key: &str, now: i64) -> rusqlite::Result<()> {
+pub(in crate::store) fn end(
+    tx: &Transaction<'_>,
+    card_key: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
     cancel_records(tx, card_key, now)?;
     release_rows(tx, card_key)?;
     tx.execute(
@@ -811,8 +815,10 @@ impl EncryptedStore {
             }
             let claimed: Option<(String, Vec<u8>, bool)> = tx
                 .query_row(
-                    "SELECT card_key, request, state = 'attempted' FROM fleet_join_cards
-                      WHERE (state = 'unfiled' OR (state = 'attempted' AND ?2)) AND deliver_until_ms > ?1",
+                    "SELECT card_key, request, state = 'attempted' FROM fleet_join_cards c
+                      WHERE (state = 'unfiled' OR (state = 'attempted' AND ?2)) AND deliver_until_ms > ?1
+                        AND NOT EXISTS (SELECT 1 FROM fleet_join_cards old WHERE old.card_key=c.replaces_card
+                                        AND old.state='withdrawing' AND old.deliver_until_ms > ?1)",
                     params![now, feed_read],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )

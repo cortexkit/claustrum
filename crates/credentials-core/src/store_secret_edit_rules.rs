@@ -1,12 +1,13 @@
 use super::{canonical_rules, mint_rule_id, rusqlite_err, EncryptedStore, SecretScope};
 use crate::store::fleet_records::FleetRecordTransaction;
+use crate::store::secret_card_reset::RuleRemoval;
 use crate::store::secret_coverage::{covered_column, decode_set};
 use rusqlite::{params, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Keep the identities of unchanged rules. An absent scope discards every rule before
 /// renewal; the new incarnation then gets creation rules rather than edit-added rules.
-pub(super) fn change(
+pub(in crate::store) fn change(
     store: &EncryptedStore,
     tx: &Transaction<'_>,
     incarnation: &str,
@@ -31,7 +32,7 @@ pub(super) fn change(
         .map(|(_, id)| id.clone())
         .collect();
     if !removed.is_empty() {
-        reduce_reviews(store, tx, incarnation, &removed, now)?;
+        reduce_reviews(store, tx, incarnation, scope, &removed, now)?;
         for id in removed {
             tx.execute("DELETE FROM agent_secret_rules WHERE local_id=?1", [id])?;
         }
@@ -45,10 +46,11 @@ pub(super) fn change(
     Ok(())
 }
 
-fn reduce_reviews(
+pub(in crate::store) fn reduce_reviews(
     store: &EncryptedStore,
     tx: &Transaction<'_>,
     incarnation: &str,
+    scope: Option<&SecretScope>,
     removed: &BTreeSet<String>,
     now: i64,
 ) -> rusqlite::Result<()> {
@@ -58,15 +60,15 @@ fn reduce_reviews(
         "retired_secret_grants",
         "retired_secret_flow_grants",
     ] {
-        for rowid in reduce(tx, table, "incarnation=?1", incarnation, removed)? {
+        for rowid in reduce(tx, table, "incarnation=?1", incarnation, removed)?.emptied {
             tx.execute(&format!("DELETE FROM {table} WHERE rowid=?1"), [rowid])?;
         }
     }
     // Reduce dependent copies before cancelling preparations or queuing revokes.
-    reduce(tx, "secret_switch_run_records", "record_id IN (
+    let switch = reduce(tx, "secret_switch_run_records", "record_id IN (
            SELECT record_id FROM secret_prepared_records WHERE incarnation=?1 AND credential_id IS NULL)",
            incarnation, removed)?;
-    reduce(
+    let join = reduce(
         tx,
         "fleet_join_keep",
         "kind='secret' AND EXISTS (
@@ -83,7 +85,9 @@ fn reduce_reviews(
         "incarnation=?1",
         incarnation,
         removed,
-    )? {
+    )?
+    .emptied
+    {
         ended.insert(tx.query_row(
             "SELECT grant_id FROM fleet_secret_covered WHERE rowid=?1",
             [rowid],
@@ -100,13 +104,14 @@ fn reduce_reviews(
         u64::try_from(now).unwrap_or_default(),
     )?;
 
-    for rowid in reduce(
+    let prepared = reduce(
         tx,
         "secret_prepared_records",
         "incarnation=?1 AND credential_id IS NULL",
         incarnation,
         removed,
-    )? {
+    )?;
+    for rowid in &prepared.emptied {
         let id: String = tx.query_row(
             "SELECT record_id FROM secret_prepared_records WHERE rowid=?1",
             [rowid],
@@ -114,17 +119,53 @@ fn reduce_reviews(
         )?;
         cancel_preparation(tx, &id, now)?;
     }
-    for table in ["secret_pending_requests", "secret_agent_cards"] {
-        for rowid in reduce(tx, table, "incarnation=?1", incarnation, removed)? {
-            let id: String = tx.query_row(
-                &format!("SELECT request_id FROM {table} WHERE rowid=?1"),
+    let mut requests = BTreeSet::new();
+    for (table, open) in [
+        ("secret_pending_requests", "consumed=0"),
+        ("secret_agent_cards", "active=1"),
+    ] {
+        for rowid in reduce(tx, table, "incarnation=?1", incarnation, removed)?.changed {
+            let (id, open): (String, bool) = tx.query_row(
+                &format!("SELECT request_id, {open} FROM {table} WHERE rowid=?1"),
                 [rowid],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            super::super::secret_edit_init::end_request(tx, &id, now)?;
+            if open {
+                requests.insert(id);
+            }
         }
     }
+    for id in requests {
+        super::super::secret_edit_init::end_request(tx, &id, now)?;
+    }
+    for rowid in prepared.changed {
+        use rusqlite::OptionalExtension;
+        // A stand-alone approval can be held by its requester without a vault card.
+        // A keep card's preparations are handled as a group when the card is replaced.
+        let id: Option<String> = tx.query_row(
+            "SELECT record_id FROM secret_prepared_records p WHERE rowid=?1 AND active=1
+             AND NOT EXISTS (SELECT 1 FROM secret_switch_run_records s WHERE s.record_id=p.record_id)
+             AND NOT EXISTS (SELECT 1 FROM fleet_join_card_records j WHERE j.record_id=p.record_id)",
+            [rowid], |r| r.get(0),
+        ).optional()?;
+        if let Some(id) = id {
+            cancel_preparation(tx, &id, now)?;
+        }
+    }
+    let change = RuleRemoval {
+        incarnation,
+        scope,
+        now,
+    };
+    change.switch(tx, &switch.changed)?;
+    change.join(tx, &join.changed)?;
     Ok(())
+}
+
+#[derive(Default)]
+struct Reduced {
+    changed: Vec<i64>,
+    emptied: Vec<i64>,
 }
 
 /// Update only a readable set that actually lost an ID. Missing and malformed sets
@@ -135,7 +176,7 @@ fn reduce(
     subject: &str,
     incarnation: &str,
     removed: &BTreeSet<String>,
-) -> rusqlite::Result<Vec<i64>> {
+) -> rusqlite::Result<Reduced> {
     let mut stmt = tx.prepare(&format!(
         "SELECT rowid, covered FROM {table} WHERE {subject} AND covered IS NOT NULL"
     ))?;
@@ -144,7 +185,7 @@ fn reduce(
             Ok((r.get::<_, i64>(0)?, covered_column(r, 1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut emptied = Vec::new();
+    let mut reduced = Reduced::default();
     let mut update = tx.prepare(&format!("UPDATE {table} SET covered=?2 WHERE rowid=?1"))?;
     for (rowid, covered) in rows {
         let Some(mut set) = decode_set(covered.as_deref()) else {
@@ -156,12 +197,13 @@ fn reduce(
             let json = serde_json::to_string(&set)
                 .map_err(|_| rusqlite_err("website review encoding failed"))?;
             update.execute(params![rowid, json])?;
+            reduced.changed.push(rowid);
             if set.is_empty() {
-                emptied.push(rowid);
+                reduced.emptied.push(rowid);
             }
         }
     }
-    Ok(emptied)
+    Ok(reduced)
 }
 
 fn cancel_preparation(tx: &Transaction<'_>, id: &str, now: i64) -> rusqlite::Result<()> {

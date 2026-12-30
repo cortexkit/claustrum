@@ -903,6 +903,110 @@ async fn a_restart_between_the_join_and_the_card_loses_nothing() {
 }
 
 #[tokio::test]
+async fn an_edited_join_card_reissues_only_its_surviving_review_and_preserves_its_deadline() {
+    let rig = Rig::new();
+    let scope = |fields: Value| {
+        crate::agent_secret::SecretScope::from_input(
+            "agent_api_key",
+            &fields,
+            Some("header:X-Api-Key"),
+        )
+        .unwrap()
+    };
+    let one = scope(json!({"host":"x.test", "path_prefix":"/repos/a"}));
+    let two =
+        scope(json!({"rules":[{"host":"x.test", "path_prefix":"/repos/a"}, {"host":"b.test"}]}));
+    rig.store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_apply_secret_rule_change(SECRET_INC, &two, GIVEN as i64)?;
+            tx.test_execute(
+                "UPDATE agent_secrets SET host=NULL, path_prefix=NULL, scope_json=?1 WHERE name='sample'",
+                [two.scope_json().unwrap()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    rig.give_bot(1, AGENT, "101", &["example-org/a"]).await;
+    let mut input = key_input(2, AGENT);
+    let destination =
+        crate::fleet_record_guard::secret_permission::secret_destination(&two).unwrap();
+    input.rows[0].subject.destination = Some(destination.clone());
+    let (record, payload) = fixtures::grant(input, FLEET, GIVEN, GIVEN + DAY as u64);
+    prepare(
+        &rig.store,
+        &record,
+        &payload,
+        None,
+        &serde_json::to_string(&destination).unwrap(),
+    );
+    let container = signed(&record, Some(&payload), &device(&rig.device), &rig.device);
+    assert_eq!(rig.deliver(&container, GIVEN + 1).await, applied());
+    rig.joined();
+    let previous = rig.card("old-join-card", JOIN + 2);
+    let deadline = previous
+        .payloads()
+        .iter()
+        .map(|(grant, _)| grant.deliver_until_ms)
+        .min()
+        .unwrap();
+
+    rig.store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_apply_secret_rule_change(SECRET_INC, &one, JOIN + 3)?;
+            tx.test_execute(
+                "UPDATE agent_secrets SET host='x.test', path_prefix='/repos/a', scope_json=NULL WHERE name='sample'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let withdrawals = rig.store.fleet_join_withdrawals(JOIN + 3).unwrap();
+    assert_eq!(withdrawals.len(), 1);
+    assert_eq!(withdrawals[0].card_key, previous.key);
+    assert_eq!(withdrawals[0].card_id.as_deref(), Some("old-join-card"));
+    assert!(rig
+        .store
+        .claim_fleet_join_card(JOIN + 3, true)
+        .unwrap()
+        .is_none());
+    rig.store
+        .confirm_fleet_join_withdrawal(&previous.key)
+        .unwrap();
+    let current = rig.file("new-join-card", JOIN + 4);
+    assert_ne!(previous.key, current.key);
+    let reviewed = current.payloads();
+    assert_eq!(reviewed.len(), 2);
+    assert_eq!(
+        reviewed
+            .iter()
+            .map(|(grant, _)| grant.deliver_until_ms)
+            .min(),
+        Some(deadline)
+    );
+    let permission = reviewed
+        .iter()
+        .flat_map(|(_, payload)| payload.rows())
+        .find(|row| row.subject().kind == SubjectKind::Secret)
+        .unwrap();
+    assert_eq!(
+        permission.subject().destination.as_ref().unwrap().r#use["host"],
+        "x.test"
+    );
+    for (record, payload) in &previous.records {
+        let container = fixtures::sign_filed_grant(record, payload, &rig.device);
+        assert_eq!(
+            rig.deliver(&container, JOIN as u64 + 5).await,
+            answer("keep_existing_not_covered")
+        );
+    }
+    assert!(rig.key_holders(JOIN + 5).is_empty());
+    assert!(rig.bindings(JOIN + 5).is_empty());
+    rig.yes(&current, "new-join-card", JOIN + 6).await;
+    assert_eq!(rig.key_holders(JOIN + 7), [AGENT]);
+    assert_eq!(rig.bindings(JOIN + 7).len(), 1);
+}
+
+#[tokio::test]
 async fn keep_existing_is_accepted_only_for_the_exact_records_of_the_card() {
     let rig = full_rig().await;
     rig.joined();

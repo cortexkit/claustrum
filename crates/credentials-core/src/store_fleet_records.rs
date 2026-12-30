@@ -402,6 +402,16 @@ impl FleetRecordTransaction<'_, '_> {
         self.tx
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_apply_secret_rule_change(
+        &self,
+        incarnation: &str,
+        scope: &crate::agent_secret::SecretScope,
+        at: i64,
+    ) -> rusqlite::Result<()> {
+        super::secret_edit::rules::change(self.store, self.tx, incarnation, Some(scope), at)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_execute(
         &self,

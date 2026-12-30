@@ -13,7 +13,7 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 #[path = "store_secret_edit_rules.rs"]
-mod rules;
+pub(in crate::store) mod rules;
 
 /// A checked caller's request. The caller identity is supplied separately by the route,
 /// not by the request, and the base64 material is never formatted for diagnostics.

@@ -105,7 +105,7 @@ fn switch_card<'a>(built: impl Iterator<Item = &'a BuiltSecretPermission>) -> Sw
 /// card. There is no `expires_in_ms`: Approvals expires the card at the earliest record
 /// `deliver_until_ms`, and a lifetime computed on this clock could land past that deadline on
 /// Approvals' clock, which Approvals refuses.
-pub(super) fn card_request<'a>(
+pub(crate) fn card_request<'a>(
     dedup_key: &str,
     records: impl Iterator<Item = (&'a [u8], &'a [u8])>,
 ) -> Option<Value> {

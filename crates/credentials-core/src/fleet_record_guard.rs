@@ -42,6 +42,7 @@ mod secret_preparation;
 mod secret_release;
 mod secret_removal;
 mod secret_switch;
+pub(crate) use secret_switch::card_request as kept_card_request;
 mod secret_switch_automatic;
 mod shown;
 #[cfg(any(test, feature = "test-support"))]

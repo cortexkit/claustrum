@@ -835,14 +835,67 @@ async fn file_switch_card(
         attach_subject_names(store, &mut attempt.body).await;
     }
     let reply = card_filing_reply(cingulate.call_raw("consent.request", attempt.body).await);
-    let run_id = attempt.run_id;
+    let card_key = attempt.card_key;
     let recorded = store_call(store, move |store| {
-        store.record_secret_switch_card_filing(&run_id, reply.outcome())
+        store.record_secret_switch_card_filing(&card_key, reply.outcome())
     })
     .await;
     if recorded.is_ok() && attempt.retry {
         read_feed(cingulate, store, phone, acknowledged).await;
     }
+}
+
+/// A lost filing reply may have left an already visible question. Recover its id with
+/// the same dedup key, then take it back before filing the replacement.
+async fn withdraw_switch_cards(cingulate: &Cingulate<'_>, store: &Arc<EncryptedStore>) -> bool {
+    let clock = approval_clock();
+    let Ok(cards) = store_call(store, move |store| {
+        store.secret_switch_card_withdrawals(clock())
+    })
+    .await
+    else {
+        return false;
+    };
+    for mut card in cards {
+        if card.card_id.is_none() {
+            let catalog = cingulate
+                .0
+                .control_request(&json!({"op":"catalog.list"}), CALL_TIMEOUT)
+                .await;
+            if catalog.as_ref().is_ok_and(subject_names_advertised) {
+                attach_subject_names(store, &mut card.body).await;
+            }
+            let reply = card_filing_reply(cingulate.call_raw("consent.request", card.body).await);
+            let key = card.card_key.clone();
+            match reply {
+                GrantFilingReply::Filed(ref id) => card.card_id = Some(id.clone()),
+                GrantFilingReply::Unknown => return false,
+                _ => {}
+            }
+            if store_call(store, move |store| {
+                store.record_secret_switch_card_filing(&key, reply.outcome())
+            })
+            .await
+            .is_err()
+            {
+                return false;
+            }
+        }
+        if let Some(id) = card.card_id {
+            if !cingulate.withdraw(&id).await {
+                return false;
+            }
+            if store_call(store, move |store| {
+                store.confirm_secret_switch_card_withdrawal(&card.card_key)
+            })
+            .await
+            .is_err()
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub(crate) async fn run_pass(
@@ -857,7 +910,10 @@ pub(crate) async fn run_pass(
         card_check::run(cingulate, store, phone, acknowledged).await;
     }
     agent_cards::run_pass(cingulate, store, phone, acknowledged, caught_up).await;
-    file_switch_card(cingulate, store, phone, acknowledged, caught_up).await;
+    let switch_withdrawn = withdraw_switch_cards(cingulate, store).await;
+    if switch_withdrawn {
+        file_switch_card(cingulate, store, phone, acknowledged, caught_up).await;
+    }
     // Every clock here is the wall clock outside tests; recorded samples fix it. Each
     // is captured on this thread, before the store call moves to the blocking pool.
     let clock = approval_clock();
@@ -899,6 +955,7 @@ pub(crate) async fn run_pass(
     let clock = approval_clock();
     !caught_up
         || !swept
+        || !switch_withdrawn
         || phone.has_work()
         || store_call(store, move |store| store.access_feed_needed(clock))
             .await

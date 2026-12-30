@@ -1738,6 +1738,7 @@ fn remove_secret_edit_additions(tables: &mut TableRows) {
         "fleet_secret_covered",
         "secret_edit_initialization",
         "secret_edit_receipts",
+        "secret_switch_card_withdrawals",
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "{table}");
     }
@@ -1745,6 +1746,7 @@ fn remove_secret_edit_additions(tables: &mut TableRows) {
         "secret_grants",
         "secret_flow_grants",
         "secret_pending_requests",
+        "secret_switch_runs",
     ] {
         for row in tables.get_mut(table).unwrap() {
             assert_eq!(row.pop(), Some(Null), "{table}");

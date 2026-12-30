@@ -279,6 +279,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             {
                 expected.push("covered");
             }
+            if with_provenance && table == "secret_switch_runs" {
+                expected.push("card_key");
+            }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -287,6 +290,22 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 rows(conn, &format!("SELECT * FROM {table}"))?,
                 initial_rows(table),
                 "{table}"
+            );
+        }
+        if with_provenance {
+            let actual: Vec<String> = columns
+                .query_map(["secret_switch_card_withdrawals"], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            assert_eq!(
+                actual,
+                ["card_key", "card_id", "request", "deliver_until_ms"]
+            );
+            let join_columns: Vec<String> = columns
+                .query_map(["fleet_join_cards"], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            assert_eq!(
+                join_columns.last().map(String::as_str),
+                Some("replaces_card")
             );
         }
         let mut column_metadata = conn.prepare(
@@ -354,6 +373,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "restore_receipts",
                 "secret_edit_initialization",
                 "secret_edit_receipts",
+                "secret_switch_card_withdrawals",
                 "terminal_history_outbox",
             ]
             .map(str::to_owned),

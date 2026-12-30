@@ -10,6 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use crate::agent_secret::SecretError;
+use crate::store::fleet_records::JoinWithdrawal;
 use crate::store::{
     fleet_records::computer_was_removed, lost_cards::CardTable, EncryptedStore,
     GrantCardFilingOutcome,
@@ -60,6 +61,7 @@ pub(in crate::store) const CARDS: CardTable = CardTable {
 /// One filing attempt of a committed run's card.
 pub struct SecretSwitchCardAttempt {
     pub run_id: String,
+    pub card_key: String,
     pub body: Value,
     /// An earlier attempt's reply was lost; the feed has been read since.
     pub retry: bool,
@@ -103,6 +105,7 @@ impl EncryptedStore {
     /// as expired, filed or not, and is never refiled.
     pub fn sweep_secret_switch_cards(&self, now: i64) -> Result<(), SecretError> {
         self.fenced_write(|tx| {
+            tx.execute("DELETE FROM secret_switch_card_withdrawals WHERE deliver_until_ms <= ?1", [now])?;
             tx.execute(
                 &format!(
                     "UPDATE secret_switch_runs SET card_filing_state = 'expired'
@@ -148,20 +151,22 @@ impl EncryptedStore {
     ) -> Result<Option<SecretSwitchCardAttempt>, SecretError> {
         self.fenced_write(|tx| {
             let states = open_filing_states(tx)?;
-            let claimed: Option<(String, Vec<u8>, bool)> = tx
+            let claimed: Option<(String, String, Vec<u8>, bool)> = tx
                 .query_row(
                     &format!(
-                        "SELECT run_id, card_request, card_filing_state = 'attempted' FROM secret_switch_runs
+                        "SELECT run_id, COALESCE(card_key, run_id), card_request, card_filing_state = 'attempted' FROM secret_switch_runs
                           WHERE committed_at_ms IS NOT NULL AND card_request IS NOT NULL
                             AND card_filing_state IN ({states}) AND (card_filing_state = 'unfiled' OR ?2)
                             AND {DEADLINE} > ?1
+                            AND NOT EXISTS (SELECT 1 FROM secret_switch_card_withdrawals
+                                            WHERE deliver_until_ms > ?1)
                           ORDER BY committed_at_ms LIMIT 1"
                     ),
                     params![now, feed_read],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let Some((run_id, body, retry)) = claimed else {
+            let Some((run_id, card_key, body, retry)) = claimed else {
                 return Ok(None);
             };
             tx.execute(
@@ -172,6 +177,7 @@ impl EncryptedStore {
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
             Ok(Some(SecretSwitchCardAttempt {
                 run_id,
+                card_key,
                 body,
                 retry,
             }))
@@ -183,23 +189,77 @@ impl EncryptedStore {
     /// definitive refusal ends filing for good.
     pub fn record_secret_switch_card_filing(
         &self,
-        run_id: &str,
+        card_key: &str,
         outcome: GrantCardFilingOutcome<'_>,
     ) -> Result<(), SecretError> {
         self.fenced_write(|tx| {
             match outcome {
-                GrantCardFilingOutcome::Filed(card_id) => tx.execute(
-                    "UPDATE secret_switch_runs SET card_filing_state = 'filed', card_id = ?2
-                      WHERE run_id = ?1 AND card_filing_state = 'attempted'",
-                    params![run_id, card_id],
-                )?,
+                GrantCardFilingOutcome::Filed(card_id) => {
+                    tx.execute(
+                        "UPDATE secret_switch_runs SET card_filing_state='filed', card_id=?2
+                          WHERE COALESCE(card_key, run_id)=?1 AND card_filing_state='attempted'",
+                        params![card_key, card_id],
+                    )?;
+                    // This reply may belong to a card the edit already replaced.
+                    tx.execute(
+                        "UPDATE secret_switch_card_withdrawals SET card_id=?2 WHERE card_key=?1",
+                        params![card_key, card_id],
+                    )?
+                }
                 GrantCardFilingOutcome::Unknown => 0,
-                GrantCardFilingOutcome::Failed => tx.execute(
-                    "UPDATE secret_switch_runs SET card_filing_state = 'failed'
-                      WHERE run_id = ?1 AND card_filing_state = 'attempted'",
-                    [run_id],
-                )?,
+                GrantCardFilingOutcome::Failed => {
+                    tx.execute(
+                        "UPDATE secret_switch_runs SET card_filing_state='failed'
+                         WHERE COALESCE(card_key, run_id)=?1 AND card_filing_state='attempted'",
+                        [card_key],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM secret_switch_card_withdrawals WHERE card_key=?1",
+                        [card_key],
+                    )?
+                }
             };
+            Ok(())
+        })
+        .map_err(store_error)
+    }
+
+    pub fn secret_switch_card_withdrawals(
+        &self,
+        now: i64,
+    ) -> Result<Vec<JoinWithdrawal>, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                conn.prepare(
+                    "SELECT card_key, card_id, request FROM secret_switch_card_withdrawals
+                          WHERE deliver_until_ms > ?1 ORDER BY card_key",
+                )?
+                .query_map([now], |r| {
+                    let request: Vec<u8> = r.get(2)?;
+                    let body = serde_json::from_slice(&request).map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            2,
+                            rusqlite::types::Type::Blob,
+                            Box::new(error),
+                        )
+                    })?;
+                    Ok(JoinWithdrawal {
+                        card_key: r.get(0)?,
+                        card_id: r.get(1)?,
+                        body,
+                    })
+                })?
+                .collect()
+            })
+            .map_err(store_error)
+    }
+
+    pub fn confirm_secret_switch_card_withdrawal(&self, card_key: &str) -> Result<(), SecretError> {
+        self.fenced_write(|tx| {
+            tx.execute(
+                "DELETE FROM secret_switch_card_withdrawals WHERE card_key=?1",
+                [card_key],
+            )?;
             Ok(())
         })
         .map_err(store_error)
@@ -239,7 +299,8 @@ pub(in crate::store) fn feed_needed(conn: &Connection, now: i64) -> rusqlite::Re
         &format!(
             "SELECT EXISTS(SELECT 1 FROM secret_switch_runs
               WHERE committed_at_ms IS NOT NULL AND card_filing_state IN ('unfiled','attempted','filed')
-                AND {DEADLINE} > ?1)"
+                 AND {DEADLINE} > ?1) OR EXISTS (
+                    SELECT 1 FROM secret_switch_card_withdrawals WHERE deliver_until_ms > ?1)"
         ),
         [now],
         |r| r.get(0),

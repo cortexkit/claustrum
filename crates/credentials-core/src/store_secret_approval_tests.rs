@@ -82,6 +82,163 @@ fn refused(request: &Value) -> Value {
 }
 
 #[test]
+fn open_review_keeps_only_its_original_sites_and_removal_voids_a_late_answer() {
+    use crate::store::secret_edit::{SecretEdit, SecretEditOutcome};
+
+    let (_root, store, first) = approval_setup("approve-across-edits");
+    store
+        .set_secret_multi_host_audited(
+            true,
+            crate::audit::AuditCtx::admin(crate::audit::AuditOp::SecretMultiHostSet),
+        )
+        .unwrap();
+    let incarnation: String = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT incarnation FROM agent_secrets WHERE name='key'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    let x = json!({"host":"x.test", "path_prefix":"/repos/a"});
+    let both = json!({"rules":[x,{"host":"b.test"}]});
+    let edit = |revision, edit_id, scope: &Value| {
+        let edit = SecretEdit {
+            edit_id,
+            name: "key",
+            incarnation: &incarnation,
+            revision,
+            scope: Some(scope),
+            material_b64url: None,
+            items: None,
+        };
+        let admit = |_: &rusqlite::Connection| Ok(());
+        let SecretEditOutcome::Confirm(review) =
+            store.review_secret_edit(&edit, "operator", &admit).unwrap()
+        else {
+            panic!("expected a question");
+        };
+        store
+            .commit_secret_edit(&edit, "operator", &review, &admit)
+            .unwrap();
+    };
+    edit(1, "01ARZ3NDEKTSV4RRFFQ69G5FAV", &both);
+    assert_eq!(
+        use_reply(&store, &call(), NOW)["request_id"],
+        first["request_id"]
+    );
+    let approval = signed(&envelope(vec![item(&first)], "once", NOW), false);
+    assert_eq!(
+        phone(&store, &approval, NOW).unwrap(),
+        json!({"results":[granted(&first)]})
+    );
+
+    let mut second_site = call();
+    let crate::agent_secret::UseTarget::ApiKey { host, .. } = &mut second_site.target else {
+        unreachable!()
+    };
+    *host = "b.test".into();
+    let second = use_reply(&store, &second_site, NOW);
+    assert_eq!(second["status"], "approval_required");
+    assert_ne!(second["request_id"], first["request_id"]);
+    assert_eq!(
+        use_reply(&store, &call(), NOW)["status"],
+        "released",
+        "uncovered use did not spend Once"
+    );
+    let late = signed(&envelope(vec![item(&second)], "permanent", NOW), false);
+    edit(2, "01ARZ3NDEKTSV4RRFFQ69G5FAW", &x);
+    let consumed = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT consumed FROM secret_pending_requests WHERE request_id=?1",
+                [second["request_id"].as_str().unwrap()],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .unwrap();
+    assert!(
+        consumed,
+        "the edit ends a partially reviewed request immediately"
+    );
+    edit(3, "01ARZ3NDEKTSV4RRFFQ69G5FAX", &both);
+    assert_eq!(
+        phone(&store, &late, NOW).unwrap(),
+        json!({"results":[refused(&second)]})
+    );
+    let third = use_reply(&store, &second_site, NOW);
+    assert_eq!(third["status"], "approval_required");
+    assert_ne!(third["request_id"], second["request_id"]);
+}
+
+#[test]
+fn the_automatic_switch_can_retry_after_the_last_open_review_is_taken_back() {
+    use crate::fleet_record_guard::{AutomaticSwitch, FleetRecordGuard};
+    use crate::store::fleet_records::AutomaticSwitchHold;
+    use crate::store::{
+        fleet_store::CURRENT_FLEET_SETTING,
+        secret_edit::{SecretEdit, SecretEditOutcome},
+    };
+
+    let (_root, store, _) = approval_setup("switch-after-approval-takeback");
+    store.set_authorization_mode_for_test("grants").unwrap();
+    let fleet = "22222222222222222222222222222222";
+    store
+        .fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, 0)",
+                rusqlite::params![CURRENT_FLEET_SETTING, fleet],
+            )
+        })
+        .unwrap();
+    store.fleet_records_caught_up(fleet, 1).unwrap();
+    let guard = FleetRecordGuard::new("11111111111111111111111111111111".into());
+    let attempt = || {
+        guard
+            .switch_secrets_automatically(&store, || NOW as u64, |_, _| true)
+            .unwrap()
+    };
+    assert!(matches!(
+        attempt(),
+        AutomaticSwitch::Held(AutomaticSwitchHold::RequestOpen { .. })
+    ));
+    let incarnation: String = store
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT incarnation FROM agent_secrets WHERE name='key'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    let scope = json!({"host":"b.test"});
+    let edit = SecretEdit {
+        edit_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        name: "key",
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&scope),
+        material_b64url: None,
+        items: None,
+    };
+    let admit = |_: &rusqlite::Connection| Ok(());
+    let SecretEditOutcome::Confirm(review) =
+        store.review_secret_edit(&edit, "operator", &admit).unwrap()
+    else {
+        panic!("expected a question");
+    };
+    store
+        .commit_secret_edit(&edit, "operator", &review, &admit)
+        .unwrap();
+    assert!(matches!(attempt(), AutomaticSwitch::Switched { .. }));
+    assert!(store.secret_switch_card_status().unwrap().is_none());
+}
+
+#[test]
 fn secret_approval_creates_one_grant_with_exact_envelope_hash_and_releases() {
     let (root, store, r) = approval_setup("approve-positive");
     let e = envelope(vec![item(&r)], "permanent", NOW);

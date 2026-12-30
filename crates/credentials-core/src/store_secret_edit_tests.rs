@@ -271,6 +271,139 @@ fn local_grant(store: &EncryptedStore, id: &str, incarnation: &str, covered: Opt
 }
 
 #[test]
+fn editing_a_committed_switch_refiles_only_remaining_reviews_at_the_original_deadline() {
+    use crate::fleet_record_guard::FleetRecordGuard;
+    use crate::store::fleet_records::{SecretSwitchRefusal, VerifiedHead};
+    use crate::store::GrantCardFilingOutcome;
+
+    let (_root, store) = rig("edit-open-switch", 38);
+    let guard = FleetRecordGuard::new("11111111111111111111111111111111".into());
+    let fleet = "22222222222222222222222222222222";
+    let heads = [VerifiedHead {
+        agent_id: "agent-A".into(),
+        display_name: "A".into(),
+    }];
+    store
+        .fenced_write(|tx| {
+            tx.execute(
+                "INSERT INTO settings (name, value, updated_at_ms)
+        VALUES ('fleet.current', ?1, 0)",
+                [fleet],
+            )
+        })
+        .unwrap();
+    multi_host(&store, true);
+    let x = json!({"host":"api.test"});
+    let both = json!({"rules":[x,{"host":"b.test"}]});
+    let incarnation = put(&store, &api(both.clone()), &new_material(), true);
+    store.fenced_write(|tx| tx.execute(
+        "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind,
+          scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id, covered)
+         SELECT 'reviewed', name, incarnation, 'reserved:prefrontal-core', 'head', 'H',
+           'scope', 'permanent', 0, 1, 'fixture', 'agent-A',
+           (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=agent_secrets.incarnation)
+         FROM agent_secrets WHERE name=?1", [NAME],
+    )).unwrap();
+    let edit = |revision, edit_id, scope: &Value| {
+        let edit = SecretEdit {
+            edit_id,
+            name: NAME,
+            incarnation: &incarnation,
+            revision,
+            scope: Some(scope),
+            material_b64url: None,
+            items: None,
+        };
+        store
+            .commit_secret_edit(&edit, CALLER, &question(&store, &edit), &admit)
+            .unwrap();
+    };
+
+    let now = now_ms();
+    let stale = guard
+        .prepare_secret_switch(&store, now, &heads)
+        .unwrap()
+        .unwrap();
+    edit(1, FIRST, &x);
+    assert!(matches!(
+        guard
+            .commit_secret_switch(&store, &stale.run_id, now as u64)
+            .unwrap(),
+        Err(SecretSwitchRefusal::InventoryChanged { .. })
+    ));
+    // Review both sites again for the committed card. Re-adding a rule alone did not do that.
+    edit(2, NEXT, &both);
+    store.fenced_write(|tx| tx.execute(
+        "UPDATE secret_grants SET covered=(SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=?1)",
+        [&incarnation],
+    )).unwrap();
+    let fresh = guard
+        .prepare_secret_switch(&store, now, &heads)
+        .unwrap()
+        .unwrap();
+    guard
+        .commit_secret_switch(&store, &fresh.run_id, now as u64)
+        .unwrap()
+        .unwrap();
+    let original = store
+        .claim_secret_switch_card_filing(now, true)
+        .unwrap()
+        .unwrap();
+    let deadline = store
+        .secret_switch_card_status()
+        .unwrap()
+        .unwrap()
+        .deadline_ms;
+    edit(3, "01ARZ3NDEKTSV4RRFFQ69G5FAX", &x);
+    // A reply already in flight belongs to the withdrawn card, never to its replacement.
+    store
+        .record_secret_switch_card_filing(
+            &original.card_key,
+            GrantCardFilingOutcome::Filed("old-card"),
+        )
+        .unwrap();
+    let withdrawals = store.secret_switch_card_withdrawals(now).unwrap();
+    assert_eq!(withdrawals.len(), 1);
+    assert_eq!(withdrawals[0].card_id.as_deref(), Some("old-card"));
+    assert_eq!(withdrawals[0].body, original.body);
+    assert!(store
+        .claim_secret_switch_card_filing(now, true)
+        .unwrap()
+        .is_none());
+    store
+        .confirm_secret_switch_card_withdrawal(&original.card_key)
+        .unwrap();
+    let replacement = store
+        .claim_secret_switch_card_filing(now, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(replacement.run_id, original.run_id);
+    assert_ne!(replacement.card_key, original.card_key);
+    assert_eq!(
+        store
+            .secret_switch_card_status()
+            .unwrap()
+            .unwrap()
+            .deadline_ms,
+        deadline
+    );
+    assert_eq!(count(&store, "secret_grants"), 0);
+    assert_eq!(count(&store, "retired_secret_grants"), 1);
+    let (active, destination): (i64, String) = store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*), destination FROM secret_prepared_records WHERE active=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(active, 1);
+    let destination: Value = serde_json::from_str(&destination).unwrap();
+    assert_eq!(destination["use"]["host"], "api.test");
+}
+
+#[test]
 fn removal_shrinks_reviewed_sets_and_readding_does_not_restore_them() {
     let (_root, store) = rig("edit-coverage", 38);
     let two = json!({"rules":[{"host":"api.test"},{"host":"x.test"}]});

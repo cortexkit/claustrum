@@ -199,7 +199,7 @@ pub(super) fn remove_file_that_moved(
     custody.recheck(data_dir)?;
     if let Some(here) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
         if let Some(aside) = moved(&here) {
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             tests::BEFORE_REMOVING_MOVED_FILE.with(|hook| {
                 if let Some(run) = hook.take() {
                     run();

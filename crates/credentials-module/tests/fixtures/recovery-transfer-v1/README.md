@@ -35,3 +35,23 @@ these samples do not record a real transfer or a real user's computers.
 call import and there is no attempt to report. A lost start reply has no
 request ID in the command output, but a later status can show the filed
 request. These are written samples, not observations of Setup or two vaults.
+
+## Desktop replies
+
+`desktop-replies.json` records `recovery.transfer_status`,
+`recovery.transfer_start` and `recovery.transfer_cancel` on the local Desktop
+route. Each case contains the request and the entire JSON response body,
+including the outer `result`. Test stand-ins supply peer, roster and approval
+evidence. The restart cases reopen a vault with saved progress. All cases are
+recorded; none of the Desktop replies are built from types. Names and IDs are
+synthetic, and the recorder fixes the visible clocks and IDs.
+
+From the repository root, regenerate `desktop-replies.json` and `SHA256SUMS` with:
+
+```sh
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --lib \
+  recovery_transfer_desktop_replies_are_recorded_and_pinned
+```
+
+Ordinary test runs compare the recorded JSON and the checksums byte for byte.
+`SHA256SUMS` covers every other file in this directory, including this README.

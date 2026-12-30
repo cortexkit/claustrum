@@ -25,6 +25,9 @@ use crate::{
 
 use super::*;
 
+#[path = "desktop_reply_samples.rs"]
+pub(in crate::recovery_transfer) mod desktop_reply_samples;
+
 const DESKTOP: u16 = 1;
 const ADMIN: u16 = 2;
 const FIRST: &str = "01010101010101010101010101010101";
@@ -60,11 +63,26 @@ struct StartRig {
 
 impl StartRig {
     async fn new(hooks: ConfirmHooks) -> Self {
-        let peer = Rig::new().await;
-        let routes = Arc::new(RouteEpochs {
-            8: hooks,
-            ..Default::default()
-        });
+        Self::with_routes(
+            Rig::new().await,
+            RouteEpochs {
+                8: hooks,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+    }
+
+    async fn with_routes(peer: Rig, routes: RouteEpochs, wall_ms: Option<u64>) -> Self {
+        let routes = Arc::new(routes);
+        if let Some(wall_ms) = wall_ms {
+            let receiving = peer.surface.recovery_transfer_peers.receiving().unwrap();
+            assert!(receiving
+                .sample_clock
+                .set(crate::recovery_transfer::clock::SampleClock::new(wall_ms))
+                .is_ok());
+        }
         for (channel, app) in [(DESKTOP, Some("alfonso-desktop".into())), (ADMIN, None)] {
             routes.install(channel, 1);
             peer.admin.record_connector_bind(
@@ -85,7 +103,7 @@ impl StartRig {
         peer.answer_receiving_offer(
             &peer.receiving_peer(),
             &expected,
-            TimeSample::now().unwrap().wall_ms,
+            wall_ms.unwrap_or_else(|| TimeSample::now().unwrap().wall_ms),
         )
         .await;
         Self {

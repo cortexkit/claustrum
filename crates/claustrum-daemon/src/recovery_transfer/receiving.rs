@@ -162,6 +162,8 @@ pub(crate) struct ImportTarget {
 pub(crate) struct ReceivingService {
     boot_id: String,
     state: Mutex<State>,
+    #[cfg(test)]
+    pub(super) sample_clock: std::sync::OnceLock<super::clock::SampleClock>,
 }
 
 #[derive(Default)]
@@ -257,7 +259,7 @@ pub(super) struct StartTicket {
 
 impl StartTicket {
     pub(super) fn handoff(&self) -> Result<(), Failure> {
-        let now = TimeSample::now().ok_or(Failure::Store)?;
+        let now = self.service.start_now().ok_or(Failure::Store)?;
         self.service.lock()?.starts.finish_question(
             &self.id,
             self.presented,
@@ -359,8 +361,8 @@ impl Prepared {
             let random = SystemRandom::new();
             let private = receiving_peer::receive_key(&random)?;
             let public = receiving_peer::receive_public(&private)?;
-            let id = receiving_peer::random_id(&random)?;
-            let signed = TimeSample::now().ok_or(Failure::Store)?;
+            let id = peer.request_id(&random)?;
+            let signed = peer.now().ok_or(Failure::Store)?;
             let (clock, times) = RequestClock::at_signing(signed).ok_or(Failure::Store)?;
             let (frozen, body) =
                 offer.start_body(&public, id, times.issued_at_ms, times.expires_at_ms);
@@ -387,7 +389,25 @@ impl ReceivingService {
         Self {
             boot_id,
             state: Mutex::new(State::default()),
+            #[cfg(test)]
+            sample_clock: std::sync::OnceLock::new(),
         }
+    }
+
+    fn now(&self) -> Option<TimeSample> {
+        #[cfg(test)]
+        if let Some(clock) = self.sample_clock.get() {
+            return Some(clock.sample());
+        }
+        TimeSample::now()
+    }
+
+    fn start_now(&self) -> Option<TimeSample> {
+        #[cfg(test)]
+        if let Some(clock) = self.sample_clock.get() {
+            return Some(clock.timing_sample());
+        }
+        TimeSample::now()
     }
 
     pub(crate) fn boot_id(&self) -> &str {
@@ -409,7 +429,7 @@ impl ReceivingService {
             return Err(Failure::InvalidStart);
         }
         let mut state = self.lock()?;
-        let now = TimeSample::now().ok_or(Failure::Store)?;
+        let now = self.start_now().ok_or(Failure::Store)?;
         state.starts.present(&id, now)?;
         if !valid_member_id(from) || !is_lower_hex_16_bytes(expected) {
             state.starts.finish_question(&id, now, StartTiming::Unknown);
@@ -441,7 +461,7 @@ impl ReceivingService {
     }
 
     pub(super) fn start_timing(&self, id: &str) -> Result<(bool, Option<u64>), Failure> {
-        let now = TimeSample::now().ok_or(Failure::Store)?;
+        let now = self.start_now().ok_or(Failure::Store)?;
         self.lock()?
             .starts
             .observation(id, now)
@@ -475,11 +495,7 @@ impl ReceivingService {
             if !route_live() {
                 return Err(Failure::Store);
             }
-            state.install(
-                live,
-                TimeSample::now().ok_or(Failure::Store)?,
-                &self.boot_id,
-            )?;
+            state.install(live, self.now().ok_or(Failure::Store)?, &self.boot_id)?;
         }
         drop(guard);
         drop(ticket);
@@ -490,7 +506,7 @@ impl ReceivingService {
 
     pub(crate) fn report(&self, id: Option<&str>) -> Result<Option<Report>, Failure> {
         let mut state = self.lock()?;
-        state.prune(TimeSample::now().ok_or(Failure::Store)?);
+        state.prune(self.now().ok_or(Failure::Store)?);
         Ok(id
             .or(state.latest.as_deref())
             .and_then(|id| state.find(id))
@@ -509,7 +525,7 @@ impl ReceivingService {
         store: &EncryptedStore,
     ) -> Result<(Option<Report>, Option<Value>), Failure> {
         let mut state = self.lock()?;
-        state.prune(TimeSample::now().ok_or(Failure::Store)?);
+        state.prune(self.now().ok_or(Failure::Store)?);
         if let Some(attempt) = state.latest.as_deref().and_then(|id| state.find(id)) {
             return Ok((
                 Some(attempt.report.clone()),
@@ -532,7 +548,7 @@ impl ReceivingService {
             let (outcome, work) =
                 service
                     .lock()?
-                    .cancel(&id, carrier, TimeSample::now().ok_or(Failure::Store)?)?;
+                    .cancel(&id, carrier, service.now().ok_or(Failure::Store)?)?;
             // Once accepted, sending the cancel belongs to the daemon even if
             // the caller disconnects during the progress write.
             let first = work.map(|work| {
@@ -614,7 +630,7 @@ impl Live {
         })?;
         // Only local facts: the last network read finished before taking the change lock.
         self.peer.check(&self.frozen).map_err(End::Failed)?;
-        let now = TimeSample::now().ok_or(End::Failed(Failure::Store))?;
+        let now = self.peer.now().ok_or(End::Failed(Failure::Store))?;
         #[cfg(test)]
         let now = self.commit_recheck_time.unwrap_or(now);
         if self.clock.remaining(now).is_zero() {
@@ -698,12 +714,16 @@ impl State {
         })
     }
 
-    fn time_or_retire(&mut self, token: &Arc<TurnToken>) -> Option<TimeSample> {
+    fn time_or_retire(
+        &mut self,
+        token: &Arc<TurnToken>,
+        now: impl FnOnce() -> Option<TimeSample>,
+    ) -> Option<TimeSample> {
         #[cfg(test)]
         if let Some(now) = self.step_time {
             return Some(now);
         }
-        if let Some(now) = TimeSample::now() {
+        if let Some(now) = now() {
             return Some(now);
         }
         let last = self.active(token)?.signed;
@@ -860,7 +880,7 @@ impl AckWork {
         let Ok(Ok(signed)) = tokio::task::spawn_blocking(move || peer.sign_ack(&body)).await else {
             return;
         };
-        let Some(now) = TimeSample::now() else { return };
+        let Some(now) = self.peer.now() else { return };
         let _ = self
             .peer
             .call(
@@ -1141,7 +1161,7 @@ impl ReceivingService {
                         _ = identity.wake.notified() => return,
                         reply = peer.call_guarded(&member, call, sent.elapsed + budget, || {
                             !identity.stopped.load(Ordering::Acquire)
-                                && TimeSample::now().is_some_and(|now| {
+                                && self.now().is_some_and(|now| {
                                     sent.within_short_limit(now, budget)
                                         && resend_signed.is_none_or(|signed| signed.within_short_limit(now, START_RESEND_LIMIT))
                                 })
@@ -1269,7 +1289,7 @@ impl ReceivingService {
         action: impl FnOnce(&mut Live) -> Result<T, End>,
     ) -> Option<T> {
         let mut state = self.lock().ok()?;
-        let now = state.time_or_retire(token)?;
+        let now = state.time_or_retire(token, || self.now())?;
         let live = state.active(token)?;
         match live
             .ready_to_commit(target, now)
@@ -1289,7 +1309,7 @@ impl ReceivingService {
             .live
             .as_ref()
             .filter(|live| Arc::ptr_eq(&live.identity, token))?;
-        let now = TimeSample::now().unwrap_or(live.signed);
+        let now = self.now().unwrap_or(live.signed);
         state.finish_live(end, now)
     }
 
@@ -1301,7 +1321,7 @@ impl ReceivingService {
         delay: Duration,
     ) -> Option<Turn> {
         let mut state = self.lock().ok()?;
-        let now = state.time_or_retire(token)?;
+        let now = state.time_or_retire(token, || self.now())?;
         let live = state.active(token)?;
         let left = live.clock.remaining(now);
         if left.is_zero() {
@@ -1340,7 +1360,7 @@ impl ReceivingService {
         };
         let evidence = peer.check(&frozen);
         let mut state = self.lock().ok()?;
-        let now = state.time_or_retire(token)?;
+        let now = state.time_or_retire(token, || self.now())?;
         let live = state.active(token)?;
         let end = if live.clock.remaining(now).is_zero() {
             End::Expired
@@ -1387,7 +1407,7 @@ impl ReceivingService {
         loop {
             let (sent, left) = {
                 let Ok(mut state) = self.lock() else { return };
-                let Some(now) = TimeSample::now() else { return };
+                let Some(now) = self.now() else { return };
                 let Some(cancel) = state.cancels.get(&work.start.request_id) else {
                     return;
                 };
@@ -1426,14 +1446,14 @@ impl ReceivingService {
                         receiving_peer::mutate(&signed),
                         sent.elapsed + budget,
                         || {
-                            TimeSample::now().is_some_and(|now| {
+                            self.now().is_some_and(|now| {
                                 now.wall_ms < work.start.expires_at_ms
                                     && sent.within_short_limit(now, budget)
                             })
                         },
                     )
                     .await;
-                let Some(now) = TimeSample::now() else { return };
+                let Some(now) = self.now() else { return };
                 if sent.within_short_limit(now, budget) && cancel_confirmed(answer, &work) {
                     let report = self
                         .lock()

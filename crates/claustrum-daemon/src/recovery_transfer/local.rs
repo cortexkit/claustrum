@@ -394,6 +394,10 @@ impl StartRefusal {
         }
     }
 
+    fn unusable_name() -> Self {
+        Self::new("transfer_name_unusable", "permanent", "sender")
+    }
+
     fn body(self, prompt_shown: bool) -> Value {
         let mut reply = json!({"error": {
             "code": self.code, "class": self.class, "origin": self.origin, "prompt_shown": prompt_shown,
@@ -522,7 +526,7 @@ async fn start(
     .map_err(|_| store_error())??;
 
     let summary = receiving_question(offer.offered(), offer.names_match_here(), replacing)
-        .ok_or_else(|| StartRefusal::new("transfer_name_unusable", "permanent", "sender"))?;
+        .ok_or_else(StartRefusal::unusable_name)?;
     let header = route.header();
     let confirmation = admin.desktop_confirmation();
     live()?;
@@ -638,7 +642,122 @@ pub(super) fn cancel_body(outcome: CancelOutcome) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use credentials_core::recovery_transfer::Endpoint;
+    use credentials_core::recovery_transfer::{Endpoint, RefusalBody};
+
+    #[derive(Debug)]
+    struct PeerCodes(&'static [&'static str]);
+
+    impl std::fmt::Display for PeerCodes {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("expected a recognized peer refusal code")
+        }
+    }
+
+    impl std::error::Error for PeerCodes {}
+
+    impl serde::de::Error for PeerCodes {
+        fn custom<T: std::fmt::Display>(message: T) -> Self {
+            panic!("expected a refusal code enum: {message}");
+        }
+
+        fn unknown_variant(_: &str, variants: &'static [&'static str]) -> Self {
+            Self(variants)
+        }
+    }
+
+    #[test]
+    fn recovery_transfer_desktop_refusals_match_the_contract_table() {
+        use std::collections::BTreeMap;
+
+        let doc = include_str!("../../../../docs/wire-contract-v1.md")
+            .split_once("<!-- recovery-transfer-desktop-refusals:begin -->")
+            .unwrap()
+            .1
+            .split_once("<!-- recovery-transfer-desktop-refusals:end -->")
+            .unwrap()
+            .0;
+        let mut published = BTreeMap::new();
+        for line in doc.lines().filter(|line| line.starts_with("| `")) {
+            let mut cells = line
+                .split('|')
+                .skip(1)
+                .map(|cell| cell.trim().trim_matches('`'));
+            let (code, class) = (cells.next().unwrap(), cells.next().unwrap());
+            assert!(
+                published
+                    .insert(code.to_owned(), class.to_owned())
+                    .is_none(),
+                "duplicate {code}"
+            );
+        }
+
+        let mut implemented = BTreeMap::new();
+        let mut add = |code: &Value, class: &Value| {
+            let code = code.as_str().unwrap();
+            let class = class.as_str().unwrap();
+            if let Some(old_class) = implemented.insert(code.to_owned(), class.to_owned()) {
+                assert_eq!(old_class, class, "different classes for {code}");
+            }
+        };
+        for refusal in [
+            Refusal::InvalidParams,
+            local_refusal(Failure::Unknown),
+            local_refusal(Failure::Store),
+        ] {
+            let body = refusal.body();
+            add(&body["error"]["code"], &body["error"]["class"]);
+        }
+        let locked = crate::read_surface::ReadError::VaultLocked;
+        add(&json!(locked), &json!(locked.class()));
+
+        let mut add_start = |refusal: StartRefusal| add(&refusal.code, &refusal.class);
+        for failure in [
+            Failure::SenderUnavailable,
+            Failure::SenderChanged,
+            Failure::InvalidReply,
+            Failure::UpdateNeeded,
+            Failure::ComputerRemoved,
+            Failure::KeyChanged,
+            Failure::Unfinished,
+            Failure::Store,
+            Failure::Busy,
+            Failure::InvalidStart,
+            Failure::Unknown,
+        ] {
+            add_start(StartRefusal::failure(failure));
+        }
+        for refusal in [
+            HereRefusal::Declined,
+            HereRefusal::Unavailable,
+            HereRefusal::PasswordMissing,
+        ] {
+            add_start(StartRefusal::here(refusal));
+        }
+        for refusal in [
+            Refusal::KeyExists,
+            Refusal::Unreadable,
+            Refusal::RouteClosed,
+        ] {
+            add_start(StartRefusal::local(refusal));
+        }
+        add_start(StartRefusal::unusable_name());
+
+        // Ask the wire enum for its vocabulary so adding a peer refusal cannot
+        // leave the Desktop table stale even if current peers never use it for offers.
+        let PeerCodes(codes) = RefusalCode::deserialize(serde::de::value::StrDeserializer::new(""))
+            .expect_err("empty peer refusal code");
+        for &name in codes {
+            let code =
+                RefusalCode::deserialize(serde::de::value::StrDeserializer::<PeerCodes>::new(name))
+                    .unwrap();
+            add_start(StartRefusal::failure(Failure::Peer(RefusalBody {
+                code,
+                class: code.class(),
+                retry_at_ms: None,
+            })));
+        }
+        assert_eq!(published, implemented);
+    }
 
     #[test]
     fn recovery_transfer_local_start_question_preserves_ids_and_warning() {

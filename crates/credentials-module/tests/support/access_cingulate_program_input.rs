@@ -640,6 +640,12 @@ async fn program_input_opening_a_backup_ends_its_unused_yes() {
         run.approve(id, now + 1);
 
         let saved = run.fixture.rig.copy_fixture("before-release");
+        if fleet {
+            saved
+                .store
+                .fleet_records_caught_up(MIGRATION_FLEET, 1)
+                .unwrap();
+        }
         assert_released(run.ask(&run.call, now + 2).await, ORIGINAL_VALUE);
         let from_backup = run.ask_on(&saved, &run.call, now + 3).await;
         assert_eq!(from_backup["status"], "approval_required");
@@ -750,7 +756,9 @@ async fn program_input_fleet_pause_during_release_read_keeps_the_approval_unspen
         );
         assert_eq!(run.count("SELECT count(*) FROM secret_filed_requests"), 1);
         assert_eq!(
-            run.count("SELECT count(*) FROM secret_program_open_starts WHERE approved_at_ms IS NOT NULL"),
+            run.count(
+                "SELECT count(*) FROM secret_program_open_starts WHERE approved_at_ms IS NOT NULL"
+            ),
             1
         );
         assert_eq!(

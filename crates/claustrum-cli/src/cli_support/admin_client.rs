@@ -231,7 +231,7 @@ pub(super) fn secret_program(
         request,
         None,
         &mut None,
-        |id| resolve_signing_key(&crate::resolver_config(global), id),
+        |id| resolve_signing_key(&crate::resolver_config(global), &global.custody, id),
     ))
 }
 

@@ -56,6 +56,7 @@ path = "tests/recover_from_backup_refusals.rs"
 
 [features]
 default = []
+record-hold = ["claustrum-daemon/record-hold"]
 test-support = ["claustrum-daemon/test-support", "claustrum-cli/test-support"]
 # Everything here is only for the test program `ckdev-claustrum-consumer`.
 consumer-e2e = [

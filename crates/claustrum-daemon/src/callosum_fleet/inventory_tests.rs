@@ -308,6 +308,63 @@ async fn delivery(rig: &ResyncRig, routes: &mut Routes, bytes: &[u8]) {
     );
 }
 
+#[tokio::test]
+async fn fleet_guard_upgrade_without_a_mark_waits_for_the_first_correlated_cut() {
+    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use credentials_core::store::migrate_through_for_test;
+
+    let root = credentials_core::test_support::TestTempDir::new("guard-upgrade");
+    let db = root.join("store.db");
+    let descriptor = StorageDescriptor {
+        module_id: credentials_core::contract::MODULE_ID.into(),
+        storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: db.to_str().unwrap().into(),
+        },
+    };
+    let sqlite = open_sqlite(&descriptor).unwrap();
+    // Schema 97 predates the guard and accepts a catch-up without a request.
+    migrate_through_for_test(&sqlite, 97).unwrap();
+    sqlite
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
+                [FLEET],
+            )?;
+            conn.execute(
+                "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through) VALUES (?1, 0, '5')",
+                [FLEET],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    EncryptedStore::migrate_with_key(&sqlite, &MasterKey::from_bytes([246; 32])).unwrap();
+    drop(sqlite);
+    assert!(!root.join("fleet-guard.mark").exists());
+
+    let mut rig = reopen(db, root).await;
+    let mut routes = Routes::new();
+    routes.bind(&rig, 1, SELF, "callosum").await;
+    assert!(!rig.allowed());
+    let book = resync_book(Some(json!(FLEET)), "upgrade-membership", None);
+    rig.book(book.clone()).await;
+    let old = question(&mut rig).await;
+    rig.cut(None, 6).await;
+    assert!(!rig.allowed());
+    let current = question(&mut rig).await;
+    assert_ne!(old, current);
+    caught_up(&rig, &mut routes, 7, &old).await;
+    assert!(!rig.allowed());
+    caught_up(&rig, &mut routes, 8, &current).await;
+    assert!(rig.allowed());
+    assert!(rig._root.join("fleet-guard.mark").is_file());
+
+    rig.book(book).await;
+    rig.quiet().await;
+    assert!(rig.allowed());
+}
+
 // Replay the hold and restart sequences with the vault's issuer and test keys.
 #[tokio::test]
 async fn recovery_inventory_pinned_cases_first_book_and_held_restart() {

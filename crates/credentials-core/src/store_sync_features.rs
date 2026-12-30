@@ -208,6 +208,94 @@ pub(in crate::store) fn waiting_computers(
     Ok(waiting)
 }
 
+/// Edit metadata describes the row being served, not another candidate of its name.
+pub(in crate::store) fn attach_edit_sync_status(
+    conn: &Connection,
+    key: &MasterKey,
+    paired: Option<&BTreeMap<String, String>>,
+    rows: &mut [Value],
+) -> rusqlite::Result<()> {
+    if rows.is_empty() || !sync_schema_present(conn)? {
+        return Ok(());
+    }
+    let names = shared_copies::computer_names_conn(conn)?;
+    let computer = |machine: &str, fallback: &str| {
+        let id = local_programs::listed_computer_id(machine, fallback, paired);
+        let mut value = serde_json::json!({"computer": id});
+        if let Some(name) = names.get(&id) {
+            value["name"] = serde_json::json!(name);
+        }
+        (id, value)
+    };
+    // A replacement stream's first list can arrive before outbound sync closes the
+    // previous target. Use that computer's retained stream rather than reporting twice.
+    let peers = conn.prepare(
+        "SELECT p.fingerprint, p.stream_key, p.box FROM sync_peers p WHERE p.removed=0
+           AND NOT EXISTS (
+               SELECT 1 FROM sync_retained_lists r JOIN sync_peers retained_peer USING (fingerprint, stream_key)
+               WHERE retained_peer.removed=0 AND r.fingerprint=p.fingerprint AND r.stream_key<>p.stream_key
+           ) ORDER BY p.fingerprint, p.stream_key",
+    )?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let own_box = own_box(conn)?;
+    let mut retained = None;
+    let mut state = conn.prepare_cached(
+        "SELECT a.unproven, o.item_id, o.version FROM agent_secrets a
+         LEFT JOIN sync_owned_items o ON o.item_id=a.held_item AND o.version=a.held_version
+         WHERE a.incarnation=?1",
+    )?;
+    for row in rows {
+        let name = row["name"].as_str().expect("secret name");
+        let waiting = replacement::waiting_owner(conn, name)?;
+        let (unproven, item, version): (bool, Option<String>, Option<u64>) = state.query_row(
+            [row["incarnation"].as_str().expect("secret incarnation")],
+            |r| Ok((r.get(0)?, r.get(1)?, get_sql_optional_uint(r, 2)?)),
+        )?;
+        if unproven {
+            row["edit_keeps"] = serde_json::json!({"permissions": 0, "automations": 0});
+        }
+        let synced = (item.is_some() && !peers.is_empty())
+            || row["sync"]["items"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| !peers.is_empty() || item["owner"].as_str() != own_box.as_deref())
+            });
+        if waiting.is_some() || (row["this_computer_only"] != true && synced) {
+            row["edit_keeps"]["at_least"] = serde_json::json!(true);
+        }
+        if let Some(owner) = waiting {
+            let fallback = local_programs::member_id(conn, &owner)?;
+            row["awaits"] = computer(&owner, &fallback).1;
+        }
+        if let (Some(item), Some(version), false) = (item, version, peers.is_empty()) {
+            if retained.is_none() {
+                retained = Some(apply::load_retained(conn, key)?);
+            }
+            let retained = retained.as_deref().unwrap_or_default();
+            let behind: BTreeMap<_, _> = peers
+                .iter()
+                .filter(|(fingerprint, stream, _)| {
+                    !retained
+                        .iter()
+                        .find(|peer| &peer.fingerprint == fingerprint && &peer.stream_key == stream)
+                        .and_then(|peer| peer.list.as_ref())
+                        .is_some_and(|list| list.for_you.holds(&item, version))
+                })
+                .map(|(fingerprint, _, machine)| {
+                    computer(
+                        machine,
+                        &format!("{}{fingerprint}", crate::federation::MEMBER_ID_PREFIX),
+                    )
+                })
+                .collect();
+            if !behind.is_empty() {
+                row["behind"] = serde_json::json!(behind.into_values().collect::<Vec<_>>());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl EncryptedStore {
     /// Record what every computer that currently takes part in sync declares it can read.
     /// The list replaces the earlier one, so a computer that was unpaired drops out.

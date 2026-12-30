@@ -54,7 +54,7 @@ pub(super) use apply::{Domain as ConflictDomain, ItemName as SyncItemName};
 pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
 };
-pub(super) use features::waiting_computers;
+pub(super) use features::{attach_edit_sync_status, waiting_computers};
 pub use handover::SyncRemovalTarget;
 pub(super) use identity::forget_computer_for_recovery_tx;
 pub(super) use live::{

@@ -7129,7 +7129,10 @@ computer's grant has it. A copy is never `live` on an old or missing report. An 
 last fresh report about the name: its `sync` member when the name is synced there, or
 `local: true` when it is that computer's own unsynced secret. Without a fresh report it
 carries neither, and readers must not take it for the same secret as a local one of that
-name. Two copies with one record id and different digests are two entries.
+name. A remote permission's `covers` is projected only if its fresh report and the local
+row name the same in-use sync item. If the item can't be matched, the permission is still
+listed, without a statement about which websites it covers; a matching name alone is not
+enough. Two copies with one record id and different digests are two entries.
 `computer` is the pairing's fingerprint, the id of every other `fed-computer:` member. A
 computer that isn't paired here now is named by its machine id, which matches no paired
 computer, and isn't asked for states.

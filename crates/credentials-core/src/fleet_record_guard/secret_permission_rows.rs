@@ -16,6 +16,7 @@ use crate::agent_secret::{
     refused_address_label, shown_address, sign_in_label, SecretRule, SecretScope,
 };
 use crate::store::fleet_records::{AcceptedGrant, FleetRecordTransaction, GrantRow};
+use crate::store::secret_coverage::ListedCoverage;
 use cingulate_grant::{Row, SecretDestination, SecretKind, SubjectKind};
 
 /// One row per row key among this computer's live fleet secret grants, sorted by id.
@@ -263,6 +264,7 @@ fn render(
     }
     let api_key = destination.kind == SecretKind::AgentApiKey;
     let subject_id = text(&row.subject, "id")?;
+    let mut covers = None;
     let (subject_label, scope_label) = match text(&row.subject, "kind")? {
         "secret" => {
             let mut effective = None;
@@ -271,19 +273,25 @@ fn render(
                     &usage.pin
                 {
                     if let Some((current, scope)) = tx.current_secret_scope(subject_id)? {
-                        if current == *incarnation
-                            && !usage.destination_changed
-                            && usage.destination.machine_id.is_none()
-                        {
-                            if let Some(reviewed) = signed_scope(&usage.destination) {
-                                effective = tx.effective_secret_scope(
-                                    incarnation,
-                                    &scope,
-                                    Some(&reviewed),
-                                    usage.covered.as_deref(),
-                                )?;
-                            }
-                        }
+                        let view = if current == *incarnation && !usage.destination_changed {
+                            tx.listed_secret_coverage(
+                                incarnation,
+                                &scope,
+                                &usage.destination,
+                                usage.covered.as_deref(),
+                            )?
+                        } else {
+                            ListedCoverage::default()
+                        };
+                        covers = view.covers(
+                            &scope,
+                            usage
+                                .methods
+                                .as_ref()
+                                .map(|methods| json!(methods))
+                                .as_ref(),
+                        );
+                        effective = view.scope();
                     }
                 }
             }
@@ -335,6 +343,9 @@ fn render(
     }
     if let Some(expires_at_ms) = grant.expires_at_ms {
         listed["expires_at_ms"] = json!(expires_at_ms);
+    }
+    if let Some(covers) = covers {
+        listed["covers"] = covers;
     }
     // As on today's flow rows, `methods` limits how a flow may use an API key; agent rows
     // and site logins sign no method list.

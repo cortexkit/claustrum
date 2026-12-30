@@ -314,22 +314,24 @@ pub(in crate::store) fn refusal(
     conn: &Connection,
     name: &str,
 ) -> rusqlite::Result<Option<StoreOpError>> {
-    if !ready(conn)? {
-        return Ok(None);
-    }
-    let owner: Option<String> = conn
-        .query_row(
-            "SELECT by_owner FROM sync_secret_replacement_waits
-         JOIN agent_secrets USING (incarnation) WHERE name=?1",
-            [name],
-            |r| r.get(0),
-        )
-        .optional()?;
-    owner
+    waiting_owner(conn, name)?
         .map(|owner| {
             let computer = local_programs::member_id(conn, &owner)?;
             let name = shared_copies::computer_names_conn(conn)?.remove(&computer);
             Ok(StoreOpError::SyncReplacementPending { computer, name })
         })
         .transpose()
+}
+
+pub(super) fn waiting_owner(conn: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
+    if !ready(conn)? {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT by_owner FROM sync_secret_replacement_waits
+         JOIN agent_secrets USING (incarnation) WHERE name=?1",
+        [name],
+        |r| r.get(0),
+    )
+    .optional()
 }

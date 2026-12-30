@@ -107,6 +107,91 @@ fn former_owner_first_keeps_serving_until_the_successor_arrives() {
 }
 
 #[test]
+fn saved_secret_lists_show_the_successor_while_waiting_and_the_new_revision_afterwards() {
+    let (_root, store) = rig("replacement-list-status", SEED);
+    seed(&store);
+    let row = || store.secret_desktop_list(|| 1000).unwrap()["secrets"][0].clone();
+    assert!(row().get("awaits").is_none());
+    apply_list(&store, PEER, 2, &former(2));
+    let paired = [(OTHER.to_owned(), THIRD.to_owned())].into_iter().collect();
+    let member = format!("fed-computer:{THIRD}");
+    store
+        .record_computer_names(
+            &[(member.clone(), "Travel vault".to_owned())]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+    let waiting = store
+        .secret_desktop_list_with(
+            crate::store::FleetPageInputs {
+                paired: Some(&paired),
+                ..Default::default()
+            },
+            || 1000,
+        )
+        .unwrap()["secrets"][0]
+        .clone();
+    assert_eq!(
+        waiting["awaits"],
+        json!({"computer": member, "name": "Travel vault"})
+    );
+    assert_eq!(waiting["edit_keeps"]["at_least"], true);
+    assert_eq!(waiting["revision"], 1);
+    apply_list(&store, OTHER, 1, &successor(1, REPLACEMENT));
+    let replaced = row();
+    assert!(replaced.get("awaits").is_none());
+    assert_eq!(replaced["revision"], 2);
+}
+
+#[test]
+fn saved_secret_lists_show_behind_until_feedback_holds_the_owned_version() {
+    let (_root, store) = rig("replacement-list-feedback", SEED);
+    let public = store.ensure_sync_key().unwrap();
+    store
+        .fenced_write(|tx| {
+            federation_store::write_setting_tx(
+                tx,
+                crate::federation::MEMBER_MAPPING_SETTING,
+                "true",
+            )?;
+            if let Some(token) = recovery_id_tx(tx)? {
+                assert!(end_sync_recovery_tx(tx, &token)?);
+            }
+            store.insert_prepared_secret_tx(
+                tx,
+                NAME,
+                &scope(false),
+                &SecretMaterial::ApiKey(b"sample".to_vec().into()),
+                false,
+                AuditCtx::admin(AuditOp::SecretStore),
+            )
+        })
+        .unwrap();
+    let initial = owned_item(&store, OWN);
+    let target = SyncWriteTarget {
+        fingerprint: PEER,
+        stream_key: "pair",
+        box_id: PEER,
+        key: &public,
+    };
+    store
+        .record_verified_sync_target(&target, None, || true)
+        .unwrap();
+    let row = || store.secret_desktop_list(|| 1000).unwrap()["secrets"][0].clone();
+    let behind = json!([{"computer":format!("fed-computer:{PEER}")}]);
+    assert_eq!(row()["behind"], behind);
+    apply_list(&store, PEER, 1, &wire(1, &[]));
+    assert_eq!(row()["behind"], behind);
+    let mut feedback = wire(2, &[]);
+    feedback["for_you"]["held"] =
+        json!([{"item_id":initial["item_id"],"version":initial["version"]}]);
+    apply_list(&store, PEER, 2, &feedback);
+    assert!(row().get("behind").is_none());
+    assert_eq!(row()["edit_keeps"]["at_least"], true);
+}
+
+#[test]
 fn successor_first_never_waits_even_when_the_former_owner_omits_its_item() {
     let (_root, store) = rig("replacement-successor-first", SEED);
     let before = seed(&store);

@@ -207,6 +207,15 @@ async fn secret_use_reason_samples_name_each_reason_for_both_agent_senders() {
     removed.2.record_removal_from_account(false).unwrap();
     for route in sender_routes() {
         let params = use_params(route.saved, &stamp, &route.covered);
+        assert_ne!(
+            ask(&removed, route.channel, &params).await["result"]["status"],
+            "released",
+            "removals from the time away may still be on their way",
+        );
+    }
+    assert!(removed.2.test_answer_fleet_catch_up(FLEET, 22).unwrap());
+    for route in sender_routes() {
+        let params = use_params(route.saved, &stamp, &route.covered);
         assert_eq!(
             ask(&removed, route.channel, &params).await["result"]["status"],
             "released"
@@ -215,11 +224,12 @@ async fn secret_use_reason_samples_name_each_reason_for_both_agent_senders() {
     pin(&samples);
 }
 
+const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
 /// A vault on fleet permissions, where `agent-A` may use both secrets by signed records.
 fn shared_permission_rig(seed: u8) -> Surfaces {
     use credentials_core::{agent_secret::SecretScope, test_support::secret_page};
 
-    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const MACHINE: &str = "22222222222222222222222222222222";
     let (surface, admin, store, db, root) = scoped_rig_with_db(seed);
     store.retain_fixture_root(root);

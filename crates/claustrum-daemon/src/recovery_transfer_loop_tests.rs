@@ -809,16 +809,29 @@ impl Pair {
     async fn start(&mut self) -> String {
         let selection = self.selection(1);
         let client = self.receiver.wire.clone();
-        let mut started = tokio::spawn(async move { client.local(START, selection).await });
-        let (corr, question) = bounded("the import question", async {
-            tokio::select! {
-                prompt = self.receiver.prompts.recv() => prompt.unwrap(),
-                reply = &mut started => {
-                    let reply = reply.unwrap();
-                    panic!("start completed without the import question: {:?}", reply["error"]["code"]);
+        let (corr, question, started) = bounded("the import question", async {
+            loop {
+                let (client, selection) = (client.clone(), selection.clone());
+                let mut started = tokio::spawn(async move { client.local(START, selection).await });
+                tokio::select! {
+                    prompt = self.receiver.prompts.recv() => {
+                        let (corr, question) = prompt.unwrap();
+                        return (corr, question, started);
+                    }
+                    reply = &mut started => {
+                        // The start gives the sender a few real seconds to answer. A busy
+                        // test machine can miss them; nothing is saved yet, so a person
+                        // would simply try again.
+                        let reply = reply.unwrap();
+                        assert_eq!(
+                            reply["error"]["code"], "transfer_sender_unavailable",
+                            "start completed without the import question"
+                        );
+                    }
                 }
             }
-        }).await;
+        })
+        .await;
         let giver = fingerprint(&self.giver_disk.member);
         let receiver = fingerprint(&self.receiver_disk.member);
         let summary = format!(

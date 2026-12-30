@@ -1524,7 +1524,8 @@ async fn fleet_guard_shown_keeps_volatile_candidates_without_other_work() {
     let (_, pending) = secret_offer(FLEET, PEER, "000000000000000000000000000000bb");
     offer(&pending).await;
     store.record_removal_from_account(true).unwrap();
-    assert!(store.test_answer_fleet_catch_up(FLEET, 22).unwrap());
+    // While the computer is out of the account, no catch-up is asked for or counted.
+    assert!(!store.test_answer_fleet_catch_up(FLEET, 22).unwrap());
     let (_, removed) = secret_offer(FLEET, PEER, "000000000000000000000000000000cc");
     offer(&removed).await;
     assert!(store
@@ -1532,6 +1533,7 @@ async fn fleet_guard_shown_keeps_volatile_candidates_without_other_work() {
         .unwrap()
         .is_empty());
     store.record_removal_from_account(false).unwrap();
+    assert!(store.test_answer_fleet_catch_up(FLEET, 22).unwrap());
 
     let before = store.fleet_shown_groups(Some(MACHINE), now_ms()).unwrap();
     assert_eq!(before.len(), 3);

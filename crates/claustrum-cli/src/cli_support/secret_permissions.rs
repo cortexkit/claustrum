@@ -27,6 +27,10 @@ pub(super) struct Permissions {
 #[derive(Deserialize)]
 struct Page {
     secrets: Vec<Secret>,
+    /// Keys only for programs. They have no permissions, because each run is asked for,
+    /// and an answer has them apart so that older readers don't take them for others.
+    #[serde(default)]
+    program_secrets: Vec<ProgramSecret>,
     #[serde(default)]
     ssh_keys: Vec<SshKey>,
     #[serde(default)]
@@ -35,6 +39,12 @@ struct Page {
     shown_grants: Vec<ShownRow>,
     #[serde(default)]
     shown_grants_incomplete: bool,
+}
+
+#[derive(Deserialize)]
+struct ProgramSecret {
+    name: String,
+    incarnation: String,
 }
 
 #[derive(Deserialize)]
@@ -275,7 +285,17 @@ impl Permissions {
             }
             _ => return Err(INCOMPLETE),
         };
-        let page: Page = serde_json::from_value(body).map_err(|_| INCOMPLETE)?;
+        let mut page: Page = serde_json::from_value(body).map_err(|_| INCOMPLETE)?;
+        // The store's own list has every key in one row, by name.
+        let programs = std::mem::take(&mut page.program_secrets);
+        page.secrets.extend(programs.into_iter().map(|key| Secret {
+            name: key.name,
+            incarnation: key.incarnation,
+            grants: Vec::new(),
+            flow_grants: Vec::new(),
+            fleet_grants: fleet.then(Vec::new),
+        }));
+        page.secrets.sort_by(|a, b| a.name.cmp(&b.name));
         // The two lists have the same ordering. Never attach grants to a new
         // incarnation of the same name if the secret changed between reads.
         if (with_inventory || !fleet)
@@ -528,6 +548,58 @@ mod tests {
         assert_eq!(rows.elsewhere[0].secrets[0].fleet_grants.len(), 2);
         let remote_only = read(desktop("copy_secret_missing_here")).unwrap();
         assert!(!remote_only.is_empty());
+    }
+
+    #[test]
+    fn a_key_only_for_programs_does_not_look_like_a_change_during_the_check() {
+        let row = |name: &str, incarnation: &str| OperatorSecretRow {
+            name: name.into(),
+            kind: "agent_api_key".into(),
+            incarnation: incarnation.into(),
+            state: "active".into(),
+            host: None,
+            path_prefix: None,
+            location: None,
+            origin: None,
+            scope_json: None,
+            grants: Vec::new(),
+            flow_grants: Vec::new(),
+            sync_conflict: None,
+            sync: None,
+        };
+        let mut fleet = desktop("fleet_own_grants");
+        let mut local = json!({"secrets":[
+            {"name":"alpha", "incarnation":"a", "grants":[], "flow_grants":[]},
+            {"name":"zulu", "incarnation":"z", "grants":[], "flow_grants":[]},
+        ]});
+        for (page, is_fleet) in [(&mut fleet, true), (&mut local, false)] {
+            page["program_secrets"] = json!([{"name":"backup", "incarnation":"b"}]);
+            let mut secrets: Vec<_> = page["secrets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    row(
+                        s["name"].as_str().unwrap(),
+                        s["incarnation"].as_str().unwrap(),
+                    )
+                })
+                .chain([row("backup", "b")])
+                .collect();
+            secrets.sort_by(|a, b| a.name.cmp(&b.name));
+            let mut listing = OperatorSecretListing {
+                fleet_permissions: is_fleet,
+                secrets,
+                ..Default::default()
+            };
+            assert!(Permissions::from_page(page.clone(), &mut listing, true).is_ok());
+            // The same name with another key behind it is still a change.
+            page["program_secrets"][0]["incarnation"] = json!("c");
+            assert!(matches!(
+                Permissions::from_page(page.clone(), &mut listing, true),
+                Err(CHANGED)
+            ));
+        }
     }
 
     #[test]

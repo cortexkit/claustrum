@@ -1546,9 +1546,16 @@ impl AdminSurface {
                 if !op.is_v1() {
                     return refused("invalid_params", "permanent", None);
                 }
-                return match self.execute_secret_program(channel, epoch, op).await {
+                let route = ProgramPlaceRoute::Terminal { channel, epoch };
+                return match self
+                    .execute_secret_program(route, op, pending_confirmation)
+                    .await
+                {
                     Ok(reply) => AdminOutcome::Ok(reply),
-                    Err(error) => program_place_refusal(error),
+                    Err(ProgramPlaceRouteError::Place(error)) => program_place_refusal(error),
+                    Err(ProgramPlaceRouteError::Confirmation(error)) => {
+                        preparation_refusal(AdminPreparationFailure::Confirmation(error), false)
+                    }
                 };
             }
             // Only this read is available here, not the other phone or desktop
@@ -1562,7 +1569,7 @@ impl AdminSurface {
                 let clock = crate::secret_phone::approval_clock();
                 let Some(worker) = self.while_direct(channel, epoch, || {
                     tokio::task::spawn_blocking(move || {
-                        let reply = store.secret_desktop_list_with(page.inputs(), clock)?;
+                        let reply = store.secret_terminal_list_with(page.inputs(), clock)?;
                         // Without a machine identity the page cannot select this
                         // computer's grants. Empty rows would be misleading.
                         if reply["mode"] == "fleet" && page.machine.is_none() {
@@ -1708,18 +1715,19 @@ impl AdminSurface {
         }
     }
 
-    async fn execute_secret_program(
+    pub(crate) async fn execute_secret_program(
         &self,
-        channel: u16,
-        epoch: u32,
+        route: ProgramPlaceRoute<'_>,
         op: AdminSecretProgramOp,
-    ) -> Result<serde_json::Value, ProgramPlaceOperationError> {
+        pending_confirmation: Option<Pending>,
+    ) -> Result<serde_json::Value, ProgramPlaceRouteError> {
         use AdminSecretProgramOp::{Add, Check, Confirm, Remove};
         use ProgramPlaceUpdateTarget as Target;
-        let live = || self.while_direct(channel, epoch, || ()).is_some();
+        let live = || route.is_live(self);
         if !live() {
-            return Err(ProgramPlaceOperationError::RouteClosed);
+            return Err(ProgramPlaceOperationError::RouteClosed.into());
         }
+        let actor = route.actor();
         let store = self.engine.store();
         let owner = |name, incarnation| SecretProgramPlaceOwner {
             machine_id: self.fleet_machine.as_deref(),
@@ -1739,8 +1747,8 @@ impl AdminSurface {
                 let removed = store.remove_secret_program_audited(
                     owner(name, incarnation),
                     place_id,
-                    ROUTE_ADMIN_ACTOR,
-                    true,
+                    actor,
+                    route.is_terminal(),
                     live,
                 )?;
                 return Ok(serde_json::json!({"removed":removed}));
@@ -1776,10 +1784,30 @@ impl AdminSurface {
         {
             ProgramPlaceUpdatePlan::Unchanged(place) => place,
             ProgramPlaceUpdatePlan::Change(change) => {
+                let summary = program_place_question(
+                    matches!(target, Target::Confirm { .. }),
+                    change.name(),
+                    change.path(),
+                    change.file(),
+                )?;
+                if !live() {
+                    return Err(ProgramPlaceOperationError::RouteClosed.into());
+                }
+                let ask = confirm_admin(self.desktop_confirmation(), route.question(summary));
+                let answer = if let Some(mut pending) = pending_confirmation {
+                    tokio::select! {
+                        biased;
+                        () = pending.cancelled() => Err(AdminConfirmRefusal::Unavailable("caller_cancelled".into())),
+                        answer = ask => answer,
+                    }
+                } else {
+                    ask.await
+                };
+                answer.map_err(ProgramPlaceRouteError::Confirmation)?;
                 store
                     .finish_secret_program_update(
                         change,
-                        ROUTE_ADMIN_ACTOR,
+                        actor,
                         crate::secret_phone::approval_clock(),
                         live,
                     )
@@ -2924,6 +2952,74 @@ fn program_place_refusal(error: ProgramPlaceOperationError) -> AdminOutcome {
     }
 }
 
+pub(crate) enum ProgramPlaceRoute<'a> {
+    Terminal { channel: u16, epoch: u32 },
+    Desktop(&'a OperatorBind, &'a RouteEpochMap),
+}
+
+impl ProgramPlaceRoute<'_> {
+    fn is_terminal(&self) -> bool {
+        matches!(self, Self::Terminal { .. })
+    }
+
+    fn is_live(&self, admin: &AdminSurface) -> bool {
+        match self {
+            Self::Terminal { channel, epoch } => admin.while_direct(*channel, *epoch, || ()),
+            Self::Desktop(bind, epochs) => bind.while_live(epochs, || ()),
+        }
+        .is_some()
+    }
+
+    fn actor(&self) -> &'static str {
+        match self {
+            Self::Terminal { .. } => ROUTE_ADMIN_ACTOR,
+            Self::Desktop(bind, _) => bind.actor(),
+        }
+    }
+
+    fn question(&self, summary: String) -> OperatorConfirmRequest {
+        match self {
+            Self::Terminal { channel, epoch } => {
+                OperatorConfirmRequest::new(summary, *channel, *epoch)
+            }
+            Self::Desktop(bind, _) => bind.operation_question(summary),
+        }
+    }
+}
+
+pub(crate) enum ProgramPlaceRouteError {
+    Place(ProgramPlaceOperationError),
+    Confirmation(AdminConfirmRefusal),
+}
+
+impl From<ProgramPlaceOperationError> for ProgramPlaceRouteError {
+    fn from(error: ProgramPlaceOperationError) -> Self {
+        Self::Place(error)
+    }
+}
+
+fn program_place_question(
+    confirm: bool,
+    name: &str,
+    path: &str,
+    file: &str,
+) -> Result<String, ProgramPlaceOperationError> {
+    let program = if path == file {
+        path.to_owned()
+    } else {
+        format!("{path} ({file})")
+    };
+    let summary = if confirm {
+        format!("Let the changed {program} use {name} here?")
+    } else {
+        format!("Let {program} use {name} on this computer?")
+    };
+    if summary.chars().count() > crate::manage_phone::MAX_MANAGE_SUMMARY_CHARS {
+        return Err(ProgramPlaceOperationError::QuestionTooLong);
+    }
+    Ok(summary)
+}
+
 impl AdminOutcome {
     /// Append `detail` to a refusal's text; any other outcome is returned unchanged.
     pub(crate) fn with_detail(self, detail: &str) -> Self {
@@ -3399,6 +3495,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn program_place_ops_require_the_admin_mac_and_use_closed_v1_bodies() {
+        use crate::operator_confirmation::{confirmed, refused, StandIn};
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
         use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
         use serde_json::json;
@@ -3487,13 +3584,47 @@ mod tests {
             panic!("expected a saved key");
         };
         let add = json!({"op":"admin.secret_program_add","v":1,"name":"fixture","incarnation":created["incarnation"],"path":path,"file":checked["file"],"sha256":checked["sha256"]});
+        let before = rig.store.audit_tip().unwrap();
+        assert_eq!(
+            approval_refusal(send(add.clone()).await),
+            "approval_unavailable/transient: reason=unsupported_platform"
+        );
+        let confirmer = StandIn::attach(
+            &rig.admin,
+            Ok(refused(
+                subc_protocol::error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
+                json!({"reason":"app_only"}),
+            )),
+            None,
+        );
+        assert_eq!(
+            approval_refusal(send(add.clone()).await),
+            "approval_unavailable/transient: reason=app_only"
+        );
+        confirmer.set_reply(Ok(refused(
+            subc_protocol::error_codes::OPERATOR_DECLINED,
+            json!({"reason":"person"}),
+        )));
+        assert_eq!(
+            approval_refusal(send(add.clone()).await),
+            "approval_declined/permanent"
+        );
+        assert_eq!(rig.store.audit_tip().unwrap(), before);
+        confirmer.set_reply(Ok(confirmed()));
         let AdminOutcome::Ok(added) = send(add.clone()).await else {
             panic!("expected a place")
         };
         assert_eq!(added["program"]["state"], "ok");
+        let AdminOutcome::Ok(page) = send(json!({"op":"secret.list","v":1})).await else {
+            panic!("expected a program in the terminal list");
+        };
+        assert_eq!(
+            page["program_secrets"][0]["programs"],
+            json!([added["program"]])
+        );
         let confirm = json!({"op":"admin.secret_program_confirm","v":1,"name":"fixture","incarnation":created["incarnation"],"place_id":added["program"]["place_id"],"file":checked["file"],"sha256":checked["sha256"]});
         let remove = json!({"op":"admin.secret_program_remove","v":1,"name":"fixture","incarnation":created["incarnation"],"place_id":added["program"]["place_id"]});
-        for mut body in [check, add, confirm.clone(), remove.clone()] {
+        for mut body in [check.clone(), add.clone(), confirm.clone(), remove.clone()] {
             body["v"] = json!(2);
             assert_eq!(
                 approval_refusal(send(body.clone()).await),
@@ -3506,7 +3637,32 @@ mod tests {
                 "invalid_params/permanent"
             );
         }
-        assert!(matches!(send(confirm).await, AdminOutcome::Ok(reply) if reply == added));
+        assert!(matches!(send(confirm.clone()).await, AdminOutcome::Ok(reply) if reply == added));
+        assert!(matches!(send(add).await, AdminOutcome::Ok(reply) if reply == added));
+        assert_eq!(confirmer.requests.lock().unwrap().len(), 3);
+
+        fs::write(&path, [bytes.as_slice(), b" changed"].concat()).unwrap();
+        let AdminOutcome::Ok(new) = send(check).await else {
+            panic!("expected a new reading");
+        };
+        let mut confirm = confirm;
+        confirm["sha256"] = new["sha256"].clone();
+        let before = rig.store.audit_tip().unwrap();
+        confirmer.set_reply(Ok(refused(
+            subc_protocol::error_codes::OPERATOR_DECLINED,
+            json!({"reason":"person"}),
+        )));
+        assert_eq!(
+            approval_refusal(send(confirm.clone()).await),
+            "approval_declined/permanent"
+        );
+        assert_eq!(rig.store.audit_tip().unwrap(), before);
+        confirmer.set_reply(Ok(confirmed()));
+        let AdminOutcome::Ok(updated) = send(confirm).await else {
+            panic!("expected the changed program to be confirmed");
+        };
+        assert_eq!(updated["program"]["sha256"], new["sha256"]);
+        assert_eq!(confirmer.requests.lock().unwrap().len(), 5);
         rig.store
             .set_secret_local_programs_audited(
                 false,
@@ -3517,6 +3673,35 @@ mod tests {
             assert!(
                 matches!(send(remove.clone()).await, AdminOutcome::Ok(reply) if reply == json!({"removed":expected}))
             );
+        }
+    }
+
+    #[test]
+    fn program_place_questions_match_samples_and_refuse_over_200_characters() {
+        let samples: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-module/tests/fixtures/program-place-questions.json"
+        ))
+        .unwrap();
+        let name = samples["name"].as_str().unwrap();
+        let path = samples["path"].as_str().unwrap();
+        let file = samples["file"].as_str().unwrap();
+        for (confirm, field) in [(false, "add"), (true, "confirm")] {
+            let question = program_place_question(confirm, name, path, file).unwrap();
+            assert_eq!(question, samples[field].as_str().unwrap());
+            assert!(question.chars().count() - name.len() - path.len() - file.len() <= 40);
+            assert!(crate::operator_admission::valid_remove_summary(&question));
+            let path = format!("{path}{}", "é".repeat(200 - question.chars().count()));
+            let exact = program_place_question(confirm, name, &path, file).unwrap();
+            assert_eq!(exact.chars().count(), 200);
+            let error =
+                program_place_question(confirm, name, &format!("{path}é"), file).unwrap_err();
+            assert_eq!(
+                approval_refusal(program_place_refusal(error)),
+                "limit_exceeded/permanent: reason=question_too_long"
+            );
+            assert!(!program_place_question(confirm, name, file, file)
+                .unwrap()
+                .contains('('));
         }
     }
 

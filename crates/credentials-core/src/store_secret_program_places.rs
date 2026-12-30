@@ -1,9 +1,12 @@
 //! Machine-local program place metadata. No file is opened here.
 
-use super::{rusqlite_err, sql_i64, EncryptedStore};
+use super::{rusqlite_err, sql_i64, EncryptedStore, StoreOpError};
+use crate::agent_secret::SecretScope;
 use crate::program_place_reading::valid_program_path;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde_json::{json, Value};
 use std::fmt::Write as _;
+use std::path::Path;
 
 #[path = "store_secret_program_places/operations.rs"]
 mod operations;
@@ -67,6 +70,106 @@ pub enum SecretProgramPlaceError {
 use SecretProgramPlaceError as Refusal;
 type PlaceResult<T> = Result<T, Refusal>;
 type TxResult<T> = rusqlite::Result<PlaceResult<T>>;
+
+/// A stopped vault can show the last reading without a writer lease or opening any value.
+pub fn cached_program_inventory_read_only(
+    path: &Path,
+    machine: Option<&str>,
+) -> Result<Value, StoreOpError> {
+    let conn = crate::usable::open_store_read_only(path)
+        .map_err(|error| StoreOpError::Store(error.to_string()))?;
+    let store_error = |error: rusqlite::Error| StoreOpError::Store(error.to_string());
+    let tx = conn.unchecked_transaction().map_err(store_error)?;
+    cached_program_inventory(&tx, machine).map_err(store_error)
+}
+
+/// Local metadata so the terminal can list and remove places even when a different vault
+/// serves these secrets.
+pub(crate) fn cached_program_inventory(
+    conn: &Connection,
+    machine: Option<&str>,
+) -> rusqlite::Result<Value> {
+    let mut reply = json!({"secrets": []});
+    let has_places: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'secret_program_places')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_places {
+        return Ok(reply);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT name, incarnation, state, host, path_prefix, location, scope_json, kind
+         FROM agent_secrets ORDER BY name",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut website = Vec::new();
+    let mut program_only = Vec::new();
+    while let Some(row) = rows.next()? {
+        let host: Option<String> = row.get(3)?;
+        let prefix: Option<String> = row.get(4)?;
+        let location: Option<String> = row.get(5)?;
+        let scope_json: Option<String> = row.get(6)?;
+        let kind: String = row.get(7)?;
+        let programs_only = kind == "agent_api_key"
+            && matches!(
+                SecretScope::from_columns(
+                    &kind,
+                    host.as_deref(),
+                    prefix.as_deref(),
+                    location.as_deref(),
+                    None,
+                    scope_json.as_deref()
+                ),
+                Ok(SecretScope::ProgramsOnly),
+            );
+        let target = if programs_only {
+            &mut program_only
+        } else {
+            &mut website
+        };
+        let name: String = row.get(0)?;
+        let incarnation: String = row.get(1)?;
+        let state: String = row.get(2)?;
+        target.push(json!({"name":name, "incarnation":incarnation, "state":state, "kind":kind}));
+    }
+    reply["secrets"] = json!(website);
+    if !program_only.is_empty() {
+        reply["program_secrets"] = json!(program_only);
+    }
+    attach_cached_programs(conn, machine, &mut reply)?;
+    Ok(reply)
+}
+
+pub(crate) fn attach_cached_programs(
+    conn: &Connection,
+    machine: Option<&str>,
+    page: &mut Value,
+) -> rusqlite::Result<()> {
+    for array in ["secrets", "program_secrets"] {
+        if let Some(rows) = page.get_mut(array).and_then(Value::as_array_mut) {
+            for row in rows.iter_mut().filter(|row| row["kind"] == "agent_api_key") {
+                let places = match (machine, row["name"].as_str(), row["incarnation"].as_str()) {
+                    (Some(machine), Some(name), Some(incarnation)) => scoped_places(
+                        conn,
+                        SecretProgramPlaceOwner {
+                            machine_id: Some(machine),
+                            name,
+                            incarnation,
+                        },
+                    )?
+                    .ok()
+                    .map_or_else(Vec::new, |(_, places)| {
+                        places.into_iter().map(|place| place.body()).collect()
+                    }),
+                    _ => Vec::new(),
+                };
+                row["programs"] = json!(places);
+            }
+        }
+    }
+    Ok(())
+}
 
 impl EncryptedStore {
     /// Returns only this incarnation's places on the current computer, by place id.

@@ -1,0 +1,7 @@
+{
+  "name": "fixture-fixture-fixture-fixture-fixture-fixture-fixture-fixturex",
+  "path": "/opt/homebrew/opt/postgresql@17/bin/pg_dump",
+  "file": "/opt/homebrew/Cellar/postgresql@17/17.2/bin/pg_dump",
+  "add": "Let /opt/homebrew/opt/postgresql@17/bin/pg_dump (/opt/homebrew/Cellar/postgresql@17/17.2/bin/pg_dump) use fixture-fixture-fixture-fixture-fixture-fixture-fixture-fixturex on this computer?",
+  "confirm": "Let the changed /opt/homebrew/opt/postgresql@17/bin/pg_dump (/opt/homebrew/Cellar/postgresql@17/17.2/bin/pg_dump) use fixture-fixture-fixture-fixture-fixture-fixture-fixture-fixturex here?"
+}

@@ -466,16 +466,40 @@ impl EncryptedStore {
         page: FleetPageInputs<'_>,
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
+        self.secret_local_list_with(page, clock, false)
+    }
+
+    pub fn secret_terminal_list_with(
+        &self,
+        page: FleetPageInputs<'_>,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Value, SecretError> {
+        self.secret_local_list_with(page, clock, true)
+    }
+
+    fn secret_local_list_with(
+        &self,
+        page: FleetPageInputs<'_>,
+        clock: impl FnOnce() -> i64,
+        terminal: bool,
+    ) -> Result<Value, SecretError> {
+        use super::secret_program_places::{attach_cached_programs, cached_program_inventory};
         let mut retirement = None;
         let answer = self
             .fenced_write(|tx| {
                 if let Some(refusal) =
                     super::operator::serving_home_role_conn(tx).phone_deposit_refusal()
                 {
+                    if terminal {
+                        return Ok(Ok(cached_program_inventory(tx, page.machine)?));
+                    }
                     return Ok(refusal);
                 }
                 let now = clock();
                 let mut reply = self.secret_list_tx(tx, now, page)?;
+                if terminal {
+                    attach_cached_programs(tx, page.machine, &mut reply)?;
+                }
                 self.attach_secret_sync(tx, page, &mut reply)?;
                 retirement = self.attach_shown_grants(tx, page, now, &mut reply);
                 Ok(Ok(reply))

@@ -52,6 +52,7 @@ pub mod health;
 pub mod hub_counters;
 pub use claustrum_providers::http;
 pub mod kem;
+pub mod machine_id;
 pub use claustrum_model::key;
 pub use claustrum_providers::list_auth_method;
 pub mod login_sharing;

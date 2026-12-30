@@ -1497,6 +1497,78 @@ async fn operator_op_unadmitted_binds_and_bearer_params_are_uniform() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn program_place_operator_op_admits_only_the_local_desktop() {
+    use base64::Engine as _;
+    use credentials_core::admin_ops::{AdminOpBody, SecretPutBody};
+    use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let rig = Rig::on_machine("11111111111111111111111111111111");
+    rig.store
+        .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
+        .unwrap();
+    let key = SecretPutBody::programs_only(
+        "fixture".into(),
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+            deposit_plaintext(&SecretMaterial::ApiKey(b"test-only".to_vec().into())).expose(),
+        ),
+        None,
+    );
+    let created = credentials_core::admin_ops::apply_terminal(
+        &rig.store,
+        AdminOpBody::SecretPut(key),
+        "offline-cli",
+        credentials_core::admin_approval::ApprovalContext::Offline,
+        None,
+        None,
+    )
+    .unwrap();
+    let path = rig._root.join("backup-tool");
+    #[cfg(target_os = "linux")]
+    let bytes = b"\x7fELF synthetic program";
+    #[cfg(target_os = "macos")]
+    let bytes = b"\xcf\xfa\xed\xfe synthetic program";
+    fs::write(&path, bytes).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    let stand = StandIn::attach(&rig.admin, Ok(confirmed()), None);
+    let check = json!({"op":"admin.secret_program_check","v":1,"path":path});
+    let send = |op| async {
+        let reply = rig.request(OP_OPERATOR_OP, op).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        serde_json::from_slice::<Value>(&reply.body).unwrap()
+    };
+    rig.bind_desktop().await;
+    let checked = send(check.clone()).await;
+    let checked = &checked["result"];
+    assert_eq!(checked["size"], bytes.len());
+    let add = json!({"op":"admin.secret_program_add","v":1,"name":"fixture","incarnation":created["incarnation"],"path":path,"file":checked["file"],"sha256":checked["sha256"]});
+    let added = send(add.clone()).await;
+    let id = added["result"]["program"]["place_id"].as_str().unwrap();
+    let confirm = json!({"op":"admin.secret_program_confirm","v":1,"name":"fixture","incarnation":created["incarnation"],"place_id":id,"file":checked["file"],"sha256":checked["sha256"]});
+    let remove = json!({"op":"admin.secret_program_remove","v":1,"name":"fixture","incarnation":created["incarnation"],"place_id":id});
+    assert_eq!(send(confirm.clone()).await, added);
+    assert_eq!(stand.requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        rig.store.read_audit(None).unwrap().last().unwrap().actor,
+        "operator_app:alfonso-desktop"
+    );
+
+    let before = rig.store.audit_tip().unwrap();
+    rig.bind(EPOCH, reserved("callosum"), Some(DESKTOP), None)
+        .await;
+    for op in [check, add, confirm, remove.clone()] {
+        assert_eq!(send(op).await, uniform_not_found());
+    }
+    assert_eq!(rig.store.audit_tip().unwrap(), before);
+    assert_eq!(stand.requests.lock().unwrap().len(), 1);
+
+    rig.bind_desktop().await;
+    assert_eq!(send(remove).await, json!({"result":{"removed":true}}));
+    assert_eq!(stand.requests.lock().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn operator_op_stamp_never_waives_admin_proof_and_audits_its_own_actor() {
     let operator = Rig::new(vec![]);

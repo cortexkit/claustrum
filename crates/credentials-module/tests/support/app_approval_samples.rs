@@ -206,6 +206,7 @@ fn access_params(f: &Fixture) -> (Value, String) {
 }
 
 fn secret_params(f: &Fixture) -> (Value, String) {
+    use credentials_core::test_support::secret_fixtures::{seed_website_rules, website_review};
     const INCARNATION: &str = "bb112233445566778899001122334455";
     const REQUEST_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     const NAME: &str = "sample-secret";
@@ -233,6 +234,8 @@ fn secret_params(f: &Fixture) -> (Value, String) {
          VALUES (?1,'agent_api_key',?2,'active',?3,'authorization_bearer',1,?4,?5,?6)",
         rusqlite::params![NAME, INCARNATION, HOST, key.key_id().to_hex(), blob, NOW],
     ).unwrap();
+    seed_website_rules(&db, NAME).unwrap();
+    let covered = website_review(&db, NAME, INCARNATION, Some(&scope)).unwrap();
     let asking = AskingScope {
         owner: "reserved:prefrontal-core".into(),
         kind: "head".into(),
@@ -256,9 +259,9 @@ fn secret_params(f: &Fixture) -> (Value, String) {
     let bytes = serde_json::to_vec(&statement).unwrap();
     let hash = digest(&bytes);
     db.execute(
-        "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,statement_bytes,statement_sha256,request_expires_at_ms)
-         VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,1,'scope',?8,?9,?10)",
-        rusqlite::params![REQUEST_ID, NAME, INCARNATION, MEMBER, asking.owner, asking.kind, asking.scope_ref, bytes, hash, EXPIRY],
+        "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,statement_bytes,statement_sha256,request_expires_at_ms,covered)
+          VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,1,'scope',?8,?9,?10,?11)",
+        rusqlite::params![REQUEST_ID, NAME, INCARNATION, MEMBER, asking.owner, asking.kind, asking.scope_ref, bytes, hash, EXPIRY, covered],
     ).unwrap();
     (
         signed(json!({"v":"ck-secret-use-envelope/v1", "decision":"allow",
@@ -319,6 +322,7 @@ fn secret_sample_params(case: &Value) -> (ApprovalEnvelope, Value) {
 }
 
 fn seed_secret_statement(db: &rusqlite::Connection, fixed: &Value, now: i64) -> String {
+    use credentials_core::test_support::secret_fixtures::{seed_website_rules, website_review};
     let bytes = decode(&fixed["statement_b64url"]);
     let statement: Value = serde_json::from_slice(&bytes).unwrap();
     let name = statement["secret"]["name"].as_str().unwrap();
@@ -346,6 +350,8 @@ fn seed_secret_statement(db: &rusqlite::Connection, fixed: &Value, now: i64) -> 
          VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10)",
         rusqlite::params![name, kind, incarnation, host, path, location, origin, key.key_id().to_hex(), blob, now],
     ).unwrap();
+    seed_website_rules(db, name).unwrap();
+    let covered = website_review(db, name, incarnation, Some(&scope)).unwrap();
 
     let scope = &statement["scope"];
     let flow = &statement["flow"];
@@ -354,14 +360,14 @@ fn seed_secret_statement(db: &rusqlite::Connection, fixed: &Value, now: i64) -> 
     assert_eq!(fixed["statement_sha256"], hash);
     assert_eq!(statement["member_id"], MEMBER);
     db.execute(
-        "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,flow_id,flow_version,flow_code_hash,flow_install_id,methods)
-         VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+        "INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,flow_id,flow_version,flow_code_hash,flow_install_id,methods,covered)
+          VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
         rusqlite::params![statement["request_id"].as_str().unwrap(), name, incarnation, MEMBER,
             scope["owner"].as_str(), scope["kind"].as_str(), scope["ref"].as_str(), scope["epoch"].as_i64(),
             statement["coverage"].as_str(), statement["agent_id"].as_str(), bytes, hash,
             statement["request_expires_at_ms"].as_i64().unwrap(),
             flow["flow_id"].as_str(), flow["version"].as_i64(), flow["code_hash"].as_str(),
-            flow["install_id"].as_str(), methods],
+            flow["install_id"].as_str(), methods, covered],
     ).unwrap();
     name.to_owned()
 }

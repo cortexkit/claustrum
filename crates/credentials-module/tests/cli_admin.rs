@@ -10011,9 +10011,16 @@ fn grant_permanently(data_dir: &std::path::Path, key_path: &std::path::Path, nam
     // through the store's leased appender: that keeps the chain's tip the last write, the
     // same order the approve transaction leaves behind.
     let conn = rusqlite::Connection::open(&path).unwrap();
+    let covered = credentials_core::test_support::secret_fixtures::website_review(
+        &conn,
+        name,
+        &incarnation,
+        None,
+    )
+    .unwrap();
     conn.execute(
-        "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256) VALUES (?1,?2,?3,'reserved:prefrontal-core','head','H','scope','permanent',0,?4,?5)",
-        rusqlite::params![grant_id, name, incarnation, now, "0".repeat(64)],
+        "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,covered) VALUES (?1,?2,?3,'reserved:prefrontal-core','head','H','scope','permanent',0,?4,?5,?6)",
+        rusqlite::params![grant_id, name, incarnation, now, "0".repeat(64), covered],
     )
     .unwrap();
     drop(conn);

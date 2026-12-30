@@ -31,17 +31,7 @@ fn switch_seed_on_machine(f: &Fixture, machine: &str, heads: usize, now: i64) ->
         })
         .collect();
     for head in &verified {
-        f.rig
-            .db()
-            .execute(
-                "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
-                     scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
-                     envelope_sha256, agent_id)
-                 SELECT ?1, name, incarnation, 'reserved:prefrontal', 'head', 'H', 'scope',
-                        'permanent', 0, 1, 'hash', ?1 FROM agent_secrets WHERE name = 'review-key'",
-                [&head.agent_id],
-            )
-            .unwrap();
+        review_key_grant(&f.rig.db(), &head.agent_id, Some(&head.agent_id), "hash");
     }
     let guard = FleetRecordGuard::new(machine.into());
     let preparation = guard

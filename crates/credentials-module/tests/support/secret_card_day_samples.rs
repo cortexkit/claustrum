@@ -245,17 +245,7 @@ async fn a_request_whose_card_the_module_files_waits_a_day_only_if_the_module_de
 
 /// Give conversation `H` a lasting permission for the key.
 fn permit(fixture: &Fixture) {
-    fixture
-        .rig
-        .db()
-        .execute(
-            "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind,
-                 scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256)
-             SELECT 'lasting', name, incarnation, 'reserved:prefrontal', 'head', 'H', 'scope',
-                 'permanent', 0, 1, 'fixture' FROM agent_secrets WHERE name = 'review-key'",
-            [],
-        )
-        .unwrap();
+    review_key_grant(&fixture.rig.db(), "lasting", None, "fixture");
 }
 
 /// A repeat keeps its request, whatever the module can do by then, and a permission needs no

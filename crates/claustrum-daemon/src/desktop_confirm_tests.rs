@@ -763,11 +763,13 @@ fn seed_api(rig: &Rig, name: &str, n: u8) {
     let material =
         SecretMaterial::ApiKey(credentials_core::secret::Secret::new(b"fixture".to_vec()));
     let sealed = agent_secret::seal(&key, &incarnation, name, &scope, &material).unwrap();
-    db(rig).execute(
+    let conn = db(rig);
+    conn.execute(
         "INSERT INTO agent_secrets (name,kind,incarnation,state,host,location,record_version,key_id,envelope,created_at_ms) \
          VALUES (?1,'agent_api_key',?2,'active',?3,'authorization_bearer',1,?4,?5,?6)",
         rusqlite::params![name, incarnation, api_host(), key.key_id().to_hex(), sealed, NOW],
     ).unwrap();
+    credentials_core::test_support::secret_fixtures::seed_website_rules(&conn, name).unwrap();
 }
 
 fn api_host() -> String {

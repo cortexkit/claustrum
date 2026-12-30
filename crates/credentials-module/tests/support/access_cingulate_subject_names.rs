@@ -190,13 +190,19 @@ async fn switch_fixture() -> (Fixture, String) {
         [MIGRATION_FLEET],
     )
     .unwrap();
-    db.execute(
-        "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
-             scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
-             envelope_sha256, agent_id)
-         SELECT 'grant-agent', name, incarnation, 'reserved:prefrontal', 'head', 'H', 'scope',
-                'permanent', 0, 1, 'hash', ?1 FROM agent_secrets WHERE name = 'review-key'",
-        [AGENTS[0]],
+    review_key_grant(&db, "grant-agent", Some(AGENTS[0]), "hash");
+    let review_incarnation: String = db
+        .query_row(
+            "SELECT incarnation FROM agent_secrets WHERE name='review-key'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let covered = credentials_core::test_support::secret_fixtures::website_review(
+        &db,
+        "review-key",
+        &review_incarnation,
+        None,
     )
     .unwrap();
     for (n, methods) in [
@@ -211,15 +217,16 @@ async fn switch_fixture() -> (Fixture, String) {
         db.execute(
             "INSERT INTO secret_flow_grants (grant_id, secret_name, incarnation, flow_id,
                  flow_version, flow_code_hash, flow_install_id, methods, granted_at_ms,
-                 envelope_sha256)
-             SELECT ?1, name, incarnation, ?2, 1, ?3, ?4, ?5, 1, 'hash'
+                  envelope_sha256, covered)
+              SELECT ?1, name, incarnation, ?2, 1, ?3, ?4, ?5, 1, 'hash', ?6
                FROM agent_secrets WHERE name = 'review-key'",
             rusqlite::params![
                 format!("grant-flow-{n}"),
                 format!("example-flow-{n}"),
                 format!("{n}").repeat(64),
                 format!("install-example-{n}"),
-                methods
+                methods,
+                covered
             ],
         )
         .unwrap();

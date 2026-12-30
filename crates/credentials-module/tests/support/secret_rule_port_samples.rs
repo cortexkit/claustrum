@@ -205,15 +205,11 @@ impl Rig {
             .unwrap();
         let material = agent_secret::open(&self.master, &old, name, scope, &blob).unwrap();
         let blob = agent_secret::seal(&self.master, &new, name, scope, &material).unwrap();
-        self.sql
-            .execute(
-                "UPDATE agent_secrets SET incarnation=?1, envelope=?2 WHERE name=?3",
-                rusqlite::params![new, blob, name],
-            )
+        let tx = self.sql.transaction().unwrap();
+        credentials_core::test_support::secret_fixtures::pin_incarnation(&tx, name, &new, Some(&blob)).unwrap();
+        tx.execute("UPDATE secret_deposit_tombstones SET incarnation=?1 WHERE incarnation=?2", [&new, &old])
             .unwrap();
-        self.sql
-            .execute("UPDATE secret_deposit_tombstones SET incarnation=?1 WHERE incarnation=?2", [&new, &old])
-            .unwrap();
+        tx.commit().unwrap();
         reply["incarnation"] = json!(new);
     }
 

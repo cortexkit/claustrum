@@ -31,15 +31,16 @@ fn pin_secret_incarnation(rig: &Rig) {
         b"fixture-key".to_vec(),
     ));
     let sealed = agent_secret::seal(&key, INCARNATION, "review-key", &scope, &material).unwrap();
-    assert_eq!(
-        rig.db()
-            .execute(
-                "UPDATE agent_secrets SET incarnation=?1, envelope=?2 WHERE name='review-key'",
-                params![INCARNATION, sealed],
-            )
-            .unwrap(),
-        1
-    );
+    let mut conn = rig.db();
+    let tx = conn.transaction().unwrap();
+    credentials_core::test_support::secret_fixtures::pin_incarnation(
+        &tx,
+        "review-key",
+        INCARNATION,
+        Some(&sealed),
+    )
+    .unwrap();
+    tx.commit().unwrap();
 }
 
 /// Replace the random part of the handler's request id before the filing pass sends it.

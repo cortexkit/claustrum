@@ -103,20 +103,7 @@ async fn routed(f: &Fixture, channel: u16, method: &str, params: Value) -> Value
 
 /// A permission as the old mode stores it, given to an agent on this computer.
 fn approve_old_permission(f: &Fixture) {
-    let written = f
-        .rig
-        .db()
-        .execute(
-            "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
-                 scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
-                 envelope_sha256, agent_id)
-             SELECT 'old', name, incarnation, 'reserved:prefrontal', 'head', 'H', 'scope',
-                    'permanent', 0, 1, 'hash', 'review-agent'
-               FROM agent_secrets WHERE name = 'review-key'",
-            [],
-        )
-        .unwrap();
-    assert_eq!(written, 1);
+    review_key_grant(&f.rig.db(), "old", Some("review-agent"), "hash");
 }
 
 #[tokio::test]

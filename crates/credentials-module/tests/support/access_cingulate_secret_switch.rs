@@ -78,15 +78,7 @@ pub(super) async fn ready() -> Fixture {
     )
     .unwrap();
     for agent in HEADS.iter().map(|(id, _)| *id).chain([GONE_AGENT]) {
-        db.execute(
-            "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
-                 scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
-                 envelope_sha256, agent_id)
-             SELECT ?1, name, incarnation, 'reserved:prefrontal', 'head', 'H', 'scope',
-                    'permanent', 0, 1, 'hash', ?1 FROM agent_secrets WHERE name = 'review-key'",
-            [agent],
-        )
-        .unwrap();
+        review_key_grant(&db, agent, Some(agent), "hash");
     }
     f.rig
         .store

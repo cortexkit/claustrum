@@ -259,6 +259,78 @@ fn seed_review_key(f: &Fixture) {
     seed_service_key(f, "review-key", None);
 }
 
+fn review_key_grant(conn: &rusqlite::Connection, id: &str, agent: Option<&str>, hash: &str) {
+    let incarnation: String = conn
+        .query_row(
+            "SELECT incarnation FROM agent_secrets WHERE name='review-key'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let covered = credentials_core::test_support::secret_fixtures::website_review(
+        conn,
+        "review-key",
+        &incarnation,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        conn.execute(
+            "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
+             scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
+             envelope_sha256, agent_id, covered)
+         VALUES (?1, 'review-key', ?2, 'reserved:prefrontal', 'head', 'H', 'scope',
+                 'permanent', 0, 1, ?3, ?4, ?5)",
+            rusqlite::params![id, incarnation, hash, agent, covered],
+        )
+        .unwrap(),
+        1
+    );
+}
+
+fn edit_and_restore_review_key(f: &Fixture, temporary_prefix: &str) {
+    use credentials_core::store::{SecretEdit, SecretEditOutcome};
+    let (incarnation, revision): (String, i64) = f
+        .rig
+        .db()
+        .query_row(
+            "SELECT incarnation, revision FROM agent_secrets WHERE name='review-key'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let revision = u64::try_from(revision).unwrap();
+    let admit = |_: &rusqlite::Connection| Ok(());
+    for (n, prefix) in [temporary_prefix, "/repos"].into_iter().enumerate() {
+        let scope = json!({"host":"x.test", "path_prefix":prefix});
+        let edit_id = format!("01HF7YAT00{n:016}");
+        let edit = SecretEdit {
+            edit_id: &edit_id,
+            name: "review-key",
+            incarnation: &incarnation,
+            revision: revision + n as u64,
+            scope: Some(&scope),
+            material_b64url: None,
+            items: None,
+        };
+        let SecretEditOutcome::Confirm(review) = f
+            .rig
+            .store
+            .review_secret_edit(&edit, "fixture", &admit)
+            .unwrap()
+        else {
+            panic!("a changed website scope needs confirmation");
+        };
+        let reply = f
+            .rig
+            .store
+            .commit_secret_edit(&edit, "fixture", &review, &admit)
+            .unwrap();
+        assert_eq!(reply.incarnation, incarnation);
+        assert_eq!(reply.revision, edit.revision + 1);
+    }
+}
+
 fn seed_service_key(f: &Fixture, name: &str, port: Option<u16>) {
     use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
     f.rig
@@ -823,14 +895,7 @@ async fn fleet_agent_card_local_identities_and_destination_revert_stay_independe
 
     // Both edits occur without a use in between. Comparing only the current destination
     // when an answer arrives would see the original destination and miss the invalidation.
-    f.rig
-        .db()
-        .execute_batch(
-            "BEGIN;
-        UPDATE agent_secrets SET path_prefix='/elsewhere' WHERE name='review-key';
-        UPDATE agent_secrets SET path_prefix='/repos' WHERE name='review-key'; COMMIT;",
-        )
-        .unwrap();
+    edit_and_restore_review_key(&f, "/elsewhere");
     let active = |subject| {
         f.rig.db().query_row(
             "SELECT count(*) FROM secret_agent_cards WHERE secret_name=?1 AND active=1",

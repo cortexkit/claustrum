@@ -567,3 +567,7 @@ pub(super) fn clear_release_replies(
 #[cfg(test)]
 #[path = "store_secret_edit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_secret_edit_rules_tests.rs"]
+mod rules_tests;

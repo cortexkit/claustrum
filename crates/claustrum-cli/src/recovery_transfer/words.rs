@@ -215,7 +215,7 @@ fn recovery_transfer_interrupted() -> String {
 }
 
 fn recovery_no_approver(computer: &str) -> String {
-    format!("Nobody can approve this on {computer} right now. Open Alfonso there and try again.")
+    format!("Nobody can approve this on {computer} right now. Open Alfonso there, update it if you can, and try again.")
 }
 
 fn recovery_peer_unreachable(computer: &str) -> String {

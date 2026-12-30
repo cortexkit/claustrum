@@ -393,7 +393,7 @@ async fn a_recovery_forgets_the_arrivals_with_the_held_records() {
 async fn an_answered_card_waits_with_its_held_answer() {
     use crate::agent_secret::{fleet_approval_statement, SecretSender, SecretUse, UseTarget};
 
-    for answered in [true, false] {
+    for (answered, paired_again) in [(true, false), (true, true), (false, false)] {
         let (_dir, _, store) = secret_rig();
         seed_secret(&store);
         let guard = FleetRecordGuard::new(MACHINE.into());
@@ -514,15 +514,31 @@ async fn an_answered_card_waits_with_its_held_answer() {
                 .unwrap()
         };
         const OPEN: &str = "SELECT count(*) FROM secret_agent_cards WHERE active = 1";
+        if paired_again {
+            // The device was removed and came back after the card was filed.
+            store
+                .with_fleet_record_transaction(|tx| {
+                    tx.test_execute(
+                        "UPDATE fleet_counted_device_keys SET registration_generation = 1",
+                        [],
+                    )
+                })
+                .unwrap();
+        }
         store.sweep_agent_card_filings(deadline + 1, false).unwrap();
         assert_eq!(cards(OPEN), i64::from(answered));
         look(&store, LATER, vec![public(&signer(), None)]).await;
-        let expected = if answered {
+        let expected = if answered && !paired_again {
             applied()
         } else {
             answer("not_prepared")
         };
-        assert_eq!(held(&store, &key), expected, "{answered}");
+        assert_eq!(held(&store, &key), expected, "{answered} {paired_again}");
+        // An applied answer's card closes with the next sweep. An answer that never counts
+        // closes its card right away, so the next call can ask again at once.
+        if paired_again {
+            assert_eq!(cards(OPEN), 0);
+        }
         store.sweep_agent_card_filings(LATER as i64, false).unwrap();
         assert_eq!(cards(OPEN), 0);
         assert_eq!(cards("SELECT count(*) FROM secret_pending_answers"), 0);

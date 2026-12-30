@@ -138,15 +138,7 @@ pub(in crate::store) fn key_may_answer(
     request_id: &str,
     fingerprint: &str,
 ) -> rusqlite::Result<bool> {
-    let current: Option<i64> = conn
-        .query_row(
-            "SELECT registration_generation FROM fleet_counted_device_keys
-              WHERE fingerprint = ?1 AND state = 'counting' AND answer_since_ms IS NOT NULL",
-            [fingerprint],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(current) = current else {
+    let Some(current) = answering_generation(conn, fingerprint)? else {
         return Ok(false);
     };
     let at_filing: Option<i64> = conn
@@ -164,6 +156,20 @@ pub(in crate::store) fn key_may_answer(
             && filing_recorded_keys(conn, request_id)?
             && filed_after_last_recovery(conn, request_id)?),
     }
+}
+
+/// The registration generation of a key that counts as an answering device now.
+pub(in crate::store) fn answering_generation(
+    conn: &Connection,
+    fingerprint: &str,
+) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT registration_generation FROM fleet_counted_device_keys
+          WHERE fingerprint = ?1 AND state = 'counting' AND answer_since_ms IS NOT NULL",
+        [fingerprint],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// Whether a removal of this key is on record. The generation alone does not show a removal

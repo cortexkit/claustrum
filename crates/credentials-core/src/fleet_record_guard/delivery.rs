@@ -300,21 +300,20 @@ pub(super) fn settle_held(
         let selected = pinned_here.is_none_or(|hash| hash == container.hash);
         let record =
             Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        let pending_answer_may_apply = if let Some(Signer::Device { fingerprint }) = &record.signer
-        {
+        // The card this container answers, if its signer's key may not answer that card.
+        let mut unanswerable = None;
+        if let Some(Signer::Device { fingerprint }) = &record.signer {
             if let Some(request) = tx.pending_card_answer_request(key, &container.hash)? {
                 if tx.records_only_answer_key(fingerprint)? {
                     // The device period may have ended since Approvals passed on the answer.
                     tx.discard_records_only_card_answer(&request, key, &container.hash)?;
                     return Ok(Some(answer("answer_pending")));
                 }
-                tx.key_may_answer(&request, fingerprint)?
-            } else {
-                true
+                if !tx.key_may_answer(&request, fingerprint)? {
+                    unanswerable = Some((request, fingerprint.clone()));
+                }
             }
-        } else {
-            true
-        };
+        }
         let payload = match record.stage_one(env) {
             Ok(payload) => payload,
             Err(code @ ("display_mismatch" | "keep_existing_not_covered")) => {
@@ -375,8 +374,19 @@ pub(super) fn settle_held(
                     first_apply: record.header.kind == Kind::Grant && !past_deadline,
                 },
             )?;
+            if let Some((request, fingerprint)) = unanswerable.as_ref().filter(|_| result.is_ok()) {
+                // A key that isn't counted yet may still become one that answers. A device
+                // that was removed and came back after the card was filed never may, so its
+                // answer ends the card and the next call can ask again.
+                if tx.answering_key(fingerprint)? {
+                    tx.reject_card_answer(request)?;
+                    let refusal = answer("not_prepared");
+                    tx.finalize(key, &container.hash, &refusal)?;
+                    return Ok(Some(refusal));
+                }
+            }
             match result {
-                Ok(_) if !pending_answer_may_apply => "answer_pending",
+                Ok(_) if unanswerable.is_some() => "answer_pending",
                 Ok(verified) => {
                     if env.waiting_bounds {
                         tx.note_container_key_checked(key, &container.hash)?;

@@ -637,6 +637,15 @@ impl FleetRecordTransaction<'_, '_> {
         super::approval::key_may_answer(self.connection(), request_id, fingerprint)
     }
 
+    pub(crate) fn answering_key(&self, fingerprint: &str) -> rusqlite::Result<bool> {
+        super::approval::answering_generation(self.connection(), fingerprint)
+            .map(|generation| generation.is_some())
+    }
+
+    pub(crate) fn reject_card_answer(&self, request_id: &str) -> rusqlite::Result<()> {
+        answers::reject(self.transaction(), request_id)
+    }
+
     /// A bad signature concerns one container; a final record refusal concerns every
     /// signature on these record bytes. Neither is evidence against another digest.
     pub(crate) fn void_pinned_card_answer(

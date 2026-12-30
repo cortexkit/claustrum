@@ -409,14 +409,26 @@ fn own_apps_key_is_unknown_to_secret_approve_until_first_device_setup() {
     );
     assert!(card_active(&store, &request));
     assert_eq!(grants(&store), 0);
+    let may_answer = || {
+        let id = request["request_id"].as_str().unwrap();
+        store
+            .with_fleet_record_transaction(|tx| tx.key_may_answer(id, &key_fp(&app)))
+            .unwrap()
+    };
+    assert!(!may_answer());
 
+    // The computer lists its app anew. That isn't a removal of an answering device, so the
+    // app can still be set up for this card.
+    observe_with_own_apps(&store, &[(&consent(), 100)], &[(&app, 125)], 135);
+    assert!(!may_answer());
     let book = observe_with_own_apps(
         &store,
         &[(&consent(), 100), (&app, 140)],
-        &[(&app, 120)],
+        &[(&app, 125)],
         145,
     );
-    assert_eq!(book[&key_fp(&app)].registered_at_ms, 120);
+    assert_eq!(book[&key_fp(&app)].registered_at_ms, 125);
+    assert!(may_answer());
     assert_eq!(
         approve_as(&store, &app, &[&request], "once"),
         granted(&[&request])

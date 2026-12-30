@@ -2870,7 +2870,7 @@ impl EncryptedStore {
                         pins = self.finish_flow_pin_replacement(tx, super::flow_entries::FlowPinChange {
                             id, old_incarnation: &incarnation, new_incarnation: &incarnation,
                             previous: current.as_ref(), next: &record, actor: &acceptance.sender_member,
-                        }, approval.confirmed_flow_pins())?;
+                        })?;
                     }
                     self.end_transfers_if_value_changed_tx(tx, id, current.as_ref(), &record)?;
                     (current_version as u64).saturating_add(1)

@@ -216,7 +216,6 @@ impl AdminSurface {
                     binds: &self.binds,
                     effects,
                     op,
-                    flow_pins: None,
                 };
                 let new = NewLoginMove {
                     move_id: &move_id,

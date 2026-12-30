@@ -224,37 +224,11 @@ impl EntryPin {
     }
 }
 
-/// A snapshot of the live grants, fleet permissions and bindings presented for operator
-/// confirmation. The recording transaction compares it with the pins that actually precede
-/// the write.
-#[derive(PartialEq, Eq)]
-pub struct FlowPinCarryPlan {
-    pin: EntryPin,
-    grant_ids: Vec<String>,
-    bindings: Vec<(String, String)>,
+struct FlowPinCarry {
     /// The grant id and row key of each fleet permission.
     fleet_rows: Vec<(String, String)>,
     /// How many installed automations these are, each counted once.
     count: usize,
-}
-
-impl FlowPinCarryPlan {
-    pub fn count(&self) -> usize {
-        self.count
-    }
-
-    pub fn summary(&self) -> String {
-        super::store_agent_secrets::desktop::summary(
-            &[
-                "Replace ",
-                &format!(
-                    " and keep {} using the new key.",
-                    flow_automations(self.count)
-                ),
-            ],
-            &[&self.pin.id],
-        )
-    }
 }
 
 pub(in crate::store) fn flow_automations(count: usize) -> String {
@@ -270,15 +244,12 @@ pub(in crate::store) fn flow_automations(count: usize) -> String {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FlowPinReplacement {
     kept: usize,
-    waiting: usize,
 }
 
 impl FlowPinReplacement {
     pub fn report(self, reply: &mut Value) {
         if self.kept > 0 {
             reply["automations_kept"] = json!(self.kept);
-        } else if self.waiting > 0 {
-            reply["automations_waiting"] = json!(self.waiting);
         }
     }
 }
@@ -293,16 +264,15 @@ pub(super) struct FlowPinChange<'a> {
 }
 
 impl EncryptedStore {
-    /// Plan only real pin changes. A token key also changes incarnation, so its
-    /// replacement can affect automations even when its field set is unchanged.
-    pub fn plan_flow_pin_carry(
+    /// Estimate the number of automations for a replacement question that is already needed.
+    pub fn count_automations_for_replacement(
         &self,
         id: &str,
         incoming: Option<&VaultRecord>,
-    ) -> Result<Option<FlowPinCarryPlan>, StoreOpError> {
+    ) -> Result<usize, StoreOpError> {
         self.with_fleet_record_read(|records| {
             let Some((pin, kind)) = self.local_flow_entry(records.connection(), id, false)? else {
-                return Ok(None);
+                return Ok(0);
             };
             if !matches!(kind, CredentialKind::ApiKey | CredentialKind::TokenKey)
                 || incoming.is_some_and(|record| {
@@ -315,10 +285,9 @@ impl EncryptedStore {
                                 ))
                 })
             {
-                return Ok(None);
+                return Ok(0);
             }
-            let plan = read_carry_plan(records, pin)?;
-            Ok((plan.count > 0).then_some(plan))
+            Ok(read_flow_pin_carry(records, &pin)?.count)
         })
     }
 
@@ -326,7 +295,6 @@ impl EncryptedStore {
         &self,
         tx: &Transaction<'_>,
         change: FlowPinChange<'_>,
-        confirmed: Option<&FlowPinCarryPlan>,
     ) -> rusqlite::Result<FlowPinReplacement> {
         let FlowPinChange {
             id,
@@ -338,16 +306,23 @@ impl EncryptedStore {
         } = change;
         let old_fp = previous
             .map(|record| audit::payload_fingerprint(&self.audit_key, record.payload.expose()));
+        let carry_fingerprint = old_fp.filter(|_| {
+            matches!(next.kind, CredentialKind::ApiKey | CredentialKind::TokenKey)
+                && previous.is_some_and(|record| record.kind == next.kind)
+        });
         let new_fp = audit::payload_fingerprint(&self.audit_key, next.payload.expose());
-        if old_fp == Some(new_fp) && old_incarnation == new_incarnation {
+        if old_fp == Some(new_fp)
+            && old_incarnation == new_incarnation
+            && previous.is_some_and(|record| record.kind == next.kind)
+        {
             return Ok(FlowPinReplacement::default());
         }
 
-        let plan = old_fp
+        let carrying = carry_fingerprint
             .map(|old_fp| {
-                read_carry_plan(
+                read_flow_pin_carry(
                     &FleetRecordTransaction::for_read(tx, self),
-                    EntryPin {
+                    &EntryPin {
                         id: id.into(),
                         incarnation: old_incarnation.into(),
                         fingerprint: old_fp.to_vec(),
@@ -356,21 +331,18 @@ impl EncryptedStore {
                 )
             })
             .transpose()?;
-        let carrying = plan
-            .as_ref()
-            .filter(|plan| plan.count > 0 && confirmed == Some(*plan));
         // This stops every fleet permission on the key, also those that a carry must not
-        // bring back, so it runs after the plan has read which of them still serve.
+        // bring back, so it runs after looking up which permissions still hold the old pin.
         invalidate_credential_pin(tx, id)?;
 
         // Never retarget an outstanding approval statement or revive a stale pin.
         tx.execute("UPDATE flow_entry_requests SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0", params![id, old_incarnation])?;
-        let carry_fingerprint = carrying.map(|plan| plan.pin.fingerprint.as_slice());
+        let carry_fingerprint = carry_fingerprint.as_ref().map(|fp| fp.as_slice());
         tx.execute("UPDATE flow_entry_grants SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0 AND (?3 IS NULL OR fingerprint!=?3)", params![id, old_incarnation, carry_fingerprint])?;
         tx.execute("UPDATE flow_connect_bindings SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0 AND (?3 IS NULL OR fingerprint!=?3)", params![id, old_incarnation, carry_fingerprint])?;
 
         let mut outcome = FlowPinReplacement::default();
-        if let (Some(old_fp), Some(plan)) = (old_fp, carrying) {
+        if let (Some(old_fp), Some(carry)) = (old_fp, carrying) {
             let values = params![
                 id,
                 old_incarnation,
@@ -378,19 +350,22 @@ impl EncryptedStore {
                 new_incarnation,
                 new_fp.as_slice()
             ];
-            tx.execute(
+            let grants = tx.execute(
                 "UPDATE flow_entry_grants SET incarnation=?4, fingerprint=?5 \
                     WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0",
                 values,
             )?;
-            tx.execute(
+            let bindings = tx.execute(
                 "UPDATE flow_connect_bindings SET incarnation=?4, fingerprint=?5 \
                     WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0",
                 values,
             )?;
+            if grants == 0 && bindings == 0 && carry.fleet_rows.is_empty() {
+                return Ok(outcome);
+            }
             carry_credential_pin(
                 tx,
-                &plan.fleet_rows,
+                &carry.fleet_rows,
                 &EntryPin {
                     id: id.into(),
                     incarnation: new_incarnation.into(),
@@ -398,7 +373,7 @@ impl EncryptedStore {
                     replaced: false,
                 },
             )?;
-            let fields = format!("{}\n{}\n{}", hex32(&old_fp), hex32(&new_fp), plan.count);
+            let fields = format!("{}\n{}\n{}", hex32(&old_fp), hex32(&new_fp), carry.count);
             append_audit_tx(
                 tx,
                 &self.audit_key,
@@ -413,9 +388,7 @@ impl EncryptedStore {
                     alarm: None,
                 },
             )?;
-            outcome.kept = plan.count;
-        } else if let Some(plan) = plan {
-            outcome.waiting = plan.count;
+            outcome.kept = carry.count;
         }
         Ok(outcome)
     }
@@ -793,40 +766,30 @@ pub(in crate::store) fn connect_binding(
         .flatten())
 }
 
-fn read_carry_plan(
+fn read_flow_pin_carry(
     records: &FleetRecordTransaction<'_, '_>,
-    pin: EntryPin,
-) -> rusqlite::Result<FlowPinCarryPlan> {
+    pin: &EntryPin,
+) -> rusqlite::Result<FlowPinCarry> {
     let conn = records.connection();
     let values = params![pin.id, pin.incarnation, pin.fingerprint];
     let mut statement = conn.prepare(
-        "SELECT grant_id, flow_install_id FROM flow_entry_grants \
-         WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0 ORDER BY grant_id",
+        "SELECT flow_install_id FROM flow_entry_grants \
+         WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0",
     )?;
     let mut grants = statement.query(values)?;
-    let mut grant_ids = Vec::new();
     let mut installs = std::collections::BTreeSet::<String>::new();
     while let Some(grant) = grants.next()? {
-        grant_ids.push(grant.get(0)?);
-        installs.insert(grant.get(1)?);
+        installs.insert(grant.get(0)?);
     }
-    let mut statement = conn.prepare(
-        "SELECT provider, connect_ref FROM flow_connect_bindings \
-         WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0 ORDER BY provider, connect_ref",
-    )?;
-    let bindings = statement
-        .query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
     let now = u64::try_from(now_ms()).unwrap_or_default();
     let mut fleet_rows = Vec::new();
-    for row in flow_rows_with_pin(records, &pin, now)? {
-        installs.insert(row.flow.install_id);
+    for (row, destination_changed) in flow_rows_with_pin(records, pin, now)? {
+        if !destination_changed {
+            installs.insert(row.flow.install_id);
+        }
         fleet_rows.push((row.record_id, row.row_key));
     }
-    Ok(FlowPinCarryPlan {
-        pin,
-        grant_ids,
-        bindings,
+    Ok(FlowPinCarry {
         fleet_rows,
         count: installs.len(),
     })

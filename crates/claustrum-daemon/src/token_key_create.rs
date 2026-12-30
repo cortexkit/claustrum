@@ -16,7 +16,6 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     admin_surface::AdminSurface,
-    desktop_confirm::confirm_flow_pin_carry,
     login_daemon::{advertise_media_choice, key_created_reply},
     operator_admission::{store_refusal, OperatorBind},
     secret_phone::valid_label,
@@ -227,24 +226,20 @@ pub(crate) async fn create(
         Err(_) => return wrap_result(store_error()),
     };
     let engine = admin.login_engine();
-    let flow_pins = if request.replace {
+    if request.replace {
         let store = Arc::clone(engine.store());
         let id = request.id.clone();
         let items = request.items.clone();
-        let plan = match tokio::task::spawn_blocking(move || {
-            store.check_credential_sync_change(&id, items.as_deref())?;
-            store.plan_flow_pin_carry(&id, None)
+        match tokio::task::spawn_blocking(move || {
+            store.check_credential_sync_change(&id, items.as_deref())
         })
         .await
         {
-            Ok(Ok(plan)) => plan,
+            Ok(Ok(())) => {}
             Ok(Err(error)) => return wrap_result(store_refusal(&error)),
             Err(_) => return wrap_result(store_error()),
-        };
-        confirm_flow_pin_carry(admin.desktop_confirmation(), route, "key.create", plan).await
-    } else {
-        None
-    };
+        }
+    }
     let guard = engine.acquire_admin_lock(&request.id).await;
     let store = Arc::clone(engine.store());
     let Some(worker) = bind.while_live(&routes.0, || {
@@ -254,7 +249,7 @@ pub(crate) async fn create(
                 &store,
                 PROVIDER_CATALOG,
                 &format!("conn-{}", route.0),
-                ApprovalGuard::EXEMPT.with_confirmed_flow_pins(flow_pins.as_ref()),
+                ApprovalGuard::EXEMPT,
             )
         })
     }) else {

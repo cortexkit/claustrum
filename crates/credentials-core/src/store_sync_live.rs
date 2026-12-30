@@ -25,6 +25,7 @@ struct CredentialFields<'a> {
     plan: Option<SyncPlan>,
     charge_basis: Option<charge_basis_store::SyncChargeBasis>,
     account_id: Option<String>,
+    lineage: Option<String>,
     refresh_adapter: Option<serde::de::IgnoredAny>,
     oauth: Option<serde::de::IgnoredAny>,
     #[serde(default)]
@@ -60,7 +61,6 @@ struct SecretFields<'a> {
     _rule_ids: Option<serde::de::IgnoredAny>,
 }
 
-#[derive(PartialEq, Eq)]
 pub(super) struct CredentialValue {
     record: VaultRecord,
     label: Option<String>,
@@ -70,6 +70,7 @@ pub(super) struct CredentialValue {
     plan: Option<SyncPlan>,
     charge_basis: Option<charge_basis_store::SyncChargeBasis>,
     account_id: Option<String>,
+    lineage: Option<String>,
 }
 
 pub(super) enum SyncValue {
@@ -115,13 +116,8 @@ impl SyncValue {
     /// describe a change to the credential.
     pub(super) fn same_version_value(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Credential(a), Self::Credential(b))
-                if a.account_id.is_none() || b.account_id.is_none() =>
-            {
-                a.equal_but_for_account_id(b)
-            }
+            (Self::Credential(a), Self::Credential(b)) => a.compatible_version(b),
             (Self::Secret(..), Self::Secret(..)) => self.equal_group(other),
-            (Self::Credential(a), Self::Credential(b)) => a == b,
             (Self::Waiting(a), Self::Waiting(b)) => a == b,
             _ => false,
         }
@@ -129,7 +125,7 @@ impl SyncValue {
 }
 
 impl CredentialValue {
-    fn equal_but_for_account_id(&self, other: &Self) -> bool {
+    fn compatible_version(&self, other: &Self) -> bool {
         self.record == other.record
             && self.label == other.label
             && self.categories == other.categories
@@ -137,10 +133,20 @@ impl CredentialValue {
             && self.gateway == other.gateway
             && self.plan == other.plan
             && self.charge_basis == other.charge_basis
+            && compatible_optional(&self.account_id, &other.account_id)
+            && compatible_optional(&self.lineage, &other.lineage)
+    }
+
+    fn effective_lineage<'a>(&'a self, item_id: &'a str) -> &'a str {
+        self.lineage.as_deref().unwrap_or(item_id)
     }
 }
 
-pub(super) fn kind_changed(old: &Value, new: &Value) -> bool {
+fn compatible_optional<T: Eq>(a: &Option<T>, b: &Option<T>) -> bool {
+    a.is_none() || b.is_none() || a == b
+}
+
+pub(in crate::store) fn kind_changed(old: &Value, new: &Value) -> bool {
     old.get("kind") != new.get("kind")
 }
 
@@ -222,6 +228,11 @@ fn read_value(name: &ItemName, value: &Value) -> Option<SyncValue> {
         Domain::Credential => {
             let fields = CredentialFields::deserialize(value).ok()?;
             if !token_keys::token_key_kind_matches_id(id, fields.kind)
+                || value.get("lineage").is_some_and(|value| {
+                    !value
+                        .as_str()
+                        .is_some_and(crate::federation::is_lower_hex_16_bytes)
+                })
                 || !sync_local::credential_kind_syncs(id, fields.kind)
                 || fields.refresh_adapter.is_some()
                 || fields.oauth.is_some()
@@ -299,6 +310,7 @@ fn read_value(name: &ItemName, value: &Value) -> Option<SyncValue> {
                 plan: fields.plan,
                 charge_basis: fields.charge_basis,
                 account_id: fields.account_id,
+                lineage: fields.lineage,
             })))
         }
         Domain::Secret => {
@@ -1902,7 +1914,7 @@ impl EncryptedStore {
                     Some(SyncValue::Credential(old)) => Some(old.as_ref()),
                     _ => None,
                 };
-                self.sync_credential_tx(tx, id, winner.owner, value, old_value, apply.now)?
+                self.sync_credential_tx(tx, id, winner, value, old_value, apply.now)?
             }
             SyncValue::Secret(scope, material, members) => {
                 if let Some(row) = local_programs::row_name(tx, id)? {
@@ -1941,8 +1953,12 @@ impl EncryptedStore {
             SyncValue::Waiting(_) => return Ok(false),
         };
         associate_backing_tx(tx, name.as_name(), &winner.id)?;
-        if name.domain == Domain::Secret {
-            super::replacement::finish(tx, id)?;
+        match &winner.value {
+            SyncValue::Credential(value) => {
+                remember_credential_lineage(tx, id, Some(value.effective_lineage(&winner.id)))?;
+            }
+            SyncValue::Secret(..) => super::replacement::finish(tx, id)?,
+            SyncValue::Waiting(_) => {}
         }
         if let Some(writer_box) = apply.writer_box.filter(|_| changed) {
             let op = if matches!(current, RowValue::Unreadable) {
@@ -2008,7 +2024,7 @@ impl EncryptedStore {
         &self,
         tx: &Transaction<'_>,
         id: &str,
-        owner: &str,
+        winner: &Candidate<'_>,
         next: &CredentialValue,
         old: Option<&CredentialValue>,
         now: i64,
@@ -2043,10 +2059,10 @@ impl EncryptedStore {
             {
                 return Ok(false);
             }
-            let (version, blob): (u64, Vec<u8>) = tx.query_row(
-                "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+            let (version, blob, incarnation): (u64, Vec<u8>, String) = tx.query_row(
+                "SELECT record_version, envelope, incarnation FROM credentials WHERE credential_id = ?1",
                 [id],
-                |r| Ok((get_sql_uint(r, 0)?, r.get(1)?)),
+                |r| Ok((get_sql_uint(r, 0)?, r.get(1)?, r.get(2)?)),
             )?;
             let old = envelope::open(
                 &self.key,
@@ -2062,17 +2078,31 @@ impl EncryptedStore {
             record.record_version = version
                 .checked_add(1)
                 .ok_or_else(|| rusqlite_err("sync credential version exhausted"))?;
-            record.source = old.source;
+            record.source.clone_from(&old.source);
             if equal_payload {
-                record.identity = account_id::received_identity(old.identity, &next.account_id);
-                record.detected_plan = old.detected_plan;
+                record.identity =
+                    account_id::received_identity(old.identity.clone(), &next.account_id);
+                record.detected_plan.clone_from(&old.detected_plan);
                 record.detected_plan_tier_observed_at_ms = old.detected_plan_tier_observed_at_ms;
             }
             let blob = self
                 .seal_record(id, &record)
                 .map_err(|_| rusqlite_err("sync credential seal failed"))?;
             if !equal_payload {
-                super::fleet_records::secrets::invalidate_credential_pin(tx, id)?;
+                let continues = credential_backing(tx, id)?.is_some_and(|(item, lineage)| {
+                    item == winner.id || next.lineage.as_deref() == Some(lineage.as_str())
+                });
+                self.finish_flow_pin_replacement(
+                    tx,
+                    crate::store::flow_entries::FlowPinChange {
+                        id,
+                        old_incarnation: &incarnation,
+                        new_incarnation: &incarnation,
+                        previous: continues.then_some(&old),
+                        next: &record,
+                        actor: &format!("sync:{}", winner.owner),
+                    },
+                )?;
                 self.end_transfers_of_changed_credential_tx(tx, id)?;
             }
             // The state is this computer's own. Only a person here switches a key back
@@ -2111,7 +2141,7 @@ impl EncryptedStore {
                 .map_err(|_| rusqlite_err("sync credential insert failed"))?;
             tx.execute(
                 "UPDATE credentials SET created_by = ?2 WHERE credential_id = ?1",
-                params![id, format!("sync:{owner}")],
+                params![id, format!("sync:{}", winner.owner)],
             )?;
             if switched_off {
                 tx.execute(

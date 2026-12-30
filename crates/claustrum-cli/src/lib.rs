@@ -1847,8 +1847,7 @@ fn help_verb(verb: &str) -> String {
              api-key providers prompt for a key, validated before\n\
              storing where the provider offers a check; otherwise login says the key\n\
               was stored unchecked, and why.\n\
-              When replacing a key used by automations, the vault can ask the\n\
-              computer to confirm that they should keep using the new key.\n\
+               When you replace a key, its automations keep using the new key.\n\
              At the ask setting, new keys that would join the media group ask first\n\
              (default No). Without a terminal, skip the group.\n\
              If chats on this sign-in need a program that is missing, asks to install it.\n\
@@ -2290,8 +2289,7 @@ fn help_verb(verb: &str) -> String {
                If the id's service contains -gw-, no defaults are inherited and\n\
                --provider-id is a usage error; use ck auth set-providers instead.\n\
                Use ck auth login to add a provider key, with a check where available.\n\
-               When replacing a key used by automations, verify it's you on this computer\n\
-               to keep them working. Without that check, they need fresh approval.\n\
+                When you replace a key, its automations keep using the new key.\n\
                Replacing a synced key changes it on all your computers. Resolve different\n\
                 live values first. The CLI reads the latest set without an extra flag.\n\
                 --this-computer-only marks the key in the same write. On a synced\n\
@@ -3294,7 +3292,6 @@ fn commit_admin_over(
         op,
         "offline-cli",
         credentials_core::admin_approval::ApprovalContext::Offline,
-        None,
         None,
     )
     .map_err(CliError::offline_admin_error)
@@ -4938,7 +4935,6 @@ mod deposit_cli_tests {
             AdminOpBody::SecretPut(key),
             "offline-cli",
             credentials_core::admin_approval::ApprovalContext::Offline,
-            None,
             None,
         )
         .unwrap();

@@ -552,7 +552,6 @@ fn terminal_history_secret_revocation_uses_the_prechange_row_but_phone_and_appro
         "offline-cli",
         ApprovalContext::Offline,
         None,
-        None,
     )
     .unwrap();
     assert_eq!(result["outcome"], "revoked");

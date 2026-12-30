@@ -486,7 +486,7 @@ fn a_name_with_a_waiting_item_cannot_be_changed_here() {
         (
             "replace",
             store
-                .replace_login_key_reviewed(KEY, &record(b"x"), "t", Some(&reviewed), &[], None)
+                .replace_login_key_reviewed(KEY, &record(b"x"), "t", Some(&reviewed), &[])
                 .map(drop),
         ),
         (

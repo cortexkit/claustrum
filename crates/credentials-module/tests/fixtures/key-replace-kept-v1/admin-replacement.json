@@ -1,0 +1,10 @@
+{
+  "admin.op": {
+    "id": "apikey:openai:work",
+    "mode": "replace_unconditional",
+    "result": {
+      "automations_kept": 1,
+      "stored": true
+    }
+  }
+}

@@ -48,8 +48,16 @@ fn adopt_item_tx(
     bytes: Zeroizing<Vec<u8>>,
     created_at_ms: i64,
 ) -> rusqlite::Result<()> {
+    let credential_lineage = match name.as_name() {
+        SyncName::Credential(id) => credential_backing(tx, id)?.map(|(_, lineage)| lineage),
+        SyncName::Secret(_) => None,
+    };
     let unproven = secret_members::unproven(tx, name)?;
-    let bytes = if unproven {
+    let bytes = if let Some(lineage) = credential_lineage.as_deref() {
+        let value = serde_json::from_slice(&bytes)
+            .map_err(|_| rusqlite_err("could not read adopted credential value"))?;
+        with_credential_lineage(value, Some(lineage))?
+    } else if unproven {
         let mut value: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|_| rusqlite_err("could not read adopted secret value"))?;
         match adoption {
@@ -78,6 +86,9 @@ fn adopt_item_tx(
     let id = insert_owned_item_tx(tx, key, name.as_name(), created_at_ms, None, &bytes)?;
     set_source_tx(tx, &id, source)?;
     associate_backing_tx(tx, name.as_name(), &id)?;
+    if let SyncName::Credential(id) = name.as_name() {
+        remember_credential_lineage(tx, id, credential_lineage.as_deref())?;
+    }
     if unproven && matches!(adoption, Adoption::Recovery) {
         tx.execute(
             "UPDATE agent_secret_rules SET sync_id=NULL WHERE incarnation=(

@@ -364,10 +364,10 @@ mod scoped_watch {
                  "DELETE FROM sync_retired_items WHERE item_id = ?2 AND ?1 IS NOT NULL"),
                 ("INSERT INTO sync_held_rows VALUES ('credential', ?1, ?2, 'held-stream')",
                  "DELETE FROM sync_held_rows WHERE name = ?1 AND fingerprint = ?2"),
-                ("INSERT INTO sync_name_backing VALUES ('secret', ?1, ?2)",
+                ("INSERT INTO sync_name_backing (domain, name, item_id) VALUES ('secret', ?1, ?2)",
                  "DELETE FROM sync_name_backing WHERE domain = 'secret' AND name = ?1 AND item_id = ?2"),
                 ("DELETE FROM sync_name_backing WHERE domain = 'credential' AND name = ?1 AND item_id = ?2",
-                 "INSERT INTO sync_name_backing VALUES ('credential', ?1, ?2)"),
+                 "INSERT INTO sync_name_backing (domain, name, item_id) VALUES ('credential', ?1, ?2)"),
             ] {
                 assert_eq!(db.execute(damage, (KEY, &item)).unwrap(), 1);
                 assert!(row(&list(&a, 1).await, KEY).get("same_key").is_none(), "{damage}");

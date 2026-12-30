@@ -11,7 +11,7 @@ use crate::agent_secret::{SecretError, SecretFlowApproval, UseTarget};
 use crate::audit::AuditCtx;
 use crate::catalog::{ApiKeyProvider, PROVIDER_CATALOG};
 use crate::store::fleet_records::secrets::SecretPin;
-use crate::store::flow_entries::{EntryFlowError, FlowPinCarryPlan};
+use crate::store::flow_entries::EntryFlowError;
 use crate::store::{
     EntryFlowUse, EntryFlowUseSelector, SyncApplyOutcome, SyncReadContext, TokenKeyWriteMode,
 };
@@ -130,16 +130,17 @@ impl Vault {
         .await
     }
 
-    /// The plan to replace the OpenAI key by `bytes`.
-    fn plan(&self, bytes: &[u8]) -> Option<FlowPinCarryPlan> {
+    fn automation_count(&self, bytes: &[u8]) -> usize {
         self.store
-            .plan_flow_pin_carry(provider("openai").default_id, Some(&saved_key(bytes)))
+            .count_automations_for_replacement(
+                provider("openai").default_id,
+                Some(&saved_key(bytes)),
+            )
             .unwrap()
     }
 
-    /// Replace the OpenAI key. `confirmed` is the plan that the person said yes to. Returns
-    /// what the reply says about automations.
-    fn replace(&self, bytes: &[u8], confirmed: Option<&FlowPinCarryPlan>) -> Value {
+    /// Replace the OpenAI key and return what the reply says about automations.
+    fn replace(&self, bytes: &[u8]) -> Value {
         let (_, pins) = self
             .store
             .replace_login_key_reviewed(
@@ -148,7 +149,6 @@ impl Vault {
                 "conn-7",
                 None,
                 &[],
-                confirmed,
             )
             .unwrap();
         let mut reply = json!({});
@@ -158,6 +158,14 @@ impl Vault {
 
     /// The key that a run of the automation gets.
     async fn release(&self, call: &SecretFlowApproval) -> Result<Vec<u8>, EntryFlowError> {
+        self.release_at(call, NOW).await
+    }
+
+    async fn release_at(
+        &self,
+        call: &SecretFlowApproval,
+        now: i64,
+    ) -> Result<Vec<u8>, EntryFlowError> {
         let UseTarget::ApiKey { host, path, .. } = &call.target else {
             unreachable!()
         };
@@ -178,7 +186,7 @@ impl Vault {
         };
         let reply = self
             .store
-            .use_flow_entry_on_machine(&entry, PROVIDER_CATALOG, Some(MACHINE), || NOW)
+            .use_flow_entry_on_machine(&entry, PROVIDER_CATALOG, Some(MACHINE), || now)
             .await?;
         let released = reply["key_b64url"].as_str().unwrap();
         Ok(URL_SAFE_NO_PAD.decode(released).unwrap())
@@ -239,7 +247,7 @@ fn not_found() -> EntryFlowError {
 }
 
 #[tokio::test]
-async fn a_yes_moves_every_live_permission_of_both_kinds_to_the_new_key() {
+async fn replacement_moves_every_live_permission_of_both_kinds_to_the_new_key() {
     let vault = Vault::empty();
     let openai = provider("openai");
     trust_local_desktop(&vault.store);
@@ -268,19 +276,8 @@ async fn a_yes_moves_every_live_permission_of_both_kinds_to_the_new_key() {
     let listed = vault.listed();
     assert_eq!(listed.len(), 2);
 
-    let plan = vault.plan(NEXT).unwrap();
-    assert_eq!(plan.count(), 2);
-    assert_eq!(
-        plan.summary(),
-        format!(
-            "Replace {} and keep 2 automations using the new key.",
-            openai.default_id
-        )
-    );
-    assert_eq!(
-        vault.replace(NEXT, Some(&plan)),
-        json!({"automations_kept":2})
-    );
+    assert_eq!(vault.automation_count(NEXT), 2);
+    assert_eq!(vault.replace(NEXT), json!({"automations_kept":2}));
 
     for call in [&connected, &upgraded, &second] {
         assert_eq!(vault.release(call).await.unwrap(), NEXT);
@@ -313,12 +310,18 @@ async fn a_yes_moves_every_live_permission_of_both_kinds_to_the_new_key() {
 }
 
 #[tokio::test]
-async fn without_a_yes_the_permissions_wait_and_no_later_yes_revives_them() {
+async fn replacement_never_revives_a_permission_for_a_previously_replaced_key() {
     let vault = Vault::new();
     let (first, second) = (openai_call(INSTALL), openai_call(OTHER_INSTALL));
     let old = vault.allow_openai(INSTALL, 2).await;
-    vault.allow_openai(OTHER_INSTALL, 2).await;
-    assert_eq!(vault.replace(NEXT, None), json!({"automations_waiting":2}));
+    let other = vault.allow_openai(OTHER_INSTALL, 2).await;
+    for grant in [&old, &other] {
+        vault.sql(&format!(
+            "UPDATE fleet_secret_grant_use SET entry_replaced = 1 WHERE grant_id = '{}'",
+            grant.id
+        ));
+    }
+    assert_eq!(vault.replace(NEXT), json!({}));
     for call in [&first, &second] {
         assert_eq!(
             vault.release(call).await,
@@ -328,7 +331,7 @@ async fn without_a_yes_the_permissions_wait_and_no_later_yes_revives_them() {
     }
     // The person can still see and remove what they signed.
     assert_eq!(vault.listed().len(), 2);
-    assert!(vault.plan(THIRD).is_none());
+    assert_eq!(vault.automation_count(THIRD), 0);
 
     // The automation asks again. The new permission takes the place of the old one.
     let built = vault.prepare(&provider("openai"), &first, 10);
@@ -342,12 +345,8 @@ async fn without_a_yes_the_permissions_wait_and_no_later_yes_revives_them() {
 
     // Going back to the first key doesn't revive the permission that was given for it.
     for bytes in [THIRD, OLD] {
-        let plan = vault.plan(bytes).unwrap();
-        assert_eq!(plan.count(), 1);
-        assert_eq!(
-            vault.replace(bytes, Some(&plan)),
-            json!({"automations_kept":1})
-        );
+        assert_eq!(vault.automation_count(bytes), 1);
+        assert_eq!(vault.replace(bytes), json!({"automations_kept":1}));
         assert_eq!(vault.release(&first).await.unwrap(), bytes);
         assert_eq!(
             vault.release(&second).await,
@@ -358,14 +357,22 @@ async fn without_a_yes_the_permissions_wait_and_no_later_yes_revives_them() {
 }
 
 #[tokio::test]
-async fn a_held_or_removed_permission_is_neither_counted_nor_carried() {
+async fn a_destination_hold_keeps_its_pin_but_removed_and_expired_permissions_do_not() {
     let vault = Vault::new();
     let live = vault.allow_openai("install-live", 2).await;
     let held = vault.allow_openai("install-held", 2).await;
     let removed = vault.allow_openai("install-removed", 2).await;
+    let expired = vault.allow_openai("install-expired", 2).await;
     vault.sql(&format!(
         "UPDATE fleet_secret_grant_use SET destination_changed = 1 WHERE grant_id = '{}'",
         held.id
+    ));
+    let held_call = openai_call("install-held");
+    let held_status = vault.status(&held_call, NOW);
+    assert_eq!(vault.release(&held_call).await, Err(not_found()));
+    vault.sql(&format!(
+        "UPDATE fleet_accepted_grants SET expires_at_ms = 1 WHERE grant_id = '{}'",
+        expired.id
     ));
     assert_eq!(
         vault
@@ -377,23 +384,31 @@ async fn a_held_or_removed_permission_is_neither_counted_nor_carried() {
 
     // A vault from before the switch to fleet permissions never uses these rows.
     vault.sql("UPDATE secret_permission_state SET mode = 'forwarded'");
-    assert!(vault.plan(NEXT).is_none());
+    assert_eq!(vault.automation_count(NEXT), 0);
     vault.sql("UPDATE secret_permission_state SET mode = 'fleet'");
 
-    let plan = vault.plan(NEXT).unwrap();
-    assert_eq!(plan.count(), 1);
-    assert_eq!(
-        vault.replace(NEXT, Some(&plan)),
-        json!({"automations_kept":1})
-    );
+    assert_eq!(vault.automation_count(NEXT), 1);
+    assert_eq!(vault.replace(NEXT), json!({"automations_kept":1}));
     assert!(!vault.marked_replaced(&live));
-    assert!(vault.marked_replaced(&held));
+    assert!(!vault.marked_replaced(&held));
     assert!(vault.marked_replaced(&removed));
+    assert!(vault.marked_replaced(&expired));
+    vault.store.with_fleet_record_transaction(|tx| {
+        let held_on_new_key = tx.test_query(
+            "SELECT destination_changed AND entry_fingerprint = ?2 FROM fleet_secret_grant_use WHERE grant_id = ?1",
+            rusqlite::params![held.id, tx.test_fingerprint(NEXT).as_slice()],
+            |r| r.get::<_, bool>(0),
+        )?;
+        assert!(held_on_new_key);
+        Ok(())
+    }).unwrap();
     assert_eq!(
         vault.release(&openai_call("install-live")).await.unwrap(),
         NEXT
     );
-    for install in ["install-held", "install-removed"] {
+    assert_eq!(vault.release(&held_call).await, Err(not_found()));
+    assert_eq!(vault.status(&held_call, NOW), held_status);
+    for install in ["install-removed", "install-expired"] {
         assert_eq!(
             vault.release(&openai_call(install)).await,
             Err(not_found()),
@@ -404,33 +419,24 @@ async fn a_held_or_removed_permission_is_neither_counted_nor_carried() {
 }
 
 #[tokio::test]
-async fn a_permission_that_changes_while_the_question_is_open_undoes_the_yes() {
+async fn replacement_carries_a_permission_paused_by_the_clock_without_activating_it() {
     let vault = Vault::new();
-    let first = vault.allow_openai(INSTALL, 2).await;
-    let asked = vault.plan(NEXT).unwrap();
-    // The number stays the same, but it is another automation.
-    vault
-        .store
-        .secret_permissions_revoke(&first.id, "operator", 3)
-        .unwrap();
-    vault.allow_openai(OTHER_INSTALL, 4).await;
-    assert_eq!(vault.plan(NEXT).unwrap().count(), asked.count());
-
-    assert_eq!(
-        vault.replace(NEXT, Some(&asked)),
-        json!({"automations_waiting":1})
-    );
-    assert_eq!(
-        vault.release(&openai_call(OTHER_INSTALL)).await,
-        Err(EntryFlowError::CredentialReplaced)
-    );
+    let call = openai_call(INSTALL);
+    let paused = vault.allow_openai(INSTALL, 2).await;
+    vault.sql(&format!(
+        "UPDATE fleet_accepted_grants SET issued_at_ms = {NOW} - 1, expires_at_ms = {NOW} + 1 WHERE grant_id = '{}'",
+        paused.id
+    ));
+    assert_eq!(vault.release_at(&call, 3).await, Err(not_found()));
+    vault.replace(NEXT);
+    assert_eq!(vault.release_at(&call, 3).await, Err(not_found()));
+    assert_eq!(vault.release(&call).await.unwrap(), NEXT);
 }
 
 #[tokio::test]
 async fn a_carry_that_fails_leaves_the_old_key_and_its_permission() {
     let vault = Vault::new();
     let grant = vault.allow_openai(INSTALL, 2).await;
-    let plan = vault.plan(NEXT).unwrap();
     // The audit row is written after the pins have moved.
     vault.sql(
         "CREATE TRIGGER reject_carry BEFORE INSERT ON audit_log
@@ -443,7 +449,6 @@ async fn a_carry_that_fails_leaves_the_old_key_and_its_permission() {
         "conn-7",
         None,
         &[],
-        Some(&plan),
     );
     assert!(failed.is_err());
     assert!(!vault.marked_replaced(&grant));
@@ -457,8 +462,7 @@ async fn a_token_key_moves_the_permission_to_its_new_incarnation() {
         .token_key_provider("appstoreconnect")
         .unwrap();
     let id = provider.default_id;
-    let write = |mode, plan: Option<&FlowPinCarryPlan>| {
-        let guard = ApprovalGuard::EXEMPT.with_confirmed_flow_pins(plan);
+    let write = |mode| {
         let (incarnation, _, pins) = vault
             .store
             .store_token_key_audited(
@@ -468,14 +472,14 @@ async fn a_token_key_moves_the_permission_to_its_new_incarnation() {
                 &[],
                 mode,
                 "operator",
-                guard,
+                ApprovalGuard::EXEMPT,
             )
             .unwrap();
         let mut reply = json!({});
         pins.report(&mut reply);
         (incarnation, reply)
     };
-    let (original, _) = write(TokenKeyWriteMode::Create { media: None }, None);
+    let (original, _) = write(TokenKeyWriteMode::Create { media: None });
     let mut call = openai_call(INSTALL);
     let UseTarget::ApiKey { host, .. } = &mut call.target else {
         unreachable!()
@@ -511,17 +515,15 @@ async fn a_token_key_moves_the_permission_to_its_new_incarnation() {
     };
     assert_eq!(used().as_deref(), Some(original.as_str()));
 
-    let plan = vault.store.plan_flow_pin_carry(id, None).unwrap().unwrap();
-    let (next, reply) = write(TokenKeyWriteMode::Replace, Some(&plan));
+    let (next, reply) = write(TokenKeyWriteMode::Replace);
     assert_ne!(next, original);
     assert_eq!(reply, json!({"automations_kept":1}));
     assert_eq!(used().as_deref(), Some(next.as_str()));
     assert_eq!(vault.status(&call, NOW), "granted");
 
-    let (_, reply) = write(TokenKeyWriteMode::Replace, None);
-    assert_eq!(reply, json!({"automations_waiting":1}));
-    assert_eq!(used(), None);
-    assert_eq!(vault.status(&call, NOW), "ended");
+    let (third, reply) = write(TokenKeyWriteMode::Replace);
+    assert_eq!(reply, json!({"automations_kept":1}));
+    assert_eq!(used().as_deref(), Some(third.as_str()));
 }
 
 /// The signed record doesn't name the material, so everything that reads the record again has
@@ -531,8 +533,7 @@ async fn a_carried_permission_outlives_a_restart_a_recheck_and_a_recovery() {
     let vault = Vault::new();
     let call = openai_call(INSTALL);
     let (_, bytes) = vault.allow(&provider("openai"), &call, 2).await;
-    let plan = vault.plan(NEXT).unwrap();
-    vault.replace(NEXT, Some(&plan));
+    vault.replace(NEXT);
 
     let Vault {
         dir,
@@ -656,7 +657,11 @@ async fn removing_a_key_here_or_by_sync_ends_its_permission_and_queues_one_revok
 async fn removing_a_key_also_ends_a_permission_that_a_replacement_had_stopped() {
     let vault = Vault::new();
     let stopped = vault.allow_openai(INSTALL, 2).await;
-    vault.replace(NEXT, None);
+    vault.sql(&format!(
+        "UPDATE fleet_secret_grant_use SET entry_replaced = 1 WHERE grant_id = '{}'",
+        stopped.id
+    ));
+    assert_eq!(vault.replace(NEXT), json!({}));
     assert_eq!(vault.listed(), [stopped.id.as_str()]);
     assert!(local_intents(&vault.store).is_empty());
     vault.remove(provider("openai").default_id);

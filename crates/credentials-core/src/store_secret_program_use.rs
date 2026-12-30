@@ -1211,6 +1211,26 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_filed_request_frees_the_start_to_file_again() {
+        let (_root, store) = rig("removed-filed-program-request", 95);
+        store
+            .fenced_write(|tx| {
+                file_test_request(tx, "forwarded")?;
+                tx.execute(
+                    "DELETE FROM secret_filed_requests WHERE request_id='request'",
+                    [],
+                )?;
+                let result = file_test_request(tx, "forwarded");
+                assert!(
+                    result.is_ok(),
+                    "the old start still occupies the caller's slot: {result:?}"
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn a_new_confirmation_changes_the_release_binding_for_the_same_call() {
         let target = target();
         let bind =
@@ -1350,6 +1370,19 @@ mod tests {
         assert_eq!(first.place.confirmation_id, smaller.confirmation_id);
         let id = file_inspected_program(&store, &target, &first);
         record_forwarded_program_yes(&store, &id);
+        // A release may run after the other alias disappears. Reading the bound
+        // alias must not mark the other place missing on the person's list.
+        fs::remove_file(&larger.path).unwrap();
+        let last_reading = || {
+            store
+                .list_secret_program_places(owner)
+                .unwrap()
+                .into_iter()
+                .find(|place| place.place_id == larger.place_id)
+                .unwrap()
+                .last_reading
+        };
+        let before = last_reading();
         assert_eq!(
             store
                 .check_program_input_file(key(), &target, ProgramInputRead::Repeat(&first))
@@ -1358,6 +1391,8 @@ mod tests {
                 .place,
             first.place
         );
+        assert_eq!(last_reading(), before);
+        symlink(&file, &larger.path).unwrap();
         assert_eq!(
             store
                 .check_program_input_file(key(), &target, ProgramInputRead::Release(&first.place))
@@ -1409,6 +1444,79 @@ mod tests {
                 .await
                 .unwrap_err(),
             ProgramInputError::Changed
+        );
+
+        let changed = store
+            .list_secret_program_places(owner)
+            .unwrap()
+            .into_iter()
+            .find(|place| place.place_id == smaller.place_id)
+            .unwrap();
+        let confirmed_again = store
+            .confirm_secret_program_place(
+                owner,
+                &smaller.place_id,
+                &changed.confirmation_id,
+                &facts(bytes),
+                NOW,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::First)
+                .await
+                .unwrap()
+                .place
+                .confirmation_id,
+            confirmed_again.place.confirmation_id
+        );
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::Release(&first.place))
+                .await
+                .unwrap_err(),
+            ProgramInputError::Changed,
+            "the original request cannot use a later confirmation even for the same bytes"
+        );
+
+        let mut same_size = bytes.to_vec();
+        *same_size.last_mut().unwrap() = b'!';
+        fs::write(&file, &same_size).unwrap();
+        let mut changed_call = self::target();
+        changed_call.written.clone_from(&target.written);
+        changed_call.program.clone_from(&target.program);
+        changed_call.sha256 = facts(&same_size).sha256;
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &changed_call, ProgramInputRead::First)
+                .await
+                .unwrap_err(),
+            ProgramInputError::Changed,
+            "even if the caller provides the new hash, same-sized bytes need confirmation"
+        );
+
+        fs::write(&file, bytes).unwrap();
+        store
+            .remove_secret_program_place(owner, &larger.place_id)
+            .unwrap();
+        let mut wrong_size = facts(bytes);
+        wrong_size.size += 1;
+        store
+            .confirm_secret_program_place(
+                owner,
+                &smaller.place_id,
+                &confirmed_again.place.confirmation_id,
+                &wrong_size,
+                NOW,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .check_program_input_file(key(), &target, ProgramInputRead::First)
+                .await
+                .unwrap_err(),
+            ProgramInputError::Changed,
+            "the caller cannot use a file if its size disagrees with the saved confirmation"
         );
     }
 
@@ -1548,6 +1656,24 @@ mod tests {
             .cancel_program_start(&scope(), START, true, NOW)
             .unwrap());
         assert!(consumed(), "a cancelled request must stop counting as a pending approval while retaining its statement");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_request_at_its_deadline_is_no_longer_reported_as_cancelled() {
+        let (_root, store) = rig("cancel-expired-program", 95);
+        let (_, _, id) = file_program_request_at_a_place(&store);
+        assert!(store
+            .program_input_open_inspection(&id, &target())
+            .unwrap()
+            .is_some());
+        assert!(!store
+            .cancel_program_start(&scope(), START, true, DEADLINE)
+            .unwrap());
+        assert!(store
+            .program_input_open_inspection(&id, &target())
+            .unwrap()
+            .is_none());
     }
 
     #[test]

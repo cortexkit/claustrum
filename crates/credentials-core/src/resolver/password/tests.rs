@@ -16,6 +16,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+thread_local! {
+    pub(super) static BEFORE_REMOVING_MOVED_FILE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// The cheapest settings that a file may have, so a test spends no time on them.
 const CHEAP: Cost = Cost {
     m_kib: 32 * 1024,
@@ -687,7 +692,7 @@ fn a_locked_vault_set_aside_takes_its_sealed_file_along_and_opens_under_its_old_
 }
 
 #[test]
-fn a_sealed_file_that_a_stopped_move_left_behind_is_removed_later_and_no_other_file_is() {
+fn finishing_a_stopped_move_removes_the_old_sealed_file_only_if_its_copy_is_still_valid() {
     let (vault, _) = Vault::bootstrapped("aside-stopped");
     drop(vault.open_store());
     let sealed = std::fs::read(vault.file()).unwrap();
@@ -703,9 +708,30 @@ fn a_sealed_file_that_a_stopped_move_left_behind_is_removed_later_and_no_other_f
     let finish = || {
         let stores = Stores::new(&[]);
         let custody = Custody::read(&vault.dir, &vault.root);
-        finish_setting_aside_with(&custody, "linux", &|source| stores.backend(source)).unwrap();
+        finish_setting_aside_with(&custody, "linux", &|source| stores.backend(source))
     };
-    finish();
+    let record = aside.join("key-source");
+    let original_source = std::fs::read(&record).unwrap();
+    let changed = record.clone();
+    let distinct_scope = resolver::encode_key_source_v2(
+        resolver::KeyScope::from_bytes([7; 16]),
+        Some(&KeySource::Password),
+    )
+    .unwrap();
+    BEFORE_REMOVING_MOVED_FILE.with(|hook| {
+        hook.set(Some(Box::new(move || {
+            std::fs::write(changed, distinct_scope).unwrap();
+        })));
+    });
+    let result = finish();
+    assert!(
+        std::fs::read(vault.file()).is_ok_and(|bytes| bytes == sealed),
+        "if the copy changes custody, the original sealed key must stay"
+    );
+    assert!(matches!(result, Err(MasterKeyError::KeySourceInvalid(_))));
+
+    std::fs::write(record, original_source).unwrap();
+    finish().unwrap();
     assert!(!vault.file().parent().unwrap().exists());
     assert!(!vault.dir.exists() && aside.exists());
     assert_eq!(
@@ -719,7 +745,7 @@ fn a_sealed_file_that_a_stopped_move_left_behind_is_removed_later_and_no_other_f
         .bootstrap_with(&vault.dir, &password(SECOND), CHEAP)
         .unwrap();
     let other = std::fs::read(vault.file()).unwrap();
-    finish();
+    finish().unwrap();
     assert_eq!(std::fs::read(vault.file()).unwrap(), other);
 }
 

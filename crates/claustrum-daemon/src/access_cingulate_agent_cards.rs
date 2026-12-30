@@ -572,6 +572,34 @@ mod tests {
         assert!(!sign_in_is_shown(answer_after(3_001)).await);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn program_approval_reports_unavailable_when_it_cannot_get_the_link_in_time() {
+        use std::{
+            future::{poll_fn, Future},
+            task::Poll,
+        };
+
+        let root = credentials_core::test_support::TestTempDir::new("program-readiness-busy-link");
+        let outbound = crate::federation::OutboundClient::new(root.join("connection.json"), None);
+        outbound
+            .with_connection_slot_held_for_test(async {
+                let cingulate = Cingulate::new(&outbound);
+                let readiness = cingulate.program_input_readiness();
+                tokio::pin!(readiness);
+                assert!(poll_fn(|cx| Poll::Ready(readiness.as_mut().poll(cx)))
+                    .await
+                    .is_pending());
+
+                tokio::time::advance(Duration::from_millis(3_001)).await;
+
+                assert!(matches!(
+                    poll_fn(|cx| Poll::Ready(readiness.as_mut().poll(cx))).await,
+                    Poll::Ready(ProgramInputReadiness::Unavailable)
+                ));
+            })
+            .await;
+    }
+
     #[test]
     fn a_detach_reply_about_another_card_says_nothing() {
         for state in ["pending", "answered", "withdrawn"] {

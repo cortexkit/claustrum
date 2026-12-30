@@ -509,6 +509,11 @@ impl EncryptedStore {
             }
             let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
             let sync = self.sync_local_before_tx(tx, name)?;
+            if let SyncName::Secret(secret) = name {
+                if let Err(error) = self.reset_secret_sync_identity_for_mark_tx(tx, secret)? {
+                    return Ok(Err(error));
+                }
+            }
             self.write_this_computer_only_tx(tx, name, true, ctx)?;
             // The finish sees the row leave sync: it retires this vault's items for
             // the name and writes delete notes for the live peer items, unless the

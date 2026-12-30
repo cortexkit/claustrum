@@ -1,5 +1,7 @@
 use super::*;
+use crate::admin_approval::ApprovalGuard;
 use crate::agent_secret::{self, AskingScope, SecretMaterial, SecretSender, SecretUse, UseTarget};
+use crate::store::secret_edit::{SecretEdit, SecretEditError, SecretEditOutcome};
 use crate::store::taxonomy_tests::{reopen, rig, sqlite};
 use crate::test_support::TestTempDir;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -220,6 +222,190 @@ fn reviews(store: &EncryptedStore, legacy: bool, card: bool) {
         }
         Ok(())
     }).unwrap();
+}
+
+#[test]
+fn marking_a_synced_secret_resets_sync_identity_and_renews_only_an_unproven_row() {
+    for unproven in [false, true] {
+        let (_root, store) = rig("arrival-mark", SEED);
+        receive(
+            &store,
+            PEER,
+            1,
+            with_members(
+                item(ITEM, PEER, 1, b"sample", false),
+                &anchor(),
+                json!([ADDED]),
+            ),
+        );
+        reviews(&store, false, false);
+        if unproven {
+            receive(&store, PEER, 2, item(ITEM, PEER, 2, b"sample", false));
+        }
+        let before = snapshot(&store);
+        assert_eq!(before.unproven, unproven);
+        let before_rules = local_rules(&store);
+        receipt(&store, &before.incarnation);
+        let reviewed = store.sync_items_for("secret", NAME).unwrap().unwrap();
+        assert!(!store
+            .check_secret_this_computer_only_target(NAME, Some(&before.incarnation))
+            .unwrap());
+        let audit = store.read_audit(None).unwrap();
+        store
+            .set_secret_this_computer_only_approved(
+                NAME,
+                crate::store::this_computer_only::ReviewedRow {
+                    incarnation: Some(&before.incarnation),
+                    ..Default::default()
+                },
+                true,
+                Some(&reviewed),
+                "operator",
+                ApprovalGuard::EXEMPT,
+            )
+            .unwrap();
+        let (incarnation, revision, lineage, isolated) = store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT incarnation, revision, lineage,
+                            this_computer_only=1 AND unproven=0
+                            AND held_item IS NULL AND held_version IS NULL
+                     FROM agent_secrets WHERE name=?1 AND created_at_ms=?2 AND record_version=?3",
+                    params![NAME, before.created, before.record_version],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, bool>(3)?,
+                        ))
+                    },
+                )
+            })
+            .unwrap();
+        assert_ne!(Some(&lineage), before.lineage.as_ref());
+        assert!(crate::federation::is_lower_hex_16_bytes(&lineage));
+        assert!(isolated);
+        assert_eq!(count(&store, "SELECT count(*) FROM sync_owned_items"), 0);
+        assert_eq!(count(&store, "SELECT count(*) FROM sync_name_backing"), 0);
+        let after_rules = local_rules(&store);
+        assert_eq!(after_rules.len(), 1);
+        assert!(after_rules[0].1.is_none());
+        let audits = store.read_audit(None).unwrap();
+        assert_eq!(audits.len(), audit.len() + 1);
+        assert_eq!(audits.last().unwrap().op, "set_this_computer_only");
+        if unproven {
+            assert_ne!(incarnation, before.incarnation);
+            assert_eq!(revision, before.revision + 1);
+            assert_ne!(after_rules[0].0, before_rules[0].0);
+            assert_eq!(count(&store, "SELECT count(*) FROM secret_grants"), 0);
+            assert_eq!(
+                count(&store, "SELECT expires_at_ms FROM secret_release_receipts"),
+                0
+            );
+        } else {
+            assert_eq!(incarnation, before.incarnation);
+            assert_eq!(revision, before.revision);
+            assert_eq!(after_rules[0].0, before_rules[0].0);
+            assert_eq!(use_at(&store, "a.test"), "released");
+            assert_eq!(
+                count(&store, "SELECT expires_at_ms FROM secret_release_receipts"),
+                999999
+            );
+        }
+    }
+}
+
+#[test]
+fn a_local_edit_rechecks_unproven_then_renews_all_the_rule_identities() {
+    let (_root, store) = rig("arrival-edit-unproven", SEED);
+    receive(
+        &store,
+        PEER,
+        1,
+        with_members(
+            item(ITEM, PEER, 1, b"sample", false),
+            &anchor(),
+            json!([ADDED]),
+        ),
+    );
+    reviews(&store, false, false);
+    let before = snapshot(&store);
+    let old_rules = local_rules(&store);
+    let old_items = store.sync_items_for("secret", NAME).unwrap();
+    let admit = |_: &Connection| Ok(());
+    let review = |edit: &SecretEdit<'_>| {
+        let SecretEditOutcome::Confirm(review) =
+            store.review_secret_edit(edit, "operator", &admit).unwrap()
+        else {
+            panic!("a new value needs confirmation");
+        };
+        review
+    };
+    let replacement = SecretMaterial::ApiKey(REPLACEMENT.to_vec().into());
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(agent_secret::deposit_plaintext(&replacement).expose());
+    let edit = SecretEdit {
+        edit_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        name: NAME,
+        incarnation: &before.incarnation,
+        revision: 1,
+        scope: None,
+        material_b64url: Some(&encoded),
+        items: old_items.as_deref(),
+    };
+    let stale = review(&edit);
+    assert!(!stale.row().unproven);
+
+    receive(&store, PEER, 2, item(ITEM, PEER, 2, b"sample", false));
+    let unproven = snapshot(&store);
+    assert_eq!(
+        unproven,
+        Snapshot {
+            unproven: true,
+            ..before.clone()
+        }
+    );
+    let audit = store.read_audit(None).unwrap();
+    assert!(matches!(
+        store.commit_secret_edit(&edit, "operator", &stale, &admit),
+        Err(SecretEditError::RowChanged { row: Some(row) }) if row.unproven && row.revision == 1
+    ));
+    assert_eq!(snapshot(&store), unproven);
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM secret_edit_receipts"),
+        0
+    );
+
+    let items = store.sync_items_for("secret", NAME).unwrap();
+    let edit = SecretEdit {
+        items: items.as_deref(),
+        ..edit
+    };
+    let fresh = review(&edit);
+    assert!(fresh.row().unproven);
+    let edited = store
+        .commit_secret_edit(&edit, "operator", &fresh, &admit)
+        .unwrap();
+    let after = snapshot(&store);
+    assert_eq!(after.incarnation, edited.incarnation);
+    assert_ne!(after.incarnation, unproven.incarnation);
+    assert_eq!(after.revision, 2);
+    assert_eq!(after.created, unproven.created);
+    assert_eq!(after.record_version, unproven.record_version);
+    assert!(!after.unproven);
+    let lineage = after.lineage.unwrap();
+    assert_ne!(lineage, anchor());
+    assert!(crate::federation::is_lower_hex_16_bytes(&lineage));
+    let rules = local_rules(&store);
+    assert_ne!(rules[0].0, old_rules[0].0);
+    assert!(rules[0].1.is_none());
+    assert_eq!(count(&store, "SELECT count(*) FROM secret_grants"), 0);
+    let published = owned_item(&store, OWN);
+    assert_eq!(published["value"]["lineage"], lineage);
+    assert_eq!(published["value"]["rule_ids"], json!([null]));
+    assert_eq!(published["item_id"], after.held.0);
 }
 
 #[test]
@@ -586,7 +772,7 @@ fn arriving_concurrent_values_stay_distinct_and_a_choice_renews_only_an_unproven
             with_members(
                 item(ITEM, PEER, 1, b"first", false),
                 &anchor(),
-                json!([null]),
+                json!([ADDED]),
             ),
         );
         reviews(&store, false, false);
@@ -602,7 +788,7 @@ fn arriving_concurrent_values_stay_distinct_and_a_choice_renews_only_an_unproven
             with_members(
                 item(CHOICE, OTHER, 1, b"alternate", false),
                 &anchor(),
-                json!([null]),
+                json!([ADDED]),
             ),
         );
         assert_eq!(snapshot(&store), before);
@@ -624,7 +810,10 @@ fn arriving_concurrent_values_stay_distinct_and_a_choice_renews_only_an_unproven
         let after = snapshot(&store);
         assert!(!after.unproven);
         let published = owned_item(&store, OWN);
-        assert_eq!(published["value"]["rule_ids"], json!([null]));
+        assert_eq!(
+            published["value"]["rule_ids"],
+            json!([(!unproven).then_some(ADDED)])
+        );
         let lineage = after.lineage.as_deref().unwrap();
         assert_eq!(published["value"]["lineage"], lineage);
         assert_eq!(published["item_id"], after.held.0);
@@ -697,7 +886,7 @@ fn making_a_handover_locally_renews_an_unproven_row_before_it_is_published() {
         with_members(
             item(ITEM, PEER, 1, b"sample", false),
             &anchor(),
-            json!([null]),
+            json!([ADDED]),
         ),
     );
     reviews(&store, false, false);

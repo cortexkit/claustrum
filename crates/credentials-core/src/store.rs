@@ -176,6 +176,7 @@ const CREDENTIAL_LINEAGE_SCHEMA_VERSION: u32 = 112;
 /// Durable holds, catch-up eligibility and signed returns for this vault's removals.
 const FLEET_GUARD_STATE_SCHEMA_VERSION: u32 = 113;
 const FLEET_WAITING_CONTAINERS_SCHEMA_VERSION: u32 = 114;
+const FLEET_ANSWER_PERIOD_SCHEMA_VERSION: u32 = 115;
 
 #[path = "store_replacement.rs"]
 mod replacement;

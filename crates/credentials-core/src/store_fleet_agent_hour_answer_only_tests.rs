@@ -117,6 +117,33 @@ impl ReportSink for IgnoreReports {
 }
 
 #[test]
+fn own_apps_signer_is_ignored_before_forwarded_grant_changes_card_or_preparations() {
+    use crate::store::fleet_records::OwnAppObservation;
+
+    let (_root, store) = agent_vault("hour-records-only-forwarded");
+    let mut snapshot = device_snapshot(None, 131);
+    let device = snapshot.devices.devices.pop().unwrap();
+    snapshot.devices.own_apps.push(OwnAppObservation {
+        approval_key_fingerprint: device.approval_key_fingerprint,
+        approval_public_key: device.approval_public_key.unwrap(),
+        fleet_since_ms: 120,
+    });
+    snapshot.reconcile_bookkeeping(&store).unwrap();
+
+    let card = new_card(&store, "agent-A", NOW);
+    let body = claim(&store, &card, Some("card-1"), NOW);
+    let before = state(&store, &card);
+    assert!(before.active && before.settled.is_none() && before.preparations > 0);
+    let (answer, _) = permanent(&body, "card-1", NOW + 1);
+    page(&store, &[answer], NOW + 1, true);
+    assert_eq!(state(&store, &card), before);
+    assert!(store
+        .fleet_card_answer_containers(NOW + 1)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn only_an_active_sent_new_format_card_survives_its_question_deadline() {
     let (root, store) = agent_vault("hour-answer-only-sweep");
     let sent = new_card(&store, "agent-A", NOW);

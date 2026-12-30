@@ -570,6 +570,220 @@ async fn card_answer_opens_only_for_the_exact_verified_container() {
 }
 
 #[tokio::test]
+async fn own_apps_grant_bytes_work_as_a_shared_grant_but_not_as_a_local_card_answer() {
+    use crate::store::fleet_records::OwnAppObservation;
+
+    let (_local_root, _, local) = secret_rig();
+    let (_shared_root, _, shared) = secret_rig();
+    let signer = key(52);
+    let public = public(&signer, None).public_key;
+    let fingerprint = records::fingerprint(&public);
+    let (destination, record, payload) = known_secret(95);
+    let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+    let record_key = record_key(&record);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let mut snapshot = key_snapshot(1);
+    snapshot.devices.own_apps.push(OwnAppObservation {
+        approval_key_fingerprint: fingerprint,
+        approval_public_key: public,
+        fleet_since_ms: 0,
+    });
+    prepare(&local, &record, &payload, Some("request"), &destination);
+    prepare(&shared, &record, &payload, None, &destination);
+    let deadline = i64::try_from(UNTIL).unwrap();
+    local.with_fleet_record_transaction(|tx| {
+        tx.test_execute(
+            "INSERT INTO secret_filed_requests (request_id, statement_bytes, statement_sha256, request_expires_at_ms, mode)
+             VALUES ('request', x'00', '', ?1, 'fleet')", [deadline],
+        )?;
+        tx.test_execute(
+            "INSERT INTO secret_agent_cards (request_id, fleet_id, computer_id, head_agent_id, secret_name,
+                incarnation, asking_owner, asking_kind, asking_ref, asking_epoch, coverage, request_body,
+                expires_at_ms, local_program, settled_card_id, answer_until_ms)
+             VALUES ('request', ?1, ?2, ?3, 'sample', ?4, 'reserved:prefrontal', 'head', 'head-scope',
+                1, 'scope', x'7b7d', ?5, 0, 'card', ?5)", params![FLEET, MACHINE, AGENT, SECRET_INC, deadline],
+        )?;
+        tx.test_execute(
+            "INSERT INTO secret_pending_answers (card_id, request_id, answered_choice_id, expires_at_ms, container, container_hash)
+             VALUES ('card', 'request', 'grant:' || ?1, ?2, ?3, ?4)",
+            params![record_key.id, deadline, bytes, crate::store::sha256_hex_of_bytes(&bytes)],
+        )
+    }).unwrap();
+    let local_keys = snapshot.reconcile(&local, &guard).unwrap();
+    let shared_keys = snapshot.reconcile(&shared, &guard).unwrap();
+    assert_eq!(
+        guard
+            .deliver(
+                &local,
+                &bytes,
+                || 2,
+                std::future::ready(Some(local_keys)),
+                &reports
+            )
+            .await
+            .unwrap(),
+        answer("answer_pending")
+    );
+    local.finish_fleet_card_answer_delivery(&bytes).unwrap();
+    let status: (i64, i64) = local
+        .with_fleet_record_transaction(|tx| {
+            tx.test_query(
+                "SELECT sum(active=1 AND settled_card_id IS NULL AND answer_until_ms IS NULL),
+                (SELECT count(*) FROM secret_pending_answers) FROM secret_agent_cards",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(status, (1, 0));
+    assert_no_effect(&local, &record);
+    assert_eq!(
+        guard
+            .deliver(
+                &shared,
+                &bytes,
+                || 2,
+                std::future::ready(Some(shared_keys)),
+                &reports
+            )
+            .await
+            .unwrap(),
+        applied()
+    );
+
+    snapshot.devices.own_apps.clear();
+    snapshot.observed_at_ms = 3;
+    let after_removal = snapshot.reconcile(&local, &guard).unwrap();
+    assert_answer(
+        guard
+            .deliver(
+                &local,
+                &bytes,
+                || 4,
+                std::future::ready(Some(after_removal)),
+                &reports,
+            )
+            .await
+            .unwrap(),
+        ResultState::Refused,
+        "signer_removed",
+    );
+    assert_no_effect(&local, &record);
+}
+
+#[test]
+fn own_apps_unpairing_without_removal_preserves_older_record_signatures() {
+    use crate::store::fleet_records::{DeviceObservation, OwnAppObservation};
+
+    let (_root, _, store) = secret_rig();
+    let signer = key(52);
+    let public = public(&signer, None).public_key;
+    let fingerprint = records::fingerprint(&public);
+    let signed_at = |id, time| {
+        let (record, payload) = grant(secret_input(id), time, 320);
+        signed(&record, Some(&payload), &device(&signer), &signer)
+    };
+    let old = signed_at(95, 140);
+    let fresh = signed_at(96, 152);
+    let verify = |book: &FleetKeyBook, bytes: &[u8]| {
+        records::verify(
+            bytes,
+            &records::Context {
+                expected_kinds: &[Kind::Grant],
+                fleet_id: FLEET,
+                machine_id: MACHINE,
+                now_ms: 310,
+                keys: book,
+                first_apply: true,
+            },
+        )
+        .is_ok()
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let mut snapshot = key_snapshot(145);
+    snapshot.devices.devices.push(DeviceObservation {
+        device_fingerprint: "paired".into(),
+        pairing_id: "pair".into(),
+        approval_key_fingerprint: fingerprint.clone(),
+        approval_public_key: Some(public.clone()),
+        fleet_records: true,
+        fleet_since_ms: 100,
+    });
+    snapshot.devices.own_apps.push(OwnAppObservation {
+        approval_key_fingerprint: fingerprint,
+        approval_public_key: public,
+        fleet_since_ms: 120,
+    });
+    assert!(verify(&snapshot.reconcile(&store, &guard).unwrap(), &old));
+
+    let mut paired = snapshot.devices.devices.pop().unwrap();
+    snapshot.devices.own_apps[0].fleet_since_ms = 151;
+    snapshot.observed_at_ms = 150;
+    let records_only = snapshot.reconcile(&store, &guard).unwrap();
+    assert!(verify(&records_only, &old));
+    assert!(verify(&records_only, &fresh));
+
+    paired.fleet_since_ms = 300;
+    snapshot.devices.devices.push(paired);
+    snapshot.observed_at_ms = 310;
+    let paired_again = snapshot.reconcile(&store, &guard).unwrap();
+    assert!(verify(&paired_again, &old));
+    assert!(verify(&paired_again, &fresh));
+}
+
+#[tokio::test]
+async fn own_apps_arrival_verifies_a_held_grant_signed_before_the_key_counted() {
+    use crate::store::fleet_records::OwnAppObservation;
+
+    let (_root, _, store) = secret_rig();
+    let signer = key(52);
+    let input = secret_input(95);
+    let destination =
+        serde_json::to_string(input.rows[0].subject.destination.as_ref().unwrap()).unwrap();
+    let (record, payload) = grant(input, 100, 320);
+    prepare(&store, &record, &payload, None, &destination);
+    let bytes = signed(&record, Some(&payload), &device(&signer), &signer);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let empty = Book {
+        keys: Vec::new(),
+        calls: &Cell::new(0),
+    };
+    assert_answer(
+        deliver(&guard, &store, &bytes, 101, &empty, &reports).await,
+        ResultState::Waiting,
+        "signer_unknown",
+    );
+    let public = public(&signer, None).public_key;
+    let mut snapshot = key_snapshot(200);
+    snapshot.devices.own_apps.push(OwnAppObservation {
+        approval_key_fingerprint: records::fingerprint(&public),
+        approval_public_key: public,
+        fleet_since_ms: 200,
+    });
+    let keys = snapshot.reconcile(&store, &guard).unwrap();
+    guard
+        .recheck(
+            &store,
+            || 201,
+            Recheck::Startup,
+            ready(Some(keys)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .fleet_held_record(&record_key(&record))
+            .unwrap()
+            .unwrap()
+            .answer,
+        applied()
+    );
+}
+
+#[tokio::test]
 async fn accepted_credential_snapshots_the_prepared_destination_and_signed_methods() {
     let (_dir, descriptor, store) = secret_rig();
     let signer = key(52);

@@ -2713,8 +2713,8 @@ fn fleet_connection_item_commits_with_the_consent_key_and_its_filing_generation(
         .fenced_write(|tx| {
             tx.execute("UPDATE secret_permission_state SET mode='fleet'", [])?;
             tx.execute(
-                "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state) \
-                 VALUES (?1,?2,100,0,'counting')",
+                "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state, answer_since_ms) \
+                 VALUES (?1,?2,100,0,'counting', 100)",
                 params![fingerprint, public],
             )
         })
@@ -2768,7 +2768,7 @@ fn fleet_connection_item_commits_with_the_consent_key_and_its_filing_generation(
     store
         .fenced_write(|tx| {
             tx.execute(
-                "UPDATE fleet_counted_device_keys SET fleet_since_ms=200",
+                "UPDATE fleet_counted_device_keys SET fleet_since_ms=200, answer_since_ms=200",
                 [],
             )
         })
@@ -2818,6 +2818,7 @@ fn a_first_time_key_answers_a_flow_entry_filed_before_it_and_a_returned_key_does
                 })
                 .into_iter()
                 .collect(),
+            own_apps: Vec::new(),
             self_app: None,
             removed_from_account: false,
             left_out: Default::default(),

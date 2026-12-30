@@ -5942,7 +5942,7 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
 
 /// The newest migration step, written down once for every test of this store. It is not
 /// derived from the migration list: each new step must change it by hand.
-pub(super) const EXPECTED_LATEST_SCHEMA: u32 = 114;
+pub(super) const EXPECTED_LATEST_SCHEMA: u32 = 115;
 
 /// PINS THE LITERAL, deliberately, so adding a migration REDDENS rather than
 /// silently changing what this binary declares to the supervisor.
@@ -5986,6 +5986,51 @@ fn the_release_declares_the_newest_migration_as_its_store_format() {
         .filter_map(|line| line.strip_prefix("store_format = "))
         .collect();
     assert_eq!(declared, [newest_migration_version().to_string()]);
+}
+
+#[test]
+fn own_apps_migration_preserves_existing_device_answer_periods_and_generations() {
+    let (_root, sqlite) = super::taxonomy_tests::sqlite("fleet-answer-period", 64);
+    migrate_through_for_test(&sqlite, 114).unwrap();
+    sqlite.with_conn(|conn| conn.execute_batch(
+        "INSERT INTO fleet_counted_device_keys VALUES
+            ('phone', x'01', 10, 0, 'counting', NULL, 0),
+            ('desktop', x'02', 20, 1, 'counting', NULL, 3),
+            ('restored', x'03', 30, 0, 'unreconciled', 45, 1),
+            ('removed', x'04', 40, 0, 'not_counting', NULL, 2);
+         INSERT INTO secret_filed_requests (request_id, statement_bytes, statement_sha256, request_expires_at_ms, mode)
+            VALUES ('request', x'00', '', 100, 'fleet');
+         INSERT INTO secret_filed_request_generations
+            SELECT 'request', fingerprint, registration_generation FROM fleet_counted_device_keys;"
+    )).unwrap();
+    migrate_through_for_test(&sqlite, 115).unwrap();
+    sqlite.with_conn(|conn| {
+        let columns = conn.query_row(
+            "SELECT group_concat(name, ' ') FROM (SELECT name FROM pragma_table_info('fleet_counted_device_keys') ORDER BY cid)",
+            [], |r| r.get::<_, String>(0),
+        )?;
+        assert_eq!(columns, "fingerprint public_key fleet_since_ms is_local state restored_at_ms registration_generation answer_since_ms");
+        let mut query = conn.prepare("SELECT fingerprint, answer_since_ms, registration_generation FROM fleet_counted_device_keys ORDER BY fleet_since_ms")?;
+        let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, i64>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(rows, vec![
+            ("phone".into(), Some(10), 0), ("desktop".into(), Some(20), 3),
+            ("restored".into(), Some(30), 1), ("removed".into(), Some(40), 2),
+        ]);
+        Ok(())
+    }).unwrap();
+    let store = EncryptedStore::open(sqlite, crate::MasterKey::from_bytes([64; 32])).unwrap();
+    store
+        .with_fleet_record_transaction(|tx| {
+            for key in ["phone", "desktop"] {
+                assert!(tx.key_may_answer("request", key)?);
+            }
+            for key in ["restored", "removed"] {
+                assert!(!tx.key_may_answer("request", key)?);
+            }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

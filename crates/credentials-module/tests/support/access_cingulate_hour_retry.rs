@@ -95,6 +95,7 @@ fn ready_for_guard(t: &Sending) -> FleetKeyBook {
                 fleet_records: true,
                 fleet_since_ms: 1,
             }],
+            own_apps: Vec::new(),
             self_app: None,
             removed_from_account: false,
             left_out: Default::default(),

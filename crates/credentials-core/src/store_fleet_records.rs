@@ -77,8 +77,8 @@ pub use join::{
 pub(super) use keys::REMOVED_FROM_ACCOUNT_SETTING;
 pub(crate) use keys::{computer_was_removed, desktop_key, discard_for_recovery};
 pub use keys::{
-    DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,
-    RemovedKey,
+    DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, OwnAppObservation,
+    PeerKey, RemovedKey,
 };
 pub use left_out::LeftOut;
 pub use local_revokes::{LocalRevokeSubmission, PendingLocalRevoke};

@@ -25,7 +25,7 @@ const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const FLEET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const AGENT: &str = "agent_example_a";
 
-fn rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
+pub(super) fn rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
     rig_at_schema(None)
 }
 
@@ -188,6 +188,7 @@ fn key_snapshot(now: u64) -> KeyBookSnapshot {
     KeyBookSnapshot {
         devices: crate::store::fleet_records::DeviceSnapshot {
             devices: vec![],
+            own_apps: Vec::new(),
             self_app: None,
             removed_from_account: false,
             left_out: Default::default(),
@@ -320,6 +321,7 @@ fn desktop_key_recounts_after_last_seen_without_verifying_pre_removal_grants() {
     let mut snapshot = KeyBookSnapshot {
         devices: DeviceSnapshot {
             devices: Vec::new(),
+            own_apps: Vec::new(),
             self_app: Some(LocalDeviceObservation {
                 approval_key_fingerprint: fingerprint.clone(),
                 fleet_since_ms: 10,
@@ -744,6 +746,7 @@ fn peer_keybook_keeps_only_previously_seen_keys_of_still_listed_computers() {
         KeyBookSnapshot {
             devices: DeviceSnapshot {
                 devices: Vec::new(),
+                own_apps: Vec::new(),
                 self_app: None,
                 removed_from_account: false,
                 left_out: Default::default(),
@@ -1030,6 +1033,7 @@ async fn peer_signed_revoke_replay_uses_a_key_learned_after_delivery() {
     let mut snapshot = KeyBookSnapshot {
         devices: DeviceSnapshot {
             devices: Vec::new(),
+            own_apps: Vec::new(),
             self_app: None,
             removed_from_account: false,
             left_out: Default::default(),
@@ -1335,6 +1339,7 @@ async fn accepted_grant_replays_after_desktop_key_replacement_without_reverifica
         let snapshot = KeyBookSnapshot {
             devices: DeviceSnapshot {
                 devices: vec![],
+                own_apps: Vec::new(),
                 self_app: Some(LocalDeviceObservation {
                     approval_key_fingerprint: records::fingerprint(&public),
                     fleet_since_ms: when,

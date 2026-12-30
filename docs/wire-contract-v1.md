@@ -12762,6 +12762,31 @@ decoded key bytes. A malformed key or mismatched desktop fingerprint refuses the
 whole reply. The vault validates desktop keys from this reply but does not use
 them for fleet verification.
 
+The paired-devices reply and its watch notices can also carry `own_apps`, the
+approval keys of the paired computers' own desktop apps. A missing or empty
+list means no such keys. Each row names `computer` (32
+lowercase hex digits) and a nonempty `pairing_id`, and must match a `computer`
+row in `devices` in the same snapshot. It also names
+`approval_key_fingerprint`, `approval_public_key_b64url`, `approval_key_form`,
+`fleet_records: true` and `fleet_since_ms`. The form and key bytes are required,
+and the fingerprint must be the lowercase hex SHA-256 of those bytes. A
+malformed row refuses the snapshot; an unknown key form leaves out only that
+row without recording a removal. A missing matching computer and pairing is an
+observed absence for that row.
+
+A key listed only in `own_apps` counts for signed fleet records, not answers
+to the vault's requests. A `secret.approve` answer with that key is refused as
+`approval_key_unknown` and the request stays open. Approvals answers with that
+key do not settle the card. Listing the same key as an answering device starts
+or restores its device period; losing that period invalidates the device's
+answers to earlier requests even if the key still counts for records. The vault
+tracks the earlier timestamp of the qualifying lists (the later of duplicate
+rows within a list). Each period must qualify against prior removals before it
+contributes its time. A record signed before a key started counting can verify
+once the key counts; only a recorded removal cuts off older records. `self_app`
+takes precedence for the vault's own key. Losing an `own_apps` row can prevent
+new verification, but it does not revoke permissions the vault already accepted.
+
 `peer_keys_read` supplies `peers`; computer rows with a `machine_id` can announce a
 single current `fleet_record_ed25519` entry in `key_record.keys`, with `pub`
 (32 bytes in lowercase hex) and `version` (decimal string). The vault can use

@@ -310,6 +310,7 @@ async fn unknown_pinned_signer_schedules_key_retry_despite_a_verified_signature(
         device(&second_device(), None),
         device(&approver(), None),
     ]);
+    keys_with_second(&store, SSH_MACHINE, Some(21), 22);
     recheck(&guard, &store, at + 1, both).await;
     assert_applied(&store, at + 1);
     let retained = store

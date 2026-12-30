@@ -40,6 +40,7 @@ fn verify_published_wire(vectors: &Value) {
     let snapshot = KeyBookSnapshot {
         devices: DeviceSnapshot {
             devices: vec![],
+            own_apps: Vec::new(),
             self_app: Some(LocalDeviceObservation {
                 approval_key_fingerprint: fingerprint.into(),
                 fleet_since_ms: registered_at,

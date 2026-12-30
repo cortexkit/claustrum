@@ -22,7 +22,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
 
-use super::super::approval::requested_at_ms;
+use super::super::approval::{records_only_answer_key, requested_at_ms};
 use super::hour::{has_hour, materialize_answer, HourContainer};
 use super::OpenCard;
 
@@ -172,6 +172,24 @@ pub(super) fn reject(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result
     Ok(())
 }
 
+/// A pending answer can lose its answering device between the feed read and verification.
+/// Discard that answer without consuming the request.
+pub(super) fn discard_records_only_answer(
+    tx: &Transaction<'_>,
+    request_id: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM secret_pending_answers WHERE request_id = ?1",
+        [request_id],
+    )?;
+    tx.execute(
+        "UPDATE secret_agent_cards SET settled_card_id = NULL, answer_until_ms = NULL
+         WHERE request_id = ?1 AND active = 1",
+        [request_id],
+    )?;
+    Ok(())
+}
+
 /// A decline signs nothing and ends this request for good. A new request may ask again, but
 /// the next card for the same computer, agent and secret waits [`DECLINE_PAUSE_LIMIT_MS`], so
 /// a program that retries in a loop can't ring the person's phone without end.
@@ -293,6 +311,44 @@ struct Container<'a> {
     record: &'a RawValue,
 }
 
+fn grant_container(record: &Value) -> Option<Vec<u8>> {
+    record["grant_container_b64url"]
+        .as_str()
+        .filter(|encoded| encoded.len() <= MAX_CONTAINER_B64URL)
+        .and_then(|encoded| BASE64_URL_SAFE_NO_PAD.decode(encoded).ok())
+}
+
+/// The unverified signer can only disqualify an answer. Its signature is still required
+/// before any accepted answer takes effect.
+pub(super) fn names_records_only_key(
+    tx: &Transaction<'_>,
+    choice: &str,
+    record: &Value,
+) -> rusqlite::Result<bool> {
+    let fingerprint = if choice.starts_with("grant:") {
+        grant_container(record)
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(
+                |wire| match serde_json::from_value(wire["signer"].clone()).ok()? {
+                    records::Signer::Device { fingerprint } => Some(fingerprint),
+                    _ => None,
+                },
+            )
+    } else {
+        decoded(
+            record,
+            "secret_use_envelope_b64url",
+            MAX_ANSWER_ENVELOPE_BYTES,
+        )
+        .and_then(|bytes| serde_json::from_slice::<ApprovalEnvelope>(&bytes).ok())
+        .map(|envelope| envelope.device_fingerprint)
+    };
+    match fingerprint {
+        Some(fingerprint) => records_only_answer_key(tx, &fingerprint),
+        None => Ok(false),
+    }
+}
+
 pub(super) fn answered_at_ms(record: &Value) -> Option<i64> {
     // Approvals clamps pre-epoch clocks to zero. A clock rollback can put a valid
     // press before the card's creation, but never before the Unix epoch.
@@ -313,11 +369,7 @@ fn grant_answer(
     if card.head_agent_id.is_none() {
         return Ok(None);
     }
-    let Some(container) = record["grant_container_b64url"]
-        .as_str()
-        .filter(|encoded| encoded.len() <= MAX_CONTAINER_B64URL)
-        .and_then(|encoded| BASE64_URL_SAFE_NO_PAD.decode(encoded).ok())
-    else {
+    let Some(container) = grant_container(record) else {
         return Ok(None);
     };
     let until = if card.reserved_hour.as_deref() == Some(record_id) {
@@ -587,6 +639,7 @@ fn store_error(_: impl std::error::Error) -> SecretError {
 enum AnswerKey {
     Verified,
     NeedsBookkeeping,
+    RecordsOnly,
     Rejected,
 }
 
@@ -601,6 +654,9 @@ fn device_verified(
     wait_for_bookkeeping: bool,
 ) -> rusqlite::Result<AnswerKey> {
     let fingerprint = &envelope.device_fingerprint;
+    if records_only_answer_key(tx, fingerprint)? {
+        return Ok(AnswerKey::RecordsOnly);
+    }
     // An unknown key is `approval_key_unknown`; an unpaired one is `pairing_revoked`.
     let Some(device) = keys.device(fingerprint) else {
         return Ok(AnswerKey::Rejected);
@@ -938,6 +994,10 @@ impl EncryptedStore {
                     }
                     AnswerKey::NeedsBookkeeping => {
                         needs_bookkeeping = true;
+                        continue;
+                    }
+                    AnswerKey::RecordsOnly => {
+                        discard_records_only_answer(tx, &request_id)?;
                         continue;
                     }
                     AnswerKey::Rejected => false,

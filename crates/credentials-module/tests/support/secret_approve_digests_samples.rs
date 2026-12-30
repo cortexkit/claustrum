@@ -174,8 +174,8 @@ impl Vault {
                 .rig
                 .db()
                 .execute(
-                    "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state)
-                     VALUES (?1, ?2, 1, ?3, 'counting')",
+                    "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state, answer_since_ms)
+                     VALUES (?1, ?2, 1, ?3, 'counting', 1)",
                     rusqlite::params![key.fingerprint(), key.public(), is_local],
                 )
                 .unwrap();

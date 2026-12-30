@@ -1809,6 +1809,51 @@ async fn file_desktop_card(rig: &Rig) -> (RequestBody, PrivateKey, Value) {
     (start, private, pending)
 }
 
+#[tokio::test]
+async fn recovery_peer_ingress_files_for_the_phone_when_the_desktop_cannot_show_a_question() {
+    use crate::tests::federation_fixture_support::Ledger;
+
+    let rig = Rig::new().await;
+    rig.surface
+        .recovery_transfer_peers
+        .set_test_transfer_key(&[0x21; 32]);
+    let mut computers = rig.computers.clone();
+    // Long visible names can be shortened. Variation selectors can survive wire
+    // name cleaning, but leave no displayable name for the desktop question.
+    computers["computers"][0]["name"] = json!("\u{fe0f}".repeat(200));
+    rig.answer_devices("callosum.computers_read", computers);
+    rig.answer_devices(
+        "consent.app_features",
+        json!({"apps":[{"kind":"phone","lacks":[]},{"kind":"desktop","lacks":[]}]}),
+    );
+
+    let (start, _) = start_with_receiving_key(&rig, rig.offer().await, 1);
+    let pending = rig.file_card(&start, false).await;
+    let mut asked_phone = false;
+    let mut filed = false;
+    for row in rig.stand.ledger() {
+        let Ledger::Request { method, params, .. } = row else {
+            continue;
+        };
+        match method.as_str() {
+            "consent.app_features" => {
+                assert_eq!(params["local_desktop"], false);
+                assert_eq!(params["devices"], json!([PHONE_FP]));
+                asked_phone = true;
+            }
+            "consent.request" => {
+                assert_eq!(
+                    params["vault_recovery_transfer"],
+                    pending["vault_recovery_transfer"]
+                );
+                filed = true;
+            }
+            _ => (),
+        }
+    }
+    assert!(asked_phone && filed);
+}
+
 async fn allow_on_desktop(rig: &Rig, pending: &Value) -> Value {
     use crate::desktop_confirm::{ConfirmFailure, OperatorConfirmation};
     use subc_protocol::session::{OperatorConfirmReply, OperatorConfirmRequest};

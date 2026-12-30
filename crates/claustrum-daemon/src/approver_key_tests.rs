@@ -221,6 +221,44 @@ async fn recovery_transfer_allow_refuses_duplicate_parameters_and_other_routes()
 }
 
 #[tokio::test]
+async fn recovery_transfer_allow_does_not_parse_params_after_the_desktop_route_closes() {
+    let mut rig = Rig::new(149);
+    let frame = Frame::build_with_version(
+        subc_protocol::PROTOCOL_VERSION,
+        FrameType::Request,
+        Flags::new(false, Priority::Interactive, false),
+        DESKTOP,
+        1,
+        1,
+        serde_json::to_vec(&json!({"method":TRANSFER_ALLOW,"params":{}})).unwrap(),
+    )
+    .unwrap();
+    let request = RouteRequest::decode(frame);
+    let caller = rig.admin.route_caller(DESKTOP);
+    let carrier = crate::secret_carrier(&request, &rig.admin, &caller);
+    assert!(matches!(carrier, crate::SecretCarrier::Desktop(_)));
+
+    // Ingress captures the desktop bind before spawning dispatch. If the route
+    // closes in between, even a parameter error must not be sent on that route.
+    rig.routes.remove(DESKTOP);
+    crate::dispatch_request(
+        request,
+        &rig.egress.route,
+        &rig.surface,
+        &rig.admin,
+        caller,
+        carrier,
+        &rig.routes,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        rig.replies.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
 async fn recovery_transfer_allow_rereads_and_refuses_declined_ended_or_substituted_cards() {
     let mut f = TransferRig::new().await;
     let mut questions = f.rig.hold();

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.29.0 (not published yet)
+## 0.29.0
 
 - `listScoped` rows can carry `sameKey` for a shared key or sign-in. A malformed
   reference makes only that row undecodable. Older vaults omit the field.

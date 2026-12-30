@@ -228,15 +228,7 @@ async fn scope_edit_and_revert_without_a_use_ends_session_and_unspent_once() {
 
     // Both edits keep the secret incarnation and the callers' scope identities and epochs. At the end,
     // even the sealed scope bytes agree again, so a read-time comparison alone cannot end the grants.
-    t.f.rig
-        .db()
-        .execute_batch(
-            "BEGIN;
-         UPDATE agent_secrets SET path_prefix='/repos/a' WHERE name='review-key';
-         UPDATE agent_secrets SET path_prefix='/repos' WHERE name='review-key';
-         COMMIT;",
-        )
-        .unwrap();
+    edit_and_restore_review_key(&t.f, "/repos/a");
     for asking in [&head, &worker] {
         assert_eq!(
             review_key_use(&t.f, asking, "scope", t.now + 1)["status"],

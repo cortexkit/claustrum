@@ -2746,6 +2746,14 @@ impl RecordedHour {
         // filing rows; applying the recorded answer performs the real settlement.
         let mut db = rusqlite::Connection::open(path).unwrap();
         let tx = db.transaction().unwrap();
+        let reviewed = SecretScope::from_use(kind, dest).unwrap();
+        let covered = credentials_core::test_support::secret_fixtures::website_review(
+            &tx,
+            name,
+            incarnation,
+            Some(&reviewed),
+        )
+        .unwrap();
         tx.execute("INSERT INTO secret_filed_requests
             (request_id,statement_bytes,statement_sha256,request_expires_at_ms,mode,filing_destination)
             VALUES (?1,?2,?3,?4,'fleet',?5)", params![request, statement, fingerprint(&statement), expires, destination]).unwrap();
@@ -2758,8 +2766,8 @@ impl RecordedHour {
         tx.execute(
             "INSERT INTO secret_agent_cards (request_id,fleet_id,computer_id,head_agent_id,
             secret_name,incarnation,asking_owner,asking_kind,asking_ref,asking_epoch,coverage,
-            request_body,expires_at_ms,local_program,attempts,card_id)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,'head',?8,?9,?10,?11,?12,0,1,?13)",
+             request_body,expires_at_ms,local_program,attempts,card_id,covered)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,'head',?8,?9,?10,?11,?12,0,1,?13,?14)",
             params![
                 request,
                 fleet,
@@ -2773,14 +2781,15 @@ impl RecordedHour {
                 question["coverage"].as_str().unwrap(),
                 serde_json::to_vec(body).unwrap(),
                 expires,
-                answer["elicitation_id"].as_str().unwrap()
+                answer["elicitation_id"].as_str().unwrap(),
+                covered,
             ],
         )
         .unwrap();
         tx.execute(
             "INSERT INTO secret_prepared_records (record_id,record_digest,payload_digest,record,
-            payload,deliver_until_ms,request_id,generation,incarnation,binding_name,destination)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10)",
+             payload,deliver_until_ms,request_id,generation,incarnation,binding_name,destination,covered)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10,?11)",
             params![
                 source["id"].as_str().unwrap(),
                 fingerprint(&source_record),
@@ -2791,7 +2800,8 @@ impl RecordedHour {
                 request,
                 incarnation,
                 name,
-                destination
+                destination,
+                covered,
             ],
         )
         .unwrap();

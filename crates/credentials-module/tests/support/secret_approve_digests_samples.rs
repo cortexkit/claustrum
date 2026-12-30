@@ -255,6 +255,13 @@ impl Vault {
         .unwrap();
         let statement = serde_json::to_vec(&statement).unwrap();
         let db = self.f.rig.db();
+        let covered = credentials_core::test_support::secret_fixtures::website_review(
+            &db,
+            SECRET,
+            INCARNATION,
+            Some(&scope()),
+        )
+        .unwrap();
         db.execute(
             "INSERT INTO secret_filed_requests (request_id, statement_bytes, statement_sha256,
                  request_expires_at_ms, mode, filing_destination)
@@ -271,8 +278,8 @@ impl Vault {
         db.execute(
             "INSERT INTO secret_agent_cards (request_id, fleet_id, computer_id, secret_name, incarnation,
                  asking_owner, asking_kind, asking_ref, asking_epoch, coverage, request_body,
-                 expires_at_ms, local_program, card_id, attempts)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'scope', x'7b7d', ?9, 0, ?1, 1)",
+                  expires_at_ms, local_program, card_id, attempts, covered)
+              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'scope', x'7b7d', ?9, 0, ?1, 1, ?10)",
             rusqlite::params![
                 request_id,
                 FLEET,
@@ -282,7 +289,8 @@ impl Vault {
                 call.scope.owner,
                 call.scope.kind,
                 call.scope.scope_ref,
-                CARD_EXPIRY
+                CARD_EXPIRY,
+                covered,
             ],
         )
         .unwrap();

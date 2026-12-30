@@ -90,7 +90,8 @@ async fn each_kind_of_card_is_asked_about_once_on_a_connection_and_a_lost_one_is
              INSERT INTO secret_switch_runs (run_id, role, inventory_baseline, card_request, card_id,
                 card_filing_state, committed_at_ms)
                 VALUES ('switch', 'single', x'00', CAST('{switch}' AS BLOB), 'el-switch', 'filed', 1);
-             INSERT INTO secret_switch_run_records VALUES ('switch', 'switch-record', 'digest');",
+              INSERT INTO secret_switch_run_records (run_id, record_id, record_digest)
+                VALUES ('switch', 'switch-record', 'digest');",
             until = now + 3_600_000,
         ))
         .unwrap();

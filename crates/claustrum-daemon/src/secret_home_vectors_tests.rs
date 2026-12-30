@@ -906,11 +906,19 @@ mod secret_home_vectors {
 
         fn add_desktop_grant(&self) {
             assert_eq!(self.db().execute(
-                "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id)
-                 SELECT ?1,name,incarnation,'reserved:aft','head','desktop-head','scope','permanent',0,?2,?3,'desktop-agent'
+                "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,agent_id,covered)
+                 SELECT ?1,name,incarnation,'reserved:aft','head','desktop-head','scope','permanent',0,?2,?3,'desktop-agent',
+                        (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation=agent_secrets.incarnation)
                  FROM agent_secrets WHERE name=?4",
                 rusqlite::params![DESKTOP_GRANT, DESKTOP_SAMPLE_TIME_MS, "00".repeat(32), DESKTOP_SECRET_NAME],
             ).unwrap(), 1);
+        }
+
+        fn pin_secret_incarnation(&self, name: &str, incarnation: &str) {
+            let mut conn = self.db();
+            let tx = conn.transaction().unwrap();
+            credentials_core::test_support::secret_fixtures::pin_incarnation(&tx, name, incarnation, None).unwrap();
+            tx.commit().unwrap();
         }
 
         async fn phone_with_params(&self, method: &str, params: &serde_json::Value) -> secret_phone::PhoneAnswer {
@@ -952,8 +960,7 @@ mod secret_home_vectors {
         rig.bind_direct(Some(DESKTOP_APP)).await;
         let put = rig.put_desktop_key().await;
         pin_secrets_case("put.stored", OP_OPERATOR_OP, put_params(), &put);
-        assert_eq!(rig.db().execute("UPDATE agent_secrets SET incarnation=?1 WHERE name=?2",
-            [DESKTOP_INCARNATION, DESKTOP_SECRET_NAME]).unwrap(), 1);
+        rig.pin_secret_incarnation(DESKTOP_SECRET_NAME, DESKTOP_INCARNATION);
         rig.add_desktop_grant();
         use credentials_core::{agent_secret::{deposit_plaintext, SecretMaterial}, secret::Secret};
         let login_material = deposit_plaintext(&SecretMaterial::SiteLogin {
@@ -965,8 +972,7 @@ mod secret_home_vectors {
             "origin":"https://x.test","material_b64url":URL_SAFE_NO_PAD.encode(login_material.expose())});
         let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, login).await;
         assert_eq!(result(&reply)["status"], "stored");
-        assert_eq!(rig.db().execute("UPDATE agent_secrets SET incarnation=?1 WHERE name='desktop-login'",
-            ["fedcba9876543210fedcba9876543210"]).unwrap(), 1);
+        rig.pin_secret_incarnation("desktop-login", "fedcba9876543210fedcba9876543210");
 
         let method = secret_phone::LIST_OP;
         let params = json!({});
@@ -1438,7 +1444,9 @@ mod secret_home_vectors {
         let bytes = serde_json::to_vec(&statement).unwrap();
         let mut db = rig.db();
         let tx = db.transaction().unwrap();
-        assert_eq!(tx.execute("UPDATE agent_secrets SET incarnation=?1", [DESKTOP_INCARNATION]).unwrap(), 1);
+        credentials_core::test_support::secret_fixtures::pin_incarnation(
+            &tx, DESKTOP_SECRET_NAME, DESKTOP_INCARNATION, None,
+        ).unwrap();
         assert_eq!(tx.execute("UPDATE secret_grants SET incarnation=?1", [DESKTOP_INCARNATION]).unwrap(), 1);
         assert_eq!(tx.execute(
             "UPDATE secret_pending_requests SET request_id=?1, incarnation=?2, statement_bytes=?3, statement_sha256=?4",

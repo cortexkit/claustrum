@@ -4,6 +4,7 @@ pub mod approver_texts;
 pub mod fleet_records;
 pub mod log_capture;
 mod ready_store;
+pub mod secret_fixtures;
 pub mod secret_page;
 
 pub use ready_store::{open_ready_sqlite, write_ready_store};

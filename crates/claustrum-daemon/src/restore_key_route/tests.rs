@@ -23,6 +23,7 @@ use tokio::{sync::oneshot, task::JoinHandle};
 const ACCOUNT: &str = "01JTESTACCT00000000000000Q";
 const OTHER_ACCOUNT: &str = "01JTESTACCT00000000000000R";
 const RUN: &str = "rr_9da95001c17845e88500869270afb3aa";
+const OTHER_RUN: &str = "rr_9da95001c17845e88500869270afb3ab";
 const BACKUP: &str = "acacacacacacacacacacacacacacacac";
 const DEVICE: &str = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d";
 const COMMIT: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -303,11 +304,14 @@ async fn restore_key_candidate_is_single_use_and_replacement_withdraws_the_try()
     assert_eq!(code(&rig.fetch(old.params()).await), "needs_recovery_key");
     assert_eq!(code(&rig.fetch(current.params()).await), "served");
     let retry = current.params();
+    let retained = rig.handler.routes.restore_keys().retained_signal();
     current
         .reply
         .send(wrap_result(json!({"state":"other_key"})))
         .unwrap();
     assert_eq!(second.await.unwrap().body()["code"], "recovery_other_key");
+    // A used try already refuses another fetch, even if it still holds the key.
+    assert!(retained.has_changed().is_err());
     assert_eq!(code(&rig.fetch(retry).await), "needs_recovery_key");
     assert_eq!(
         code(&rig.fetch(json!({"purpose":PURPOSE})).await),
@@ -318,14 +322,21 @@ async fn restore_key_candidate_is_single_use_and_replacement_withdraws_the_try()
 #[tokio::test(start_paused = true)]
 async fn restore_key_candidate_refuses_at_sixty_seconds_and_after_route_close() {
     let mut rig = Rig::new();
-    let entry = rig.start();
-    let try_call = rig.tries.recv().await.unwrap();
+    let words = words_request(encode_words(&synthetic_key()).expose());
+    let entry = rig.handler.enter(header(71), words);
+    tokio::pin!(entry);
+    let try_call = tokio::select! {
+        trying = rig.tries.recv() => trying.unwrap(),
+        _ = &mut entry => panic!("entry returned before asking Engram to try the key"),
+    };
+    // Leave the entry future unpolled so its own timeout cannot forget the key
+    // before fetch checks the candidate's deadline.
     tokio::time::advance(TRY_TIME).await;
-    assert_eq!(entry.await.unwrap().body()["code"], "recovery_unavailable");
     assert_eq!(
         code(&rig.fetch(try_call.params()).await),
         "needs_recovery_key"
     );
+    assert_eq!(entry.await.unwrap().body()["code"], "recovery_unavailable");
     let entry = rig.start();
     let try_call = rig.tries.recv().await.unwrap();
     rig.handler.routes.remove(71);
@@ -385,6 +396,10 @@ async fn restore_key_run_requires_fresh_confirmed_matching_plan_and_pins_the_las
     let request = json!({"purpose":PURPOSE,"run":RUN});
     let mut stopped = run_reply(ACCOUNT, BACKUP, RunState::Running, Some(2));
     stopped["state"] = json!("stopped");
+    let mut wrong_digest = run_reply(ACCOUNT, BACKUP, RunState::Running, Some(2));
+    wrong_digest["plan_sha256"] = json!("00".repeat(32));
+    let mut wrong_run = run_reply(ACCOUNT, BACKUP, RunState::Running, Some(2));
+    wrong_run["run"] = json!(OTHER_RUN);
     for (answer, expected) in [
         (None, "restore_service_unavailable"),
         (
@@ -396,6 +411,8 @@ async fn restore_key_run_requires_fresh_confirmed_matching_plan_and_pins_the_las
             "restore_run_not_active",
         ),
         (Some(stopped), "restore_run_not_active"),
+        (Some(wrong_digest), "restore_run_not_active"),
+        (Some(wrong_run), "restore_run_not_active"),
         (
             Some(run_reply(ACCOUNT, BACKUP, RunState::Running, None)),
             "restore_run_not_active",
@@ -428,12 +445,8 @@ async fn restore_key_run_requires_fresh_confirmed_matching_plan_and_pins_the_las
     );
     rig.set_run(Some(run_reply(ACCOUNT, BACKUP, RunState::Running, Some(2))));
     assert_eq!(code(&rig.fetch(request.clone()).await), "plan_changed");
-    rig.set_run(Some(run_reply(
-        ACCOUNT,
-        "later-pick",
-        RunState::Running,
-        Some(2),
-    )));
+    let active = run_reply(ACCOUNT, "later-pick", RunState::Running, Some(2));
+    rig.set_run(Some(active.clone()));
     let served = rig.fetch(request.clone()).await;
     assert_eq!(served["result"]["backup"], backup("later-pick"));
     assert_eq!(served["result"]["run"], RUN);
@@ -449,6 +462,15 @@ async fn restore_key_run_requires_fresh_confirmed_matching_plan_and_pins_the_las
         ),
         "plan_changed"
     );
+    let mut other_ended = run_reply(ACCOUNT, "later-pick", RunState::Expired, Some(2));
+    other_ended["run"] = json!(OTHER_RUN);
+    rig.set_run(Some(other_ended));
+    assert_eq!(
+        code(&rig.fetch(request.clone()).await),
+        "restore_run_not_active"
+    );
+    rig.set_run(Some(active));
+    assert_eq!(code(&rig.fetch(request.clone()).await), "served");
     rig.set_run(None);
     assert_eq!(
         code(&rig.fetch(request.clone()).await),

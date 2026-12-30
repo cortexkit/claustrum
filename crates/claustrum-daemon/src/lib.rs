@@ -3075,6 +3075,26 @@ async fn serve_read_request_inner(
         method if github_installations::is_picker_op(method) => {
             return send_operator_carrier_required(writer, header).await;
         }
+        module_secret::SET_ASIDE => {
+            let route = federation::RouteCaller::Principal(caller.clone());
+            let Some(owner) = module_secret::admit(&route, &request.params) else {
+                return send_route_result(writer, header, uniform_not_found()).await;
+            };
+            if let Some(frame) = module_secret::serve_set_aside(
+                surface.store(),
+                owner,
+                &request.params,
+                header,
+                routes,
+                admin.desktop_confirmation(),
+                pending_confirmation,
+            )
+            .await?
+            {
+                return send_live_operator_frame(writer, header, routes, frame).await;
+            }
+            return Ok(());
+        }
         method if module_secret::is_op(method) => {
             let route = federation::RouteCaller::Principal(caller.clone());
             match module_secret::admit(&route, &request.params) {
@@ -4329,6 +4349,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             cortexkit_role_agent_data::PROVIDES.to_owned(),
             "secret-delete-elsewhere/v1".to_owned(),
             secret_copies::CAPABILITY.to_owned(),
+            module_secret::SET_ASIDE_CAPABILITY.to_owned(),
         ],
         requires: Vec::new(),
         must_never_reach: Vec::new(),
@@ -4598,6 +4619,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "module_secret.get".into(), description: Some("Return a saved secret to a CortexKit module that owns it.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "module_secret.delete".into(), description: Some("Delete a secret belonging to a CortexKit module.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "module_secret.list".into(), description: Some("List the secrets belonging to a CortexKit module.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: module_secret::SET_ASIDE.into(), description: Some("Set aside this computer's Connected Devices identity after operator confirmation.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "push.secrets_read".into(), description: Some("Give a paired phone the secrets that protect its alerts from this computer.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "push.sender_keys_read".into(), description: Some("List the public keys this computer seals phone alerts with.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "push.sender_key_next".into(), description: Some("Make the next key for phone alerts, or return the one already made.".into()), kind: ManagementOperationKind::Mutate },
@@ -5328,6 +5350,7 @@ mod tests {
                 "agent-data/v1",
                 "secret-delete-elsewhere/v1",
                 "secret-copies/v1",
+                "module-secret-set-aside/v1",
             ]
         );
     }
@@ -5653,6 +5676,10 @@ mod tests {
             ("module_secret.get", "Read a module secret"),
             ("module_secret.delete", "Delete a module secret"),
             ("module_secret.list", "List module secrets"),
+            (
+                "module_secret.set_aside",
+                "Set aside Connected Devices identity",
+            ),
             ("push.secrets_read", "Read the phone's alert secrets"),
             ("push.sender_keys_read", "List the keys for phone alerts"),
             (

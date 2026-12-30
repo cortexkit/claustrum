@@ -80,6 +80,7 @@ fn effect_names(effect: &WideningEffect) -> (Option<&Principal>, Option<&str>) {
         | WideningEffect::MoveLogin { id, .. } => (None, Some(id)),
         WideningEffect::Item { credential_id, .. } => (None, credential_id.as_deref()),
         WideningEffect::Switch { .. }
+        | WideningEffect::ModuleSecretPutBack { .. }
         | WideningEffect::Descriptor { .. }
         | WideningEffect::DropDescriptor(_)
         | WideningEffect::Incomplete { .. } => (None, None),
@@ -132,6 +133,9 @@ fn render_item(effect: &WideningEffect, names: &BTreeMap<Principal, String>) -> 
         }
         WideningEffect::Descriptor { service, field } => format!("Change {service} {field}"),
         WideningEffect::DropDescriptor(service) => format!("drop descriptor {service}"),
+        WideningEffect::ModuleSecretPutBack { module, name, .. } => {
+            format!("Put back module secret {name} in {module}")
+        }
         WideningEffect::SshTarget {
             id,
             user,

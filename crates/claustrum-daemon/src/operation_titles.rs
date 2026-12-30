@@ -100,6 +100,10 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ("module_secret.get", "Read a module secret"),
     ("module_secret.delete", "Delete a module secret"),
     ("module_secret.list", "List module secrets"),
+    (
+        "module_secret.set_aside",
+        "Set aside Connected Devices identity",
+    ),
     ("push.secrets_read", "Read the phone's alert secrets"),
     ("push.sender_keys_read", "List the keys for phone alerts"),
     (

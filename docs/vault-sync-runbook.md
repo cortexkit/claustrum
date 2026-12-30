@@ -210,12 +210,14 @@ and an empty vault takes its place, Connected Devices doesn't start: "this compu
 identity is missing from the vault". Put the old vault folder back if you have a copy of
 it from this computer. Otherwise let the computer start as a new one:
 
-1. Stop CortexKit: `ck stack stop`.
-2. Move the folder of Connected Devices aside: `~/.local/share/cortexkit/callosum`, or
+1. Run `ck callosum start-anew` with the Connected Devices version after 0.1.13,
+   and confirm the vault's question. The command keeps any old vault identity and
+   moves the Connected Devices folder aside. With an older version and an empty vault,
+   stop CortexKit (`ck stack stop`), move the folder aside by hand, and start CortexKit
+   again (`ck stack start`). The folder is `~/.local/share/cortexkit/callosum`, or
    `callosum` in `$XDG_DATA_HOME/cortexkit`; on Windows `%LOCALAPPDATA%\cortexkit\callosum`.
-3. Start CortexKit again: `ck stack start`.
-4. Sign in with `ck account login --pair`, and pair your other devices again.
-5. Remove the computer's old entry on another computer in Connected Devices.
+2. Sign in with `ck account login --pair`, and pair your other devices again.
+3. Remove the computer's old entry on another computer in Connected Devices.
 
 The other computers keep the keys it had shared, take them over, and send them back to it,
 also if they were off at the time. Keys that no other computer had received are gone, and so

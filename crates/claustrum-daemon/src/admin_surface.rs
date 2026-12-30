@@ -4757,6 +4757,147 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn module_secret_put_back_is_signed_direct_only_and_uses_widening_approval() {
+        use crate::operator_confirmation::{confirmed, StandIn};
+        use credentials_core::store::module_secrets::ModuleSecretOwner;
+
+        let r = rig(214);
+        r.admin.record_bind(5, Principal::Direct);
+        r.admin.record_bind(
+            6,
+            Principal::Reserved {
+                module_id: "callosum".into(),
+            },
+        );
+        let owner = ModuleSecretOwner::new("callosum").unwrap();
+        r.store
+            .put_module_secret(
+                &owner,
+                "identity",
+                b"old synthetic identity",
+                None,
+                Some(true),
+            )
+            .unwrap();
+        let checked = r
+            .store
+            .check_module_secret_set_aside(&owner, "identity", Some(1))
+            .unwrap();
+        r.store
+            .set_aside_module_secret(&checked, || Some(()))
+            .unwrap();
+        raise_terminal_approval(&r.store);
+        let op = AdminOpBody::ModuleSecretPutBack {
+            v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
+            module: "callosum".into(),
+            name: "identity.before-1".into(),
+        };
+        let body = op.to_bytes().unwrap();
+        let (tag, _) = challenge_and_sign(&r, 5, std::str::from_utf8(&body).unwrap());
+        let before = r.store.audit_tip().unwrap();
+        assert_eq!(
+            approval_refusal(r.admin.execute(6, &body, &tag).await),
+            "admin ops require a direct bind"
+        );
+        assert!(approval_refusal(execute_direct(&r, &op).await)
+            .starts_with("approval_unavailable/transient"));
+        assert_eq!(r.store.audit_tip().unwrap(), before);
+
+        let confirmer = StandIn::attach(&r.admin, Ok(confirmed()), None);
+        match execute_direct(&r, &op).await {
+            AdminOutcome::Ok(value) => assert_eq!(value, serde_json::json!({"set_aside":null})),
+            _ => panic!("signed put-back did not commit"),
+        }
+        assert_eq!(confirmer.requests.lock().unwrap().len(), 1);
+        assert!(
+            r.store
+                .get_module_secret(&owner, "identity")
+                .unwrap()
+                .value
+                .expose()
+                == b"old synthetic identity"
+        );
+    }
+
+    #[tokio::test]
+    async fn module_secret_put_back_refuses_a_recreated_identity_even_at_the_same_version() {
+        use crate::operator_confirmation::{confirmed, StandIn};
+        use credentials_core::store::module_secrets::ModuleSecretOwner;
+
+        let r = rig(215);
+        r.admin.record_bind(5, Principal::Direct);
+        let owner = ModuleSecretOwner::new("callosum").unwrap();
+        r.store
+            .put_module_secret(&owner, "identity", b"archived value", None, Some(true))
+            .unwrap();
+        let checked = r
+            .store
+            .check_module_secret_set_aside(&owner, "identity", Some(1))
+            .unwrap();
+        r.store
+            .set_aside_module_secret(&checked, || Some(()))
+            .unwrap();
+        r.store
+            .put_module_secret(&owner, "identity", b"current value", None, Some(true))
+            .unwrap();
+        raise_terminal_approval(&r.store);
+        let store = Arc::clone(&r.store);
+        let current = owner.clone();
+        let confirmer = StandIn::attach(
+            &r.admin,
+            Ok(confirmed()),
+            Some(Box::new(move || {
+                let checked = store
+                    .check_module_secret_set_aside(&current, "identity", Some(1))
+                    .unwrap();
+                store
+                    .set_aside_module_secret(&checked, || Some(()))
+                    .unwrap();
+                let written = store
+                    .put_module_secret(&current, "identity", b"new version one", None, Some(true))
+                    .unwrap();
+                assert_eq!(written.version, 1);
+            })),
+        );
+        let result = execute_direct(
+            &r,
+            &AdminOpBody::ModuleSecretPutBack {
+                v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
+                module: "callosum".into(),
+                name: "identity.before-1".into(),
+            },
+        )
+        .await;
+        assert_eq!(
+            approval_refusal(result),
+            "module_secret_version_conflict/permanent"
+        );
+        assert_eq!(confirmer.requests.lock().unwrap().len(), 1);
+        assert!(
+            r.store
+                .get_module_secret(&owner, "identity")
+                .unwrap()
+                .value
+                .expose()
+                == b"new version one"
+        );
+        assert!(
+            r.store
+                .get_module_secret(&owner, "identity.before-1")
+                .unwrap()
+                .value
+                .expose()
+                == b"archived value"
+        );
+        assert!(!r
+            .store
+            .read_audit(None)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.op == "module_secret_put_back"));
+    }
+
     fn store_op_body(id: &str) -> String {
         let record =
             VaultRecord::new_static(CredentialKind::ApiKey, "test", b"sk-1".to_vec(), None);

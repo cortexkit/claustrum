@@ -54,7 +54,9 @@ impl Requests {
             is_request(&body.method, &body.params)
                 || matches!(
                     body.method.as_str(),
-                    crate::approver_key::SIGN | crate::OP_ADMIN_OP
+                    crate::approver_key::SIGN
+                        | crate::OP_ADMIN_OP
+                        | crate::module_secret::SET_ASIDE
                 )
                 || (body.method == crate::OP_OPERATOR_OP
                     && body.params["op"] == "admin.secret_edit")

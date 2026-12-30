@@ -1858,7 +1858,7 @@ an SSH key only.
 |---|---|
 | Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing except account-device approval, setting the federation self id, resuming/receiving a transfer, preparing a GitHub App manifest, asking ahead for a new App, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
 | At every safety level | Letting a new device into your CortexKit account with `ck account devices approve`. |
-| Always | Creating a grant, approving or reissuing enrollment, minting a handle, creating a GitHub App (asked before GitHub opens), sending a key to another computer (`ck auth transfer send`), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
+| Always | Creating a grant, approving or reissuing enrollment, minting a handle, creating a GitHub App (asked before GitHub opens), sending a key to another computer (`ck auth transfer send`), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access, moving module secrets and putting back a Connected Devices identity. |
 | When a switch changes | Turning on multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with a saved key, also one that is switched off or damaged | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
@@ -3572,6 +3572,23 @@ ck auth enroll list     # end one with: ck auth enroll revoke --name <name>
 them, it says so; check them yourself then. If you opened the store without `recover`, end the handles of each key whose handles you don't know:
 `ck auth revoke-all-handles --id <id>`. A program that still needs one gets a new one with
 `ck auth mint-handle`.
+
+### Put back a Connected Devices identity
+
+Stop Connected Devices before you begin. Its `before-<date>` folder and the vault
+item were set aside together: put the matching folder back with the item, not an
+older folder or a folder from another computer.
+
+1. List the protected identities with `ck auth module-secret list --module callosum`.
+2. Run `ck auth module-secret put-back --module callosum --name identity.before-<n>`
+   using the matching name. If the vault already holds a current identity, the
+   command moves it to the next free `identity.before-<n>` in the same transaction
+   and prints that name. It does not delete or print either identity.
+3. Put back the matching `before-<date>` folder, then restart Connected Devices.
+
+The running vault uses the usual approval for a change that widens access. The
+offline command takes the vault write lease; if approval is required, use the
+running vault instead. A quarantined identity stays unreadable after put-back.
 
 ### Backup timing and recovery-key replacement
 

@@ -3,7 +3,10 @@
 //! An effect identifies what is approved, not its display text. A writer can
 //! recompute the same effects on its own connection and compare them as sets.
 
-use super::{DeclaredGrantSet, EncryptedStore, GrantOperation, SetCategoryMode};
+use super::{
+    module_secrets::ModuleSecretPutBackRevision, DeclaredGrantSet, EncryptedStore, GrantOperation,
+    SetCategoryMode,
+};
 use crate::admin_ops::{AdminOpBody, SecretHomeTarget, StoreMode};
 use crate::charge_basis::ChargeAllowance;
 use crate::federation::{MemberGrantSelector, MEMBER_MAPPING_SETTING, VAULT_TRANSFER_ID};
@@ -76,6 +79,11 @@ pub enum WideningEffect {
         names: Vec<String>,
         credential_id: Option<String>,
     },
+    ModuleSecretPutBack {
+        module: String,
+        name: String,
+        revision: Option<ModuleSecretPutBackRevision>,
+    },
     /// Keep a key on this computer only and delete it from the other computers.
     KeepOnlyHere(String),
     /// Another of the person's computers holds this login from now on.
@@ -130,6 +138,7 @@ enum Classification<'a> {
     Enrollment(EnrollApproval<'a>),
     EnrollReissue(&'a str),
     ModuleSecretMove { from: &'a str, to: &'a str },
+    ModuleSecretPutBack { module: &'a str, name: &'a str },
     Conditional(Predicate<'a>),
     Reach(Change<'a>),
 }
@@ -421,6 +430,9 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         AdminOpBody::ModuleSecretMove { from, to, .. } => {
             Classification::ModuleSecretMove { from, to }
         }
+        AdminOpBody::ModuleSecretPutBack { module, name, .. } => {
+            Classification::ModuleSecretPutBack { module, name }
+        }
         Reactivate { id, .. } => Conditional(Predicate::Reactivate(id)),
         SecretMultiHostSet { enabled, .. } => {
             switch(MULTI_HOST_SETTING, "multi-host secrets", *enabled, false)
@@ -519,7 +531,8 @@ impl AdminOpBody {
             Classification::Always(_)
             | Classification::Enrollment(_)
             | Classification::EnrollReissue(_)
-            | Classification::ModuleSecretMove { .. } => WideningClass::Always,
+            | Classification::ModuleSecretMove { .. }
+            | Classification::ModuleSecretPutBack { .. } => WideningClass::Always,
             Classification::Conditional(_) => WideningClass::Conditional,
             Classification::Reach(_) => WideningClass::Reach,
         }
@@ -631,6 +644,7 @@ impl AdminOpBody {
             | RemoteAdd { .. }
             | MemberGrant { .. }
             | ModuleSecretMove { .. }
+            | ModuleSecretPutBack { .. }
             | Reactivate { .. }
             | SecretMultiHostSet { .. }
             | SecretBasicAuthSet { .. }

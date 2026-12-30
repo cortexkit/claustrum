@@ -906,6 +906,12 @@ pub enum AdminOpBody {
     },
     #[serde(rename = "admin.module_secret_move")]
     ModuleSecretMove { v: u32, from: String, to: String },
+    #[serde(rename = "admin.module_secret_put_back")]
+    ModuleSecretPutBack {
+        v: u32,
+        module: String,
+        name: String,
+    },
     /// `ck auth secret revoke`: remove one grant by id, keeping the secret itself.
     #[serde(rename = "admin.secret_revoke_grant")]
     #[serde(deserialize_with = "secret_revoke_grant_fields")]
@@ -1545,6 +1551,12 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("from", from)
                 .field("to", to)
                 .finish(),
+            AdminOpBody::ModuleSecretPutBack { v, module, name } => f
+                .debug_struct("ModuleSecretPutBack")
+                .field("v", v)
+                .field("module", module)
+                .field("name", name)
+                .finish(),
             AdminOpBody::SecretDelete {
                 v, name, computer, ..
             } => f
@@ -1765,6 +1777,7 @@ impl AdminOpBody {
             | AdminOpBody::ModuleSecretList { v, .. }
             | AdminOpBody::ModuleSecretDelete { v, .. }
             | AdminOpBody::ModuleSecretMove { v, .. }
+            | AdminOpBody::ModuleSecretPutBack { v, .. }
             | AdminOpBody::SecretRevokeGrant { v, .. }
             | AdminOpBody::SecretHomeSet { v, .. }
             | AdminOpBody::FederationSelfSet { v, .. }
@@ -1872,6 +1885,7 @@ impl AdminOpBody {
             | AdminOpBody::ModuleSecretList { .. }
             | AdminOpBody::ModuleSecretDelete { .. }
             | AdminOpBody::ModuleSecretMove { .. }
+            | AdminOpBody::ModuleSecretPutBack { .. }
             | AdminOpBody::SecretRevokeGrant { .. }
             | AdminOpBody::SecretHomeSet { .. }
             | AdminOpBody::FederationSelfSet { .. }
@@ -2095,6 +2109,7 @@ impl AdminOpBody {
             | AdminOpBody::ModuleSecretList { .. }
             | AdminOpBody::ModuleSecretDelete { .. }
             | AdminOpBody::ModuleSecretMove { .. }
+            | AdminOpBody::ModuleSecretPutBack { .. }
             | AdminOpBody::SecretRevokeGrant { .. }
             | AdminOpBody::SecretHomeSet { .. }
             | AdminOpBody::FederationSelfSet { .. }
@@ -2224,6 +2239,7 @@ impl AdminOpBody {
             AdminOpBody::ModuleSecretList { .. } => "admin.module_secret_list",
             AdminOpBody::ModuleSecretDelete { .. } => "admin.module_secret_delete",
             AdminOpBody::ModuleSecretMove { .. } => "admin.module_secret_move",
+            AdminOpBody::ModuleSecretPutBack { .. } => "admin.module_secret_put_back",
             AdminOpBody::SecretRevokeGrant { .. } => "admin.secret_revoke_grant",
             AdminOpBody::SecretHomeSet { .. } => "admin.secret_home_set",
             AdminOpBody::FederationSelfSet { .. } => "admin.federation_self_set",
@@ -2315,6 +2331,7 @@ impl AdminOpBody {
             | AdminOpBody::ModuleSecretList { .. }
             | AdminOpBody::ModuleSecretDelete { .. }
             | AdminOpBody::ModuleSecretMove { .. }
+            | AdminOpBody::ModuleSecretPutBack { .. }
             // Setting the secret home to this vault, or clearing it, is a local write.
             | AdminOpBody::SecretHomeSet {
                 home: SecretHomeTarget::ThisVault | SecretHomeTarget::Unset,
@@ -3822,6 +3839,16 @@ fn apply_op(
                 approval,
             )?;
             Ok(serde_json::json!({"moved": moved}))
+        }
+        AdminOpBody::ModuleSecretPutBack { module, name, .. } => {
+            let owner = ModuleSecretOwner::new(&module).map_err(StoreOpError::ModuleSecret)?;
+            let set_aside = store.put_back_module_secret_approved(
+                &owner,
+                &name,
+                AuditCtx::route_admin(AuditOp::ModuleSecretPutBack, actor),
+                approval,
+            )?;
+            Ok(serde_json::json!({"set_aside": set_aside}))
         }
         AdminOpBody::SecretRevokeGrant {
             request: SecretRevokeGrantRequest::Plain { grant_id },

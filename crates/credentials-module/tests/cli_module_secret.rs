@@ -482,6 +482,104 @@ fn module_secret_move_refusals_and_late_audit_failure_move_nothing() {
 }
 
 #[test]
+fn module_secret_put_back_keeps_both_identities_and_the_audit_subject_is_visible() {
+    let vault = Vault::new();
+    vault.bootstrap();
+    let owner = owner("callosum");
+    {
+        let store = vault.store();
+        store
+            .put_module_secret(&owner, "identity", CANARY, None, Some(true))
+            .unwrap();
+        let checked = store
+            .check_module_secret_set_aside(&owner, "identity", Some(1))
+            .unwrap();
+        assert_eq!(
+            store
+                .set_aside_module_secret(&checked, || Some(()))
+                .unwrap()
+                .unwrap()
+                .set_aside
+                .as_deref(),
+            Some("identity.before-1")
+        );
+        store
+            .put_module_secret(
+                &owner,
+                "identity",
+                b"new synthetic identity",
+                None,
+                Some(true),
+            )
+            .unwrap();
+    }
+    let put_back = |name| {
+        vault.run(&[
+            "module-secret",
+            "put-back",
+            "--module",
+            "callosum",
+            "--name",
+            name,
+        ])
+    };
+    refused(put_back("identity.before-01"), "module_secret_protected");
+    refused(put_back("identity.before-3"), "not_found");
+    assert_eq!(
+        success(put_back("identity.before-1")),
+        "put back Connected Devices identity; set aside current identity as identity.before-2\n"
+    );
+    {
+        let store = vault.store();
+        for (name, value) in [
+            ("identity", CANARY),
+            ("identity.before-2", b"new synthetic identity".as_slice()),
+        ] {
+            let item = store.get_module_secret(&owner, name).unwrap();
+            assert!(item.value.expose() == value, "incorrect value after swap");
+            assert!(item.protected);
+            assert_eq!(item.version, 1);
+        }
+        assert!(matches!(
+            store.get_module_secret(&owner, "identity.before-1"),
+            Err(ModuleSecretError::NotFound)
+        ));
+        let audit = store.read_audit(None).unwrap();
+        let swaps: Vec<_> = audit
+            .iter()
+            .filter(|row| row.op == AuditOp::ModuleSecretPutBack.as_str())
+            .collect();
+        assert_eq!(swaps.len(), 1);
+        assert!(swaps[0].payload_hash.is_none());
+        assert_eq!(
+            swaps[0].alarm_reason.as_deref(),
+            Some(AlarmReason::AdminWrite.as_str())
+        );
+    }
+    let audit = success(vault.run(&["audit"]));
+    let subject = "module-secret|callosum|identity.before-1->module-secret|callosum|identity;module-secret|callosum|identity->module-secret|callosum|identity.before-2";
+    let swap = audit
+        .lines()
+        .find(|line| line.contains("module_secret_put_back"))
+        .unwrap();
+    assert_eq!(swap.split_whitespace().nth(2), Some(subject));
+    success(vault.run(&[
+        "module-secret",
+        "delete",
+        "--module",
+        "callosum",
+        "--name",
+        "identity.before-2",
+        "--confirm",
+        "callosum:identity.before-2",
+    ]));
+    assert!(
+        success(vault.run(&["audit"])).contains(subject),
+        "deleting the archived item must retain its audit history"
+    );
+}
+
+#[test]
 fn module_secret_cli_grammar_and_flag_errors_happen_before_store_access() {
     let vault = Vault::new();
     for args in [
@@ -499,6 +597,17 @@ fn module_secret_cli_grammar_and_flag_errors_happen_before_store_access() {
         vec!["move", "--from", "old", "--to", "New"],
         vec!["list", "--name", "key"],
         vec!["move", "--from", "old", "--to", "new", "--to", "other"],
+        vec!["put-back", "--module", "callosum"],
+        vec!["put-back", "--module", "callosum", "--name", "Bad"],
+        vec![
+            "put-back",
+            "--module",
+            "callosum",
+            "--name",
+            "identity.before-1",
+            "--confirm",
+            "callosum:identity.before-1",
+        ],
     ] {
         let mut invocation = vec!["module-secret"];
         invocation.extend(args);
@@ -544,6 +653,11 @@ fn module_secret_apply_revalidates_every_selector_before_store_access() {
             from: "ok".into(),
             to: "Bad".into(),
         },
+        AdminOpBody::ModuleSecretPutBack {
+            v: 2,
+            module: "callosum".into(),
+            name: "Bad".into(),
+        },
     ] {
         assert!(matches!(
             apply(
@@ -583,6 +697,14 @@ fn module_secret_admin_bodies_round_trip_and_keep_schema_pairing() {
             },
             "admin.module_secret_move",
         ),
+        (
+            AdminOpBody::ModuleSecretPutBack {
+                v: ADMIN_OP_SCHEMA_V2,
+                module: "callosum".into(),
+                name: "identity.before-1".into(),
+            },
+            "admin.module_secret_put_back",
+        ),
     ] {
         assert!(op.has_valid_schema_version());
         assert_eq!(op.schema_version(), 2);
@@ -609,7 +731,7 @@ fn module_secret_help_has_each_verb_and_stays_within_eighty_columns() {
         .lines()
         .any(|line| line.trim_start().starts_with("module-secret ")));
     let table = success(vault.run(&["help", "module-secret"]));
-    for verb in ["list", "delete", "move"] {
+    for verb in ["list", "delete", "move", "put-back"] {
         assert!(table
             .lines()
             .any(|line| line.trim_start().starts_with(&format!("{verb} "))));
@@ -620,5 +742,36 @@ fn module_secret_help_has_each_verb_and_stays_within_eighty_columns() {
             help.lines().all(|line| line.chars().count() <= 80),
             "{help}"
         );
+    }
+}
+
+#[test]
+fn module_secret_identity_runbooks_document_the_reset_and_its_reversal() {
+    let operator = include_str!("../../../docs/operator-runbook.md");
+    let section = operator
+        .split("### Put back a Connected Devices identity")
+        .nth(1)
+        .unwrap()
+        .split("\n### ")
+        .next()
+        .unwrap();
+    assert!(section.contains("Stop Connected Devices before you begin."));
+    assert!(section.contains("`before-<date>` folder"));
+    assert!(section
+        .contains("ck auth module-secret put-back --module callosum --name identity.before-<n>"));
+    let sync = include_str!("../../../docs/vault-sync-runbook.md");
+    let section = sync
+        .split("## A paired computer with a new, empty vault")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+    for text in [
+        "`ck callosum start-anew` with the Connected Devices version after 0.1.13",
+        "`ck stack stop`",
+        "`ck stack start`",
+    ] {
+        assert!(section.contains(text), "missing {text}");
     }
 }

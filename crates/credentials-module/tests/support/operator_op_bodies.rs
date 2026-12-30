@@ -148,6 +148,10 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             "module_secret_move",
             json!({"from":"fixture","to":"fixture-2"}),
         ),
+        (
+            "module_secret_put_back",
+            json!({"module":"callosum","name":"identity.before-1"}),
+        ),
         ("secret_home_set", json!({"home":"self"})),
         ("federation_self_set", json!({"member":member})),
         ("transfer_init", json!({"self_member":member})),

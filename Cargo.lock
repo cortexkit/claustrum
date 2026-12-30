@@ -579,9 +579,9 @@ dependencies = [
 
 [[package]]
 name = "cingulate-statements"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1832f19f42fe0ce2bc925dc7ee030b360eced30be959a762f83020c1c95ea5b"
+checksum = "01b0aa21fe0e50d05944700ff1f6525cd38f86ab7391c127fb14480ee7d467d8"
 dependencies = [
  "base64 0.22.1",
  "cingulate-grant",

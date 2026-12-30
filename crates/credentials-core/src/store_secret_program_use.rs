@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+#[path = "store_secret_program_use/card.rs"]
+pub(super) mod card;
+
 /// THRESHOLD: number of arguments that fit on a program card.
 const MAX_PROGRAM_INPUT_ARGS: usize = 64;
 /// THRESHOLD: combined UTF-8 bytes of the arguments, not counting their JSON framing.

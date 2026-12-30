@@ -1,0 +1,12 @@
+ALTER TABLE secret_program_places ADD COLUMN reading_started INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE secret_program_places ADD COLUMN reading_completed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE secret_program_places ADD COLUMN reading_file TEXT;
+ALTER TABLE secret_program_places ADD COLUMN reading_device INTEGER;
+ALTER TABLE secret_program_places ADD COLUMN reading_inode INTEGER;
+ALTER TABLE secret_program_places ADD COLUMN reading_size INTEGER;
+ALTER TABLE secret_program_places ADD COLUMN reading_ctime INTEGER;
+ALTER TABLE secret_program_places ADD COLUMN reading_ctime_nsec INTEGER;
+ALTER TABLE secret_program_places ADD COLUMN reading_sha256 TEXT;
+ALTER TABLE secret_program_places ADD COLUMN reading_rule_version INTEGER;
+ALTER TABLE secret_program_places ADD COLUMN reading_state TEXT CHECK (reading_state IN ('ok', 'changed', 'missing', 'refused'));
+ALTER TABLE secret_program_places ADD COLUMN reading_reason TEXT;

@@ -246,6 +246,7 @@ impl LocalUse {
                 }),
                 super::SecretScope::ApiKey { .. }
                 | super::SecretScope::ApiKeyRules { .. }
+                | super::SecretScope::ProgramsOnly
                 | super::SecretScope::SiteLogin { .. }
                 | super::SecretScope::SiteLoginOrigins { .. } => false,
             },

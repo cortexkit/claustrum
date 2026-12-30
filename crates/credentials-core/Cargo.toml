@@ -103,6 +103,7 @@ argon2 = { workspace = true }
 # Unicode NFC, so the same vault password typed on two keyboards derives one key. Already
 # in the build through `url`; `compiled_data` carries the tables in the binary.
 icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.2", default-features = false, features = ["compiled_data"] }
 getrandom = { workspace = true }
 zeroize = { workspace = true }
 sha2 = { workspace = true }
@@ -117,9 +118,9 @@ hpke = { workspace = true }
 cortexkit-push-seal = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-# Effective uid for the operator key-file owner check, through a safe API: this crate
-# forbids unsafe code.
-rustix = { version = "1.1.4", features = ["process"] }
+# Effective uid for the operator key-file owner check and descriptor-based program
+# inspection, through safe APIs: this crate forbids unsafe code.
+rustix = { version = "1.1.4", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 subc-os = { workspace = true }

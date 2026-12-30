@@ -1,0 +1,12 @@
+{
+  "secrets": [],
+  "program_keys": true,
+  "program_secrets": [
+    {
+      "name": "ProgramExample",
+      "kind": "agent_api_key",
+      "incarnation": "11111111111111111111111111111111",
+      "state": "active"
+    }
+  ]
+}

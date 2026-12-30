@@ -22,6 +22,7 @@ pub const MAX_SECRET_POINTER_BYTES: usize = 256;
 pub const MAX_SECRET_USERNAME_BYTES: usize = 256;
 pub const MAX_SECRET_PASSWORD_BYTES: usize = 1024;
 pub const MAX_SECRET_API_KEY_BYTES: usize = 8192;
+pub const MAX_PROGRAM_INPUT_KEY_BYTES: usize = 1024;
 pub const MAX_LOCAL_PROGRAM_TARGETS: usize = 16;
 pub const MAX_LOCAL_USER_BYTES: usize = 64;
 pub const MIN_SECRET_TOTP_PERIOD: u64 = 15;
@@ -79,6 +80,8 @@ fn spells_out_default_port(fields: &Value) -> bool {
 }
 
 impl SecretScope {
+    const PROGRAMS_ONLY_SCOPE_JSON: &'static str = r#"{"rules":[]}"#;
+
     /// The shared parser owns scope grammar; location remains vault-only metadata.
     pub(super) fn rule_fields(&self) -> Value {
         match self {
@@ -93,6 +96,7 @@ impl SecretScope {
             }
             Self::SiteLogin { origin } => json!({"origin": origin}),
             Self::ApiKeyRules { rules, .. } => json!({"rules": rules}),
+            Self::ProgramsOnly => self.use_fields(),
             Self::SiteLoginOrigins { origins } => json!({"origins": origins}),
             Self::LocalProgram {
                 program,
@@ -223,14 +227,18 @@ impl SecretScope {
             Self::ApiKey { location, .. } | Self::ApiKeyRules { location, .. } => {
                 validate_location(location)
             }
-            Self::SiteLogin { .. } | Self::SiteLoginOrigins { .. } | Self::LocalProgram { .. } => {
-                Ok(())
-            }
+            Self::ProgramsOnly
+            | Self::SiteLogin { .. }
+            | Self::SiteLoginOrigins { .. }
+            | Self::LocalProgram { .. } => Ok(()),
         }
     }
 
     /// Stored scopes obey grammar and limits, but never recheck the public suffix list.
     pub fn canonicalized(&self) -> Result<Self, ValidationError> {
+        if matches!(self, Self::ProgramsOnly) {
+            return Ok(Self::ProgramsOnly);
+        }
         if let Self::LocalProgram { .. } = self {
             validate_local_scope(self)?;
             let mut scope = self.clone();
@@ -253,6 +261,9 @@ impl SecretScope {
 
     /// This scope as the shared rules decode a stored one.
     pub(super) fn stored_rules(&self) -> Result<rules::SecretScope, ValidationError> {
+        if matches!(self, Self::ProgramsOnly) {
+            return Err(InvalidParams);
+        }
         let fields = self.stored_rule_fields();
         Ok(rules::SecretScope::decode_stored(self.kind(), &fields)?)
     }
@@ -280,6 +291,7 @@ impl SecretScope {
                 let rules: Vec<_> = rules.iter().map(emitted_rule).collect();
                 json!({"rules": rules, "location": location})
             }
+            Self::ProgramsOnly => json!({"rules": []}),
             Self::SiteLoginOrigins { origins } => {
                 let mut origins = origins.clone();
                 origins.sort();
@@ -300,10 +312,13 @@ impl SecretScope {
     }
 
     /// The scope column contains a canonical array for legacy extended kinds and an
-    /// object for local programs; location remains in its own column.
+    /// object for local programs and program-only keys; location remains in its own column.
     pub fn scope_json(&self) -> Result<Option<String>, ValidationError> {
         if !self.is_extended() {
             return Ok(None);
+        }
+        if matches!(self, Self::ProgramsOnly) {
+            return Ok(Some(Self::PROGRAMS_ONLY_SCOPE_JSON.to_owned()));
         }
         let canonical = self.canonicalized()?;
         if let Some(rule) = canonical.single_port_rule() {
@@ -330,6 +345,13 @@ impl SecretScope {
         location: Option<&str>,
         raw: &str,
     ) -> Result<Self, ValidationError> {
+        if kind == "agent_api_key" && location.is_none() {
+            return if raw == Self::PROGRAMS_ONLY_SCOPE_JSON {
+                Ok(Self::ProgramsOnly)
+            } else {
+                Err(InvalidParams)
+            };
+        }
         let array: Value = serde_json::from_str(raw).map_err(|_| InvalidParams)?;
         let fields = match kind {
             "local_program" => array,
@@ -397,8 +419,8 @@ impl SecretScope {
         scope_json: Option<&str>,
     ) -> Result<Self, ValidationError> {
         match (kind, host, path_prefix, location, origin, scope_json) {
-            ("agent_api_key", None, None, Some(location), None, Some(raw)) => {
-                Self::from_scope_json(kind, Some(location), raw)
+            ("agent_api_key", None, None, location, None, Some(raw)) => {
+                Self::from_scope_json(kind, location, raw)
             }
             ("site_login" | "local_program", None, None, None, None, Some(raw)) => {
                 Self::from_scope_json(kind, None, raw)
@@ -499,6 +521,9 @@ fn emitted_rule(rule: &SecretRule) -> Value {
 }
 
 pub fn validate_scope(scope: &SecretScope) -> Result<(), ValidationError> {
+    if matches!(scope, SecretScope::ProgramsOnly) {
+        return Ok(());
+    }
     if matches!(scope, SecretScope::LocalProgram { .. }) {
         return validate_local_scope(scope);
     }
@@ -897,6 +922,15 @@ fn validate_local_value(value: &str, cap: usize) -> Result<(), ValidationError> 
     Ok(())
 }
 
+/// A program receives the whole key as one UTF-8 line, without conversion.
+pub fn validate_program_input_key(value: &[u8]) -> Result<(), ValidationError> {
+    if value.len() > MAX_PROGRAM_INPUT_KEY_BYTES {
+        return Err(LimitExceeded);
+    }
+    let value = std::str::from_utf8(value).map_err(|_| InvalidParams)?;
+    validate_local_value(value, MAX_PROGRAM_INPUT_KEY_BYTES)
+}
+
 /// The stored use determines the material cap independently of its shared framing.
 pub fn validate_material_for_scope(
     scope: &SecretScope,
@@ -904,6 +938,9 @@ pub fn validate_material_for_scope(
 ) -> Result<(), ValidationError> {
     if !material.matches(scope) {
         return Err(InvalidParams);
+    }
+    if let (SecretScope::ProgramsOnly, SecretMaterial::ApiKey(value)) = (scope, material) {
+        return validate_program_input_key(value.expose());
     }
     if let (SecretScope::LocalProgram { r#use, .. }, SecretMaterial::LocalProgram(value)) =
         (scope, material)

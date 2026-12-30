@@ -18,10 +18,10 @@ use crate::{
 use base64::Engine;
 use claustrum_outbound::admin_refusal::AdminRefusal;
 use credentials_core::admin_ops::{
-    AdminOpBody, SecretHomeTarget, SecretRevokeGrantRequest, ADMIN_OP_SCHEMA_V1,
+    AdminOpBody, SecretHomeTarget, SecretPutBody, SecretRevokeGrantRequest, ADMIN_OP_SCHEMA_V1,
     ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
-use credentials_core::agent_secret::{self, UnusableKeyReason, ValidationError};
+use credentials_core::agent_secret::{self, SecretPut, UnusableKeyReason, ValidationError};
 
 #[path = "secret_permissions.rs"]
 mod permissions;
@@ -88,7 +88,7 @@ const THIS_COMPUTER_ONLY_FLAGS: &[&str] = &["--name"];
 /// never swallow one of these as its value.
 pub(crate) fn bool_flags(verb: &str) -> &'static [&'static str] {
     match verb {
-        "put" => &["--this-computer-only"],
+        "put" => &["--programs-only", "--this-computer-only"],
         "this-computer-only" => &["--off"],
         _ => &[],
     }
@@ -194,6 +194,7 @@ pub fn help_text() -> &'static str {
       \x20 --target <user>              repeat for each approved local user\n\
       \x20 --computer <id or name>      delete: a sudo password of this other computer\n\
       \x20 --grant-id <id-or-reference> revoke one grant\n\
+      \x20 --programs-only             api key: no website or --location\n\
       \x20 --this-computer-only         put: keep the new secret on this computer\n\
       \x20 --off                        this-computer-only: let the secret sync\n\
       \x20                             again\n\
@@ -224,7 +225,8 @@ pub fn help_text() -> &'static str {
       \x20                                the location authorization_basic:<user>\n\
       \n\
       NOTES\n\
-      A service key must have at least 16 characters.\n\
+      A website service key must have at least 16 characters.\n\
+      A programs-only API key must be one line of UTF-8, 1 to 1,024 bytes.\n\
       put --this-computer-only creates a secret that never syncs. On a synced\n\
       secret, this-computer-only --name <name> keeps the value here and deletes\n\
       it from your other computers; --off lets it sync again. Marking a synced\n\
@@ -410,7 +412,11 @@ enum Material {
 
 fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let kind = required(args, "--kind")?;
-    let this_computer_only = args.iter().any(|arg| arg == "--this-computer-only");
+    let programs_only = args.iter().any(|arg| arg == "--programs-only");
+    let this_computer_only = args
+        .iter()
+        .any(|arg| arg == "--this-computer-only")
+        .then_some(true);
     let name = secret_name(args)?;
     agent_secret::validate_name(&name).map_err(|error| {
         put_field_error(
@@ -420,6 +426,23 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
             &format!("must be at most {} bytes", agent_secret::MAX_SECRET_NAME_BYTES),
         )
     })?;
+    if programs_only {
+        if kind != "api-key" {
+            return Err(CliError::Usage(
+                "--programs-only is only for an api key".into(),
+            ));
+        }
+        if args.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "--host" | "--rule" | "--path-prefix" | "--origin" | "--location"
+            )
+        }) {
+            return Err(CliError::Usage(
+                "--programs-only cannot be combined with --host, --rule, --path-prefix, --origin or --location".into(),
+            ));
+        }
+    }
     let optional_plain = |flag: &str| -> Result<Option<String>, CliError> {
         match optional(args, flag) {
             None => Ok(None),
@@ -495,6 +518,7 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
             })?;
             targets = Some(serde_json::json!(entries));
         }
+        "api-key" if programs_only => {}
         "api-key" => {
             if !origin_values.is_empty() {
                 return Err(CliError::Usage(
@@ -634,33 +658,34 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         "local-program" => ("local_program", None, None),
         _ => ("site_login", None, origin),
     };
-    let reply = commit_admin(
-        global,
-        AdminOpBody::SecretPut {
-            port: None,
-            // Only a marked create needs v3; an unmarked put stays on v2.
-            v: if this_computer_only {
-                ADMIN_OP_SCHEMA_V3
-            } else {
-                ADMIN_OP_SCHEMA_V2
+    let material_b64url = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(frame_plaintext(&material).expose());
+    let body = if programs_only {
+        SecretPutBody::programs_only(name.clone(), material_b64url, this_computer_only)
+    } else {
+        // A legacy put uses v3 only for a marked create.
+        let version = this_computer_only.map_or(ADMIN_OP_SCHEMA_V2, |_| ADMIN_OP_SCHEMA_V3);
+        SecretPutBody::legacy(
+            version,
+            SecretPut {
+                kind: op_kind.to_owned(),
+                name: name.clone(),
+                host,
+                path_prefix,
+                port: None,
+                location: (op_kind == "agent_api_key").then_some(location),
+                origin,
+                rules,
+                origins,
+                program,
+                r#use: local_use,
+                targets,
+                material_b64url,
             },
-            kind: op_kind.to_owned(),
-            name: name.clone(),
-            host,
-            path_prefix,
-            location: (op_kind == "agent_api_key").then_some(location),
-            origin,
-            rules,
-            origins,
-            program,
-            r#use: local_use,
-            targets,
-            material_b64url: base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .encode(frame_plaintext(&material).expose()),
-            this_computer_only: this_computer_only.then_some(true),
-        },
-    )
-    .map_err(explain_put_refusal)?;
+            this_computer_only,
+        )
+    };
+    let reply = commit_admin(global, AdminOpBody::SecretPut(body)).map_err(explain_put_refusal)?;
     // Only the incarnation is reported: it is a random id, and comparing it with
     // `secret list` tells the operator which record this put created.
     println!(
@@ -1084,6 +1109,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             Ok(scope @ agent_secret::SecretScope::LocalProgram { .. }) => {
                 local_program_tokens(&scope)
             }
+            Ok(agent_secret::SecretScope::ProgramsOnly) => "scope=programs-only".into(),
             Err(_) if refused => "scope=address-refused".into(),
             Err(_) => "scope=unreadable".into(),
         };

@@ -1677,6 +1677,13 @@ pub(in crate::store) fn end_secret_permissions_tx(
             [incarnation],
         )?;
     }
+    if crate::store::read_schema_version(tx)? >= crate::store::SECRET_PROGRAM_PLACES_SCHEMA_VERSION
+    {
+        tx.execute(
+            "DELETE FROM secret_program_places WHERE incarnation=?1",
+            [incarnation],
+        )?;
+    }
     // Keep signed delete statements recognizable until the normal expiry sweep.
     // Their old incarnation prevents them from authorizing the replacement.
     tx.execute(

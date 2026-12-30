@@ -351,7 +351,9 @@ pub(crate) fn secret_destination(scope: &SecretScope) -> Result<SecretDestinatio
         SecretScope::SiteLogin { .. } | SecretScope::SiteLoginOrigins { .. } => {
             SecretKind::SiteLogin
         }
-        SecretScope::LocalProgram { .. } => return Err(SecretError::InvalidParams),
+        SecretScope::ProgramsOnly | SecretScope::LocalProgram { .. } => {
+            return Err(SecretError::InvalidParams)
+        }
     };
     Ok(SecretDestination {
         kind,

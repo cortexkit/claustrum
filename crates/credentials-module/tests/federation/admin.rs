@@ -627,24 +627,11 @@ fn home_set(home: SecretHomeTarget) -> AdminOpBody {
 }
 
 fn secret_put_op(name: &str) -> AdminOpBody {
-    let put = api_key_put(name);
-    AdminOpBody::SecretPut {
-        port: None,
-        v: ADMIN_OP_SCHEMA_V2,
-        kind: put.kind,
-        name: put.name,
-        host: put.host,
-        path_prefix: put.path_prefix,
-        location: put.location,
-        origin: put.origin,
-        rules: None,
-        origins: None,
-        program: None,
-        r#use: None,
-        targets: None,
-        material_b64url: put.material_b64url,
-        this_computer_only: None,
-    }
+    AdminOpBody::SecretPut(credentials_core::admin_ops::SecretPutBody::legacy(
+        ADMIN_OP_SCHEMA_V2,
+        api_key_put(name),
+        None,
+    ))
 }
 
 fn api_key_put(name: &str) -> SecretPut {

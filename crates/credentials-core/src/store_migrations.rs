@@ -1527,6 +1527,18 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: include_str!("pending_shown_revokes.sql"),
     },
     Migration {
+        version: super::SECRET_PROGRAM_PLACES_SCHEMA_VERSION,
+        statements: include_str!("secret_program_places.sql"),
+    },
+    Migration {
+        version: super::SECRET_PROGRAM_ONLY_SCOPE_SCHEMA_VERSION,
+        statements: include_str!("secret_program_only_scope.sql"),
+    },
+    Migration {
+        version: super::SECRET_PROGRAM_PLACE_READING_SCHEMA_VERSION,
+        statements: include_str!("secret_program_place_reading.sql"),
+    },
+    Migration {
         version: super::SECRET_EDIT_SCHEMA_VERSION,
         statements: include_str!("secret_edit.sql"),
     },

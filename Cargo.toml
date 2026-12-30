@@ -6,7 +6,7 @@ members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/crede
 requires_core = "0.25.48"
 # The newest store migration. `ck upgrade` copies store.db before an update, and can put
 # program and store back together, only because the release declares this number.
-store_format = 105
+store_format = 108
 
 # cortexkit-credentials — a subc-supervised module that holds credentials
 # (OAuth tokens, API keys, DSNs) encrypted at rest and serves each consumer the
@@ -86,7 +86,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-aft-secret-rules = "=0.74.1"
+aft-secret-rules = "=0.80.0"
 proptest = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process"] }
 async-trait = "0.1"
@@ -200,3 +200,7 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.sha1]
 opt-level = 3
+
+# Until AFT 0.80.0 is on crates.io; see SOURCE.md there.
+[patch.crates-io]
+aft-secret-rules = { path = "vendor/aft-secret-rules-0.80.0" }

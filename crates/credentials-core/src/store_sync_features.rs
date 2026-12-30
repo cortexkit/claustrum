@@ -4,7 +4,7 @@
 use super::{apply::Item, *};
 use crate::{
     agent_secret::{SecretScope, PORT_RULE_CAPABILITY},
-    sync_seal::LOCAL_PROGRAM_CAPABILITY,
+    sync_seal::{LOCAL_PROGRAM_CAPABILITY, PROGRAM_INPUT_CAPABILITY},
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -22,10 +22,6 @@ fn read(conn: &Connection) -> rusqlite::Result<Vec<SyncPeerFeatures>> {
     Ok(federation_store::read_setting(conn, PEER_FEATURES)?
         .and_then(|stored| serde_json::from_str(&stored).ok())
         .unwrap_or_default())
-}
-
-fn reads_ports(capabilities: &[String]) -> bool {
-    capabilities.iter().any(|name| name == PORT_RULE_CAPABILITY)
 }
 
 /// Whether this computer's vault declared the capability.
@@ -87,6 +83,12 @@ fn needed_capability(item: &Item) -> Option<&'static str> {
     if name.id.contains('@') || item.value["kind"] == "local_program" {
         return Some(LOCAL_PROGRAM_CAPABILITY);
     }
+    if item.value["kind"]
+        .as_str()
+        .is_some_and(|kind| live::is_program_only_scope(kind, &item.value["scope"]))
+    {
+        return Some(PROGRAM_INPUT_CAPABILITY);
+    }
     needs_port_rules(&item.value).then_some(PORT_RULE_CAPABILITY)
 }
 
@@ -128,7 +130,7 @@ pub(super) fn hold_back_unreadable(
 }
 
 /// The computers, as member ids, that don't have a secret of this vault yet because their
-/// vault doesn't read ports and IP addresses, by secret name.
+/// vault hasn't declared that it reads the scope, by secret name.
 pub(in crate::store) fn waiting_computers(
     conn: &Connection,
     key: &MasterKey,
@@ -137,11 +139,8 @@ pub(in crate::store) fn waiting_computers(
     if !sync_schema_present(conn)? || !transport::can_exchange(conn)? {
         return Ok(waiting);
     }
-    let old: Vec<_> = read(conn)?
-        .into_iter()
-        .filter(|(_, _, capabilities)| !reads_ports(capabilities))
-        .collect();
-    if old.is_empty() {
+    let peers = read(conn)?;
+    if peers.is_empty() {
         return Ok(waiting);
     }
     let local_only = this_computer_only::secret_names(conn)?;
@@ -149,11 +148,22 @@ pub(in crate::store) fn waiting_computers(
     let mut names = Vec::new();
     for name in stmt.query_map([], |row| row.get::<_, String>(0))? {
         let name = name?;
-        let scope = fleet_records::secrets::secret_scope(conn, &name)?;
-        if !local_only.contains(&name)
-            && scope.is_some_and(|(_, scope): (_, SecretScope)| scope.names_port_or_address())
+        if local_only.contains(&name) {
+            continue;
+        }
+        let Some((_, scope)) = fleet_records::secrets::secret_scope(conn, &name)? else {
+            continue;
+        };
+        let needed = match scope {
+            SecretScope::ProgramsOnly => PROGRAM_INPUT_CAPABILITY,
+            scope if scope.names_port_or_address() => PORT_RULE_CAPABILITY,
+            _ => continue,
+        };
+        if peers
+            .iter()
+            .any(|(_, _, capabilities)| !capabilities.iter().any(|name| name == needed))
         {
-            names.push(name);
+            names.push((name, needed));
         }
     }
     if names.is_empty() {
@@ -162,12 +172,15 @@ pub(in crate::store) fn waiting_computers(
     let retained = apply::load_retained(conn, key)?;
     let mut own =
         conn.prepare("SELECT item_id FROM sync_owned_items WHERE domain = 'secret' AND name = ?1")?;
-    for name in names {
+    for (name, needed) in names {
         let items = own
             .query_map([&name], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut computers = Vec::new();
-        for (fingerprint, stream_key, _) in &old {
+        for (fingerprint, stream_key, capabilities) in &peers {
+            if capabilities.iter().any(|name| name == needed) {
+                continue;
+            }
             let list = retained
                 .iter()
                 .find(|peer| &peer.fingerprint == fingerprint && &peer.stream_key == stream_key)

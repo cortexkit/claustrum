@@ -30,7 +30,11 @@ pub(super) fn multi_host_enabled(conn: &rusqlite::Connection) -> bool {
 
 /// Whether storing this scope needs the setting for several hosts.
 pub(super) fn needs_multi_host(scope: &SecretScope) -> bool {
-    !scope.is_flat() && !matches!(scope, SecretScope::LocalProgram { .. })
+    !scope.is_flat()
+        && !matches!(
+            scope,
+            SecretScope::LocalProgram { .. } | SecretScope::ProgramsOnly
+        )
 }
 
 pub(super) fn basic_auth_enabled(conn: &rusqlite::Connection) -> bool {
@@ -39,6 +43,13 @@ pub(super) fn basic_auth_enabled(conn: &rusqlite::Connection) -> bool {
 
 pub(in crate::store) fn local_programs_enabled(conn: &rusqlite::Connection) -> bool {
     setting_enabled(conn, LOCAL_PROGRAMS_SETTING)
+}
+
+fn needs_local_programs(scope: &SecretScope) -> bool {
+    matches!(
+        scope,
+        SecretScope::LocalProgram { .. } | SecretScope::ProgramsOnly
+    )
 }
 
 pub(in crate::store) fn setting_enabled(conn: &rusqlite::Connection, name: &str) -> bool {
@@ -499,17 +510,30 @@ impl EncryptedStore {
         page: FleetPageInputs<'_>,
     ) -> rusqlite::Result<Value> {
         sweep(tx, &self.audit_key, now)?;
+        let SecretRows {
+            secrets,
+            program_secrets,
+        } = secret_rows(tx)?;
         let mut reply = if crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
-            fleet_listing::fleet_list(self, tx, page, now)?
+            fleet_listing::fleet_list(self, tx, page, now, secrets)?
         } else {
-            list(tx)?
+            list(tx, secrets)?
         };
+        if !program_secrets.is_empty() {
+            reply["program_secrets"] = Value::Array(program_secrets);
+        }
         self.mark_waiting_computers(tx, &mut reply)?;
-        // A phone can't read module capabilities, so the list says whether a deposit with a
-        // port or an IP address would be taken now. A vault that refuses deposits because
-        // the secrets live elsewhere refuses this list as well.
-        if self.takes_port_rules(tx)? && self.deposit_keys_tx(tx).is_ok() {
-            reply["rule_ports"] = json!(true);
+        // Phones discover supported deposit forms from the list. A vault that refuses
+        // deposits because the secrets live elsewhere refuses this list as well.
+        let takes_port_rules = self.takes_port_rules(tx)?;
+        let takes_program_keys = local_programs_enabled(tx);
+        if (takes_port_rules || takes_program_keys) && self.deposit_keys_tx(tx).is_ok() {
+            if takes_port_rules {
+                reply["rule_ports"] = json!(true);
+            }
+            if takes_program_keys {
+                reply["program_keys"] = json!(true);
+            }
         }
         Ok(reply)
     }
@@ -526,7 +550,7 @@ impl EncryptedStore {
     ) -> rusqlite::Result<()> {
         let mut inventory =
             sync::inventory_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
-        for row in reply["secrets"].as_array_mut().expect("listed secrets") {
+        for row in listed_rows(reply) {
             if let Some(sync) = row["name"].as_str().and_then(|name| inventory.remove(name)) {
                 row["sync"] = json!(sync.live);
                 if let Some(conflict) = sync.conflict {
@@ -541,16 +565,14 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Name on each listed secret the paired computers that don't have it yet, because
-    /// their vault can't read a rule with a port or an IP address.
+    /// Name on each listed secret the paired computers whose vault can't read it yet.
     fn mark_waiting_computers(
         &self,
         tx: &rusqlite::Transaction<'_>,
         reply: &mut Value,
     ) -> rusqlite::Result<()> {
         let mut waiting = sync::waiting_computers(tx, &self.key)?;
-        let rows = reply["secrets"].as_array_mut().expect("listed secrets");
-        for row in rows {
+        for row in listed_rows(reply) {
             if let Some(computers) = row["name"].as_str().and_then(|name| waiting.remove(name)) {
                 row["waiting_computers"] = json!(computers);
             }
@@ -740,7 +762,7 @@ impl EncryptedStore {
                 && crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)?;
             // Disabled local deposits must not update even phone observations. The
             // deposit transaction repeats the gate before consulting replay tombstones.
-            if matches!(op, PhoneOperation::Deposit(d) if matches!(d.scope, SecretScope::LocalProgram { .. })) && !local_programs_enabled(tx) {
+            if matches!(op, PhoneOperation::Deposit(d) if needs_local_programs(&d.scope)) && !local_programs_enabled(tx) {
                 return Ok(Err(SecretError::SecretLocalProgramsDisabled));
             }
             // A vault that refuses the operation based on its role must not change the
@@ -933,7 +955,7 @@ impl EncryptedStore {
         d: &PhoneDeposit,
         now: i64,
     ) -> rusqlite::Result<Result<Value, SecretError>> {
-        if matches!(d.scope, SecretScope::LocalProgram { .. }) && !local_programs_enabled(tx) {
+        if needs_local_programs(&d.scope) && !local_programs_enabled(tx) {
             return Ok(Err(SecretError::SecretLocalProgramsDisabled));
         }
         // The caller has already refused the deposit when this vault is not where the
@@ -1061,9 +1083,9 @@ impl EncryptedStore {
             SecretScope::ApiKeyRules { location, .. } => {
                 fields.extend([extended_scope_json(&scope_json)?, location.as_bytes()])
             }
-            SecretScope::SiteLoginOrigins { .. } | SecretScope::LocalProgram { .. } => {
-                fields.push(extended_scope_json(&scope_json)?)
-            }
+            SecretScope::ProgramsOnly
+            | SecretScope::SiteLoginOrigins { .. }
+            | SecretScope::LocalProgram { .. } => fields.push(extended_scope_json(&scope_json)?),
         }
         fields.push(d.deposit_id.as_bytes());
         audit(
@@ -1173,9 +1195,9 @@ pub(in crate::store) fn columns(
         } => (Some(host), path_prefix.as_deref(), Some(location), None),
         SecretScope::SiteLogin { origin } => (None, None, None, Some(origin)),
         SecretScope::ApiKeyRules { location, .. } => (None, None, Some(location), None),
-        SecretScope::SiteLoginOrigins { .. } | SecretScope::LocalProgram { .. } => {
-            (None, None, None, None)
-        }
+        SecretScope::ProgramsOnly
+        | SecretScope::SiteLoginOrigins { .. }
+        | SecretScope::LocalProgram { .. } => (None, None, None, None),
     }
 }
 
@@ -1272,9 +1294,24 @@ fn listed_agent_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(grant)
 }
 
-/// Every stored secret with the members both listing modes share (name, kind, incarnation,
-/// state and its scope fields), ordered by name.
-fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
+#[derive(Default)]
+struct SecretRows {
+    secrets: Vec<Value>,
+    program_secrets: Vec<Value>,
+}
+
+fn listed_rows(reply: &mut Value) -> impl Iterator<Item = &mut Value> {
+    reply
+        .as_object_mut()
+        .expect("secret list object")
+        .iter_mut()
+        .filter(|(key, _)| matches!(key.as_str(), "secrets" | "program_secrets"))
+        .flat_map(|(_, rows)| rows.as_array_mut().expect("secret rows"))
+}
+
+/// Members shared by both listing modes, ordered by name. Program-only keys have no
+/// website or grants; older clients must not find them in the existing `secrets` array.
+fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<SecretRows> {
     let local_only = super::this_computer_only::secret_names(tx)?;
     let mut moved = BTreeSet::new();
     for row in local_programs::rows(tx)? {
@@ -1283,7 +1320,7 @@ fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
         }
     }
     let mut stmt = tx.prepare("SELECT name,kind,incarnation,state,host,path_prefix,location,origin,scope_json FROM agent_secrets ORDER BY name")?;
-    let secrets = stmt.query_map([], |r| {
+    let rows = stmt.query_map([], |r| {
         let mut value = json!({"name":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"incarnation":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?});
         let kind: String = r.get(1)?;
         let [host, path_prefix, location, origin, scope_json] =
@@ -1307,10 +1344,12 @@ fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
             value["state"] = json!("corrupt");
             value["unusable_reason"] = json!("other_computer");
         }
+        let programs_only = matches!(scope, Ok(SecretScope::ProgramsOnly));
         match scope {
             Err(_) if scope_json.is_some() && !refused => {
                 return Err(rusqlite_err("invalid stored secret scope"));
             }
+            Ok(SecretScope::ProgramsOnly) => {}
             Ok(scope) if scope_json.is_some() => {
                 let flat = scope.is_flat();
                 let Value::Object(fields) = scope.use_fields() else {
@@ -1338,13 +1377,21 @@ fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
         if local_only.contains(value["name"].as_str().expect("secret name")) {
             value["this_computer_only"] = json!(true);
         }
-        Ok(value)
-    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((programs_only, value))
+    })?;
+    let mut secrets = SecretRows::default();
+    for row in rows {
+        let (programs_only, value) = row?;
+        if programs_only {
+            secrets.program_secrets.push(value);
+        } else {
+            secrets.secrets.push(value);
+        }
+    }
     Ok(secrets)
 }
 
-fn list(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Value> {
-    let mut secrets = secret_rows(tx)?;
+fn list(tx: &rusqlite::Transaction<'_>, mut secrets: Vec<Value>) -> rusqlite::Result<Value> {
     let mut grants = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use FROM secret_grants WHERE incarnation=?1 ORDER BY grant_id")?;
     let mut flows = tx.prepare("SELECT grant_id,flow_id,flow_version,flow_install_id,methods,last_use_ms FROM secret_flow_grants WHERE incarnation=?1 ORDER BY grant_id")?;
     for secret in &mut secrets {

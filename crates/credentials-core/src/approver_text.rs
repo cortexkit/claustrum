@@ -1638,6 +1638,7 @@ fn targets(scope: &SecretScope) -> String {
         SecretScope::SiteLogin { origin } => origin.clone(),
         SecretScope::SiteLoginOrigins { origins } => origins.join(", "),
         SecretScope::LocalProgram { .. } => "sudo".into(),
+        SecretScope::ProgramsOnly => "programs only".into(),
     }
 }
 

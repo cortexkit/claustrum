@@ -8964,7 +8964,7 @@ impl ProviderRoutePeer {
                                  if let AdminOpBody::ApprovalPreview { v, body } = &op {
                                      assert_eq!(*v, credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2);
                                      match body.as_ref() {
-                                         AdminOpBody::SecretPut { material_b64url, .. } => assert!(material_b64url.is_empty()),
+                                         AdminOpBody::SecretPut(_) => assert_eq!(serde_json::to_value(body).unwrap()["material_b64url"], ""),
                                          AdminOpBody::GitHubAppCreateComplete { code, .. } => assert!(code.is_empty()),
                                          AdminOpBody::GatewayCreate { headers, record, .. } => {
                                              assert!(record.payload.expose().is_empty());
@@ -10280,6 +10280,79 @@ fn secret_put_scope_validation_precedes_material_daemon_and_lease() {
 }
 
 #[test]
+fn secret_put_programs_only_offline_refuses_website_flags_and_checks_the_switch() {
+    let vault = GrantCliVault::new("program-secret-put-offline");
+    vault.bootstrap();
+    let file = material_file(&vault.root, 0o600, "sample-token");
+    let args = [
+        "secret",
+        "put",
+        "program-fixture",
+        "--kind",
+        "api-key",
+        "--material-file",
+        file.to_str().unwrap(),
+    ];
+    let refused = vault.run(&args);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("an api key requires --host or --rule")
+    );
+
+    let args = [&args[..], &["--programs-only"]].concat();
+    for (flag, value) in [
+        ("--host", "x.test"),
+        ("--rule", "x.test"),
+        ("--origin", "https://x.test"),
+        ("--location", "authorization_bearer"),
+        ("--path-prefix", "/v1"),
+    ] {
+        let refused = vault.run(&[&args[..], &[flag, value]].concat());
+        assert!(!refused.status.success());
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("--programs-only cannot be combined")
+        );
+    }
+
+    let off = vault.run(&["secret", "local-programs", "off"]);
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stderr)
+    );
+    let refused = vault.run(&args);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("secret_local_programs_disabled"));
+    assert!(agent_secret_listing(&vault.data_dir).secrets.is_empty());
+
+    let on = vault.run(&["secret", "local-programs", "on"]);
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let put = vault.run(&[&args[..], &["--this-computer-only"]].concat());
+    assert!(
+        put.status.success(),
+        "{}",
+        String::from_utf8_lossy(&put.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&put.stdout).contains("sample-token"));
+    let path = vault.data_dir.join("store.db");
+    let marked = credentials_core::store::this_computer_only_secret_names_read_only(&path).unwrap();
+    assert!(marked.contains("program-fixture"));
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let scope: (Option<String>, String) = conn
+        .query_row(
+            "SELECT location, scope_json FROM agent_secrets WHERE name='program-fixture'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(scope, (None, r#"{"rules":[]}"#.into()));
+}
+
+#[test]
 fn secret_put_scope_validation_accepts_site_login_origin_with_default_port() {
     let vault = GrantCliVault::new("secret-put-scope-origin");
     vault.bootstrap();
@@ -10338,8 +10411,7 @@ fn secret_put_offline_stores_a_releaseable_key_and_refuses_the_name_twice() {
     assert_eq!(row.name, "ops-key");
     assert_eq!(row.state, "active");
     assert_eq!(row.host.as_deref(), Some("x.test"));
-    // `--location` was omitted, so the CLI default filled the bearer location: an API key
-    // without a location cannot be stored at all, because every byte layout carries one.
+    // `--location` was omitted, so the CLI default filled the bearer location for this website key.
     assert_eq!(row.location.as_deref(), Some("authorization_bearer"));
     assert!(!vault
         .run(&[
@@ -11267,6 +11339,67 @@ fn secret_put_online_uses_the_admin_mac_and_the_same_record_invariants() {
         String::from_utf8_lossy(&delete.stderr)
     );
     assert!(agent_secret_listing(&vault.data_dir).secrets.is_empty());
+}
+
+#[test]
+fn secret_put_programs_only_online_sends_v4_without_website_fields() {
+    if std::env::var_os(CLI_BIN_ENV).is_some() {
+        return;
+    }
+    let vault = GrantCliVault::new("program-secret-put-online");
+    vault.bootstrap();
+    let on = vault.run(&["secret", "local-programs", "on"]);
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    let peer = ProviderRoutePeer::start(&vault);
+    let file = material_file(&vault.root, 0o600, "sample-token");
+    let samples: Vec<serde_json::Value> = [
+        include_str!("../../credentials-core/tests/fixtures/program_secret_put/v4.json"),
+        include_str!(
+            "../../credentials-core/tests/fixtures/program_secret_put/v4-this-computer-only.json"
+        ),
+    ]
+    .into_iter()
+    .map(|sample| serde_json::from_str(sample).unwrap())
+    .collect();
+    for sample in &samples {
+        let mut cmd = cli();
+        cmd.args([
+            "secret",
+            "put",
+            sample["name"].as_str().unwrap(),
+            "--kind",
+            "api-key",
+            "--programs-only",
+            "--material-file",
+        ])
+        .arg(&file)
+        .arg("--data-dir")
+        .arg(&vault.data_dir)
+        .arg("--key-path")
+        .arg(&vault.key_path)
+        .arg("--subc")
+        .arg(&peer.connection)
+        .env("CORTEXKIT_TEST_BYPASS_VALIDATION", "1");
+        if sample["this_computer_only"] == true {
+            cmd.arg("--this-computer-only");
+        }
+        let put = cmd.output().unwrap();
+        assert!(
+            put.status.success(),
+            "{}",
+            String::from_utf8_lossy(&put.stderr)
+        );
+    }
+    let ops = peer.observed.lock().unwrap();
+    let observed: Vec<_> = ops
+        .iter()
+        .filter(|op| op["op"] == "admin.secret_put")
+        .collect();
+    assert_eq!(observed, samples.iter().collect::<Vec<_>>());
 }
 
 /// An operator `put` produces a record that releases exactly like a deposited one, and

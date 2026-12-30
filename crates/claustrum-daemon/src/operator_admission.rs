@@ -329,7 +329,7 @@ fn allowed_op(op: &AdminOpBody) -> bool {
             | AdminOpBody::GrantRevokeV2 { .. }
             | AdminOpBody::EnrollDeny { .. }
             | AdminOpBody::EnrollRevoke { .. }
-            | AdminOpBody::SecretPut { .. }
+            | AdminOpBody::SecretPut(_)
             | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::SecretRevokeGrant { .. }
             | AdminOpBody::LoginMove { .. }

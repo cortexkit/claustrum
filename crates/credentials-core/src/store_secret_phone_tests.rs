@@ -274,6 +274,76 @@ fn phone_registration_is_create_only_per_pairing_and_conflict_is_phone_diagnosti
 }
 
 #[test]
+fn phone_program_only_deposit_stores_the_explicit_empty_scope_and_lists_local_marks() {
+    let (_root, store, sender) = setup("phone-program-only");
+    store
+        .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
+        .unwrap();
+    let send = |material| {
+        run(
+            &store,
+            Some("pair-A"),
+            &PhoneOperation::Deposit(deposit(
+                &store,
+                &sender,
+                "program-deposit",
+                ID,
+                SecretScope::ProgramsOnly,
+                material,
+            )),
+        )
+    };
+    let material = |bytes: &[u8]| SecretMaterial::ApiKey(Secret::new(bytes.to_vec()));
+    assert_eq!(send(material(b"x\ny")), Err(SecretError::InvalidParams));
+    let stored = send(material(b"x")).unwrap();
+    assert_eq!(stored["status"], "stored");
+    let canonical = r#"{"rules":[]}"#;
+    store.store.with_conn(|conn| {
+        let (incarnation, stored_scope, envelope): (String, String, Vec<u8>) = conn.query_row(
+            "SELECT incarnation, scope_json, envelope FROM agent_secrets WHERE name='program-deposit'
+             AND kind='agent_api_key' AND host IS NULL AND path_prefix IS NULL AND location IS NULL AND origin IS NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(stored_scope, canonical);
+        let opened = agent_secret::open(&store.key, &incarnation, "program-deposit", &SecretScope::ProgramsOnly, &envelope).unwrap();
+        assert!(matches!(opened, SecretMaterial::ApiKey(bytes) if bytes.expose() == b"x"));
+        Ok(())
+    }).unwrap();
+
+    let local = store
+        .fenced_write(|tx| {
+            store.insert_prepared_secret_tx(
+                tx,
+                "program-local",
+                &SecretScope::ProgramsOnly,
+                &material(b"y"),
+                true,
+                AuditCtx::admin(AuditOp::SecretStore),
+            )
+        })
+        .unwrap();
+    crate::test_support::secret_page::agent_secret(
+        &store,
+        "website",
+        "55555555555555555555555555555555",
+        &scope(),
+    );
+    let reply = run(&store, Some("pair-A"), &PhoneOperation::List).unwrap();
+    assert_eq!(reply["secrets"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["secrets"][0]["name"], "website");
+    assert_eq!(reply["secrets"][0]["grants"], json!([]));
+    assert_eq!(reply["secrets"][0]["flow_grants"], json!([]));
+    assert_eq!(
+        reply["program_secrets"],
+        json!([
+            {"name":"program-deposit", "kind":"agent_api_key", "incarnation":stored["incarnation"], "state":"active"},
+            {"name":"program-local", "kind":"agent_api_key", "incarnation":local, "state":"active", "this_computer_only":true},
+        ])
+    );
+}
+
+#[test]
 fn phone_deposit_checks_home_switch_member_and_proof_before_unusable_material() {
     use crate::agent_secret::{SecretRule, UnusableKeyReason};
     let (_root, store, sender) = setup("phone-unusable-order");

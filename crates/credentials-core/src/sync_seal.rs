@@ -163,6 +163,9 @@ pub const SYNC_ITEM_HOLD_CAPABILITY: &str = "sync-item-hold/v1";
 /// it belongs to, and lets only that computer use it.
 pub const LOCAL_PROGRAM_CAPABILITY: &str = "sync-local-program/v1";
 
+/// A vault that can read and write program-only keys and program input forms.
+pub const PROGRAM_INPUT_CAPABILITY: &str = "program-input/v1";
+
 /// Body of a features entry: what this vault can read in the others' lists.
 ///
 /// It is an entry of its own because vaults from before it refuse unknown members in a key

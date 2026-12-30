@@ -405,10 +405,30 @@ impl EncryptedStore {
         self.secret_put_inner(put, actor, &|| {}, approval, this_computer_only)
     }
 
-    pub(crate) fn validate_secret_put(put: &SecretPut) -> Result<(), StoreOpError> {
-        agent_secret::validate_name(&put.name).map_err(secret_validation_error)?;
-        put.scope_and_material().map_err(secret_validation_error)?;
-        Ok(())
+    pub(crate) fn prepare_admin_secret_put(
+        body: crate::admin_ops::SecretPutBody,
+    ) -> Result<(SecretScope, SecretMaterial), StoreOpError> {
+        agent_secret::validate_name(body.name()).map_err(secret_validation_error)?;
+        body.scope_and_material().map_err(secret_validation_error)
+    }
+
+    pub(crate) fn secret_put_from_admin_body_approved(
+        &self,
+        body: crate::admin_ops::SecretPutBody,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<serde_json::Value, StoreOpError> {
+        let name = body.name().to_owned();
+        let this_computer_only = body.this_computer_only() == Some(true);
+        let (scope, material) = Self::prepare_admin_secret_put(body)?;
+        self.secret_put_prepared(
+            &name,
+            (&scope, &material),
+            actor,
+            &|| {},
+            approval,
+            this_computer_only,
+        )
     }
 
     pub(in crate::store) fn secret_write_scope_refusal(
@@ -495,6 +515,25 @@ impl EncryptedStore {
     ) -> Result<serde_json::Value, StoreOpError> {
         agent_secret::validate_name(&put.name).map_err(secret_validation_error)?;
         let (scope, material) = put.scope_and_material().map_err(secret_validation_error)?;
+        self.secret_put_prepared(
+            &put.name,
+            (&scope, &material),
+            actor,
+            gate,
+            approval,
+            this_computer_only,
+        )
+    }
+
+    fn secret_put_prepared(
+        &self,
+        name: &str,
+        (scope, material): (&SecretScope, &SecretMaterial),
+        actor: &str,
+        gate: &dyn Fn(),
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+        this_computer_only: bool,
+    ) -> Result<serde_json::Value, StoreOpError> {
         self.fenced_write_or_refuse_approved(approval, |tx| {
             if let Err(refusal) = serving_home_role_conn(tx).local_create_allowed() {
                 return Ok(Err(refusal));
@@ -508,16 +547,18 @@ impl EncryptedStore {
             {
                 return Ok(Err(StoreOpError::ThisComputerOnlyNotApplicable));
             }
-            if matches!(scope, SecretScope::LocalProgram { .. })
-                && !super::phone::local_programs_enabled(tx)
+            if matches!(
+                scope,
+                SecretScope::LocalProgram { .. } | SecretScope::ProgramsOnly
+            ) && !super::phone::local_programs_enabled(tx)
             {
                 return Ok(Err(StoreOpError::SecretLocalProgramsDisabled));
             }
             if let Some(refusal) = self.secret_write_scope_refusal(
                 tx,
-                &put.name,
-                &scope,
-                Some(&material),
+                name,
+                scope,
+                Some(material),
                 Some(scope.names_port_or_address()),
                 |conn, name| Ok(super::phone::setting_enabled(conn, name)),
             )? {
@@ -525,21 +566,15 @@ impl EncryptedStore {
             }
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name=?1)",
-                [&put.name],
+                [name],
                 |r| r.get(0),
             )?;
             if exists {
                 return Ok(Err(secret_store_error(SecretError::NameExists)));
             }
             let ctx = AuditCtx::route_admin(AuditOp::SecretStore, actor);
-            let incarnation = self.insert_prepared_secret_tx(
-                tx,
-                &put.name,
-                &scope,
-                &material,
-                this_computer_only,
-                ctx,
-            )?;
+            let incarnation =
+                self.insert_prepared_secret_tx(tx, name, scope, material, this_computer_only, ctx)?;
             Ok(Ok(
                 serde_json::json!({"status":"stored","incarnation":incarnation}),
             ))
@@ -595,7 +630,9 @@ impl EncryptedStore {
                 super::phone::extended_scope_json(&scope_json)?,
                 location.as_bytes(),
             ]),
-            SecretScope::SiteLoginOrigins { .. } | SecretScope::LocalProgram { .. } => {
+            SecretScope::ProgramsOnly
+            | SecretScope::SiteLoginOrigins { .. }
+            | SecretScope::LocalProgram { .. } => {
                 fields.push(super::phone::extended_scope_json(&scope_json)?)
             }
         }

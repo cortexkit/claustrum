@@ -373,6 +373,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "restore_receipts",
                 "secret_edit_initialization",
                 "secret_edit_receipts",
+                "secret_program_places",
                 "secret_switch_card_withdrawals",
                 "terminal_history_outbox",
             ]
@@ -387,6 +388,13 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
         assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
         let names = rows(conn, "SELECT name FROM pragma_table_info('secret_edit_receipts') ORDER BY cid")?;
         assert_eq!(names, ["caller", "edit_id", "request_mac", "incarnation", "revision"].map(|name| vec![Value::Text(name.into())]));
+        let names = rows(conn, "SELECT name FROM pragma_table_info('secret_program_places') ORDER BY cid")?;
+        let expected = "place_id incarnation machine_id path confirmed_file confirmed_size \
+                        confirmed_sha256 confirmed_at_ms confirmation_id reading_started \
+                        reading_completed reading_file reading_device reading_inode reading_size \
+                        reading_ctime reading_ctime_nsec reading_sha256 reading_rule_version \
+                        reading_state reading_reason";
+        assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
         check_shapes(conn, true)
     })
     .unwrap();

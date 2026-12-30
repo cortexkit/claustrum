@@ -150,6 +150,17 @@ thread_local! {
     pub(super) static UNREADABLE_MEMBER: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
+pub(super) fn is_program_only_scope(kind: &str, scope: &Value) -> bool {
+    kind == "agent_api_key"
+        && scope.as_object().is_some_and(|fields| {
+            fields.len() == 1
+                && fields
+                    .get("rules")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+        })
+}
+
 pub(in crate::store) fn decode_create_scope(kind: &str, projected: &Value) -> Option<SecretScope> {
     let mut fields = projected.clone();
     let object = fields.as_object_mut()?;
@@ -171,6 +182,9 @@ pub(in crate::store) fn decode_create_scope(kind: &str, projected: &Value) -> Op
 }
 
 fn decode_scope(kind: &str, projected: &Value) -> Option<SecretScope> {
+    if is_program_only_scope(kind, projected) {
+        return Some(SecretScope::ProgramsOnly);
+    }
     let scope = decode_create_scope(kind, projected)?;
     #[cfg(test)]
     if WITHOUT_PORT_RULES.get() && scope.names_port_or_address() {

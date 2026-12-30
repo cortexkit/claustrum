@@ -826,6 +826,203 @@ fn phone_extended_deposit_accepts_8_rules_and_4_origins_and_refuses_the_next_ent
 }
 
 #[test]
+fn phone_program_only_deposit_requires_the_true_mark_in_place_of_every_scope_field() {
+    let mut params = extended_deposit_params("agent_api_key", json!({"programs_only": true}));
+    params.as_object_mut().unwrap().remove("location");
+    let PhoneOperation::Deposit(deposit) = parse("secret.deposit", &params).unwrap() else {
+        panic!("expected a deposit");
+    };
+    assert_eq!(deposit.scope, SecretScope::ProgramsOnly);
+
+    let refused = |params| {
+        assert!(matches!(
+            parse("secret.deposit", &params),
+            Err(SecretError::InvalidParams)
+        ));
+    };
+    let mut missing = params.clone();
+    missing.as_object_mut().unwrap().remove("programs_only");
+    refused(missing);
+    for marker in [Value::Null, json!(false), json!("true"), json!(1)] {
+        let mut wrong = params.clone();
+        wrong["programs_only"] = marker;
+        refused(wrong);
+    }
+    for field in [
+        "host",
+        "rules",
+        "location",
+        "path_prefix",
+        "port",
+        "origin",
+        "origins",
+        "program",
+        "use",
+        "targets",
+    ] {
+        let mut extra = params.clone();
+        extra[field] = Value::Null;
+        refused(extra);
+    }
+    let mut sudo = extended_deposit_params(
+        "local_program",
+        json!({"program":"sudo","use":"sudo_password","targets":[{"user":"root"}]}),
+    );
+    assert!(parse("secret.deposit", &sudo).is_ok());
+    sudo["programs_only"] = json!(true);
+    refused(sudo);
+}
+
+#[tokio::test]
+async fn phone_program_only_deposit_matches_recorded_aad_and_list_on_all_routes() {
+    use credentials_core::agent_secret::{self, SecretMaterial};
+    use credentials_core::federation::PhoneProof;
+    use sha2::{Digest, Sha256};
+
+    let mut params: Value = serde_json::from_str(include_str!(
+        "../../credentials-module/tests/fixtures/program-secret-deposit-v1/deposit-aad.json"
+    ))
+    .unwrap();
+    let mut sample: Value = serde_json::from_str(include_str!(
+        "../../credentials-module/tests/fixtures/program-secret-deposit-v1/list.json"
+    ))
+    .unwrap();
+    let (root, store) = rig("program-only-deposit");
+    let set_enabled = |enabled| {
+        store
+            .set_secret_local_programs_audited(
+                enabled,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+    };
+    set_enabled(true);
+    let member = params["member_id"].as_str().unwrap();
+    store
+        .set_federation_self_member_audited(member, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    assert_eq!(
+        store.secret_desktop_list(|| 0).unwrap(),
+        json!({"secrets": []})
+    );
+    store.ensure_secret_deposit_key().unwrap();
+
+    let sender = credentials_core::kem::generate_key().unwrap();
+    let (deposit_pub, _) = credentials_core::kem::public_half(&sender).unwrap();
+    let signer = SigningKey::from_bytes((&[7; 32]).into()).unwrap();
+    let approval_pub = signer.verifying_key().to_encoded_point(false);
+    let register = json!({
+        "deposit_pub": hex_bytes(&deposit_pub),
+        "approval_pub": hex_bytes(approval_pub.as_bytes()),
+    });
+    assert_eq!(
+        phone_reply(&store, "secret.phone_keys_register", &register).await,
+        json!({"status":"stored"})
+    );
+    let app = |method, params| {
+        serve_with_pairing(
+            Arc::clone(&store),
+            ApproverDevice {
+                class: ApproverClass::App,
+                fingerprint: "22222222222222222222222222222222",
+            },
+            None,
+            method,
+            params,
+            tokio::time::Instant::now() + PHONE_OP_DEADLINE,
+            async {
+                Lookup::Found(ApproverPairing {
+                    id: "pair-app".into(),
+                    approval_key_fingerprint: Some(format!(
+                        "{:x}",
+                        Sha256::digest(approval_pub.as_bytes())
+                    )),
+                    phone_proof: PhoneProof::Unreported,
+                })
+            },
+            None,
+            None,
+        )
+    };
+    assert!(matches!(
+        app("secret.phone_keys_register", &register).await,
+        PhoneAnswer::Reply(reply) if reply == json!({"status":"stored"})
+    ));
+    let list_args = json!({});
+    let check_lists = |expected: Value| {
+        let phone = phone_reply(&store, LIST_OP, &list_args);
+        let app = app(LIST_OP, &list_args);
+        let desktop = serve_trusted_desktop(Arc::clone(&store), LIST_OP, &list_args);
+        async move {
+            assert_eq!(phone.await, expected);
+            for answer in [app.await, desktop.await] {
+                let PhoneAnswer::Reply(reply) = answer else {
+                    panic!("expected a list reply");
+                };
+                assert_eq!(reply, expected);
+            }
+        }
+    };
+    check_lists(json!({"secrets": [], "program_keys": true})).await;
+
+    let aad_hex = params.as_object_mut().unwrap().remove("aad_hex").unwrap();
+    let aad_hex = aad_hex.as_str().unwrap();
+    let aad = hex(aad_hex, aad_hex.len() / 2).unwrap();
+    let value = SecretMaterial::ApiKey(credentials_core::secret::Secret::new(b"k".to_vec()));
+    let (enc, ciphertext) = credentials_core::kem::seal_auth(
+        &sender,
+        &store.secret_deposit_public_key().unwrap().public_key,
+        agent_secret::deposit_plaintext(&value).expose(),
+        agent_secret::DEPOSIT_INFO,
+        &aad,
+    )
+    .unwrap();
+    params["enc_b64url"] = json!(URL_SAFE_NO_PAD.encode(enc));
+    params["ciphertext_b64url"] = json!(URL_SAFE_NO_PAD.encode(ciphertext));
+    set_enabled(false);
+    check_lists(json!({"secrets": []})).await;
+    assert_eq!(
+        phone_reply(&store, "secret.deposit", &params).await,
+        json!({"error":{"code":"secret_local_programs_disabled","class":"permanent"}})
+    );
+    check_lists(json!({"secrets": []})).await;
+    set_enabled(true);
+    let stored = phone_reply(&store, "secret.deposit", &params).await;
+    assert_eq!(stored["status"], "stored", "{stored}");
+    let incarnation = stored["incarnation"].as_str().unwrap();
+    assert_eq!(incarnation.len(), 32);
+    assert!(incarnation
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    sample["program_secrets"][0]["incarnation"] = json!(incarnation);
+    check_lists(sample.clone()).await;
+    assert_eq!(
+        phone_reply(&store, "secret.deposit", &params).await,
+        json!({"status":"already_stored"})
+    );
+
+    let conn = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    let home = "fed-computer:44444444444444444444444444444444";
+    conn.execute(
+        "INSERT INTO settings(name,value,updated_at_ms) VALUES('secrets.home_member',?1,0)",
+        [home],
+    )
+    .unwrap();
+    check_lists(
+        json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":home}}),
+    )
+    .await;
+    conn.execute("UPDATE secret_permission_state SET mode='fleet'", [])
+        .unwrap();
+    sample["mode"] = json!("fleet");
+    sample["catch_up"] = json!({"complete": false});
+    check_lists(sample.clone()).await;
+    set_enabled(false);
+    sample.as_object_mut().unwrap().remove("program_keys");
+    check_lists(sample).await;
+}
+
+#[test]
 fn phone_local_program_deposit_key_set_is_closed() {
     let params = extended_deposit_params(
         "local_program",

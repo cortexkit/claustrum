@@ -450,6 +450,7 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
         "restore_receipts",
         "secret_edit_initialization",
         "secret_edit_receipts",
+        "secret_program_places",
         "secret_switch_card_withdrawals",
         "terminal_history_outbox",
     ] {

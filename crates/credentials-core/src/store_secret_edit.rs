@@ -522,7 +522,9 @@ fn edit_contents(
                 SecretScope::SiteLogin { .. } | SecretScope::SiteLoginOrigins { .. } => {
                     (None, &["origin", "origins"])
                 }
-                SecretScope::LocalProgram { .. } => return Err(SecretEditError::InvalidParams),
+                SecretScope::LocalProgram { .. } | SecretScope::ProgramsOnly => {
+                    return Err(SecretEditError::InvalidParams)
+                }
             };
             if fields
                 .as_object()

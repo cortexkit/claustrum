@@ -61,6 +61,7 @@ pub use claustrum_providers::own_client;
 pub use claustrum_providers::plan_detection;
 pub mod plan_tier;
 mod process_hardening;
+pub mod program_place_reading;
 pub mod provider_identity;
 pub mod provider_ids;
 pub mod push_key;

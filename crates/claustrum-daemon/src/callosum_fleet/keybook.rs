@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::lifecycle::Callosum;
 use crate::federation::decode_removed_from_account;
@@ -274,6 +274,45 @@ struct FleetRecordKey {
     version: String,
 }
 
+impl FleetRecordKey {
+    fn decode(value: &Value) -> Option<(u64, [u8; 32])> {
+        let key = Self::deserialize(value).ok()?;
+        let version = key
+            .version
+            .parse::<u64>()
+            .ok()
+            .filter(|n| n.to_string() == key.version)?;
+        if !is_lower_hex_sha256(&key.public_key) {
+            return None;
+        }
+        let mut public = [0; 32];
+        for (i, byte) in public.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&key.public_key[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        Some((version, public))
+    }
+}
+
+/// Current key announcements only. The caller must still join them to the live pairing.
+pub(crate) fn bound_record_keys(body: &Value) -> Option<BTreeMap<&str, (u64, [u8; 32])>> {
+    let mut keys = BTreeMap::new();
+    for row in refuse_or_list(body, "peers")? {
+        if row.get("class").and_then(Value::as_str) != Some("computer") {
+            continue;
+        }
+        if let Some(key) = row.pointer("/key_record/keys/fleet_record_ed25519") {
+            let fp = row
+                .get("fingerprint")?
+                .as_str()
+                .filter(|fp| is_lower_hex_16_bytes(fp))?;
+            if keys.insert(fp, FleetRecordKey::decode(key)?).is_some() {
+                return None;
+            }
+        }
+    }
+    Some(keys)
+}
+
 fn decode_peers(
     body: &Value,
     observed_at: u64,
@@ -309,21 +348,7 @@ fn decode_peers(
         if let Some(record) = row.get("key_record") {
             let kinds = record.get("keys")?.as_object()?;
             if let Some(key) = kinds.get("fleet_record_ed25519") {
-                let key = FleetRecordKey::deserialize(key).ok()?;
-                if key
-                    .version
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|n| n.to_string() == key.version)
-                    .is_none()
-                    || !is_lower_hex_sha256(&key.public_key)
-                {
-                    return None;
-                }
-                let mut public_key = [0; 32];
-                for (i, byte) in public_key.iter_mut().enumerate() {
-                    *byte = u8::from_str_radix(&key.public_key[i * 2..i * 2 + 2], 16).ok()?;
-                }
+                let (_, public_key) = FleetRecordKey::decode(key)?;
                 versions.push(PeerKey {
                     box_id: box_id.into(),
                     public_key,

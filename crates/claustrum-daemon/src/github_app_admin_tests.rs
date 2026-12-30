@@ -348,6 +348,7 @@ impl HttpTransport for RecordedHttp {
             token_url: String::new(),
             client_id: Some("fixture-client-id".into()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };

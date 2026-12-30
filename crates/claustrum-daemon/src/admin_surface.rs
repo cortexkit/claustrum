@@ -356,6 +356,7 @@ pub(crate) enum RecoveryAdminOp {
         request_id: String,
         recovery_key_id: String,
     },
+    Transfer(crate::recovery_transfer::local::Operation),
 }
 
 impl RecoveryAdminOp {
@@ -378,6 +379,25 @@ impl RecoveryAdminOp {
                 request_id,
                 recovery_key_id,
             },
+            AdminOpBody::RecoveryTransferStatus(args) => {
+                Self::Transfer(crate::recovery_transfer::local::Operation::Status {
+                    request_id: args.request_id,
+                    start_id: args.start_id,
+                })
+            }
+            AdminOpBody::RecoveryTransferCancel(args) => Self::Transfer(
+                crate::recovery_transfer::local::Operation::Cancel(args.request_id),
+            ),
+            AdminOpBody::RecoveryTransferStart(args) => {
+                Self::Transfer(crate::recovery_transfer::local::Operation::Start(
+                    crate::recovery_transfer::local::StartParams {
+                        from: args.from,
+                        expect_id: args.expect_id,
+                        replace: args.replace,
+                        start_id: args.start_id,
+                    },
+                ))
+            }
             other => return ControlFlow::Continue(other),
         })
     }
@@ -508,6 +528,7 @@ pub struct AdminSurface {
     fleet_machine: Option<String>,
     /// The other computers' latest grant-state reports for the Secrets page's copies.
     grant_states: Arc<crate::federation::secret_grant_states::GrantStateCache>,
+    secret_checks: Arc<crate::secret_copies::Checks>,
     #[cfg(test)]
     grant_state_test_asker:
         OnceLock<Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>>,
@@ -756,6 +777,9 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
     ) -> crate::secret_phone::PhoneAnswer {
+        if crate::secret_copies::is_op(method) {
+            return self.serve_copies(Some(phone), method, params).await;
+        }
         use crate::secret_phone::{PageRead, REVOKE_OP};
         let read = if method == REVOKE_OP && params.get("shown").is_some() {
             Some(PageRead::ShownRevoke {
@@ -782,6 +806,9 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
     ) -> crate::secret_phone::PhoneAnswer {
+        if crate::secret_copies::is_op(method) {
+            return self.serve_copies(None, method, params).await;
+        }
         if method == crate::secret_phone::LIST_OP {
             crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
         }
@@ -790,6 +817,24 @@ impl AdminSurface {
             method,
             params,
             self.secret_page_read(method),
+        )
+        .await
+    }
+
+    async fn serve_copies(
+        &self,
+        phone: Option<&crate::federation::ingress::PhoneCaller>,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> crate::secret_phone::PhoneAnswer {
+        crate::secret_copies::serve(
+            Arc::clone(self.engine.store()),
+            Arc::clone(&self.secret_checks),
+            phone,
+            self.home.outbound(),
+            self.fleet_machine.as_deref(),
+            method,
+            params,
         )
         .await
     }
@@ -869,6 +914,7 @@ impl AdminSurface {
             sync_outgoing: Arc::default(),
             fleet_machine: None,
             grant_states: Arc::default(),
+            secret_checks: Arc::default(),
             #[cfg(test)]
             grant_state_test_asker: OnceLock::new(),
             engine,
@@ -1561,6 +1607,47 @@ impl AdminSurface {
                     }
                 };
             }
+            if let Some(method) = body["op"]
+                .as_str()
+                .filter(|method| crate::secret_copies::is_op(method))
+                .map(str::to_owned)
+            {
+                use crate::secret_copies::{Caller, Prepared, Request};
+                if body["v"] != 2 {
+                    return AdminOutcome::Refused(
+                        "unsupported secret copies schema version".into(),
+                    );
+                }
+                body.as_object_mut().expect("op member").remove("op");
+                body.as_object_mut().expect("v member").remove("v");
+                let Ok(request) = Request::parse(&method, &body) else {
+                    return AdminOutcome::Refused("invalid secret copies parameters".into());
+                };
+                let prepared = match Prepared::new(
+                    request,
+                    Caller::Terminal,
+                    None,
+                    self.home.outbound(),
+                    self.fleet_machine.as_deref(),
+                    self.federation_budget,
+                )
+                .await
+                {
+                    Ok(prepared) => prepared,
+                    Err(error) => return AdminOutcome::Ok(error),
+                };
+                let store = Arc::clone(self.engine.store());
+                let checks = Arc::clone(&self.secret_checks);
+                let Some(worker) = self.while_direct(channel, epoch, || {
+                    tokio::task::spawn_blocking(move || prepared.run(&store, &checks))
+                }) else {
+                    return approval_unavailable("route_closed");
+                };
+                return match worker.await {
+                    Ok(reply) => AdminOutcome::Ok(reply),
+                    Err(_) => store_err(StoreOpError::Store("secret copies unavailable".into())),
+                };
+            }
             // Only this read is available here, not the other phone or desktop
             // operations. Recheck the bind after refreshing peer reports.
             if body["op"] == crate::secret_phone::LIST_OP {
@@ -1634,6 +1721,15 @@ impl AdminSurface {
         let version = validate_op(&op);
         let op = RecoveryAdminOp::split(op);
         if let Err(error) = version {
+            if let ControlFlow::Break(RecoveryAdminOp::Transfer(transfer)) = &op {
+                return self
+                    .while_direct(channel, epoch, || {
+                        AdminOutcome::Ok(transfer.invalid_params_body())
+                    })
+                    .unwrap_or_else(|| {
+                        AdminOutcome::Refused("admin ops require the same direct bind".into())
+                    });
+            }
             return AdminDispatch::Local(Err(error)).into_admin_outcome();
         }
         let op = match op {
@@ -2035,6 +2131,19 @@ impl AdminSurface {
             return None;
         }
         Some(start())
+    }
+
+    pub(crate) fn direct_route_live(
+        &self,
+        channel: u16,
+        epoch: u32,
+    ) -> impl Fn() -> bool + Send + 'static {
+        let binds = Arc::clone(&self.binds);
+        move || {
+            binds.lock().get(&channel).is_some_and(|bind| {
+                bind.epoch == epoch && matches!(bind.principal, Principal::Direct)
+            })
+        }
     }
 
     pub(crate) async fn dispatch(
@@ -4674,6 +4783,7 @@ mod tests {
                 token_url: "https://example.invalid/token".to_string(),
                 client_id: Some("identity-test-client".to_string()),
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: vec!["scope-a".to_string(), "scope-b".to_string()],
             },
@@ -4905,6 +5015,7 @@ mod tests {
                 token_url: "https://example.invalid/token".to_string(),
                 client_id: Some("identity-test-client".to_string()),
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: vec!["scope-a".to_string(), "scope-b".to_string()],
             },
@@ -4970,6 +5081,7 @@ mod tests {
                         token_url: "https://example.invalid/token".to_string(),
                         client_id: Some("identity-test-client".to_string()),
                         client_secret: None,
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: vec!["scope-a".to_string(), "scope-b".to_string()],
                     },
@@ -5126,6 +5238,7 @@ mod tests {
                 token_url: "https://example.invalid/token".to_string(),
                 client_id: Some("identity-test-client".to_string()),
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: vec!["scope-a".to_string(), "scope-b".to_string()],
             },

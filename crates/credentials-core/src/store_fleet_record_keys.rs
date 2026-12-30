@@ -47,7 +47,8 @@ pub struct DeviceSnapshot {
 
 /// Present, with the value `true`, while Connected Devices says that this computer was
 /// removed from the person's account. No row means that it was not.
-const REMOVED_FROM_ACCOUNT_SETTING: &str = "fleet.computer_removed_from_account";
+pub(in crate::store) const REMOVED_FROM_ACCOUNT_SETTING: &str =
+    "fleet.computer_removed_from_account";
 
 /// Whether this computer was removed from the person's CortexKit account. Permissions that
 /// the person gave for their computers then don't count here, and nobody is asked for new
@@ -166,7 +167,7 @@ impl EncryptedStore {
         self.with_fleet_record_transaction(|tx| tx.set_removed_from_account(removed))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    /// Whether the last notice said that this computer was removed from the account.
     pub fn removed_from_account(&self) -> Result<bool, StoreOpError> {
         self.store
             .with_conn(computer_was_removed)
@@ -214,6 +215,7 @@ pub(crate) fn discard_for_recovery(
     }
     arrivals::discard_for_recovery(tx)?;
     left_out::discard_for_recovery(tx)?;
+    crate::store::recovery_transfer_store::discard_for_recovery(tx)?;
     super::super::sync::forget_computer_for_recovery_tx(tx)?;
     // The backup may come from another computer, so its answer says nothing about this one.
     // The next read of Connected Devices gives the right one.

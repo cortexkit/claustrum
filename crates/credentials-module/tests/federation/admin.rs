@@ -1394,6 +1394,7 @@ fn login_record(adapter: &str) -> VaultRecord {
             token_url: "https://token.test/oauth".into(),
             client_id: Some("client".into()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec![],
         },
@@ -1795,6 +1796,28 @@ async fn offline_runs_of_the_outbound_admin_ops_answer_federation_requires_daemo
             v,
             home: SecretHomeTarget::Member(member),
         },
+        AdminOpBody::RecoveryTransferStatus(
+            credentials_core::admin_ops::RecoveryTransferStatusArgs {
+                v,
+                request_id: None,
+                start_id: None,
+            },
+        ),
+        AdminOpBody::RecoveryTransferCancel(
+            credentials_core::admin_ops::RecoveryTransferCancelArgs {
+                v,
+                request_id: "00112233445566778899aabbccddeeff".into(),
+            },
+        ),
+        AdminOpBody::RecoveryTransferStart(
+            credentials_core::admin_ops::RecoveryTransferStartArgs {
+                v,
+                from: "fed-computer:00112233445566778899aabbccddeeff".into(),
+                expect_id: "ffeeddccbbaa99887766554433221100".into(),
+                replace: false,
+                start_id: "00112233445566778899aabbccddeeff".into(),
+            },
+        ),
     ];
     let snapshot = |store: &EncryptedStore| {
         (
@@ -1846,6 +1869,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "test_access.rs",
         "doctor.rs",
         "copied.rs",
+        "copied_separate.rs",
         "agent_move.rs",
         "agent_move_door.rs",
         "agent_move_recordings.rs",
@@ -1873,6 +1897,32 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "recovery_status_route.rs",
         "recovery_create_table.rs",
         "recovery_change_lock.rs",
+        "recovery_transfer/approval_pass.rs",
+        "recovery_transfer/approvals.rs",
+        "recovery_transfer/clock.rs",
+        "recovery_transfer/desktop_sign.rs",
+        "recovery_transfer/desktop_reply_sample_tests.rs",
+        "recovery_transfer/giving.rs",
+        "recovery_transfer/giving_approval_replay.rs",
+        "recovery_transfer/giving_approvals.rs",
+        "recovery_transfer/giving_local_checks_tests.rs",
+        "recovery_transfer/giving_tests.rs",
+        "recovery_transfer/local.rs",
+        "recovery_transfer/local_checks_tests.rs",
+        "recovery_transfer/local_route_tests.rs",
+        "recovery_transfer/local_start_tests.rs",
+        "recovery_transfer/mod.rs",
+        "recovery_transfer/peer.rs",
+        "recovery_transfer/peer_tests.rs",
+        "recovery_transfer/publications.rs",
+        "recovery_transfer/receiving.rs",
+        "recovery_transfer/receiving_local_checks_tests.rs",
+        "recovery_transfer/receiving_peer.rs",
+        "recovery_transfer/receiving_progress.rs",
+        "recovery_transfer/receiving_tests.rs",
+        "recovery_transfer/roster.rs",
+        "recovery_transfer/tests.rs",
+        "recovery_transfer_loop_tests.rs",
         "operation_titles.rs",
         "operator_admission.rs",
         "secret_edit_admin.rs",
@@ -2002,6 +2052,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "incarnation_tests.rs",
         "list_scoped_vectors_tests.rs",
         "secret_phone.rs",
+        "secret_copies.rs",
+        "secret_copies_tests.rs",
         "connect_describe.rs",
         "phone_connect_tests.rs",
         "flow_refusal_samples_tests.rs",
@@ -2072,7 +2124,13 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/long_lived_remote_tests.rs",
     ];
     let mut on_disk = Vec::new();
-    for dir in ["", "callosum_fleet", "federation", "managed_restore"] {
+    for dir in [
+        "",
+        "callosum_fleet",
+        "federation",
+        "managed_restore",
+        "recovery_transfer",
+    ] {
         for entry in std::fs::read_dir(src.join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|ext| ext == "rs") {

@@ -57,6 +57,7 @@ mod aside;
 mod choice;
 mod closed;
 mod copied;
+mod custody;
 #[cfg(unix)]
 // Stores for Linux keep their files in this folder. Other Unix builds compile only some.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -64,25 +65,40 @@ mod key_folder;
 #[cfg(test)]
 mod memory_stores;
 mod native;
+mod operation;
 mod password;
+mod recovery_custody;
+mod setup;
 mod source_record;
-pub use aside::{aside_folder, finish_setting_aside, set_key_aside, set_vault_aside};
+pub use aside::aside_folder;
 pub use choice::{
     choose_key_source, key_status, look_at_recovery_custody, preflight_recovery_custody,
-    recorded_custody, try_key_file, KeyChoice, RefusedSource,
+    try_key_file, KeyChoice, RefusedSource,
 };
 pub use closed::{
     look_before_start, store_in_use, vault_has_recovery_key, ClosedState, ClosedVault, StartLook,
 };
 pub use copied::{check_copied_vault, CopiedVault, CopiedVaultError};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use custody::prepare_separate_vault;
+pub(crate) use custody::require_legacy_recovery_source;
+pub use custody::{
+    encode_key_source_v2, read_custody, read_custody_for_diagnostics, require_unscoped_custody,
+    Custody, CustodyOperation, CustodyRead, CustodyState, KeyNameRecord, KeyNameState,
+    KeyNameUnsafe, KeyScope, MachineId, SourceObject, SourceOnlyCustody,
+};
 pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;
 pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};
-use source_record::StoreKeyState;
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
+pub(crate) use recovery_custody::select_scoped_recovery_from;
+pub(crate) use recovery_custody::{scoped_recovery_store_state, select_scoped_recovery};
+pub use setup::{ScopedSetup, ScopedSetupLease, SetupOutcome};
 pub use source_record::{
     key_source, key_source_for_open_store, key_source_with_overrides, key_source_without_store,
     parse_key_source_record, read_key_source,
 };
+pub use source_record::{read_store_key_state, StoreKeyState};
 
 /// How the master key is stored for this vault.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -509,13 +525,11 @@ pub enum KeySlot {
     Next,
 }
 
-/// The macOS Keychain backend (v1, desktop): generic passwords read/written via the
-/// `security` CLI. Fieldless on purpose — the item's service is DERIVED per-op from
-/// the vault's canonical data directory ([`contract::keychain_service_for`]) and the
-/// account from the slot scheme, so no service/account string is stored for the CLI
-/// and daemon to set differently. The key never touches the data dir; `data_dir` is
-/// used only to derive the per-vault service scope.
-pub struct KeychainCli;
+use operation::SlotNames;
+
+/// The macOS Keychain backend: generic passwords read and written via `security`.
+#[derive(Default)]
+pub struct KeychainCli(SlotNames);
 
 impl KeychainCli {
     /// The keychain account string for a slot: the `Current` account from the
@@ -529,13 +543,18 @@ impl KeychainCli {
 
     /// Derive the per-vault keychain service from the data dir, failing closed if
     /// the directory cannot be canonicalized.
-    fn service_for(data_dir: &Path) -> Result<String, MasterKeyError> {
-        crate::contract::keychain_service_for(data_dir).ok_or_else(|| {
+    fn service_for(data_dir: &Path, scope: Option<KeyScope>) -> Result<String, MasterKeyError> {
+        let mut service = crate::contract::keychain_service_for(data_dir).ok_or_else(|| {
             MasterKeyError::KeyStoreUnwritable(format!(
                 "cannot derive keychain scope: data dir {} is not canonicalizable",
                 data_dir.display()
             ))
-        })
+        })?;
+        if let Some(scope) = scope {
+            use std::fmt::Write;
+            write!(&mut service, "-{scope}").expect("writing to String cannot fail");
+        }
+        Ok(service)
     }
 }
 
@@ -545,7 +564,7 @@ impl MasterKeyStore for KeychainCli {
         data_dir: &Path,
         slot: KeySlot,
     ) -> Result<Option<MasterKey>, MasterKeyError> {
-        let service = Self::service_for(data_dir)?;
+        let service = self.0.service(data_dir)?;
         match load_from_keychain(&KeychainItem::new(&service, &Self::account_for(slot))) {
             Ok(key) => Ok(Some(key)),
             Err(MasterKeyError::NotBootstrapped) => Ok(None),
@@ -554,7 +573,7 @@ impl MasterKeyStore for KeychainCli {
     }
 
     fn has_entry(&self, data_dir: &Path, slot: KeySlot) -> Result<bool, MasterKeyError> {
-        let service = Self::service_for(data_dir)?;
+        let service = self.0.service(data_dir)?;
         keychain_has_entry(&KeychainItem::new(&service, &Self::account_for(slot)))
     }
 
@@ -564,12 +583,16 @@ impl MasterKeyStore for KeychainCli {
         slot: KeySlot,
         key: &MasterKey,
     ) -> Result<(), MasterKeyError> {
-        let service = Self::service_for(data_dir)?;
-        replace_in_keychain(&KeychainItem::new(&service, &Self::account_for(slot)), key)
+        let service = self.0.service(data_dir)?;
+        replace_in_keychain(
+            &KeychainItem::new(&service, &Self::account_for(slot)),
+            key,
+            || self.0.check(data_dir),
+        )
     }
 
     fn clear_slot(&self, data_dir: &Path, slot: KeySlot) -> Result<(), MasterKeyError> {
-        let service = Self::service_for(data_dir)?;
+        let service = self.0.service(data_dir)?;
         delete_from_keychain(&KeychainItem::new(&service, &Self::account_for(slot)))
     }
 }
@@ -644,12 +667,16 @@ impl KeySource {
     /// Build the [`MasterKeyStore`] backend this source names. The one place that
     /// maps config to a backend instance — a new backend adds a match arm here.
     pub fn backend(&self) -> Box<dyn MasterKeyStore> {
+        self.backend_named(SlotNames::default())
+    }
+
+    fn backend_named(&self, names: SlotNames) -> Box<dyn MasterKeyStore> {
         match self {
-            KeySource::Keychain => Box::new(KeychainCli),
-            KeySource::CredentialManager => Box::new(CredentialManager),
-            KeySource::SecretService => Box::new(SecretService),
-            KeySource::SystemCredential => Box::new(SystemCredential::default()),
-            KeySource::Password => Box::new(PasswordStore::system()),
+            KeySource::Keychain => Box::new(KeychainCli(names)),
+            KeySource::CredentialManager => Box::new(CredentialManager::named(names)),
+            KeySource::SecretService => Box::new(SecretService::named(names)),
+            KeySource::SystemCredential => Box::new(SystemCredential::named(names)),
+            KeySource::Password => Box::new(PasswordStore::named(names)),
             KeySource::OperatorPath { path } => Box::new(OperatorPathStore { path: path.clone() }),
         }
     }
@@ -712,6 +739,7 @@ fn resolve_with_backend(
     expected_key_id: Option<KeyId>,
     backend: &dyn MasterKeyStore,
 ) -> Result<MasterKey, MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     let data_dir_exists = resolve_dir_exists(config)?;
     if data_dir_exists {
         // Existing store files need owner-only access even if no key can be loaded.
@@ -734,6 +762,7 @@ fn resolve_read_only_with(
     config: &ResolverConfig,
     backend: &dyn MasterKeyStore,
 ) -> Result<MasterKey, MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     resolve_dir_exists(config)?;
     resolve_current(config, None, backend)
 }
@@ -768,6 +797,7 @@ fn resolve_current(
 /// resolution. A writer that resolved the key before creating the store calls this
 /// once the store exists.
 pub fn record_resolved_key_source(config: &ResolverConfig) -> Result<(), MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     ensure_vault_dir(&config.data_dir)?;
     source_record::record_migration(config)
 }
@@ -807,6 +837,17 @@ fn resolve_for_db_with(
     db_key_id: KeyId,
     backend: &dyn MasterKeyStore,
 ) -> Result<MasterKey, MasterKeyError> {
+    resolve_db_slots(config, db_key_id, backend, || {
+        read_key_source(&config.data_dir).map(drop)
+    })
+}
+
+fn resolve_db_slots(
+    config: &ResolverConfig,
+    db_key_id: KeyId,
+    backend: &dyn MasterKeyStore,
+    check: impl Fn() -> Result<(), MasterKeyError>,
+) -> Result<MasterKey, MasterKeyError> {
     // A slot-local load error (a corrupt/unparseable `Current`) must NOT abort the search
     // before the OTHER slot is tried — a mid-handover vault whose matching key lives in
     // `Next` must still recover even if `Current` is damaged. Remember the first load
@@ -815,10 +856,12 @@ fn resolve_for_db_with(
     let mut load_err: Option<MasterKeyError> = None;
     let mut any_key = false;
     for slot in [KeySlot::Current, KeySlot::Next] {
+        check()?;
         match backend.load_slot(&config.data_dir, slot) {
             Ok(Some(key)) if key.key_id() == db_key_id => return Ok(key),
             Ok(Some(_)) => any_key = true,
             Ok(None) => {}
+            Err(e @ MasterKeyError::KeySourceInvalid(_)) => return Err(e),
             Err(e) => {
                 load_err.get_or_insert(e);
             }
@@ -871,11 +914,24 @@ fn heal_pending_rotation_with(
     db_key_id: KeyId,
     backend: &dyn MasterKeyStore,
 ) -> Result<(), MasterKeyError> {
+    read_key_source(&config.data_dir)?;
+    heal_rotation_slots(config, db_key_id, backend)
+}
+
+fn heal_rotation_slots(
+    config: &ResolverConfig,
+    db_key_id: KeyId,
+    backend: &dyn MasterKeyStore,
+) -> Result<(), MasterKeyError> {
     ensure_vault_dir(&config.data_dir)?;
     let dir = &config.data_dir;
+    let load = |slot| match backend.load_slot(dir, slot) {
+        Err(e @ MasterKeyError::KeySourceInvalid(_)) => Err(e),
+        result => Ok(result.ok().flatten()),
+    };
 
     // Already clean: the database is sealed under `Current`.
-    if let Ok(Some(cur)) = backend.load_slot(dir, KeySlot::Current) {
+    if let Some(cur) = load(KeySlot::Current)? {
         if cur.key_id() == db_key_id {
             return Ok(());
         }
@@ -884,7 +940,7 @@ fn heal_pending_rotation_with(
     // `Current` matches the database and `Next` is free for the new rotation. Promoting
     // is only ever done for a `Next` that MATCHES the database key — never a stale
     // never-used `Next` (that would set `Current` to a key the database is not under).
-    if let Ok(Some(next)) = backend.load_slot(dir, KeySlot::Next) {
+    if let Some(next) = load(KeySlot::Next)? {
         if next.key_id() == db_key_id {
             backend.store_slot(dir, KeySlot::Current, &next)?;
             backend.clear_slot(dir, KeySlot::Next)?;
@@ -942,6 +998,7 @@ fn refuse_unsupported_bootstrap(
 pub enum RecoveryCustodyError {
     Unavailable,
     Occupied,
+    CustodyChanged,
 }
 
 pub struct RecoveryCustody {
@@ -949,6 +1006,8 @@ pub struct RecoveryCustody {
     pub current_matches: bool,
     /// The password store writes its key under this new password.
     pub(crate) new_password: Option<NewPassword>,
+    pub(crate) custody: Option<Custody>,
+    needs_password: bool,
 }
 
 /// Create a fresh vault's master key in the selected store. Refuses if a key already
@@ -961,6 +1020,20 @@ fn bootstrap_with_backend(
     config: &ResolverConfig,
     backend: &dyn MasterKeyStore,
 ) -> Result<MasterKey, MasterKeyError> {
+    bootstrap_slots(config, backend, None)
+}
+
+fn bootstrap_slots(
+    config: &ResolverConfig,
+    backend: &dyn MasterKeyStore,
+    custody: Option<&Custody>,
+) -> Result<MasterKey, MasterKeyError> {
+    let publish = || {
+        source_record::record_source_checked(&config.data_dir, &config.source, || match custody {
+            Some(custody) => custody.recheck(&config.data_dir),
+            None => read_key_source(&config.data_dir).map(drop),
+        })
+    };
     ensure_vault_dir(&config.data_dir)?;
     let recorded = source_record::check_record(config)?;
     let state = source_record::store_key_state(&config.data_dir)?;
@@ -991,7 +1064,7 @@ fn bootstrap_with_backend(
     if provisioned {
         // A setup that stopped between the key and the record is finished here. Without
         // the record a vault on Linux would look for its key in the keyring.
-        source_record::record_source(&config.data_dir, &config.source)?;
+        publish()?;
         return Err(MasterKeyError::KeyAlreadyProvisioned(
             "current key slot is already provisioned".to_string(),
         ));
@@ -1003,7 +1076,7 @@ fn bootstrap_with_backend(
     }
     let key = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
     backend.store_slot(&config.data_dir, KeySlot::Current, &key)?;
-    source_record::record_source(&config.data_dir, &config.source)?;
+    publish()?;
     Ok(key)
 }
 
@@ -1019,6 +1092,7 @@ fn stage_next_with(
     new_key: &MasterKey,
     backend: &dyn MasterKeyStore,
 ) -> Result<(), MasterKeyError> {
+    read_key_source(&config.data_dir)?;
     ensure_vault_dir(&config.data_dir)?;
     backend.store_slot(&config.data_dir, KeySlot::Next, new_key)
 }
@@ -1036,13 +1110,18 @@ fn promote_next_with(
     config: &ResolverConfig,
     backend: &dyn MasterKeyStore,
 ) -> Result<(), MasterKeyError> {
-    ensure_vault_dir(&config.data_dir)?;
-    let Some(next) = backend.load_slot(&config.data_dir, KeySlot::Next)? else {
+    read_key_source(&config.data_dir)?;
+    promote_slots(&config.data_dir, backend)
+}
+
+fn promote_slots(dir: &Path, backend: &dyn MasterKeyStore) -> Result<(), MasterKeyError> {
+    ensure_vault_dir(dir)?;
+    let Some(next) = backend.load_slot(dir, KeySlot::Next)? else {
         // Already promoted (next is empty): nothing to do.
         return Ok(());
     };
-    backend.store_slot(&config.data_dir, KeySlot::Current, &next)?;
-    backend.clear_slot(&config.data_dir, KeySlot::Next)?;
+    backend.store_slot(dir, KeySlot::Current, &next)?;
+    backend.clear_slot(dir, KeySlot::Next)?;
     Ok(())
 }
 
@@ -1258,14 +1337,22 @@ fn map_create_new_err(path: &Path, e: std::io::Error) -> MasterKeyError {
 
 #[cfg(unix)]
 fn write_key_file(path: &Path, bytes: &[u8]) -> Result<(), MasterKeyError> {
-    use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
+    let f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
         .map_err(|e| map_create_new_err(path, e))?;
+    write_and_sync_key_file(f, bytes).map(drop)
+}
+
+#[cfg(unix)]
+fn write_and_sync_key_file(
+    mut f: std::fs::File,
+    bytes: &[u8],
+) -> Result<std::fs::File, MasterKeyError> {
+    use std::io::Write;
     f.write_all(bytes)
         .map_err(|e| MasterKeyError::KeyStoreUnwritable(e.to_string()))?;
     // sync_all (fsync), not flush: `File` has no userspace buffer, so `flush` is a no-op
@@ -1273,7 +1360,7 @@ fn write_key_file(path: &Path, bytes: &[u8]) -> Result<(), MasterKeyError> {
     // key store is the authority for which key opens the vault, so a staged/promoted slot
     // must be durable before the rename that publishes it.
     f.sync_all().map_err(MasterKeyError::Io)?;
-    Ok(())
+    Ok(f)
 }
 
 #[cfg(windows)]
@@ -1541,9 +1628,14 @@ fn keychain_write_command(
 
 /// Create or update a slot. Rotation can overwrite a stale slot; bootstrap separately
 /// checks that the current slot is empty before it calls the backend.
-fn replace_in_keychain(item: &KeychainItem<'_>, key: &MasterKey) -> Result<(), MasterKeyError> {
+fn replace_in_keychain(
+    item: &KeychainItem<'_>,
+    key: &MasterKey,
+    check: impl Fn() -> Result<(), MasterKeyError>,
+) -> Result<(), MasterKeyError> {
     use std::io::Write;
     let (mut command, line) = keychain_write_command(item, key)?;
+    check()?;
     let mut child = command.spawn().map_err(spawn_error)?;
     let written = child
         .stdin
@@ -1562,6 +1654,7 @@ fn replace_in_keychain(item: &KeychainItem<'_>, key: &MasterKey) -> Result<(), M
     }
 
     // Interactive security can exit successfully even if the add command failed.
+    check()?;
     match load_from_keychain(item) {
         Ok(stored) if bool::from(stored.as_bytes().ct_eq(key.as_bytes())) => Ok(()),
         Ok(_) => Err(MasterKeyError::KeyStoreUnwritable(
@@ -1819,7 +1912,7 @@ mod tests {
             assert!(!keychain_has_entry(&item).expect("look without an entry"));
             for byte in [0x12, 0x34] {
                 let key = MasterKey::from_bytes([byte; MASTER_KEY_LEN]);
-                replace_in_keychain(&item, &key)
+                replace_in_keychain(&item, &key, || Ok(()))
                     .expect("write to throwaway keychain without prompting");
                 let stored = load_from_keychain(&item).expect("find the item without prompting");
                 assert!(

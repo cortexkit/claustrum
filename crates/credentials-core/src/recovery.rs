@@ -57,10 +57,10 @@ pub use heal::{heal_recovery, RecoveryHealError};
 pub use passkey_file::{read_passkey_file, PASSKEY_FILE_READ_CAP_BYTES};
 pub(crate) use rotate::{prepare_rotation, reseal_recovery_key_tx, rotate_prepared};
 pub use rotate::{RecoveryRotationError, RecoveryRotationReport};
-pub(crate) use rows::confirmed_recovery_key_state;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use rows::overwrite_confirmed_recovery_envelope_for_test;
+pub(crate) use rows::{confirmed_recovery_key_state, WATCHED_KEY_ROWS};
 pub use rows::{
     has_pending_recovery_key, has_recovery_key, read_pending_recovery_key, read_recovery_key,
     ConfirmedRecoveryKeyState, PendingRecoveryKey, RecoveryAudit, RecoveryChange,

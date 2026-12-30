@@ -1723,6 +1723,7 @@ fn apply_refreshed(
         token_url: old_oauth.token_url.clone(),
         client_id: old_oauth.client_id.clone(),
         client_secret: old_oauth.client_secret.clone(),
+        mcp_token_auth: old_oauth.mcp_token_auth,
         service_resource: old_oauth.service_resource.clone(),
         scopes: old_oauth.scopes.clone(),
     };
@@ -2013,6 +2014,7 @@ mod lock_registry_tests {
                         token_url: crate::refresh_adapters::xai::TOKEN_URL.into(),
                         client_id: None,
                         client_secret: None,
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: vec![],
                     },
@@ -2051,6 +2053,7 @@ mod lock_registry_tests {
                 token_url: crate::refresh_adapters::xai::TOKEN_URL.into(),
                 client_id: None,
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: vec![],
             },

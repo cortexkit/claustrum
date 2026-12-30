@@ -693,6 +693,7 @@ fn github_app_oauth() -> credentials_core::oauth::OAuthCredential {
         token_url: String::new(),
         client_id: Some("Iv23lilSfNz1vScb8un3".into()),
         client_secret: None,
+        mcp_token_auth: None,
         service_resource: None,
         scopes: Vec::new(),
     }
@@ -1267,6 +1268,7 @@ fn usable_reports_an_unsupported_refresh_adapter_separately() {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             },
@@ -1337,6 +1339,7 @@ fn usable_says_when_a_login_that_cannot_be_renewed_ends() {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             },
@@ -4262,6 +4265,7 @@ fn import_and_set_identity_attach_sticky_account_metadata_without_replacing_secr
             token_url: "https://fixture.invalid/token".to_string(),
             client_id: Some("fixture-client".to_string()),
             client_secret: Some("test-client-secret".to_string().into()),
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec!["scope-a".to_string(), "scope-b".to_string()],
         },
@@ -6611,6 +6615,7 @@ fn usable_does_not_promise_a_refresh_the_state_makes_unreachable() {
                     token_url: "https://example.invalid/token".into(),
                     client_id: None,
                     client_secret: None,
+                    mcp_token_auth: None,
                     service_resource: None,
                     scopes: Vec::new(),
                 },
@@ -10641,9 +10646,41 @@ fn secret_list_and_delete_name_the_computer_of_a_sudo_password() {
     assert!(list.contains("came here with the vault of another computer"));
     assert!(!list.contains(MATERIAL_CANARY));
 
+    let computer = format!("fed-computer:{FIRST}");
+    open_leased_store(&vault.data_dir, &vault.key_path)
+        .record_computer_names(&[(computer.clone(), "Linden".to_owned())].into())
+        .unwrap();
+    let named = ok(&["secret", "list"]);
+    assert!(
+        named.contains(&format!(
+            "computer={computer} (Linden)  (works only on Linden)"
+        )),
+        "{named}"
+    );
+
+    let conn = rusqlite::Connection::open(vault.data_dir.join("store.db")).unwrap();
+    conn.execute(
+        "UPDATE settings SET value = x'ff' WHERE name = 'federation.computer_names'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let unreadable = ok(&["secret", "list"]);
+    assert!(
+        unreadable.lines().any(|line| line == elsewhere),
+        "{unreadable}"
+    );
+
     // Without the computer, the name means this computer's own secret, and it has none.
     assert!(!vault.run(&["secret", "delete", "sudo"]).status.success());
-    let computer = format!("fed-computer:{FIRST}");
+    // The delete lookup also reads computer names, so restore the setting first.
+    let conn = rusqlite::Connection::open(vault.data_dir.join("store.db")).unwrap();
+    conn.execute(
+        "DELETE FROM settings WHERE name = 'federation.computer_names'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
     assert_eq!(
         ok(&["secret", "delete", "sudo", "--computer", &computer]),
         format!("deleted secret sudo of {computer}\n")
@@ -11062,6 +11099,8 @@ fn every_secret_verb_refuses_a_flag_that_belongs_to_another_verb_and_has_a_help_
     vault.bootstrap();
     for (args, bogus) in [
         (vec!["list"], "--host"),
+        (vec!["copies-check"], "--check"),
+        (vec!["copies"], "--fingerprint"),
         (vec!["grants"], "--name"),
         (vec!["delete", "ops-key"], "--kind"),
         (vec!["revoke"], "--name"),
@@ -11094,6 +11133,8 @@ fn every_secret_verb_refuses_a_flag_that_belongs_to_another_verb_and_has_a_help_
     for verb in [
         "put",
         "list",
+        "copies-check",
+        "copies",
         "grants",
         "delete",
         "revoke",

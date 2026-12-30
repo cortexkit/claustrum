@@ -199,6 +199,12 @@ pub(crate) async fn serve_admin(
             )
             .await
         }
+        RecoveryAdminOp::Transfer(op) => {
+            return crate::recovery_transfer::local::serve_admin(
+                op, surface, routes, admin, header,
+            )
+            .await;
+        }
     };
     match result {
         Ok(reply) => AdminOutcome::Ok(reply),
@@ -229,7 +235,7 @@ type StageHook = Box<dyn Fn(&EncryptedStore) + Send + Sync>;
 #[derive(Default)]
 pub(crate) struct ConfirmHooks {
     before_handoff: Option<fn(&RouteEpochs)>,
-    before_lock: Option<BlockingHook>,
+    pub(crate) before_lock: Option<BlockingHook>,
     pub(crate) after_stage: Option<StageHook>,
     pub(crate) after_first_publish_error: Option<BlockingHook>,
     pub(crate) before_heal: Option<BlockingHook>,
@@ -524,12 +530,33 @@ pub(crate) fn keep_key(
     change: RecoveryChange,
     audit: KeepAudit<'_>,
 ) -> Result<(), Refusal> {
-    let store = surface.store();
+    check_keep_baseline(surface.store(), baseline)?;
+    keep_key_after_baseline(surface, routes, data_dir, key, change, audit)
+}
+
+/// Check the exact confirmed row and pending flag while holding the recovery change lock.
+pub(crate) fn check_keep_baseline(
+    store: &EncryptedStore,
+    baseline: &RecoveryBaseline,
+) -> Result<(), Refusal> {
     require_lease(store)?;
     if let Err(refusal) = check_baseline(store, baseline) {
         require_lease(store)?;
         return Err(refusal);
     }
+    require_lease(store)
+}
+
+/// Publish only after the caller has checked the baseline under the same change lock.
+pub(crate) fn keep_key_after_baseline(
+    surface: &ReadSurface,
+    routes: &RouteEpochs,
+    data_dir: &Path,
+    key: &RecoveryKey,
+    change: RecoveryChange,
+    audit: KeepAudit<'_>,
+) -> Result<(), Refusal> {
+    let store = surface.store();
     require_lease(store)?;
     let mut heal_detail = None;
     let result = stage_and_commit(
@@ -630,6 +657,14 @@ mod tests {
 
     mod status_tests {
         include!("../../credentials-module/tests/support/recovery_status.rs");
+    }
+
+    mod transfer_tests {
+        include!("recovery_transfer/local_route_tests.rs");
+
+        mod local_checks {
+            include!("recovery_transfer/local_checks_tests.rs");
+        }
     }
 
     use super::*;
@@ -1078,9 +1113,18 @@ mod tests {
             epoch: u32,
             params: Value,
         ) -> mpsc::Receiver<Frame> {
+            let body = serde_json::to_vec(&json!({"method":method,"params":params})).unwrap();
+            self.dispatch_bytes(channel, epoch, body).await
+        }
+
+        async fn dispatch_bytes(
+            &self,
+            channel: u16,
+            epoch: u32,
+            body: Vec<u8>,
+        ) -> mpsc::Receiver<Frame> {
             let (route, rx) = mpsc::channel(1);
             let (control, _rx) = mpsc::channel(1);
-            let body = serde_json::to_vec(&json!({"method":method,"params":params})).unwrap();
             let frame = Frame::build_with_version(
                 PROTOCOL_VERSION,
                 FrameType::Request,

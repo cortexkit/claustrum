@@ -11,8 +11,8 @@
 
 use super::{
     choice::{sources_for, Backends},
-    ensure_vault_dir, fsync_parent_dir, password, source_record, KeyId, KeySlot, KeySource,
-    MasterKeyError, MasterKeyStore,
+    ensure_vault_dir, fsync_parent_dir, password, source_record, Custody, CustodyOperation,
+    CustodyState, KeyId, KeySlot, KeySource, MasterKeyError, MasterKeyStore,
 };
 use cortexkit_store::StoreLease;
 use std::path::{Path, PathBuf};
@@ -39,49 +39,74 @@ pub fn aside_folder(data_dir: &Path, date: &str) -> PathBuf {
         .expect("the names don't run out")
 }
 
-/// Move the vault in `data_dir` with its key to the folder that is returned. The lease
-/// shows that the vault isn't running. A vault that never held anything also moves when
-/// its key can't be read: that key opens nothing worth having.
-pub fn set_vault_aside(
-    data_dir: &Path,
-    date: &str,
-    lease: StoreLease,
-    never_held_anything: bool,
-) -> Result<PathBuf, MasterKeyError> {
-    set_vault_aside_with(
-        data_dir,
-        date,
-        lease,
-        never_held_anything,
-        std::env::consts::OS,
-        &KeySource::backend,
-    )
+impl Custody {
+    /// Move an unscoped vault and its key under the writer lease. An empty vault can
+    /// move even when its key can't be read: that key opens nothing worth keeping.
+    pub fn set_vault_aside(
+        &self,
+        date: &str,
+        lease: StoreLease,
+        never_held_anything: bool,
+    ) -> Result<PathBuf, MasterKeyError> {
+        set_vault_aside_with(
+            self,
+            date,
+            lease,
+            never_held_anything,
+            std::env::consts::OS,
+            &KeySource::backend,
+        )
+    }
+
+    /// Keep a key left behind by a moved unscoped vault for the folder returned.
+    pub fn set_key_aside(&self, date: &str) -> Result<PathBuf, MasterKeyError> {
+        set_key_aside_with(self, date, std::env::consts::OS, &KeySource::backend)
+    }
+
+    /// Remove duplicate keys left behind by an interrupted unscoped move. Scoped
+    /// vaults never move or look for duplicates, even if their folder is missing.
+    pub fn finish_setting_aside(&self) -> Result<(), MasterKeyError> {
+        finish_setting_aside_with(self, std::env::consts::OS, &KeySource::backend)
+    }
 }
 
 pub(super) fn set_vault_aside_with(
-    data_dir: &Path,
+    here: &Custody,
     date: &str,
     lease: StoreLease,
     never_held_anything: bool,
     platform: &str,
     backends: Backends,
 ) -> Result<PathBuf, MasterKeyError> {
-    let recorded = source_record::read_key_source(data_dir)?.filter(|_| !never_held_anything);
+    here.require_legacy(false, CustodyOperation::Normal)?;
+    let data_dir = here.vault_dir();
+    // Read the recorded backend again under the lease: legacy discovery can publish it without one.
+    let current = here.for_folder(data_dir);
+    current.require_legacy(false, CustodyOperation::Normal)?;
+    let recorded = match current.state() {
+        CustodyState::Selected(source) if !never_held_anything => Some(source),
+        _ => None,
+    };
     let aside = aside_folder(data_dir, date);
-    let copied = copy_keys(data_dir, &aside, recorded.as_ref(), platform, backends)?;
+    let there = here.for_folder(&aside);
+    let copied = copy_keys(here, &there, recorded, platform, backends)?;
     // Only Linux keeps a key behind a password.
     let sealed = if platform == "linux" {
-        password::copy_sealed_file(data_dir, &aside)
+        password::copy_sealed_file(here, &there)
     } else {
         Ok(None)
     };
     let sealed = match sealed {
         Ok(sealed) => sealed,
         Err(error) => {
-            give_up(&aside, &copied, backends);
+            give_up(&there, &copied, backends);
             return Err(error);
         }
     };
+    if let Err(error) = here.recheck(data_dir).and_then(|()| there.recheck(&aside)) {
+        give_up(&there, &copied, backends);
+        return Err(error);
+    }
     // Windows doesn't rename a folder that has an open file, and doesn't rename over
     // another folder.
     #[cfg(windows)]
@@ -93,7 +118,7 @@ pub(super) fn set_vault_aside_with(
     let cleared = Ok(());
     let moved = cleared.and_then(|()| std::fs::rename(data_dir, &aside));
     if let Err(error) = moved {
-        give_up(&aside, &copied, backends);
+        give_up(&there, &copied, backends);
         return Err(MasterKeyError::Io(error));
     }
     #[cfg(not(windows))]
@@ -102,104 +127,129 @@ pub(super) fn set_vault_aside_with(
     if !copied.is_empty() {
         // The vault has moved and opens in its new place, so this is no failure any more.
         // A key that stays here is found and removed by `finish_setting_aside`.
-        let _ = with_folder(data_dir, || clear(data_dir, &copied, backends));
+        let _ = there.recheck(&aside).and_then(|()| {
+            here.recheck(data_dir)?;
+            with_folder(here, || {
+                clear(here, &copied, backends, || there.recheck(&aside))
+            })
+        });
     }
     if let Some(sealed) = sealed {
-        let _ = password::remove_sealed_file(&sealed);
+        let _ = there
+            .recheck(&aside)
+            .and_then(|()| here.recheck(data_dir))
+            .and_then(|()| password::remove_sealed_file(&sealed));
     }
     Ok(aside)
 }
 
-/// Keep the key that is stored for `data_dir`, but belongs to a vault that isn't there,
-/// for the folder that is returned. The folder gets a `key-source` record, so that the
-/// vault opens once its files are put there.
-pub fn set_key_aside(data_dir: &Path, date: &str) -> Result<PathBuf, MasterKeyError> {
-    set_key_aside_with(data_dir, date, std::env::consts::OS, &KeySource::backend)
-}
-
 pub(super) fn set_key_aside_with(
-    data_dir: &Path,
+    here: &Custody,
     date: &str,
     platform: &str,
     backends: Backends,
 ) -> Result<PathBuf, MasterKeyError> {
+    here.require_legacy(false, CustodyOperation::Normal)?;
+    let data_dir = here.vault_dir();
     let aside = aside_folder(data_dir, date);
-    with_folder(data_dir, || {
-        let copied = copy_keys(data_dir, &aside, None, platform, backends)?;
+    let there = here.for_folder(&aside);
+    with_folder(here, || {
+        let copied = copy_keys(here, &there, None, platform, backends)?;
         if let Some(source) = copied.first() {
-            if let Err(error) = source_record::record_source(&aside, source) {
-                let _ = std::fs::remove_file(aside.join("key-source"));
-                give_up(&aside, &copied, backends);
+            let check = || here.recheck(data_dir).and_then(|()| there.recheck(&aside));
+            if let Err(error) = source_record::record_source_checked(&aside, source, check) {
+                // A failed flush can leave a visible record. Keep the copy rather than
+                // removing a record that another writer may have published.
+                if matches!(
+                    there.for_folder(&aside).source_object(),
+                    super::SourceObject::Absent
+                ) {
+                    give_up(&there, &copied, backends);
+                }
                 return Err(error);
             }
         }
-        clear(data_dir, &copied, backends)
+        clear(here, &copied, backends, || there.recheck(&aside))
     })?;
     Ok(aside)
 }
 
-/// Finish what a stopped move left: remove the keys stored for `data_dir` that a folder
-/// set aside earlier has as well. Any other key stays.
-pub fn finish_setting_aside(data_dir: &Path) -> Result<(), MasterKeyError> {
-    finish_setting_aside_with(data_dir, std::env::consts::OS, &KeySource::backend)
-}
-
 pub(super) fn finish_setting_aside_with(
-    data_dir: &Path,
+    custody: &Custody,
     platform: &str,
     backends: Backends,
 ) -> Result<(), MasterKeyError> {
+    if custody.scope().is_some() {
+        return Ok(());
+    }
+    custody.require_legacy(false, CustodyOperation::Recovery)?;
+    let data_dir = custody.vault_dir();
     let mut prefix = data_dir.file_name().unwrap_or_default().to_os_string();
     prefix.push(".aside-");
     let Some(parent) = data_dir.parent().filter(|parent| parent.exists()) else {
         return Ok(());
     };
     let prefix = prefix.to_string_lossy().into_owned();
-    let earlier: Vec<PathBuf> = std::fs::read_dir(parent)
+    let earlier: Vec<Custody> = std::fs::read_dir(parent)
         .map_err(MasterKeyError::Io)?
         .filter_map(|entry| Some(entry.ok()?.path()))
         .filter(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             name.starts_with(&prefix) && !name.ends_with("-key") && path.is_dir()
         })
+        .map(|path| custody.for_folder(&path))
+        .filter(|aside| {
+            aside
+                .require_legacy(false, CustodyOperation::Normal)
+                .is_ok()
+        })
         .collect();
     if earlier.is_empty() {
         return Ok(());
     }
-    with_folder(data_dir, || {
+    with_folder(custody, || {
         for source in sources_for(platform) {
-            let backend = backends(&source);
+            let backend = custody.guard_backend(backends(&source));
             let Ok(here) = key_ids(backend.as_ref(), data_dir) else {
                 continue;
             };
-            let kept = |id: &KeyId| {
-                earlier.iter().any(|aside| {
-                    key_ids(backend.as_ref(), aside).is_ok_and(|kept| kept.contains(id))
+            if !here.is_empty()
+                && here.iter().all(|id| {
+                    earlier.iter().any(|aside| {
+                        let backend = aside.guard_backend(backends(&source));
+                        key_ids(backend.as_ref(), aside.vault_dir())
+                            .is_ok_and(|kept| kept.contains(id))
+                    })
                 })
-            };
-            if !here.is_empty() && here.iter().all(kept) {
-                clear(data_dir, std::slice::from_ref(&source), backends)?;
+            {
+                clear(custody, std::slice::from_ref(&source), backends, || {
+                    earlier
+                        .iter()
+                        .try_for_each(|aside| aside.recheck(aside.vault_dir()))
+                })?;
             }
         }
         if platform == "linux" {
-            password::remove_file_that_moved(data_dir, &earlier)?;
+            password::remove_file_that_moved(custody, &earlier)?;
         }
-        Ok(())
+        custody.recheck(data_dir)
     })
 }
 
 /// The name of a stored key comes from the folder's real path, so the folder must exist
 /// while its keys are read. One that wasn't there is removed again.
 fn with_folder<T>(
-    data_dir: &Path,
+    custody: &Custody,
     work: impl FnOnce() -> Result<T, MasterKeyError>,
 ) -> Result<T, MasterKeyError> {
+    let data_dir = custody.vault_dir();
+    custody.recheck(data_dir)?;
     let there = data_dir.exists();
     if !there {
         ensure_vault_dir(data_dir)?;
     }
     let result = work();
-    if !there {
+    if !there && custody.recheck(data_dir).is_ok() {
         let _ = std::fs::remove_dir(data_dir);
     }
     result
@@ -216,29 +266,34 @@ fn key_ids(backend: &dyn MasterKeyStore, dir: &Path) -> Result<Vec<KeyId>, Maste
 /// Copy every key stored for `from` to the same store under the new folder's name, and
 /// return the stores that had one. The new folder is made here. On an error nothing stays.
 fn copy_keys(
-    from: &Path,
-    to: &Path,
+    here: &Custody,
+    there: &Custody,
     recorded: Option<&KeySource>,
     platform: &str,
     backends: Backends,
 ) -> Result<Vec<KeySource>, MasterKeyError> {
+    let from = here.vault_dir();
+    let to = there.vault_dir();
+    there.require_legacy(false, CustodyOperation::Normal)?;
+    here.recheck(from)?;
     ensure_vault_dir(to)?;
     let mut copied = Vec::new();
     // The path of a key file stands in the vault's record and doesn't depend on its
     // folder: such a key stays where it is and still opens the vault.
     for source in sources_for(platform) {
-        let backend = backends(&source);
-        let result = key_ids(backend.as_ref(), from).and_then(|ids| {
+        let reader = here.guard_backend(backends(&source));
+        let writer = there.guard_backend(backends(&source));
+        let result = key_ids(reader.as_ref(), from).and_then(|ids| {
             if ids.is_empty() {
                 return Ok(false);
             }
             copied.push(source.clone());
             for slot in SLOTS {
-                if let Some(key) = backend.load_slot(from, slot)? {
-                    backend.store_slot(to, slot, &key)?;
+                if let Some(key) = reader.load_slot(from, slot)? {
+                    writer.store_slot(to, slot, &key)?;
                 }
             }
-            if key_ids(backend.as_ref(), to)? != ids {
+            if key_ids(writer.as_ref(), to)? != ids {
                 return Err(MasterKeyError::KeyStoreUnwritable(
                     "the copied key could not be read back".into(),
                 ));
@@ -251,7 +306,7 @@ fn copy_keys(
             Err(MasterKeyError::NativeStoreUnavailable { .. })
                 if recorded != Some(&source) && !copied.contains(&source) => {}
             Err(error) => {
-                give_up(to, &copied, backends);
+                give_up(there, &copied, backends);
                 return Err(error);
             }
         }
@@ -259,20 +314,33 @@ fn copy_keys(
     Ok(copied)
 }
 
-fn give_up(aside: &Path, copied: &[KeySource], backends: Backends) {
+fn give_up(there: &Custody, copied: &[KeySource], backends: Backends) {
     // The keys still are where they were. A copy that can't be removed is no harm.
+    let aside = there.vault_dir();
+    if there.recheck(aside).is_err() {
+        return;
+    }
     if aside.exists() || ensure_vault_dir(aside).is_ok() {
-        let _ = clear(aside, copied, backends);
-        let _ = password::remove_sealed_copy(aside);
-        // Only ever an empty folder: whatever went wrong, no vault is deleted here.
-        let _ = std::fs::remove_dir(aside);
+        let _ = clear(there, copied, backends, || Ok(()));
+        if there.recheck(aside).is_ok() {
+            let _ = password::remove_sealed_copy(aside);
+            // Only ever an empty folder: whatever went wrong, no vault is deleted here.
+            let _ = std::fs::remove_dir(aside);
+        }
     }
 }
 
-fn clear(dir: &Path, sources: &[KeySource], backends: Backends) -> Result<(), MasterKeyError> {
+fn clear(
+    custody: &Custody,
+    sources: &[KeySource],
+    backends: Backends,
+    check_copy: impl Fn() -> Result<(), MasterKeyError>,
+) -> Result<(), MasterKeyError> {
     for source in sources {
+        let backend = custody.guard_backend(backends(source));
         for slot in SLOTS {
-            backends(source).clear_slot(dir, slot)?;
+            check_copy()?;
+            backend.clear_slot(custody.vault_dir(), slot)?;
         }
     }
     Ok(())

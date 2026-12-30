@@ -92,6 +92,7 @@ fn login(adapter: &str, durable: &str) -> VaultRecord {
             token_url: "not-the-quota-url".into(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         },

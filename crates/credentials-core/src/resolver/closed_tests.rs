@@ -202,11 +202,14 @@ fn a_look_reads_the_newest_state_while_the_store_is_open() {
 }
 
 /// Entries of a keychain that would show a window if somebody opened one.
-struct WouldAsk(bool);
+struct WouldAsk(Result<bool, &'static str>);
 
 impl MasterKeyStore for WouldAsk {
     fn has_entry(&self, _: &Path, slot: KeySlot) -> Result<bool, MasterKeyError> {
-        Ok(self.0 && slot == KeySlot::Next)
+        match self.0 {
+            Ok(present) => Ok(present && slot == KeySlot::Next),
+            Err(reason) => Err(MasterKeyError::KeySourceInvalid(reason.into())),
+        }
     }
     fn load_slot(&self, _: &Path, _: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
         panic!("a look must not open a keychain entry")
@@ -224,7 +227,7 @@ fn the_login_keychain_is_only_asked_whether_there_is_an_entry() {
     let vault = Vault::sealed("keychain", &KeySource::Keychain);
     let look = |there| {
         look(&vault.dir, None, None, "macos", &|_| {
-            Box::new(WouldAsk(there))
+            Box::new(WouldAsk(Ok(there)))
         })
     };
     assert_eq!(closed(look(false)).state, ClosedState::KeyMissing);
@@ -234,6 +237,17 @@ fn the_login_keychain_is_only_asked_whether_there_is_an_entry() {
     // A vault from before the record of its key's place.
     fs::remove_file(vault.dir.join("key-source")).unwrap();
     assert_eq!(closed(look(false)).source, KeySource::Keychain);
+}
+
+#[test]
+fn a_keychain_custody_refusal_is_not_evidence_of_a_key() {
+    let vault = Vault::sealed("keychain-custody-refused", &KeySource::Keychain);
+    let result = look(&vault.dir, None, None, "macos", &|_| {
+        Box::new(WouldAsk(Err("custody changed")))
+    });
+    assert!(
+        matches!(result, Err(MasterKeyError::KeySourceInvalid(reason)) if reason == "custody changed")
+    );
 }
 
 /// A backup never has the `key-source` record, so a vault that came back from one lacks it.
@@ -517,6 +531,35 @@ fn other_faults_are_left_to_the_start() {
 }
 
 #[test]
+fn a_closed_scoped_vault_does_not_suggest_replacing_it() {
+    let source = KeySource::SystemCredential;
+    let vault = Vault::sealed("scoped-closed-advice", &source);
+    let scope = super::super::KeyScope::from_bytes([1; 16]);
+    fs::write(
+        vault.dir.join("key-source"),
+        super::super::encode_key_source_v2(scope, Some(&source)).unwrap(),
+    )
+    .unwrap();
+    let custody = Custody::read(&vault.dir, &vault.root);
+    let stores = Stores::new(&[]);
+    let decision = closed(look_with_custody(
+        &vault.dir,
+        None,
+        None,
+        "linux",
+        &|source| stores.backend(source),
+        Some(&custody),
+    ));
+    assert_eq!(decision.state, ClosedState::KeyMissing);
+    assert!(decision.never_used);
+    for (cause, sentence) in [decision.advice(true), decision.advice(false)] {
+        assert_eq!(cause, "key_missing_without_recovery");
+        assert!(!sentence.contains("--replace-empty"));
+        assert!(!sentence.contains("--set-aside"));
+    }
+}
+
+#[test]
 fn a_closed_vault_says_what_brings_its_key_back() {
     let sentence = |source: &KeySource, what: Holds| {
         let vault = Vault::sealed("words", source);
@@ -636,6 +679,7 @@ fn a_sentence_without_a_path_has_at_most_200_characters() {
                 (true, false, true),
             ] {
                 let vault = ClosedVault {
+                    scoped: false,
                     state,
                     source: source.clone(),
                     has_recovery_key: Some(has_recovery_key),
@@ -657,6 +701,7 @@ fn a_sentence_without_a_path_has_at_most_200_characters() {
 #[test]
 fn a_missing_key_does_not_imply_that_recovery_was_set_up() {
     let mut vault = ClosedVault {
+        scoped: false,
         state: ClosedState::KeyMissing,
         source: KeySource::CredentialManager,
         has_recovery_key: None,

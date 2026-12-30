@@ -1,0 +1,3167 @@
+{
+  "cases": [
+    {
+      "case": "before-issue",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE2OTk5OTk5OTk5OTksInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-before-issue",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "at-expiry",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDM2MDAwMDAsInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-at-expiry",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "decline-is-not-signed",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImRlY2xpbmUiLCJkZXZpY2VfZmluZ2VycHJpbnQiOiI2MzE5NjhhMTY0MWEzM2FkM2I3ZDY3MDk1YTMyZGE1ZSIsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwic3RhdGVtZW50X3NoYTI1NiI6IjhjOWJlOTM3ZWYwYzBiNTFmOWFhMjk1NjQ4YTkxYjQ3YjY0Y2E5MDYxMWY5OGQ0ZDM3MmE5NTA4MzNhZTQwOWMiLCJ2IjoiY2stdmF1bHQtcmVjb3ZlcnktdHJhbnNmZXItZW52ZWxvcGUvdjEifQ",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-decline-is-not-signed",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "wrong-request-id",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-wrong-request-id",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "wrong-digest",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiJjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-wrong-digest",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "wrong-fingerprint-length",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiOGM5YmU5MzdlZjBjMGI1MWY5YWEyOTU2NDhhOTFiNDdiNjRjYTkwNjExZjk4ZDRkMzcyYTk1MDgzM2FlNDA5YyIsInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1lbnZlbG9wZS92MSJ9",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-wrong-fingerprint-length",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "unknown-version",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YyIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-unknown-version",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "unknown-member",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJleHRyYSI6dHJ1ZSwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiOGM5YmU5MzdlZjBjMGI1MWY5YWEyOTU2NDhhOTFiNDdiNjRjYTkwNjExZjk4ZDRkMzcyYTk1MDgzM2FlNDA5YyIsInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1lbnZlbG9wZS92MSJ9",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-unknown-member",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "missing-decision",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZXZpY2VfZmluZ2VycHJpbnQiOiI2MzE5NjhhMTY0MWEzM2FkM2I3ZDY3MDk1YTMyZGE1ZSIsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwic3RhdGVtZW50X3NoYTI1NiI6IjhjOWJlOTM3ZWYwYzBiNTFmOWFhMjk1NjQ4YTkxYjQ3YjY0Y2E5MDYxMWY5OGQ0ZDM3MmE5NTA4MzNhZTQwOWMiLCJ2IjoiY2stdmF1bHQtcmVjb3ZlcnktdHJhbnNmZXItZW52ZWxvcGUvdjEifQ",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-missing-decision",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "repeated-decision",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGVjaXNpb24iOiJhbGxvdyIsImRldmljZV9maW5nZXJwcmludCI6IjYzMTk2OGExNjQxYTMzYWQzYjdkNjcwOTVhMzJkYTVlIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiOGM5YmU5MzdlZjBjMGI1MWY5YWEyOTU2NDhhOTFiNDdiNjRjYTkwNjExZjk4ZDRkMzcyYTk1MDgzM2FlNDA5YyIsInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1lbnZlbG9wZS92MSJ9",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-repeated-decision",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "trailing-newline",
+      "reply": {
+        "code": "elicitation_invalid_answer",
+        "message": "elicitation_invalid_answer: invalid recovery transfer envelope"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0K",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "still-open-after-trailing-newline",
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "pending",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "unsigned-phone-decline",
+      "reply": {
+        "result": {
+          "alreadyAnswered": false,
+          "elicitation": {
+            "answeredAtMs": 1700000000000,
+            "answeredChoiceId": "decline",
+            "answeredDevice": "631968a1641a33ad3b7d67095a32da5e",
+            "createdAtMs": 1700000000000,
+            "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "default": "decline",
+            "elicitationId": "el_1",
+            "expiresAtMs": 1700003600000,
+            "facts": [
+              {
+                "label": "From",
+                "value": "Café Oak (…5abc782d)"
+              },
+              {
+                "label": "To",
+                "value": "Lake Desk 🦆 (…747a14d6)"
+              },
+              {
+                "label": "What it opens",
+                "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+              },
+              {
+                "label": "Later",
+                "value": "Removing Lake Desk 🦆 doesn't take the key back"
+              }
+            ],
+            "kind": "vault_recovery_transfer",
+            "lateExecution": "notify_only",
+            "materialDamage": false,
+            "onExpiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "allow",
+                "label": "Give recovery key"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+            "requesterLabel": "reserved:claustrum",
+            "requesterName": "Credential Vault",
+            "scope": {},
+            "servedAtMs": 1700000000000,
+            "state": "answered",
+            "subject": {
+              "label": "reserved:claustrum"
+            },
+            "target": {
+              "kind": "vault_recovery_transfer",
+              "label": "Recovery key for another computer"
+            },
+            "title": "Recovery key for another computer",
+            "urgency": "normal",
+            "vaultRecoveryTransfer": {
+              "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+            },
+            "words": {
+              "facts": [
+                {
+                  "label": {
+                    "code": "recovery_transfer_from",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "computer_with_id",
+                    "module": "cingulate",
+                    "values": {
+                      "computer": "Café Oak",
+                      "id": "…5abc782d"
+                    }
+                  }
+                },
+                {
+                  "label": {
+                    "code": "recovery_transfer_to",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "computer_with_id",
+                    "module": "cingulate",
+                    "values": {
+                      "computer": "Lake Desk 🦆",
+                      "id": "…747a14d6"
+                    }
+                  }
+                },
+                {
+                  "label": {
+                    "code": "recovery_transfer_opens",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "recovery_key_opens",
+                    "module": "cingulate"
+                  }
+                },
+                {
+                  "label": {
+                    "code": "recovery_transfer_later",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "recovery_key_stays",
+                    "module": "cingulate",
+                    "values": {
+                      "receiver": "Lake Desk 🦆"
+                    }
+                  }
+                }
+              ],
+              "options": {
+                "allow": {
+                  "label": {
+                    "code": "give_recovery_key",
+                    "module": "cingulate"
+                  }
+                },
+                "decline": {
+                  "label": {
+                    "code": "decline",
+                    "module": "cingulate"
+                  }
+                }
+              },
+              "prompt": {
+                "code": "give_recovery_key_question",
+                "module": "cingulate",
+                "values": {
+                  "receiver": "Lake Desk 🦆",
+                  "sender": "Café Oak"
+                }
+              },
+              "target": {
+                "label": {
+                  "code": "recovery_transfer",
+                  "module": "cingulate"
+                }
+              },
+              "title": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            }
+          },
+          "ok": true
+        }
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "decline",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "phone-allow-not-recorded-after-decline",
+      "reply": {
+        "result": {
+          "code": "conflict",
+          "elicitation": {
+            "answeredAtMs": 1700000000000,
+            "answeredChoiceId": "decline",
+            "answeredDevice": "631968a1641a33ad3b7d67095a32da5e",
+            "createdAtMs": 1700000000000,
+            "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "default": "decline",
+            "elicitationId": "el_1",
+            "expiresAtMs": 1700003600000,
+            "facts": [
+              {
+                "label": "From",
+                "value": "Café Oak (…5abc782d)"
+              },
+              {
+                "label": "To",
+                "value": "Lake Desk 🦆 (…747a14d6)"
+              },
+              {
+                "label": "What it opens",
+                "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+              },
+              {
+                "label": "Later",
+                "value": "Removing Lake Desk 🦆 doesn't take the key back"
+              }
+            ],
+            "kind": "vault_recovery_transfer",
+            "lateExecution": "notify_only",
+            "materialDamage": false,
+            "onExpiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "allow",
+                "label": "Give recovery key"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+            "requesterLabel": "reserved:claustrum",
+            "requesterName": "Credential Vault",
+            "scope": {},
+            "servedAtMs": 1700000000000,
+            "state": "answered",
+            "subject": {
+              "label": "reserved:claustrum"
+            },
+            "target": {
+              "kind": "vault_recovery_transfer",
+              "label": "Recovery key for another computer"
+            },
+            "title": "Recovery key for another computer",
+            "urgency": "normal",
+            "vaultRecoveryTransfer": {
+              "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+            },
+            "words": {
+              "facts": [
+                {
+                  "label": {
+                    "code": "recovery_transfer_from",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "computer_with_id",
+                    "module": "cingulate",
+                    "values": {
+                      "computer": "Café Oak",
+                      "id": "…5abc782d"
+                    }
+                  }
+                },
+                {
+                  "label": {
+                    "code": "recovery_transfer_to",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "computer_with_id",
+                    "module": "cingulate",
+                    "values": {
+                      "computer": "Lake Desk 🦆",
+                      "id": "…747a14d6"
+                    }
+                  }
+                },
+                {
+                  "label": {
+                    "code": "recovery_transfer_opens",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "recovery_key_opens",
+                    "module": "cingulate"
+                  }
+                },
+                {
+                  "label": {
+                    "code": "recovery_transfer_later",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "recovery_key_stays",
+                    "module": "cingulate",
+                    "values": {
+                      "receiver": "Lake Desk 🦆"
+                    }
+                  }
+                }
+              ],
+              "options": {
+                "allow": {
+                  "label": {
+                    "code": "give_recovery_key",
+                    "module": "cingulate"
+                  }
+                },
+                "decline": {
+                  "label": {
+                    "code": "decline",
+                    "module": "cingulate"
+                  }
+                }
+              },
+              "prompt": {
+                "code": "give_recovery_key_question",
+                "module": "cingulate",
+                "values": {
+                  "receiver": "Lake Desk 🦆",
+                  "sender": "Café Oak"
+                }
+              },
+              "target": {
+                "label": {
+                  "code": "recovery_transfer",
+                  "module": "cingulate"
+                }
+              },
+              "title": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            }
+          },
+          "ok": false
+        }
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "phone-read-after-decline",
+      "reply": {
+        "result": {
+          "answeredAtMs": 1700000000000,
+          "answeredChoiceId": "decline",
+          "answeredDevice": "631968a1641a33ad3b7d67095a32da5e",
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "answered",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "vault-get-after-decline",
+      "reply": {
+        "result": {
+          "answered_at_ms": 1700000000000,
+          "answered_choice_id": "decline",
+          "answered_device": "631968a1641a33ad3b7d67095a32da5e",
+          "answered_route": {
+            "build": "production",
+            "device": "631968a1641a33ad3b7d67095a32da5e",
+            "kind": "phone"
+          },
+          "answered_uptime_ms": 0,
+          "created_at_ms": 1700000000000,
+          "dedup_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitation_id": "el_1",
+          "expires_at_ms": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "late_execution": "notify_only",
+          "material_damage": false,
+          "on_expiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requester_label": "reserved:claustrum",
+          "scope": {},
+          "state": "answered",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vault_recovery_transfer": {
+            "eligible_devices": [
+              "631968a1641a33ad3b7d67095a32da5e"
+            ],
+            "local_desktop": false,
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        }
+      }
+    },
+    {
+      "case": "withdraw",
+      "reply": {
+        "result": {
+          "answered_at_ms": 1700000000000,
+          "created_at_ms": 1700000000000,
+          "dedup_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitation_id": "el_1",
+          "expires_at_ms": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "late_execution": "notify_only",
+          "material_damage": false,
+          "on_expiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requester_label": "reserved:claustrum",
+          "scope": {},
+          "state": "withdrawn",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vault_recovery_transfer": {
+            "eligible_devices": [
+              "631968a1641a33ad3b7d67095a32da5e"
+            ],
+            "local_desktop": true,
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          }
+        }
+      },
+      "request": {
+        "method": "consent.withdraw",
+        "params": {
+          "elicitation_id": "el_1"
+        }
+      }
+    },
+    {
+      "case": "late-answer-after-withdrawn",
+      "reply": {
+        "result": {
+          "code": "conflict",
+          "elicitation": {
+            "answeredAtMs": 1700000000000,
+            "createdAtMs": 1700000000000,
+            "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "default": "decline",
+            "elicitationId": "el_1",
+            "expiresAtMs": 1700003600000,
+            "facts": [
+              {
+                "label": "From",
+                "value": "Café Oak (…5abc782d)"
+              },
+              {
+                "label": "To",
+                "value": "Lake Desk 🦆 (…747a14d6)"
+              },
+              {
+                "label": "What it opens",
+                "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+              },
+              {
+                "label": "Later",
+                "value": "Removing Lake Desk 🦆 doesn't take the key back"
+              }
+            ],
+            "kind": "vault_recovery_transfer",
+            "lateExecution": "notify_only",
+            "materialDamage": false,
+            "onExpiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "allow",
+                "label": "Give recovery key"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+            "requesterLabel": "reserved:claustrum",
+            "requesterName": "Credential Vault",
+            "scope": {},
+            "servedAtMs": 1700000000000,
+            "state": "withdrawn",
+            "subject": {
+              "label": "reserved:claustrum"
+            },
+            "target": {
+              "kind": "vault_recovery_transfer",
+              "label": "Recovery key for another computer"
+            },
+            "title": "Recovery key for another computer",
+            "urgency": "normal",
+            "vaultRecoveryTransfer": {
+              "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+            },
+            "words": {
+              "facts": [
+                {
+                  "label": {
+                    "code": "recovery_transfer_from",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "computer_with_id",
+                    "module": "cingulate",
+                    "values": {
+                      "computer": "Café Oak",
+                      "id": "…5abc782d"
+                    }
+                  }
+                },
+                {
+                  "label": {
+                    "code": "recovery_transfer_to",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "computer_with_id",
+                    "module": "cingulate",
+                    "values": {
+                      "computer": "Lake Desk 🦆",
+                      "id": "…747a14d6"
+                    }
+                  }
+                },
+                {
+                  "label": {
+                    "code": "recovery_transfer_opens",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "recovery_key_opens",
+                    "module": "cingulate"
+                  }
+                },
+                {
+                  "label": {
+                    "code": "recovery_transfer_later",
+                    "module": "cingulate"
+                  },
+                  "value": {
+                    "code": "recovery_key_stays",
+                    "module": "cingulate",
+                    "values": {
+                      "receiver": "Lake Desk 🦆"
+                    }
+                  }
+                }
+              ],
+              "options": {
+                "allow": {
+                  "label": {
+                    "code": "give_recovery_key",
+                    "module": "cingulate"
+                  }
+                },
+                "decline": {
+                  "label": {
+                    "code": "decline",
+                    "module": "cingulate"
+                  }
+                }
+              },
+              "prompt": {
+                "code": "give_recovery_key_question",
+                "module": "cingulate",
+                "values": {
+                  "receiver": "Lake Desk 🦆",
+                  "sender": "Café Oak"
+                }
+              },
+              "target": {
+                "label": {
+                  "code": "recovery_transfer",
+                  "module": "cingulate"
+                }
+              },
+              "title": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            }
+          },
+          "ok": false
+        }
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "phone-get-withdrawn",
+      "reply": {
+        "result": {
+          "answeredAtMs": 1700000000000,
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700000000000,
+          "state": "withdrawn",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    },
+    {
+      "case": "late-answer-after-expired",
+      "reply": {
+        "code": "elicitation_expired",
+        "message": "elicitation_expired: vault_recovery_transfer.expires_at_ms has passed"
+      },
+      "request": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "allow",
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiNjMxOTY4YTE2NDFhMzNhZDNiN2Q2NzA5NWEzMmRhNWUiLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMSIsInN0YXRlbWVudF9zaGEyNTYiOiI4YzliZTkzN2VmMGMwYjUxZjlhYTI5NTY0OGE5MWI0N2I2NGNhOTA2MTFmOThkNGQzNzJhOTUwODMzYWU0MDljIiwidiI6ImNrLXZhdWx0LXJlY292ZXJ5LXRyYW5zZmVyLWVudmVsb3BlL3YxIn0",
+          "signature_b64url": "MEUCIEg7Jh-ikppAq0yliQT_YYQbE37ig_gqiKF34zku2Kz4AiEAljaYI_ZSgeDf_wuTwmE7LVGvZHDmvjXn4-wqBUxkwCg"
+        }
+      }
+    },
+    {
+      "case": "phone-get-expired",
+      "reply": {
+        "result": {
+          "answeredAtMs": 1700003600000,
+          "createdAtMs": 1700000000000,
+          "dedupKey": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700003600000,
+          "facts": [
+            {
+              "label": "From",
+              "value": "Café Oak (…5abc782d)"
+            },
+            {
+              "label": "To",
+              "value": "Lake Desk 🦆 (…747a14d6)"
+            },
+            {
+              "label": "What it opens",
+              "value": "Any cloud backup or copy of a vault that this key protects, including keys in it that are kept on one computer only"
+            },
+            {
+              "label": "Later",
+              "value": "Removing Lake Desk 🦆 doesn't take the key back"
+            }
+          ],
+          "kind": "vault_recovery_transfer",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "allow",
+              "label": "Give recovery key"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Give the recovery key of Café Oak to Lake Desk 🦆?",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "servedAtMs": 1700003600000,
+          "state": "expired",
+          "subject": {
+            "label": "reserved:claustrum"
+          },
+          "target": {
+            "kind": "vault_recovery_transfer",
+            "label": "Recovery key for another computer"
+          },
+          "title": "Recovery key for another computer",
+          "urgency": "normal",
+          "vaultRecoveryTransfer": {
+            "statement_b64url": "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAzNjAwMDAwLCJmbGVldF9pZCI6IjdkOTFlMzc1MjU0YTliZWY5NGEyZDljZTUzODJlMTY1IiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiI4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmODlhZjg5YWY4OWFmIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6Y2MzOTdiMzk5MzQwYzFhYzZiMjk2ZDczNzQ3YTE0ZDYiLCJtYWNoaW5lX2lkIjoiYzQyZjJhODM0YzYwMTkzN2ZiMGU1MDNhOGMxMzllMzUiLCJuYW1lIjoiTGFrZSBEZXNrIPCfpoYifSwicmVjb3Zlcnlfa2V5X2lkIjoiOWQ0NmEwMDNmMTVkMGVjNzY3MTNkY2JiZGNmNTQwYmUiLCJyZXF1ZXN0X2lkIjoiYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTEiLCJyZXF1ZXN0X3NoYTI1NiI6IjUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQ1MzJkNTMyZDUzMmQiLCJzZW5kZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6OWExYjc3MDI0NmRjNTgyMzk4YTEwZDM5NWFiYzc4MmQiLCJtYWNoaW5lX2lkIjoiMjkwZDZjNmQ0NzEzMGUwOGFkOGM0ZGU2ODg5Y2JkNTYiLCJuYW1lIjoiQ2Fmw6kgT2FrIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          },
+          "words": {
+            "facts": [
+              {
+                "label": {
+                  "code": "recovery_transfer_from",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Café Oak",
+                    "id": "…5abc782d"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_to",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "computer_with_id",
+                  "module": "cingulate",
+                  "values": {
+                    "computer": "Lake Desk 🦆",
+                    "id": "…747a14d6"
+                  }
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_opens",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_opens",
+                  "module": "cingulate"
+                }
+              },
+              {
+                "label": {
+                  "code": "recovery_transfer_later",
+                  "module": "cingulate"
+                },
+                "value": {
+                  "code": "recovery_key_stays",
+                  "module": "cingulate",
+                  "values": {
+                    "receiver": "Lake Desk 🦆"
+                  }
+                }
+              }
+            ],
+            "options": {
+              "allow": {
+                "label": {
+                  "code": "give_recovery_key",
+                  "module": "cingulate"
+                }
+              },
+              "decline": {
+                "label": {
+                  "code": "decline",
+                  "module": "cingulate"
+                }
+              }
+            },
+            "prompt": {
+              "code": "give_recovery_key_question",
+              "module": "cingulate",
+              "values": {
+                "receiver": "Lake Desk 🦆",
+                "sender": "Café Oak"
+              }
+            },
+            "target": {
+              "label": {
+                "code": "recovery_transfer",
+                "module": "cingulate"
+              }
+            },
+            "title": {
+              "code": "recovery_transfer",
+              "module": "cingulate"
+            }
+          }
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "clientFeatures": [
+            "vault-recovery-transfer",
+            "served-time"
+          ],
+          "elicitationId": "el_1"
+        }
+      }
+    }
+  ],
+  "tag": "vault-recovery-transfer-served-v1"
+}

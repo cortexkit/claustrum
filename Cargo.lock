@@ -578,6 +578,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cingulate-statements"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1832f19f42fe0ce2bc925dc7ee030b360eced30be959a762f83020c1c95ea5b"
+dependencies = [
+ "base64 0.22.1",
+ "cingulate-grant",
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "cipher"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -641,7 +655,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "claustrum-cli"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -670,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "claustrum-daemon"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -714,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "claustrum-model"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "aft-secret-rules 0.80.0",
  "base64 0.22.1",
@@ -735,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "claustrum-outbound"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-trait",
  "credentials-core",
@@ -751,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "claustrum-providers"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "aft-secret-rules 0.80.0",
  "async-trait",
@@ -1228,7 +1242,7 @@ dependencies = [
 
 [[package]]
 name = "credentials-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "aft-secret-rules 0.80.0",
  "argon2",
@@ -1238,6 +1252,7 @@ dependencies = [
  "chacha20poly1305 0.10.1",
  "chrono",
  "cingulate-grant",
+ "cingulate-statements",
  "claustrum-model",
  "claustrum-providers",
  "cortexkit-fleet-records",
@@ -1284,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "credentials-module"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "async-nats",
  "async-trait",

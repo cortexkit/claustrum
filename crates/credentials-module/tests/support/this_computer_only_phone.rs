@@ -534,6 +534,7 @@ fn never_shared(store: &EncryptedStore) {
         token_url: "https://example.invalid/token".into(),
         client_id: None,
         client_secret: None,
+        mcp_token_auth: None,
         service_resource: None,
         scopes: Vec::new(),
     };

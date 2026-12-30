@@ -175,6 +175,16 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             json!({"request_id":"00112233445566778899aabbccddeeff"}),
         ),
         ("recovery.key_create_prepare", json!({"replace":false})),
+        // The desktop has methods of its own for these, outside `operator.op`.
+        (
+            "recovery.transfer_start",
+            json!({"from":member,"expect_id":"00112233445566778899aabbccddeeff","replace":false,"start_id":"ffeeddccbbaa99887766554433221100"}),
+        ),
+        ("recovery.transfer_status", json!({})),
+        (
+            "recovery.transfer_cancel",
+            json!({"request_id":"00112233445566778899aabbccddeeff"}),
+        ),
         (
             "recovery.password_file_create",
             json!({"password":"fixture-password"}),

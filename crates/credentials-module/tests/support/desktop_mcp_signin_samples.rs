@@ -148,6 +148,7 @@ async fn capture_connectors(rig: &Rig) -> [(String, Value); 2] {
             token_url: format!("{ISSUER}/token"),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };

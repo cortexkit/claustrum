@@ -8,11 +8,11 @@
 //! key memory, so a stop at any point leaves a file and a key that belong together.
 
 use super::choice::{unrecorded, Backends, Unrecorded};
-use super::{source_record, RecoveryCustody, RecoveryCustodyError, ResolverConfig};
-use super::{KeySlot, KeySource, KeychainCli, MadeFor, MasterKeyError, MasterKeyStore};
+use super::{source_record, Custody, RecoveryCustody, RecoveryCustodyError, ResolverConfig};
+use super::{KeySlot, KeySource, KeychainCli, MadeFor, MasterKeyError, MasterKeyStore, SlotNames};
 use crate::key::{KeyId, MasterKey};
 use crate::secret::Secret;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -27,8 +27,6 @@ use no_key_folder::KeyFolder;
 use sealed_file::{Cost, Kdf, SealedFile, MAX_FILE_BYTES};
 
 const FILE_NAME: &str = "sealed-key.json";
-/// Where a recovery keeps the file it replaces: its keys may be unknown.
-const REPLACED_FILE_NAME: &str = "sealed-key.replaced.json";
 const WRAPPING_KEY_BYTES: usize = 32;
 /// The only rule for a new password, counted in characters after normalization.
 pub const MIN_PASSWORD_CHARS: usize = 12;
@@ -98,6 +96,7 @@ enum Step {
 /// The two-slot store. All its secrets come from the key memory and the sealed file.
 pub struct PasswordStore {
     memory: Box<dyn KeyMemory>,
+    names: SlotNames,
 }
 
 /// Held while a sealed key file is read, changed and replaced, so that two commands can't
@@ -116,8 +115,12 @@ impl FolderLock {
 }
 
 fn read_file(data_dir: &Path) -> Result<Option<SealedFile>, MasterKeyError> {
+    read_named_file(data_dir, FILE_NAME)
+}
+
+fn read_named_file(data_dir: &Path, name: &str) -> Result<Option<SealedFile>, MasterKeyError> {
     KeyFolder::for_vault(data_dir)?
-        .read(FILE_NAME, MAX_FILE_BYTES)?
+        .read(name, MAX_FILE_BYTES)?
         .map(|bytes| SealedFile::parse(&bytes))
         .transpose()
 }
@@ -126,9 +129,9 @@ fn read_bytes(data_dir: &Path) -> Result<Option<Vec<u8>>, MasterKeyError> {
     KeyFolder::for_vault(data_dir)?.read(FILE_NAME, MAX_FILE_BYTES)
 }
 
-fn wrong_password(data_dir: &Path) -> MasterKeyError {
+fn wrong_named_password(data_dir: &Path, name: &str) -> MasterKeyError {
     let folder = KeyFolder::for_vault(data_dir);
-    MasterKeyError::WrongPassword(folder.map_or(MadeFor::Unknown, |f| f.made_for(FILE_NAME)))
+    MasterKeyError::WrongPassword(folder.map_or(MadeFor::Unknown, |f| f.made_for(name)))
 }
 
 /// Copy the sealed file of the vault in `from` for the folder `to`, and read it back. The
@@ -138,17 +141,24 @@ fn wrong_password(data_dir: &Path) -> MasterKeyError {
 /// The returned lock keeps a password change from replacing the file before
 /// [`remove_sealed_file`] removes it. `None` when there is no file.
 pub(super) fn copy_sealed_file(
-    from: &Path,
-    to: &Path,
+    here: &Custody,
+    there: &Custody,
 ) -> Result<Option<FolderLock>, MasterKeyError> {
+    let from = here.vault_dir();
+    let to = there.vault_dir();
+    here.recheck(from)?;
     if read_bytes(from)?.is_none() {
         return Ok(None);
     }
     let lock = FolderLock::take(from)?;
+    here.recheck(from)?;
     let Some(bytes) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? else {
         return Ok(None);
     };
+    here.recheck(from)?;
+    there.recheck(to)?;
     KeyFolder::for_vault(to)?.copy_from(&lock.folder, FILE_NAME, FILE_NAME, &bytes)?;
+    there.recheck(to)?;
     if read_bytes(to)?.as_ref() != Some(&bytes) {
         return Err(MasterKeyError::KeyStoreUnwritable(
             "the copied sealed key could not be read back".into(),
@@ -171,22 +181,30 @@ pub(super) fn remove_sealed_copy(to: &Path) -> Result<(), MasterKeyError> {
 /// Remove the sealed file stored for `data_dir` if one of `earlier` has the very same one:
 /// then a move stopped before it could remove it. Any other file stays.
 pub(super) fn remove_file_that_moved(
-    data_dir: &Path,
-    earlier: &[PathBuf],
+    custody: &Custody,
+    earlier: &[Custody],
 ) -> Result<(), MasterKeyError> {
+    let data_dir = custody.vault_dir();
     let moved = |here: &Vec<u8>| {
-        earlier
-            .iter()
-            .any(|aside| matches!(read_bytes(aside), Ok(Some(kept)) if kept == *here))
+        earlier.iter().find(|aside| {
+            let dir = aside.vault_dir();
+            aside.recheck(dir).is_ok() && matches!(read_bytes(dir), Ok(Some(kept)) if kept == *here)
+        })
     };
-    if !matches!(read_bytes(data_dir), Ok(Some(here)) if moved(&here)) {
+    custody.recheck(data_dir)?;
+    if !matches!(read_bytes(data_dir), Ok(Some(here)) if moved(&here).is_some()) {
         return Ok(());
     }
     let lock = FolderLock::take(data_dir)?;
-    match lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
-        Some(here) if moved(&here) => remove_sealed_file(&lock),
-        _ => Ok(()),
+    custody.recheck(data_dir)?;
+    if let Some(here) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
+        if let Some(aside) = moved(&here) {
+            aside.recheck(aside.vault_dir())?;
+            custody.recheck(data_dir)?;
+            remove_sealed_file(&lock)?;
+        }
     }
+    Ok(())
 }
 
 /// Only Linux uses this store. Other builds compile it, and find no file.
@@ -209,7 +227,12 @@ mod no_key_folder {
         pub(super) fn read(&self, _: &str, _: u64) -> Result<Option<Vec<u8>>, MasterKeyError> {
             Ok(None)
         }
-        pub(super) fn replace(&self, _: &str, _: &[u8]) -> Result<(), MasterKeyError> {
+        pub(super) fn replace_checked(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: impl Fn() -> Result<(), MasterKeyError>,
+        ) -> Result<(), MasterKeyError> {
             unsupported()
         }
         pub(super) fn copy_from(
@@ -246,9 +269,23 @@ fn no_password_set() -> MasterKeyError {
 impl PasswordStore {
     /// The store over this computer's own key memory.
     pub fn system() -> Self {
+        Self::named(SlotNames::default())
+    }
+
+    pub(super) fn named(names: SlotNames) -> Self {
         Self {
             memory: key_memory::system(),
+            names,
         }
+    }
+
+    fn file_name(&self) -> String {
+        self.names.file("sealed-key", ".json")
+    }
+
+    fn read_file(&self, dir: &Path) -> Result<Option<SealedFile>, MasterKeyError> {
+        self.names.check(dir)?;
+        read_named_file(dir, &self.file_name())
     }
 
     fn remembered(
@@ -262,11 +299,14 @@ impl PasswordStore {
     /// Whether the vault only waits for its password. A missing file, an empty file or a
     /// key memory that refuses the call are other faults, and no password helps there.
     pub fn is_locked(&self, data_dir: &Path) -> Result<bool, MasterKeyError> {
-        let Some(file) = read_file(data_dir)?.filter(|file| !file.is_empty()) else {
+        self.names.check_normal(data_dir)?;
+        let Some(file) = self.read_file(data_dir)?.filter(|file| !file.is_empty()) else {
             return Ok(false);
         };
-        let service = KeychainCli::service_for(data_dir)?;
-        Ok(self.remembered(&service, &file)?.is_none())
+        let service = self.names.service(data_dir)?;
+        let remembered = self.remembered(&service, &file);
+        self.names.check(data_dir)?;
+        Ok(remembered?.is_none())
     }
 
     /// Put the password's wrapping key into the key memory, if it opens the master key.
@@ -277,29 +317,32 @@ impl PasswordStore {
         password: &VaultPassword,
         expected: Option<KeyId>,
     ) -> Result<(), MasterKeyError> {
-        let service = KeychainCli::service_for(data_dir)?;
-        let file = read_file(data_dir)?
+        self.names.check_normal(data_dir)?;
+        let service = self.names.service(data_dir)?;
+        let file = self
+            .read_file(data_dir)?
             .filter(|file| !file.is_empty())
             .ok_or(MasterKeyError::NotBootstrapped)?;
         let wrapping = file.kdf.derive(password)?;
-        let keys: Vec<_> = SLOTS
-            .into_iter()
-            .filter_map(|slot| file.open(&service, slot, &wrapping))
-            .collect();
+        let mut keys = Vec::new();
+        for slot in SLOTS {
+            self.names.check(data_dir)?;
+            keys.extend(file.open(&service, slot, &wrapping));
+        }
         if keys.is_empty() {
-            return Err(wrong_password(data_dir));
+            return Err(wrong_named_password(data_dir, &self.file_name()));
         }
         if let Some(expected) = expected.filter(|id| keys.iter().all(|key| key.key_id() != *id)) {
             return Err(MasterKeyError::NoSlotMatchesDb { expected });
         }
-        self.remember(&file.kdf.memory_name(&service)?, &wrapping)
+        self.remember(data_dir, &file.kdf.memory_name(&service)?, &wrapping)
     }
 
     /// What a restart of the computer does to an open vault: its wrapping key is gone.
     #[cfg(any(test, feature = "test-support"))]
     pub fn restart_computer_for_test(&self, data_dir: &Path) {
-        let service = KeychainCli::service_for(data_dir).unwrap();
-        let file = read_file(data_dir).unwrap().unwrap();
+        let service = self.names.service(data_dir).unwrap();
+        let file = self.read_file(data_dir).unwrap().unwrap();
         self.memory
             .forget(&file.kdf.memory_name(&service).unwrap())
             .unwrap();
@@ -307,9 +350,18 @@ impl PasswordStore {
 
     /// Store a wrapping key and read it back, so a key memory that keeps nothing is
     /// noticed before a file depends on it.
-    fn remember(&self, name: &str, wrapping: &WrappingKey) -> Result<(), MasterKeyError> {
+    fn remember(
+        &self,
+        dir: &Path,
+        name: &str,
+        wrapping: &WrappingKey,
+    ) -> Result<(), MasterKeyError> {
+        self.names.check(dir)?;
         self.memory.put(name, wrapping)?;
-        match self.memory.get(name)? {
+        self.names.check(dir)?;
+        let kept = self.memory.get(name)?;
+        self.names.check(dir)?;
+        match kept {
             Some(kept) if kept.expose().ct_eq(wrapping.expose()).into() => Ok(()),
             _ => Err(MasterKeyError::KeyMemoryUnavailable(
                 "it didn't keep the key".into(),
@@ -326,7 +378,7 @@ impl PasswordStore {
         keys: [Option<&MasterKey>; 2],
         step: &mut dyn FnMut(Step),
     ) -> Result<(), MasterKeyError> {
-        let service = KeychainCli::service_for(data_dir)?;
+        let service = self.names.service(data_dir)?;
         let name = new.kdf.memory_name(&service)?;
         let mut file = SealedFile::new(new.kdf.clone());
         for (slot, key) in SLOTS.into_iter().zip(keys) {
@@ -334,12 +386,18 @@ impl PasswordStore {
                 file.seal(&service, slot, &new.wrapping, key)?;
             }
         }
-        self.remember(&name, &new.wrapping)?;
+        self.remember(data_dir, &name, &new.wrapping)?;
         step(Step::KeyRemembered);
-        if let Err(error) = lock.folder.replace(FILE_NAME, &file.to_bytes()) {
+        self.names.check(data_dir)?;
+        if let Err(error) = lock
+            .folder
+            .replace_checked(&self.file_name(), &file.to_bytes(), || {
+                self.names.check(data_dir)
+            })
+        {
             // The replace can fail after the new file is visible. Then the file needs
             // the new wrapping key, so only drop a key that no file uses.
-            if !matches!(read_file(data_dir), Ok(Some(stored)) if stored == file) {
+            if matches!(self.read_file(data_dir), Ok(stored) if stored.as_ref() != Some(&file)) {
                 let _ = self.memory.forget(&name);
             }
             return Err(error);
@@ -380,15 +438,20 @@ impl PasswordStore {
         cost: Cost,
         step: &mut dyn FnMut(Step),
     ) -> Result<(), MasterKeyError> {
-        let service = KeychainCli::service_for(data_dir)?;
+        self.names.check_normal(data_dir)?;
+        let service = self.names.service(data_dir)?;
         let lock = FolderLock::take(data_dir)?;
-        let file = read_file(data_dir)?
+        let file = self
+            .read_file(data_dir)?
             .filter(|file| !file.is_empty())
             .ok_or(MasterKeyError::NotBootstrapped)?;
         let wrapping = file.kdf.derive(old)?;
-        let keys = SLOTS.map(|slot| file.open(&service, slot, &wrapping));
+        self.names.check(data_dir)?;
+        let current = file.open(&service, KeySlot::Current, &wrapping);
+        self.names.check(data_dir)?;
+        let keys = [current, file.open(&service, KeySlot::Next, &wrapping)];
         if keys.iter().all(Option::is_none) {
-            return Err(wrong_password(data_dir));
+            return Err(wrong_named_password(data_dir, &self.file_name()));
         }
         // A slot that doesn't open would be lost by the rewrite.
         if SLOTS
@@ -408,6 +471,7 @@ impl PasswordStore {
         )?;
         // Nothing uses the old wrapping key any more. If it stays, it opens no file, and
         // the next restart of the computer removes it.
+        self.names.check(data_dir)?;
         let _ = self.memory.forget(&file.kdf.memory_name(&service)?);
         Ok(())
     }
@@ -419,12 +483,16 @@ impl PasswordStore {
         data_dir: &Path,
         password: &VaultPassword,
     ) -> Result<MasterKey, MasterKeyError> {
+        let backends = |source: &KeySource| match self.names.custody() {
+            Some(custody) => custody.named_backend(source),
+            None => source.backend(),
+        };
         self.bootstrap_using(
             data_dir,
             password,
             Cost::for_this_computer(),
             std::env::consts::OS,
-            &KeySource::backend,
+            &backends,
         )
     }
 
@@ -436,7 +504,8 @@ impl PasswordStore {
         platform: &str,
         backends: Backends<'_>,
     ) -> Result<MasterKey, MasterKeyError> {
-        if unrecorded_file(data_dir, platform, backends)? {
+        self.names.check_normal(data_dir)?;
+        if unrecorded_file(data_dir, platform, backends, &self.names)? {
             // A first setup stopped before it recorded the source. Its key has sealed
             // nothing yet: use it if this password opens it, otherwise start over.
             match self.unlock(data_dir, password, None) {
@@ -449,10 +518,35 @@ impl PasswordStore {
     }
 
     fn first_key(&self, data_dir: &Path, new: &NewPassword) -> Result<MasterKey, MasterKeyError> {
+        self.names.check_normal(data_dir)?;
         let key = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
         let lock = FolderLock::take(data_dir)?;
         self.publish(data_dir, &lock, new, [Some(&key), None], &mut |_| {})?;
-        source_record::record_source(data_dir, &KeySource::Password)?;
+        source_record::record_source_checked(data_dir, &KeySource::Password, || {
+            self.names.check_normal(data_dir)
+        })?;
+        Ok(key)
+    }
+
+    /// The scoped source is already durable. Recheck the file under its own lock:
+    /// first setup must not replace any sealed slot, even one that does not open.
+    pub(super) fn first_scoped_key(
+        &self,
+        data_dir: &Path,
+        new: &NewPassword,
+    ) -> Result<MasterKey, MasterKeyError> {
+        self.names.check(data_dir)?;
+        let lock = FolderLock::take(data_dir)?;
+        if self
+            .read_file(data_dir)?
+            .is_some_and(|file| !file.is_empty())
+        {
+            return Err(MasterKeyError::KeyStoreUnwritable(
+                "the scoped password slots changed during setup; try again".into(),
+            ));
+        }
+        let key = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
+        self.publish(data_dir, &lock, new, [Some(&key), None], &mut |_| {})?;
         Ok(key)
     }
 
@@ -473,19 +567,42 @@ impl PasswordStore {
         password: &VaultPassword,
         cost: Cost,
     ) -> Result<NewPassword, MasterKeyError> {
+        source_record::read_key_source(data_dir)?;
         let new = NewPassword::with_cost(password, cost)?;
+        self.try_prepared_password(data_dir, &new)?;
+        Ok(new)
+    }
+
+    /// Eligibility only needs to prove that a new wrapping key can be kept and a
+    /// file sealed with it. The person's password is not needed to do that.
+    pub(super) fn try_setup(&self, data_dir: &Path) -> Result<(), MasterKeyError> {
+        let mut bytes = Zeroizing::new([0; WRAPPING_KEY_BYTES]);
+        getrandom::getrandom(bytes.as_mut()).map_err(|_| MasterKeyError::Csprng)?;
+        self.try_prepared_password(
+            data_dir,
+            &NewPassword {
+                kdf: Kdf::with_random_salt(Cost::for_this_computer())?,
+                wrapping: Secret::new(*bytes),
+            },
+        )
+    }
+
+    fn try_prepared_password(
+        &self,
+        data_dir: &Path,
+        new: &NewPassword,
+    ) -> Result<(), MasterKeyError> {
         let value = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
         let trial = super::choice::TrialVault::beside(data_dir)?;
         let name = new
             .kdf
-            .memory_name(&KeychainCli::service_for(&trial.path)?)?;
+            .memory_name(&KeychainCli::service_for(&trial.path, None)?)?;
         let tried = FolderLock::take(&trial.path).and_then(|lock| {
-            self.publish(&trial.path, &lock, &new, [Some(&value), None], &mut |_| {})
+            self.publish(&trial.path, &lock, new, [Some(&value), None], &mut |_| {})
         });
         let forgotten = self.memory.forget(&name);
         let removed = remove_sealed_copy(&trial.path);
-        tried.and(forgotten).and(removed)?;
-        Ok(new)
+        tried.and(forgotten).and(removed)
     }
 
     /// First run with a password from [`PasswordStore::try_new_password`]. It refuses if
@@ -495,7 +612,11 @@ impl PasswordStore {
         data_dir: &Path,
         new: &NewPassword,
     ) -> Result<MasterKey, MasterKeyError> {
-        if unrecorded_file(data_dir, std::env::consts::OS, &KeySource::backend)? {
+        let backends = |source: &KeySource| match self.names.custody() {
+            Some(custody) => custody.named_backend(source),
+            None => source.backend(),
+        };
+        if unrecorded_file(data_dir, std::env::consts::OS, &backends, &self.names)? {
             return Err(already_provisioned());
         }
         self.first_key(data_dir, new)
@@ -510,9 +631,16 @@ impl PasswordStore {
         expected: Option<KeyId>,
         password: &VaultPassword,
     ) -> Result<MoveOutcome, MasterKeyError> {
+        let backend = match self.names.custody() {
+            Some(custody) => {
+                custody.require_legacy(false, super::CustodyOperation::Normal)?;
+                custody.named_backend(&config.source)
+            }
+            None => config.source.backend(),
+        };
         self.move_from_with(
             config,
-            config.source.backend().as_ref(),
+            backend.as_ref(),
             expected,
             password,
             Cost::for_this_computer(),
@@ -530,6 +658,7 @@ impl PasswordStore {
         step: &mut dyn FnMut(Step),
     ) -> Result<MoveOutcome, MasterKeyError> {
         let data_dir = &config.data_dir;
+        source_record::read_key_source(data_dir)?;
         // Both slots move: after a stopped rotation the vault may open only with Next.
         let current = old.load_slot(data_dir, KeySlot::Current)?;
         let next = old.load_slot(data_dir, KeySlot::Next)?;
@@ -554,7 +683,9 @@ impl PasswordStore {
             [current.as_ref(), next.as_ref()],
             step,
         )?;
-        source_record::replace_source(data_dir, &KeySource::Password)?;
+        source_record::replace_source_checked(data_dir, &KeySource::Password, || {
+            self.names.check_normal(data_dir)
+        })?;
         step(Step::SourceReplaced);
         let deleted = SLOTS.map(|slot| old.clear_slot(data_dir, slot));
         Ok(MoveOutcome {
@@ -569,13 +700,16 @@ fn unrecorded_file(
     data_dir: &Path,
     platform: &str,
     backends: Backends<'_>,
+    names: &SlotNames,
 ) -> Result<bool, MasterKeyError> {
     let config = ResolverConfig {
         data_dir: data_dir.into(),
         source: KeySource::Password,
     };
+    names.check_normal(data_dir)?;
     super::ensure_vault_dir(data_dir)?;
     let recorded = source_record::check_record(&config)?;
+    names.check_normal(data_dir)?;
     let existing = read_file(data_dir)?.is_some_and(|file| !file.is_empty());
     if recorded && existing {
         return Err(already_provisioned());
@@ -586,7 +720,9 @@ fn unrecorded_file(
             // A backup never has the record, so a vault that came back from one lacks it. Its
             // key can still be here.
             let key_id = source_record::store_key_id(data_dir)?;
-            match unrecorded(data_dir, key_id, platform, backends) {
+            let looked = unrecorded(data_dir, key_id, platform, backends);
+            names.check_normal(data_dir)?;
+            match looked {
                 Unrecorded::Locked | Unrecorded::Found(KeySource::Password) => {
                     return Err(already_provisioned())
                 }
@@ -627,8 +763,8 @@ impl MasterKeyStore for PasswordStore {
         data_dir: &Path,
         slot: KeySlot,
     ) -> Result<Option<MasterKey>, MasterKeyError> {
-        let service = KeychainCli::service_for(data_dir)?;
-        let mut file = read_file(data_dir)?;
+        let service = self.names.service(data_dir)?;
+        let mut file = self.read_file(data_dir)?;
         loop {
             let Some(found) = file.filter(|file| file.has(slot)) else {
                 return Ok(None);
@@ -641,12 +777,16 @@ impl MasterKeyStore for PasswordStore {
             }
             // A password change removes the old wrapping key right after it replaces the
             // file. If that happened between the two reads, read the new file.
-            let again = read_file(data_dir)?;
+            let again = self.read_file(data_dir)?;
             if again.as_ref() == Some(&found) {
                 return Err(MasterKeyError::PasswordNeeded);
             }
             file = again;
         }
+    }
+
+    fn has_entry(&self, data_dir: &Path, slot: KeySlot) -> Result<bool, MasterKeyError> {
+        Ok(self.read_file(data_dir)?.is_some_and(|file| file.has(slot)))
     }
 
     fn store_slot(
@@ -655,9 +795,9 @@ impl MasterKeyStore for PasswordStore {
         slot: KeySlot,
         key: &MasterKey,
     ) -> Result<(), MasterKeyError> {
-        let service = KeychainCli::service_for(data_dir)?;
+        let service = self.names.service(data_dir)?;
         let lock = FolderLock::take(data_dir)?;
-        let mut file = read_file(data_dir)?.ok_or_else(no_password_set)?;
+        let mut file = self.read_file(data_dir)?.ok_or_else(no_password_set)?;
         let wrapping = self
             .remembered(&service, &file)?
             .ok_or(MasterKeyError::PasswordNeeded)?;
@@ -670,7 +810,11 @@ impl MasterKeyStore for PasswordStore {
             return Err(damaged());
         }
         file.seal(&service, slot, &wrapping, key)?;
-        lock.folder.replace(FILE_NAME, &file.to_bytes())?;
+        self.names.check(data_dir)?;
+        lock.folder
+            .replace_checked(&self.file_name(), &file.to_bytes(), || {
+                self.names.check(data_dir)
+            })?;
         match self.load_slot(data_dir, slot)? {
             Some(stored) if same_key(&stored, key) => Ok(()),
             _ => Err(MasterKeyError::KeyStoreUnwritable(
@@ -680,15 +824,19 @@ impl MasterKeyStore for PasswordStore {
     }
 
     fn clear_slot(&self, data_dir: &Path, slot: KeySlot) -> Result<(), MasterKeyError> {
-        if !read_file(data_dir)?.is_some_and(|file| file.has(slot)) {
+        if !self.read_file(data_dir)?.is_some_and(|file| file.has(slot)) {
             return Ok(());
         }
         let lock = FolderLock::take(data_dir)?;
-        let Some(mut file) = read_file(data_dir)? else {
+        let Some(mut file) = self.read_file(data_dir)? else {
             return Ok(());
         };
         file.clear(slot);
-        lock.folder.replace(FILE_NAME, &file.to_bytes())
+        self.names.check(data_dir)?;
+        lock.folder
+            .replace_checked(&self.file_name(), &file.to_bytes(), || {
+                self.names.check(data_dir)
+            })
     }
 }
 
@@ -699,6 +847,8 @@ impl RecoveryCustody {
         data_dir: &Path,
         password: &VaultPassword,
     ) -> Result<Self, MasterKeyError> {
+        super::custody::read_source_only(data_dir)
+            .legacy_source(super::CustodyOperation::Recovery)?;
         Ok(Self::with_derived_password(
             data_dir,
             NewPassword::derive(password)?,
@@ -713,7 +863,54 @@ impl RecoveryCustody {
             },
             current_matches: false,
             new_password: Some(new_password),
+            custody: None,
+            needs_password: false,
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PasswordStore {
+    pub(super) fn install_scoped_recovered(
+        &self,
+        data_dir: &Path,
+        new: &NewPassword,
+        key: &MasterKey,
+    ) -> Result<(), RecoveryCustodyError> {
+        use super::recovery_custody::{recovery_slot, RecoverySlot};
+        use RecoveryCustodyError::{CustodyChanged, Unavailable};
+
+        let convert = |error| match error {
+            MasterKeyError::KeySourceInvalid(_) => CustodyChanged,
+            _ => Unavailable,
+        };
+        self.names.check(data_dir).map_err(convert)?;
+        let lock = FolderLock::take(data_dir).map_err(convert)?;
+        let read = |slot| recovery_slot(&KeySource::Password, key, self.load_slot(data_dir, slot));
+        let current = read(KeySlot::Current)?;
+        let next = read(KeySlot::Next)?;
+        if [current, next].contains(&RecoverySlot::Unavailable) {
+            return Err(Unavailable);
+        }
+        if current == RecoverySlot::Matching {
+            return Ok(());
+        }
+        if next == RecoverySlot::Matching {
+            // A readable Next appeared after preflight. Do not discard it under a new password.
+            return Err(Unavailable);
+        }
+        let name = self.file_name();
+        let replaced = self.names.file("sealed-key", ".replaced.json");
+        self.names.check(data_dir).map_err(convert)?;
+        if let Some(bytes) = lock.folder.read(&name, MAX_FILE_BYTES).map_err(convert)? {
+            lock.folder
+                .copy_from_checked(&lock.folder, &name, &replaced, &bytes, || {
+                    self.names.check(data_dir)
+                })
+                .map_err(convert)?;
+        }
+        self.publish(data_dir, &lock, new, [Some(key), None], &mut |_| {})
+            .map_err(convert)
     }
 }
 
@@ -724,16 +921,35 @@ pub(crate) fn install_recovered(
     data_dir: &Path,
     new: &NewPassword,
     key: &MasterKey,
+    custody: Option<&super::Custody>,
 ) -> Result<(), RecoveryCustodyError> {
     let install = || {
+        let check = || match custody {
+            Some(custody) => custody.recheck(data_dir),
+            None => Ok(()),
+        };
+        check()?;
+        super::custody::read_source_only(data_dir)
+            .legacy_source(super::CustodyOperation::Recovery)?;
         let lock = FolderLock::take(data_dir)?;
-        if let Some(bytes) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
+        let store =
+            PasswordStore::named(custody.map_or_else(SlotNames::default, super::Custody::names));
+        let name = store.file_name();
+        let replaced = store.names.file("sealed-key", ".replaced.json");
+        check()?;
+        if let Some(bytes) = lock.folder.read(&name, MAX_FILE_BYTES)? {
+            check()?;
             lock.folder
-                .copy_from(&lock.folder, FILE_NAME, REPLACED_FILE_NAME, &bytes)?;
+                .copy_from(&lock.folder, &name, &replaced, &bytes)?;
         }
-        PasswordStore::system().publish(data_dir, &lock, new, [Some(key), None], &mut |_| {})
+        store.publish(data_dir, &lock, new, [Some(key), None], &mut |_| {})
     };
-    install().map_err(|_: MasterKeyError| RecoveryCustodyError::Unavailable)
+    install().map_err(|error| match error {
+        MasterKeyError::KeySourceInvalid(_) if custody.is_some() => {
+            RecoveryCustodyError::CustodyChanged
+        }
+        _ => RecoveryCustodyError::Unavailable,
+    })
 }
 
 // Windows has no key folder, so there is nothing to test there.

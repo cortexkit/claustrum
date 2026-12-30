@@ -4,6 +4,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use url::{Host, Url};
 
 use super::super::{HttpTransport, OAuthDiscoveryResponse};
+use super::ClientAuth;
 
 #[cfg(test)]
 #[path = "discovery_tests.rs"]
@@ -13,11 +14,19 @@ mod tests;
 const MAX_DISCOVERY_REDIRECTS: usize = 10;
 const PROTECTED_RESOURCE: &str = "/.well-known/oauth-protected-resource";
 const AUTHORIZATION_SERVER: &str = "/.well-known/oauth-authorization-server";
-/// Issuers that redeem codes on another site of their own, as `(issuer, token host)`.
+const OPENID_CONFIGURATION: &str = "/.well-known/openid-configuration";
+/// Issuers with endpoints on another site of their own: `(issuer, sign-in host, token host)`.
 /// Only the server at an issuer's own address can publish metadata naming that issuer,
 /// so another server can't use one of these rows.
-const TOKEN_HOSTS_ON_ANOTHER_SITE: &[(&str, &str)] =
-    &[("https://www.dropbox.com", "api.dropboxapi.com")];
+const ENDPOINTS_ON_ANOTHER_SITE: &[(&str, Option<&str>, Option<&str>)] = &[
+    ("https://www.dropbox.com", None, Some("api.dropboxapi.com")),
+    (
+        "https://aa-mcp.adobe.io",
+        Some("ims-na1.adobelogin.com"),
+        Some("ims-na1.adobelogin.com"),
+    ),
+    ("https://api.fathom.ai", Some("fathom.video"), None),
+];
 
 /// Discovery failures carry only fixed messages, not request URLs or provider replies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,8 +108,15 @@ impl Resource {
             && named.query() == self.url.query()
         {
             Ok(Claim::SameAddress)
-        } else if named.path() == "/" && named.query().is_none() {
-            Ok(Claim::WholeServer)
+        } else if named.query().is_none()
+            && (named.path() == self.url.path()
+                || self
+                    .url
+                    .path()
+                    .strip_prefix(named.path())
+                    .is_some_and(|rest| named.path().ends_with('/') || rest.starts_with('/')))
+        {
+            Ok(Claim::CoversAddress)
         } else {
             Err(DiscoveryError::InvalidMetadata)
         }
@@ -119,13 +135,27 @@ impl Resource {
 enum Claim {
     /// The same address, apart from one slash at the end of the path.
     SameAddress,
-    /// The origin of an address that has a path or a query.
-    WholeServer,
+    /// An enclosing path or the same path without the address's query.
+    CoversAddress,
 }
 
 fn path_without_end_slash(url: &Url) -> &str {
     let path = url.path();
     path.strip_suffix('/').unwrap_or(path)
+}
+
+/// Compare issuer spellings without URL normalization, allowing only one extra slash
+/// just before the query, if any. The callback doesn't use this tolerance.
+fn same_issuer(a: &str, b: &str) -> bool {
+    fn parts(issuer: &str) -> (&str, Option<&str>) {
+        issuer
+            .split_once('?')
+            .map_or((issuer, None), |(path, query)| (path, Some(query)))
+    }
+    let (a, a_query) = parts(a);
+    let (b, b_query) = parts(b);
+    a_query == b_query
+        && (a == b || a.strip_suffix('/') == Some(b) || b.strip_suffix('/') == Some(a))
 }
 
 fn parse_absolute(raw: &str) -> Result<Url, DiscoveryError> {
@@ -189,6 +219,7 @@ struct AuthorizationServer {
     #[serde(default)]
     client_id_metadata_document_supported: bool,
     code_challenge_methods_supported: Option<Vec<String>>,
+    token_endpoint_auth_methods_supported: Option<Vec<String>>,
     #[serde(default)]
     authorization_response_iss_parameter_supported: bool,
 }
@@ -218,9 +249,15 @@ pub(super) enum ClientSelection {
     /// The published client document. `register` is the server's registration address,
     /// if it offers that way, too.
     Document {
-        register: Option<String>,
+        register: Option<DynamicRegistration>,
     },
-    Dynamic(String),
+    Dynamic(DynamicRegistration),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct DynamicRegistration {
+    pub url: String,
+    pub auth: Option<ClientAuth>,
 }
 
 pub(super) async fn discover(
@@ -229,7 +266,7 @@ pub(super) async fn discover(
 ) -> Result<(AuthorizationEndpoints, ClientSelection), DiscoveryError> {
     let (probe, _) = fetch(http, resource, resource.url.clone(), true).await?;
     let challenge = match probe.response.status {
-        401 => bearer_challenge(&probe.authenticate)?,
+        401 => bearer_challenge(&probe.authenticate),
         500..=599 => return Err(DiscoveryError::Unavailable),
         _ => Challenge::default(),
     };
@@ -237,8 +274,7 @@ pub(super) async fn discover(
     let hinted = challenge
         .metadata
         .as_deref()
-        .map(|url| resource.endpoint(url))
-        .transpose()?;
+        .and_then(|url| resource.endpoint(url).ok());
     let protected: Option<(ProtectedResource, Url)> = well_known(
         http,
         resource,
@@ -251,7 +287,7 @@ pub(super) async fn discover(
     let (issuer, scope, service_resource, fallback) = if let Some((protected, from)) = protected {
         let protected = match resource.claim(&protected.resource)? {
             Claim::SameAddress => protected,
-            Claim::WholeServer => confirm_whole_server(http, resource, protected, from).await?,
+            Claim::CoversAddress => confirm_whole_server(http, resource, protected, from).await?,
         };
         let service_resource = (protected.resource != resource.exact).then_some(protected.resource);
         let issuer = protected
@@ -277,7 +313,7 @@ pub(super) async fn discover(
     } else {
         issuer_url.path().trim_end_matches('/')
     };
-    let (metadata, _): (AuthorizationServer, _) = well_known(
+    let oauth = well_known(
         http,
         resource,
         &issuer_url,
@@ -285,40 +321,76 @@ pub(super) async fn discover(
         path,
         None,
     )
-    .await?
-    .ok_or(DiscoveryError::InvalidMetadata)?;
-    if metadata.issuer != issuer {
+    .await?;
+    let (metadata, _): (AuthorizationServer, _) = match oauth {
+        Some(found) => found,
+        None => well_known(
+            http,
+            resource,
+            &issuer_url,
+            OPENID_CONFIGURATION,
+            path_without_end_slash(&issuer_url),
+            None,
+        )
+        .await?
+        .ok_or(DiscoveryError::InvalidMetadata)?,
+    };
+    if !same_issuer(&metadata.issuer, &issuer) {
         return Err(DiscoveryError::InvalidMetadata);
     }
-    let client = match (
-        metadata.client_id_metadata_document_supported,
-        metadata.registration_endpoint,
-    ) {
-        (true, register) => ClientSelection::Document {
-            register: register.filter(|register| resource.endpoint(register).is_ok()),
-        },
-        (false, Some(register)) => ClientSelection::Dynamic(register),
-        (false, None) => return Err(DiscoveryError::RegistrationUnsupported),
-    };
+    let document = metadata.client_id_metadata_document_supported;
+    if !document && metadata.registration_endpoint.is_none() {
+        return Err(DiscoveryError::RegistrationUnsupported);
+    }
     let authorize_url = resource.endpoint(&metadata.authorization_endpoint)?;
     let token_url = resource.endpoint(&metadata.token_endpoint)?;
-    if let ClientSelection::Dynamic(register) = &client {
-        resource.endpoint(register)?;
-    }
+    let register_url = match metadata
+        .registration_endpoint
+        .as_deref()
+        .map(|url| resource.endpoint(url))
+    {
+        Some(Ok(url)) => Some(url),
+        Some(Err(error)) if !document => return Err(error),
+        _ => None,
+    };
     // A hostile server can name another service's sign-in page and its own token address.
     // The person then approves at the service they trust, and the code goes to the
-    // hostile server. A server that announces `iss` is caught at the callback; for any
-    // other, both addresses must belong to the issuer.
+    // hostile server. A server that announces `iss` is checked at the callback. Otherwise
+    // both endpoints must belong to the issuer or to its reviewed alternate sites. A
+    // separate host can also run the entire flow, but only if it registers the client
+    // itself: a client ID chosen elsewhere could name an existing trusted program.
     let iss_announced = metadata.authorization_response_iss_parameter_supported;
-    if !iss_announced
-        && !(same_site(&issuer_url, &authorize_url)
-            && (same_site(&issuer_url, &token_url)
-                || TOKEN_HOSTS_ON_ANOTHER_SITE
-                    .iter()
-                    .any(|&(owner, host)| owner == issuer && token_url.host_str() == Some(host))))
+    let (_, alternate_authorize, alternate_token) = ENDPOINTS_ON_ANOTHER_SITE
+        .iter()
+        .copied()
+        .find(|&(owner, _, _)| owner == metadata.issuer)
+        .unwrap_or(("", None, None));
+    let issuer_endpoints = (same_site(&issuer_url, &authorize_url)
+        || alternate_authorize.is_some_and(|host| authorize_url.host_str() == Some(host)))
+        && (same_site(&issuer_url, &token_url)
+            || alternate_token.is_some_and(|host| token_url.host_str() == Some(host)));
+    let needs_own_registration = !iss_announced && !issuer_endpoints;
+    if needs_own_registration
+        && !(authorize_url.host() != issuer_url.host()
+            && authorize_url.origin() == token_url.origin()
+            && register_url
+                .as_ref()
+                .is_some_and(|url| url.origin() == authorize_url.origin()))
     {
         return Err(DiscoveryError::OtherService);
     }
+    let register = metadata
+        .registration_endpoint
+        .filter(|_| register_url.is_some())
+        .map(|url| DynamicRegistration {
+            url,
+            auth: ClientAuth::preferred(metadata.token_endpoint_auth_methods_supported.as_deref()),
+        });
+    let client = if document && !needs_own_registration {
+        ClientSelection::Document { register }
+    } else {
+        ClientSelection::Dynamic(register.ok_or(DiscoveryError::RegistrationUnsupported)?)
+    };
     // The authorize URL may supply routing parameters, but must not supply a
     // second value for a parameter that binds this particular sign-in.
     if authorize_url.query_pairs().any(|(key, _)| {
@@ -345,7 +417,7 @@ pub(super) async fn discover(
     Ok((
         AuthorizationEndpoints {
             issuer: Issuer {
-                url: issuer,
+                url: metadata.issuer,
                 always_named: iss_announced,
             },
             authorize: metadata.authorization_endpoint,
@@ -357,11 +429,11 @@ pub(super) async fn discover(
     ))
 }
 
-/// Accept a document that names the whole server only from the place that the server
+/// Accept a document that names a broader resource only from the place that the server
 /// itself controls: `/.well-known/oauth-protected-resource` at its origin.
 ///
 /// One host may serve many tenants under different paths. A tenant can point the 401
-/// challenge at a document of its own that names the origin. A token issued for that name
+/// challenge at a document of its own that names an enclosing path. A token issued for that name
 /// would open the other tenants' data as well. So a document from anywhere else counts
 /// only if the origin's own one says the same, and then the origin's one is used.
 async fn confirm_whole_server(
@@ -379,8 +451,14 @@ async fn confirm_whole_server(
             .await?
             .ok_or(DiscoveryError::InvalidMetadata)?;
     if from == origin_document
-        && resource.claim(&own.resource)? == Claim::WholeServer
-        && own.authorization_servers.first() == claimed.authorization_servers.first()
+        && resource.claim(&own.resource)? == Claim::CoversAddress
+        && path_without_end_slash(&resource.endpoint(&own.resource)?)
+            == path_without_end_slash(&resource.endpoint(&claimed.resource)?)
+        && own
+            .authorization_servers
+            .first()
+            .zip(claimed.authorization_servers.first())
+            .is_some_and(|(own, claimed)| same_issuer(own, claimed))
     {
         Ok(own)
     } else {
@@ -442,6 +520,9 @@ async fn well_known<T: DeserializeOwned>(
         path_aware.set_path(&format!("{name}{path}"));
         if !urls.contains(&path_aware) {
             urls.push(path_aware);
+        }
+        if name == OPENID_CONFIGURATION {
+            root.set_path(&format!("{path}{name}"));
         }
     }
     if !urls.contains(&root) {
@@ -532,13 +613,17 @@ struct Challenge {
     scope: Option<String>,
 }
 
-fn bearer_challenge(headers: &[Vec<u8>]) -> Result<Challenge, DiscoveryError> {
+fn bearer_challenge(headers: &[Vec<u8>]) -> Challenge {
     let mut scoped = Challenge::default();
     for header in headers {
-        let value = std::str::from_utf8(header).map_err(|_| DiscoveryError::InvalidMetadata)?;
+        let Some(fields) = std::str::from_utf8(header).ok().and_then(split_challenge) else {
+            continue;
+        };
         let mut bearer = false;
         let mut challenge = Challenge::default();
-        for field in split_challenge(value)? {
+        let mut saw_metadata = false;
+        let mut saw_scope = false;
+        for field in fields {
             let field = field.trim();
             let first_end = field
                 .find(|c: char| c == '=' || c.is_ascii_whitespace())
@@ -547,12 +632,15 @@ fn bearer_challenge(headers: &[Vec<u8>]) -> Result<Challenge, DiscoveryError> {
             let rest = rest.trim_start();
             let param = if !rest.starts_with('=') {
                 if challenge.metadata.is_some() {
-                    return Ok(challenge);
+                    return challenge;
                 }
                 if scoped.scope.is_none() {
                     scoped.scope = challenge.scope.take();
                 }
+                challenge.scope = None;
                 bearer = first.eq_ignore_ascii_case("bearer");
+                saw_metadata = false;
+                saw_scope = false;
                 rest
             } else {
                 field
@@ -561,29 +649,34 @@ fn bearer_challenge(headers: &[Vec<u8>]) -> Result<Challenge, DiscoveryError> {
                 continue;
             }
             if let Some((name, value)) = param.split_once('=') {
-                let slot = if name.trim().eq_ignore_ascii_case("resource_metadata") {
-                    &mut challenge.metadata
+                if name.trim().eq_ignore_ascii_case("resource_metadata") {
+                    challenge.metadata = (!saw_metadata)
+                        .then(|| challenge_value(value.trim()))
+                        .flatten();
+                    saw_metadata = true;
                 } else if name.trim().eq_ignore_ascii_case("scope") {
-                    &mut challenge.scope
-                } else {
-                    continue;
-                };
-                if slot.replace(challenge_value(value.trim())?).is_some() {
-                    return Err(DiscoveryError::InvalidMetadata);
+                    challenge.scope = (!saw_scope)
+                        .then(|| challenge_value(value.trim()))
+                        .flatten()
+                        .filter(|value| {
+                            crate::granted_scopes::parse_grant(value)
+                                .is_some_and(|names| !names.is_empty())
+                        });
+                    saw_scope = true;
                 }
             }
         }
         if challenge.metadata.is_some() {
-            return Ok(challenge);
+            return challenge;
         }
         if scoped.scope.is_none() {
             scoped.scope = challenge.scope;
         }
     }
-    Ok(scoped)
+    scoped
 }
 
-fn split_challenge(value: &str) -> Result<Vec<&str>, DiscoveryError> {
+fn split_challenge(value: &str) -> Option<Vec<&str>> {
     let mut quoted = false;
     let mut escaped = false;
     let mut fields = Vec::new();
@@ -601,27 +694,27 @@ fn split_challenge(value: &str) -> Result<Vec<&str>, DiscoveryError> {
         }
     }
     if quoted {
-        return Err(DiscoveryError::InvalidMetadata);
+        return None;
     }
     fields.push(&value[start..]);
-    Ok(fields)
+    Some(fields)
 }
 
-fn challenge_value(value: &str) -> Result<String, DiscoveryError> {
+fn challenge_value(value: &str) -> Option<String> {
     if let Some(quoted) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
         let mut decoded = String::new();
         let mut chars = quoted.chars();
         while let Some(ch) = chars.next() {
             decoded.push(match ch {
-                '\\' => chars.next().ok_or(DiscoveryError::InvalidMetadata)?,
-                '"' => return Err(DiscoveryError::InvalidMetadata),
+                '\\' => chars.next()?,
+                '"' => return None,
                 _ => ch,
             });
         }
-        Ok(decoded)
+        Some(decoded)
     } else if !value.is_empty() && !value.chars().any(|c| c == '"' || c.is_whitespace()) {
-        Ok(value.to_owned())
+        Some(value.to_owned())
     } else {
-        Err(DiscoveryError::InvalidMetadata)
+        None
     }
 }

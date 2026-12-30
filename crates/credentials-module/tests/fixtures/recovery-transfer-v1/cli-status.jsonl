@@ -1,0 +1,14 @@
+{"case":"setup_skip"}
+{"case":"receipt","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"waiting","expires_at_ms":45000},"recovery_transfer_supported":true}
+{"case":"duplicate_request","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"waiting","expires_at_ms":45000},"recovery_transfer_supported":true}
+{"case":"interrupted","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"interrupted","expires_at_ms":45000,"code":"recovery_transfer_interrupted"},"recovery_transfer_supported":true}
+{"case":"cancelling","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"cancelled","expires_at_ms":45000},"recovery_transfer_supported":true}
+{"case":"expired","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"expired","expires_at_ms":45000,"code":"recovery_transfer_expired"},"recovery_transfer_supported":true}
+{"case":"lost_start_reply","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"waiting","expires_at_ms":45000},"recovery_transfer_supported":true}
+{"case":"declined","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"declined","expires_at_ms":45000,"code":"recovery_transfer_declined"},"recovery_transfer_supported":true}
+{"case":"failed","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"failed","expires_at_ms":45000,"code":"store_error"},"recovery_transfer_supported":true}
+{"case":"requesting","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"requesting","expires_at_ms":45000},"recovery_transfer_supported":true}
+{"case":"approved","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"approved","expires_at_ms":45000},"recovery_transfer_supported":true}
+{"case":"committing","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"committing","expires_at_ms":45000},"recovery_transfer_supported":true}
+{"case":"stored","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"stored","expires_at_ms":45000},"recovery_transfer_supported":true}
+{"case":"unfinished","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"unfinished","expires_at_ms":45000,"code":"recovery_change_unfinished"},"recovery_transfer_supported":true}

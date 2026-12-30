@@ -319,7 +319,7 @@ impl HttpTransport for ReqwestTransport {
             )
             .await?
         } else {
-            self.send_get(url, &[("Accept", "application/json")])
+            self.send_get(url, crate::refresh_adapters::mcp::MCP_JSON_HEADERS)
                 .await?
         };
         let collect = |name| {

@@ -21,6 +21,8 @@ pub fn children(path: &str) -> &'static [&'static str] {
             "put",
             "list",
             "program",
+            "copies-check",
+            "copies",
             "grants",
             "delete",
             "revoke",

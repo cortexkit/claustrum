@@ -544,6 +544,7 @@ pub(super) fn cmd_put(
                 token_url: String::new(),
                 client_id: Some(client_id),
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             };

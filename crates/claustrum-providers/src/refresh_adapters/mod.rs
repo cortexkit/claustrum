@@ -365,7 +365,7 @@ pub trait HttpTransport: Send + Sync {
             self.post(url, MCP_PROBE_HEADERS, "application/json", b"{}".to_vec())
                 .await?
         } else {
-            self.get(url, &[("Accept", "application/json")]).await?
+            self.get(url, mcp::MCP_JSON_HEADERS).await?
         };
         Ok(OAuthDiscoveryResponse {
             response: BoundedHttpResponse::from_response(
@@ -396,8 +396,10 @@ pub trait HttpTransport: Send + Sync {
     }
 }
 
-pub(crate) const MCP_PROBE_HEADERS: &[(&str, &str)] =
-    &[("Accept", "application/json, text/event-stream")];
+pub(crate) const MCP_PROBE_HEADERS: &[(&str, &str)] = &[
+    ("Accept", "application/json, text/event-stream"),
+    mcp::MCP_USER_AGENT,
+];
 
 pub struct OAuthDiscoveryResponse {
     pub response: BoundedHttpResponse,
@@ -605,6 +607,7 @@ mod renewal_tests {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: vec![],
             },
@@ -761,6 +764,7 @@ mod token_response_rules {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec![],
         }

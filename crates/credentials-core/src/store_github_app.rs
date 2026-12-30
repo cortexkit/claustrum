@@ -544,6 +544,7 @@ impl EncryptedStore {
             token_url: String::new(),
             client_id: Some(client_id.into()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };

@@ -721,7 +721,7 @@ mod secret_home_vectors {
         let refused = serde_json::to_vec(&uniform_not_found()).unwrap();
         for method in secret_phone::PHONE_OPS {
             // These operations have their own desktop dispatch.
-            if matches!(method, secret_phone::LIST_OP | secret_phone::DELETE_OP | secret_phone::OP_PASSKEY_SEAL_PHONE | connect_describe::OP) {
+            if matches!(method, secret_phone::LIST_OP | crate::secret_copies::CHECK_OP | crate::secret_copies::COPIES_OP | secret_phone::DELETE_OP | secret_phone::OP_PASSKEY_SEAL_PHONE | connect_describe::OP) {
                 continue;
             }
             let reply = rig.route(DESKTOP_CHANNEL, method, json!({})).await;

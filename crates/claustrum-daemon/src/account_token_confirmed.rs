@@ -107,6 +107,7 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// Let a blocking operation observe cancellation without keeping the pending request alive.
     pub(crate) fn cancellation(&self) -> watch::Receiver<bool> {
         self.cancelled.clone()
     }

@@ -2146,6 +2146,8 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
                                 | secret_phone::OP_ACCESS_APPROVE
                                 | secret_phone::OP_PASSKEY_SEAL_PHONE
                                 | secret_phone::LIST_OP
+                                | crate::secret_copies::CHECK_OP
+                                | crate::secret_copies::COPIES_OP
                                 | secret_phone::DELETE_OP
                                 | secret_phone::HOME_OP
                                 | connect_describe::OP

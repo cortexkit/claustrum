@@ -40,7 +40,7 @@ use crate::route_client;
 
 // Cover the vault's 10-second admin operation budget and allow for transit and scheduling.
 const APPROVAL_RPC_MARGIN_SECS: u64 = 40;
-const APPROVAL_RPC_MAX_WAIT: Duration =
+pub(super) const APPROVAL_RPC_MAX_WAIT: Duration =
     Duration::from_secs(OPERATOR_CONFIRM_DEADLINE.as_secs() + APPROVAL_RPC_MARGIN_SECS);
 
 /// Resolve the master key this client signs the admin plane's MAC (over the exact
@@ -54,9 +54,12 @@ const APPROVAL_RPC_MAX_WAIT: Duration =
 /// whole bin target green while the operator-facing attribution was wrong.
 pub fn resolve_signing_key(
     config: &ResolverConfig,
+    custody: &resolver::Custody,
     key_id: KeyId,
 ) -> Result<MasterKey, RouteCommit> {
-    resolver::resolve_for_db(config, key_id).map_err(signing_key_failure)
+    custody
+        .resolve(config, Some(key_id))
+        .map_err(signing_key_failure)
 }
 
 pub(super) fn signing_key_failure(error: MasterKeyError) -> RouteCommit {
@@ -144,10 +147,14 @@ pub enum RouteCommit {
 pub fn commit(
     data_dir: &std::path::Path,
     config: &ResolverConfig,
+    custody: &resolver::Custody,
     conn_path: &std::path::Path,
     op: &AdminOpBody,
     preflighted_key: Option<&MasterKey>,
 ) -> RouteCommit {
+    if let Err(error) = custody.recheck(data_dir) {
+        return signing_key_failure(error);
+    }
     let mut resolved_key = None;
     run_async(commit_async(
         data_dir,
@@ -155,7 +162,7 @@ pub fn commit(
         op,
         preflighted_key,
         &mut resolved_key,
-        |key_id| resolve_signing_key(config, key_id),
+        |key_id| resolve_signing_key(config, custody, key_id),
     ))
 }
 
@@ -177,7 +184,27 @@ pub(super) fn secret_list(
         Ok(request),
         key,
         &mut None,
-        |id| resolve_signing_key(&crate::resolver_config(global), id),
+        |id| resolve_signing_key(&crate::resolver_config(global), &global.custody, id),
+    ))
+}
+
+pub(super) fn secret_copies(
+    global: &crate::GlobalArgs,
+    conn: &std::path::Path,
+    body: Value,
+) -> RouteCommit {
+    let request = PreparedOp {
+        bytes: Secret::new(body.to_string().into_bytes()),
+        preview: None,
+        timeout: route_client::RPC_TIMEOUT,
+    };
+    run_async(commit_prepared(
+        &global.data_dir,
+        conn,
+        Ok(request),
+        None,
+        &mut None,
+        |id| resolve_signing_key(&crate::resolver_config(global), &global.custody, id),
     ))
 }
 
@@ -218,11 +245,12 @@ const RESTART_PAUSE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 1
 pub fn commit_sign_in(
     data_dir: &std::path::Path,
     config: &ResolverConfig,
+    custody: &resolver::Custody,
     conn_path: &std::path::Path,
     op: &AdminOpBody,
     preflighted_key: Option<&MasterKey>,
 ) -> RouteCommit {
-    after_restart(|| commit(data_dir, config, conn_path, op, preflighted_key))
+    after_restart(|| commit(data_dir, config, custody, conn_path, op, preflighted_key))
 }
 
 fn after_restart(mut attempt: impl FnMut() -> RouteCommit) -> RouteCommit {
@@ -263,6 +291,7 @@ pub(super) async fn commit_async(
 pub(super) fn commit_recovery_password_file(
     data_dir: &std::path::Path,
     config: &ResolverConfig,
+    custody: &resolver::Custody,
     conn_path: &std::path::Path,
     password: &Secret<String>,
     create_request_id: Option<String>,
@@ -284,7 +313,7 @@ pub(super) fn commit_recovery_password_file(
         prepared,
         None,
         &mut None,
-        |key_id| resolve_signing_key(config, key_id),
+        |key_id| resolve_signing_key(config, custody, key_id),
     ))
 }
 
@@ -294,6 +323,7 @@ fn recovery_approval_wait(op: &AdminOpBody) -> bool {
         AdminOpBody::RecoveryKeyCreatePrepare { .. }
             | AdminOpBody::RecoveryPasswordFileCreate { .. }
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
+            | AdminOpBody::RecoveryTransferStart(_)
     )
 }
 
@@ -385,6 +415,57 @@ async fn commit_prepared(
     .await
 }
 
+/// A separate authenticated route for each transfer call. Only start may take the
+/// terminal for local confirmation; status reads can run alongside that question.
+pub(super) async fn transfer_call(
+    config: &ResolverConfig,
+    custody: &resolver::Custody,
+    conn_path: &std::path::Path,
+    op: &AdminOpBody,
+    preflighted_key: Option<&MasterKey>,
+    resolved_key: &mut Option<MasterKey>,
+    on_send: Option<&dyn Fn()>,
+) -> RouteCommit {
+    let Some(vault_id) = vault_id_for(&config.data_dir) else {
+        return RouteCommit::NoLiveModule("cannot derive vault id".into());
+    };
+    let prepared = match PreparedOp::encode(op) {
+        Ok(prepared) => prepared,
+        Err(failure) => return failure,
+    };
+    commit_route(
+        conn_path,
+        &config.data_dir,
+        &vault_id,
+        prepared.bytes,
+        preflighted_key,
+        resolved_key,
+        |key_id| resolve_signing_key(config, custody, key_id),
+        RouteOptions {
+            timeout: prepared.timeout,
+            transfer: true,
+            on_send,
+        },
+    )
+    .await
+}
+
+struct RouteOptions<'a> {
+    timeout: Duration,
+    transfer: bool,
+    on_send: Option<&'a dyn Fn()>,
+}
+
+impl From<Duration> for RouteOptions<'_> {
+    fn from(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            transfer: false,
+            on_send: None,
+        }
+    }
+}
+
 fn preview_summary(outcome: &RouteCommit) -> Option<&str> {
     match outcome {
         RouteCommit::Committed(value) if value["confirm"].as_bool() == Some(true) => {
@@ -406,7 +487,7 @@ fn run_async<F: std::future::Future<Output = RouteCommit>>(fut: F) -> RouteCommi
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn commit_route(
+async fn commit_route<'a>(
     conn_path: &std::path::Path,
     data_dir: &std::path::Path,
     vault_id: &[u8; VAULT_ID_LEN],
@@ -414,8 +495,9 @@ async fn commit_route(
     preflighted_key: Option<&MasterKey>,
     resolved_key: &mut Option<MasterKey>,
     resolve: impl FnOnce(KeyId) -> Result<MasterKey, RouteCommit>,
-    timeout: Duration,
+    options: impl Into<RouteOptions<'a>>,
 ) -> RouteCommit {
+    let options = options.into();
     let mut stream = match route_client::connect_local_or_tcp(conn_path).await {
         Ok(stream) => stream,
         Err(e) => return RouteCommit::NoLiveModule(e),
@@ -458,7 +540,7 @@ async fn commit_route(
         match challenge(&mut stream, route_channel, route_epoch).await {
             Ok(v) => v,
             // Only a closed vault refuses a challenge this way.
-            Err(RpcFail::Refused(m)) if m == "vault_locked/transient" => {
+            Err(RpcFail::Refused(m)) if !options.transfer && m == "vault_locked/transient" => {
                 return closed_vault(data_dir);
             }
             Err(RpcFail::Refused(m)) => return RouteCommit::Refused(m),
@@ -523,7 +605,8 @@ async fn commit_route(
     // The vault may ask "Verify it's you" before it commits this op. On a Linux computer
     // without a screen, that question needs this command's own terminal. Give the terminal
     // back before the caller prints the outcome.
-    let confirm = subc_client_rs::terminal_confirm::enable();
+    let confirm = (!options.transfer || options.on_send.is_some())
+        .then(subc_client_rs::terminal_confirm::enable);
     // admin.op: send the exact op bytes + tag. After THIS send, a lost response is
     // indeterminate (the op may have committed).
     let outcome = admin_op(
@@ -532,7 +615,7 @@ async fn commit_route(
         route_epoch,
         op_bytes,
         &hex(&tag),
-        timeout,
+        options,
     )
     .await;
     drop(confirm);
@@ -542,7 +625,7 @@ async fn commit_route(
 /// Why the running vault is closed. Its refusals don't say it, so that all of them look
 /// alike to every caller. This command looks for the key in the same way as the vault.
 fn closed_vault(data_dir: &std::path::Path) -> RouteCommit {
-    match resolver::look_before_start(data_dir, None) {
+    match crate::custody_for(data_dir).look_before_start(None) {
         Ok(StartLook::Closed(vault, _)) => RouteCommit::VaultClosed(vault.sentence()),
         // The key has just come back, and the vault notices it with its next look.
         Ok(StartLook::KeyFound | StartLook::NotSetUp) => {
@@ -598,14 +681,15 @@ async fn challenge(
     Ok((nonce, key_id_hex, vault_id_hex))
 }
 
-async fn admin_op(
+async fn admin_op<'a>(
     stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
     route_channel: u16,
     route_epoch: u32,
     op_bytes: Secret<Vec<u8>>,
     tag_hex: &str,
-    timeout: Duration,
+    options: impl Into<RouteOptions<'a>>,
 ) -> RouteCommit {
+    let options = options.into();
     let written = {
         let mut frame = Secret::new(Vec::new()).into_inner();
         if let Err(message) = encode_admin_op_frame(
@@ -618,9 +702,16 @@ async fn admin_op(
             return RouteCommit::LocalFailure(message.into());
         }
         drop(op_bytes);
+        if let Some(on_send) = options.on_send {
+            on_send();
+        }
         stream.write_all(&frame).await
     };
     if let Err(e) = written {
+        if options.transfer {
+            // A transfer write can fail after part of the frame has already left.
+            return RouteCommit::Indeterminate(format!("write admin.op: {e}"));
+        }
         // Failed BEFORE the bytes left us: safe to treat as not-dispatched.
         return RouteCommit::NoLiveModule(format!("write admin.op: {e}"));
     }
@@ -629,7 +720,7 @@ async fn admin_op(
         route_channel,
         route_epoch,
         101,
-        timeout,
+        options.timeout,
     )
     .await
     {
@@ -788,6 +879,8 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn recovery_mutations_wait_past_the_normal_reply_deadline_without_preview() {
+        use credentials_core::admin_ops::RecoveryTransferStartArgs;
+
         for op in [
             AdminOpBody::RecoveryKeyCreatePrepare {
                 v: ADMIN_OP_SCHEMA_V2,
@@ -803,6 +896,13 @@ pub(crate) mod tests {
                 request_id: "0".repeat(32),
                 recovery_key_id: "1".repeat(32),
             },
+            AdminOpBody::RecoveryTransferStart(RecoveryTransferStartArgs {
+                v: ADMIN_OP_SCHEMA_V2,
+                from: format!("fed-computer:{}", "2".repeat(32)),
+                expect_id: "1".repeat(32),
+                replace: false,
+                start_id: "3".repeat(32),
+            }),
         ] {
             let prepared = PreparedOp::encode(&op).unwrap_or_else(|_| panic!("encode recovery op"));
             assert!(

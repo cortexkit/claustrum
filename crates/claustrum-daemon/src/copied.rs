@@ -1,22 +1,38 @@
-//! Before a copy can take the original computer's place in the account, prove that
-//! this computer can open the copied vault. `ck machine` asks only after the person
-//! chooses that option. No module is running yet. macOS may ask for Keychain access.
+//! Offline commands for a copied computer. Checking whether the vault opens may
+//! ask for Keychain access on macOS; preparing a separate vault never opens a key.
 
 use credentials_core::{contract::MODULE_ID, resolver};
 use serde_json::{json, Value};
 use std::{env, ffi::OsString, io::Write, path::PathBuf, process::ExitCode};
 
+#[path = "copied_separate.rs"]
+mod separate;
+
 pub(super) fn run(args: &[OsString]) -> ExitCode {
-    if args != ["--check", "--json"] {
-        return ExitCode::from(2);
-    }
+    let separate = match args {
+        [check, json] if check == "--check" && json == "--json" => None,
+        [separate, folder, record, file, machine_id, id, json]
+            if separate == "--separate"
+                && record == "--record"
+                && machine_id == "--machine-id"
+                && json == "--json" =>
+        {
+            Some((folder, file, id))
+        }
+        _ => return ExitCode::from(2),
+    };
     if subc_os::protect_current_thread().is_err() || credentials_core::harden_process().is_err() {
         return ExitCode::FAILURE;
     }
-    let Some(dir) = vault_dir() else {
+    if let Some((folder, file, id)) = separate {
+        return separate::run(folder, file, id);
+    }
+    let home = effective_data_home();
+    if !home.is_absolute() {
         return ExitCode::FAILURE;
-    };
-    let Ok(result) = resolver::check_copied_vault(&dir) else {
+    }
+    let dir = home.join("cortexkit").join(MODULE_ID);
+    let Ok(result) = resolver::Custody::read(&dir, &home).check_copied_vault() else {
         // A missing or unreadable store is not evidence that the vault just needs a key.
         return ExitCode::FAILURE;
     };
@@ -28,15 +44,13 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     }
 }
 
-fn vault_dir() -> Option<PathBuf> {
-    let home = crate::data_home::resolve_data_home_from(
+pub(super) fn effective_data_home() -> PathBuf {
+    crate::data_home::resolve_data_home_from(
         env::var_os("XDG_DATA_HOME"),
         env::var_os("LOCALAPPDATA"),
         env::var_os("USERPROFILE"),
         env::var_os("HOME"),
-    );
-    home.is_absolute()
-        .then(|| home.join("cortexkit").join(MODULE_ID))
+    )
 }
 
 /// Recovery options on the wire are independent of how the vault stores its key.

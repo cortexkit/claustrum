@@ -23,6 +23,8 @@ use credentials_core::admin_ops::{
 };
 use credentials_core::agent_secret::{self, SecretPut, UnusableKeyReason, ValidationError};
 
+#[path = "secret_copies_cli.rs"]
+mod copies;
 #[path = "secret_permissions.rs"]
 mod permissions;
 #[path = "secret_program_cli.rs"]
@@ -46,6 +48,7 @@ pub fn cmd_secret(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         "put" => put(global, rest),
         "program" => program::run(global, rest),
         "list" => list(global, rest),
+        "copies-check" | "copies" => copies::run(global, verb, rest),
         "grants" => grants(global, rest),
         "delete" => delete(global, rest),
         "revoke" => revoke(global, rest),
@@ -92,6 +95,7 @@ const THIS_COMPUTER_ONLY_FLAGS: &[&str] = &["--name"];
 pub(crate) fn bool_flags(verb: &str) -> &'static [&'static str] {
     match verb {
         "put" => &["--programs-only", "--this-computer-only"],
+        "copies-check" | "copies" => &["--json"],
         "this-computer-only" => &["--off"],
         _ => &[],
     }
@@ -107,6 +111,8 @@ pub(crate) fn flag_spec(verb: &str) -> Option<(&'static [&'static str], bool)> {
         "put" => (put_flags(), true),
         "revoke" => (REVOKE_FLAGS, false),
         "list" | "grants" => (&[], false),
+        "copies-check" => (&["--fingerprint"], false),
+        "copies" => (&["--check"], false),
         _ => return None,
     })
 }
@@ -201,6 +207,9 @@ pub fn help_text() -> &'static str {
       \x20 --computer <id or name>      delete: a sudo password of this other computer\n\
       \x20 --grant-id <id-or-reference> revoke one grant\n\
       \x20 --programs-only             api key: no website or --location\n\
+       \x20 --fingerprint <hex>          copies-check: the paired computer\n\
+       \x20 --check <id>                 copies: the check ID from copies-check\n\
+       \x20 --json                       copies-check and copies: JSON output\n\
       \x20 --this-computer-only         put: keep the new secret on this computer\n\
       \x20 --off                        this-computer-only: let the secret sync\n\
       \x20                             again\n\
@@ -215,6 +224,8 @@ pub fn help_text() -> &'static str {
       device-signed fleet records; see ck auth help secret switch.\n\
       this-computer-only keeps a secret on this computer only, or lets it sync\n\
       again.\n\
+       copies-check takes evidence before removing a computer. copies lists the\n\
+       saved names to check after the account confirms the removal.\n\
       \n\
       SWITCHES\n\
       These five are on unless you turn them off. One you turn off stays off.\n\
@@ -1050,6 +1061,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
     {
         reportln!("{NO_SECRETS}")?;
     }
+    let names = computer_names(&db).unwrap_or_default();
     for secret in &listing.secrets {
         let columns = (
             secret.host.as_deref(),
@@ -1162,19 +1174,22 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
                 asking_member(grant.asking_member_id.as_deref())
             )?;
         }
+        if let Some(line) = permissions.remote_hint(&secret.name, &names) {
+            reportln!("{line}")?;
+        }
     }
     if !listing.other_computers.is_empty() {
-        let names = computer_names(&db)?;
         for secret in &listing.other_computers {
             reportln!(
                 "{} {} active {} computer={}  (works only on {})",
                 secret.name,
                 secret.scope.kind(),
                 local_program_tokens(&secret.scope),
-                secret.computer,
-                names
-                    .get(&secret.computer)
-                    .map_or("that computer", String::as_str)
+                super::shown_grants::computer_with_name(&secret.computer, &names, true),
+                names.get(&secret.computer).map_or_else(
+                    || "that computer".to_owned(),
+                    |name| name.escape_debug().to_string()
+                )
             )?;
             if secret.sync_conflict.is_some() {
                 reportln!("  Your computers have different values of it. Choose one on the computer it works on, or delete it.")?;
@@ -1188,7 +1203,7 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             print_list_grant(grant, &stamp)?;
         }
     }
-    permissions.print(true)?;
+    permissions.print(true, &names)?;
     // Phone keys are reported by their LAST OBSERVED pairing, never by a check made now:
     // this verb does not check the pairing at all, so "superseded" means a lookup saw
     // something else, not that the pairing is known to be dead.
@@ -1339,7 +1354,8 @@ fn grants(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             print_grant(grant, &format!("{} {}", key.credential_id, key.fingerprint))?;
         }
     }
-    permissions.print(false)
+    let names = computer_names(&store_path(global)).unwrap_or_default();
+    permissions.print(false, &names)
 }
 
 fn print_grant(
@@ -1414,7 +1430,7 @@ fn delete(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
 }
 
 /// What the person called their computers, by `fed-computer:` id.
-fn computer_names(
+pub(super) fn computer_names(
     db: &std::path::Path,
 ) -> Result<std::collections::BTreeMap<String, String>, CliError> {
     let conn = credentials_core::usable::open_store_read_only(db)

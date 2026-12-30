@@ -4,7 +4,10 @@
 mod isolated_cli;
 #[path = "support/recovery_fleet_fixture.rs"]
 mod recovery_fleet_fixture;
+#[path = "support/recovery_transfer_route.rs"]
+mod recovery_transfer_route;
 #[path = "common/route_daemon.rs"]
+#[allow(dead_code)]
 mod route_daemon;
 
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
@@ -13,10 +16,14 @@ use credentials_core::{
     contract::{vault_id_for, MODULE_ID, STORAGE_NAMESPACE},
     recovery::{RecoveryChange, RecoveryChangeActor, RecoveryKey},
     resolver::{self, KeySource, ResolverConfig},
-    store::EncryptedStore,
+    store::{
+        EncryptedStore, RecoveryTransferProgress, RecoveryTransferProgressCode as ProgressCode,
+        RecoveryTransferProgressState as SavedPhase,
+    },
     test_support::TestTempDir,
     MasterKey,
 };
+use recovery_transfer_route::{serve_status_op, TransferReply};
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf, process::Output};
 use subc_protocol::{Flags, Frame, FrameType, Priority};
@@ -116,68 +123,22 @@ impl Vault {
         conflict: bool,
         known: Option<bool>,
     ) -> String {
-        let key_id = self.store.key_id().to_hex();
-        let vault_id: String = vault_id_for(&self.dir)
-            .unwrap()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
         let mut result = credentials_core::admin_ops::status_result(&[], &[], 0, false);
         result["fleet_recovery_key_id"] = json!(id);
         result["fleet_recovery_key_conflict"] = json!(conflict);
         if let Some(known) = known {
             result["fleet_recovery_key_known"] = json!(known);
         }
-        let peer = route_daemon::spawn_route_server(&self._root, move |mut stream| async move {
-            while let Some(request) = read_frame(&mut stream).await.unwrap() {
-                let body: Value = serde_json::from_slice(&request.body).unwrap();
-                let reply = match (body["op"].as_str(), body["method"].as_str()) {
-                    (Some("catalog.list"), _) => json!({"modules": [{"module_id": MODULE_ID}]}),
-                    (Some("route.open"), _) => json!({"route_channel":7,"route_epoch":3}),
-                    (_, Some("admin.challenge")) => json!({"result": {
-                        "nonce_hex": "00".repeat(credentials_core::admin_auth::ADMIN_NONCE_LEN),
-                        "key_id_hex": key_id,
-                        "vault_id_hex": vault_id,
-                    }}),
-                    (_, Some("admin.op")) => {
-                        let op: Value =
-                            serde_json::from_str(body["params"]["op_body"].as_str().unwrap())
-                                .unwrap();
-                        assert_eq!(op, json!({"op":"admin.status","v":1}));
-                        json!({"result": result})
-                    }
-                    _ => panic!("unexpected status route request"),
-                };
-                let response = Frame::build(
-                    FrameType::Response,
-                    Flags::new(false, Priority::Passive, false),
-                    request.header.channel,
-                    request.header.epoch,
-                    request.header.corr,
-                    serde_json::to_vec(&reply).unwrap(),
-                )
-                .unwrap();
-                write_frame(&mut stream, &response).await.unwrap();
-                if body["method"] == "admin.op" {
-                    return;
-                }
-            }
-            panic!("status did not request admin.status");
-        });
-        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
-        isolated_cli::isolate(&mut command);
-        isolated_cli::assert_isolated(&command);
-        let output = command
-            .arg("--data-dir")
-            .arg(&self.dir)
-            .arg("--key-path")
-            .arg(self._root.join("master.key"))
-            .arg("--subc")
-            .arg(&peer.connection)
-            .arg("status")
-            .args(args)
-            .output()
-            .unwrap();
+        self.online_status_with_transfer(args, result, TransferReply::Refused)
+    }
+
+    fn online_status_with_transfer(
+        &self,
+        args: &[&str],
+        status: Value,
+        transfer: TransferReply,
+    ) -> String {
+        let output = self.run_on_route(&[&["status"], args].concat(), status, transfer);
         assert!(
             output.status.success(),
             "{}",
@@ -188,6 +149,393 @@ impl Vault {
             "online status fell back to the store"
         );
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn run_on_route(&self, args: &[&str], status: Value, transfer: TransferReply) -> Output {
+        let key_id = self.store.key_id().to_hex();
+        let vault_id: String = vault_id_for(&self.dir)
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut replies = [TransferReply::Answer(status), transfer].into_iter();
+        let mut ops = if args[0] == "status" {
+            [
+                json!({"op":"admin.status","v":1}),
+                json!({"op":"recovery.transfer_status","v":2}),
+            ]
+        } else {
+            [
+                json!({"op":"recovery.transfer_status","v":2}),
+                json!({"op":"recovery.transfer_start","v":2,"from":OFFER_FROM,
+                    "expect_id":TRANSFER_KEY,"replace":false}),
+            ]
+        }
+        .into_iter();
+        let peer = route_daemon::spawn_route_server_for(&self._root, 2, move |stream| {
+            serve_status_op(
+                stream,
+                ops.next().unwrap(),
+                replies.next().unwrap(),
+                key_id.clone(),
+                vault_id.clone(),
+                || {},
+            )
+        });
+        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate(&mut command);
+        isolated_cli::assert_isolated(&command);
+        command
+            .arg("--data-dir")
+            .arg(&self.dir)
+            .arg("--key-path")
+            .arg(self._root.join("master.key"))
+            .arg("--subc")
+            .arg(&peer.connection)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+}
+
+const TRANSFER_BOOT: &str = "00000000000000000000000000000000";
+const TRANSFER_KEY: &str = "11111111111111111111111111111111";
+const TRANSFER_REQUEST: &str = "22222222222222222222222222222222";
+const OFFER_FROM: &str = "fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OFFER_TO: &str = "fed-computer:cccccccccccccccccccccccccccccccc";
+
+fn offer() -> Value {
+    json!({
+        "sender": {"computer": OFFER_FROM, "machine_id": "a".repeat(32), "name": "Studio-2"},
+        "receiver": {"computer": OFFER_TO, "machine_id": "c".repeat(32), "name": "Home"},
+        "recovery_key_id": TRANSFER_KEY,
+    })
+}
+
+fn transfer_status(offers: Vec<Value>, conflict: bool, progress: Value) -> Value {
+    json!({
+        "boot_id": TRANSFER_BOOT,
+        "offers_reason": if offers.is_empty() { Some("unknown") } else { None },
+        "offers": offers,
+        "known": false,
+        "conflict": conflict,
+        "transfer": null,
+        "giving": [],
+        "progress": progress,
+    })
+}
+
+fn progress(state: &str, code: Option<&str>) -> Value {
+    let mut progress = json!({
+        "request_id": TRANSFER_REQUEST, "state": state, "expires_at_ms": 45000,
+    });
+    if let Some(code) = code {
+        progress["code"] = json!(code);
+    }
+    progress
+}
+
+fn waiting(local_desktop: bool, phone: bool) -> Value {
+    let mut waiting = offer();
+    waiting["sender"]["name"] = json!("Studio");
+    waiting.as_object_mut().unwrap().extend(
+        json!({
+            "request_id": TRANSFER_REQUEST, "state": "waiting", "expires_at_ms": 45000,
+            "answer_at": {"phone": phone, "local_desktop": local_desktop},
+            "reason": null, "retry_at_ms": null,
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    waiting
+}
+
+fn set_progress(vault: &Vault, state: SavedPhase, code: Option<ProgressCode>) {
+    vault
+        .store
+        .start_recovery_transfer_progress(&RecoveryTransferProgress {
+            request_id: TRANSFER_REQUEST.into(),
+            boot_id: TRANSFER_BOOT.into(),
+            recovery_key_id: TRANSFER_KEY.into(),
+            state: SavedPhase::Requesting,
+            expires_at_ms: 57000,
+            code: None,
+        })
+        .unwrap();
+    if state != SavedPhase::Requesting {
+        assert!(vault
+            .store
+            .update_recovery_transfer_progress(TRANSFER_REQUEST, state, 45000, code)
+            .unwrap());
+    }
+}
+
+#[test]
+fn recovery_transfer_status_samples_show_progress_without_exposing_other_status_fields() {
+    let vault = Vault::with_source("transfer-samples", true);
+    let base_status = vault.json_status();
+    let admin_status = || credentials_core::admin_ops::status_result(&[], &[], 0, false);
+    let online = |progress, transfer: Option<Value>| {
+        let mut reply = transfer_status(vec![offer()], false, progress);
+        reply["transfer"] = json!(transfer);
+        let stdout = vault.online_status_with_transfer(
+            &["--json"],
+            admin_status(),
+            TransferReply::Answer(reply),
+        );
+        serde_json::from_str::<Value>(&stdout).unwrap()
+    };
+    let lines = include_str!("fixtures/recovery-transfer-v1/cli-status.jsonl");
+    for line in lines.lines() {
+        let sample: Value = serde_json::from_str(line).unwrap();
+        let case = sample["case"].as_str().unwrap();
+        let result = match case {
+            "setup_skip" => vault.json_status(),
+            "receipt" | "duplicate_request" | "lost_start_reply" => {
+                set_progress(&vault, SavedPhase::Requesting, None);
+                online(progress("waiting", None), None)
+            }
+            "interrupted" => online(
+                progress("interrupted", Some("recovery_transfer_interrupted")),
+                None,
+            ),
+            "cancelling" => online(
+                progress("cancelled", None),
+                Some(json!({"state":"waiting","reason":"cancel_unconfirmed"})),
+            ),
+            "expired" => online(progress("expired", Some("recovery_transfer_expired")), None),
+            "declined" => online(
+                progress("declined", Some("recovery_transfer_declined")),
+                None,
+            ),
+            "failed" => online(progress("failed", Some("store_error")), None),
+            "approved" | "committing" | "requesting" | "stored" => {
+                online(progress(case, None), None)
+            }
+            "unfinished" => online(
+                progress("unfinished", Some("recovery_change_unfinished")),
+                None,
+            ),
+            _ => panic!("unknown status sample: {case}"),
+        };
+        let mut expected = base_status.clone();
+        for member in ["recovery_transfer", "recovery_transfer_supported"] {
+            if let Some(value) = sample.get(member) {
+                expected[member] = value.clone();
+            }
+        }
+        assert_eq!(result, expected, "{case}");
+    }
+}
+
+#[test]
+fn recovery_transfer_status_without_an_answer_shows_only_a_recorded_final() {
+    let vault = Vault::with_source("transfer-record", true);
+    let pending = RecoveryKey::new([0x32; 32]);
+    vault
+        .store
+        .stage_recovery_key(RecoveryChange::Created, &pending)
+        .unwrap();
+    let online = |reply| {
+        let stdout = vault.online_status_with_transfer(
+            &["--json"],
+            credentials_core::admin_ops::status_result(&[], &[], 0, false),
+            reply,
+        );
+        serde_json::from_str::<Value>(&stdout).unwrap()
+    };
+    for phase in [SavedPhase::Requesting, SavedPhase::Committing] {
+        set_progress(&vault, phase, None);
+        for value in [vault.json_status(), online(TransferReply::Lost)] {
+            assert_eq!(value.get("recovery_transfer"), None, "{phase:?}");
+            assert_eq!(value.get("recovery_transfer_supported"), None, "{phase:?}");
+            assert_eq!(value["recovery_change_pending"], true);
+        }
+    }
+
+    set_progress(&vault, SavedPhase::Stored, None);
+    for value in [vault.json_status(), online(TransferReply::Refused)] {
+        assert_eq!(value["recovery_transfer"], progress("stored", None));
+        assert_eq!(value.get("recovery_transfer_supported"), None);
+        assert!(value["recovery_key_id"].is_null(), "stored is historical");
+    }
+    let answered = online(TransferReply::Answer(transfer_status(
+        vec![],
+        false,
+        Value::Null,
+    )));
+    assert_eq!(
+        answered.get("recovery_transfer"),
+        None,
+        "do not use the store over a reply"
+    );
+    assert_eq!(answered["recovery_transfer_supported"], true);
+    set_progress(
+        &vault,
+        SavedPhase::Expired,
+        Some(ProgressCode::RecoveryTransferExpired),
+    );
+    assert_eq!(
+        vault.json_status()["recovery_transfer"],
+        progress("expired", Some("recovery_transfer_expired"))
+    );
+}
+
+#[test]
+fn recovery_transfer_status_names_passive_offers_and_requires_selection_on_conflict() {
+    let vault = Vault::with_source("transfer-offers", true);
+    let human = vault.online_status_with_transfer(
+        &[],
+        credentials_core::admin_ops::status_result(&[], &[], 0, false),
+        TransferReply::Answer(transfer_status(
+            vec![offer()],
+            true,
+            progress("waiting", None),
+        )),
+    );
+    assert!(
+        human.contains("Your other computers keep different recovery keys."),
+        "{human}"
+    );
+    assert!(
+        human.contains("select a recovery key ID with --expect-id"),
+        "{human}"
+    );
+    assert!(human.lines().any(|line| line == format!(
+        "Recovery key available (names used here): Studio-2 (aaaaaaaa) to Home (cccccccc), key ID {TRANSFER_KEY}."
+    )), "{human}");
+    assert!(human.contains("filed and waiting for approval"), "{human}");
+    assert!(
+        !human.contains("45000") && !human.contains("newer"),
+        "{human}"
+    );
+}
+
+#[test]
+fn recovery_transfer_status_omits_invalid_offers() {
+    let vault = Vault::with_source("transfer-invalid-offers", true);
+    let mut invalid_id = offer();
+    invalid_id["recovery_key_id"] = json!("not-a-key-id");
+    let mut invalid_name = offer();
+    invalid_name["sender"]["name"] = json!("Studio\n\x1b[2J");
+    let human = vault.online_status_with_transfer(
+        &[],
+        credentials_core::admin_ops::status_result(&[], &[], 0, false),
+        TransferReply::Answer(transfer_status(
+            vec![invalid_id, offer(), invalid_name],
+            false,
+            Value::Null,
+        )),
+    );
+    let lines: Vec<_> = human
+        .lines()
+        .filter(|line| line.starts_with("Recovery key available"))
+        .collect();
+    assert_eq!(lines, [format!(
+        "Recovery key available (names used here): Studio-2 (aaaaaaaa) to Home (cccccccc), key ID {TRANSFER_KEY}."
+    )]);
+}
+
+#[test]
+fn recovery_transfer_answer_names_the_giver_without_changing_json() {
+    let vault = Vault::with_source("transfer-answer", true);
+    let run = |json_output: bool, local_desktop: bool, phone: bool| {
+        let mut args = vec!["recovery-key", "import", "--from-other-computer"];
+        if json_output {
+            args.push("--json");
+        }
+        let output = vault.run_on_route(
+            &args,
+            transfer_status(vec![offer()], false, Value::Null),
+            TransferReply::Answer(
+                json!({"result":"started", "transfer": waiting(local_desktop, phone)}),
+            ),
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        (String::from_utf8(output.stdout).unwrap(), stderr)
+    };
+
+    let sentence = "Answer on Studio (aaaaaaaa).";
+    let (stdout, stderr) = run(false, true, false);
+    assert!(stdout.lines().any(|line| line == sentence), "{stdout}");
+    assert!(!stderr.contains(sentence), "{stderr}");
+    let (desktop_json, stderr) = run(true, true, false);
+    assert!(stderr.lines().any(|line| line == sentence), "{stderr}");
+    for (local_desktop, sentence) in [
+        (false, "Answer on a phone connected to Studio (aaaaaaaa)."),
+        (
+            true,
+            "Answer on Studio (aaaaaaaa) or on a phone connected to it.",
+        ),
+    ] {
+        let (phone_json, stderr) = run(true, local_desktop, true);
+        assert!(stderr.lines().any(|line| line == sentence), "{stderr}");
+        assert_eq!(desktop_json, phone_json);
+    }
+    let receipt: Value = serde_json::from_str(&desktop_json).unwrap();
+    let waiting_sample = include_str!("fixtures/recovery-transfer-v1/cli-results.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["case"] == "waiting")
+        .unwrap();
+    assert_eq!(receipt, waiting_sample["stdout"]);
+}
+
+#[test]
+fn recovery_transfer_status_says_where_to_answer_the_current_request() {
+    let vault = Vault::with_source("transfer-status-answer", true);
+    let run = |transfer| {
+        let mut reply = transfer_status(vec![offer()], false, progress("waiting", None));
+        reply["transfer"] = transfer;
+        vault.online_status_with_transfer(
+            &[],
+            credentials_core::admin_ops::status_result(&[], &[], 0, false),
+            TransferReply::Answer(reply),
+        )
+    };
+    for (local_desktop, phone, sentence) in [
+        (true, false, "Answer on Studio (aaaaaaaa)."),
+        (
+            false,
+            true,
+            "Answer on a phone connected to Studio (aaaaaaaa).",
+        ),
+        (
+            true,
+            true,
+            "Answer on Studio (aaaaaaaa) or on a phone connected to it.",
+        ),
+    ] {
+        let human = run(waiting(local_desktop, phone));
+        assert!(human.lines().any(|line| line == sentence), "{human}");
+    }
+    let mut stale = waiting(true, true);
+    stale["request_id"] = json!("f".repeat(32));
+    let human = run(stale);
+    assert!(!human.contains("Answer on"), "{human}");
+}
+
+#[test]
+fn recovery_transfer_status_explains_failed_interrupted_and_declined_requests() {
+    let vault = Vault::with_source("transfer-status-next", true);
+    for (state, code, sentence, ask_again) in [
+        ("failed", "store_error", "The vault couldn't read or save the data it needed. Run `ck doctor` before trying again. (store_error)", false),
+        ("interrupted", "recovery_transfer_interrupted", "The vault restarted before the request finished.", true),
+        ("declined", "recovery_transfer_declined", "The request was declined. Nothing changed on this computer.", true),
+    ] {
+        let human = vault.online_status_with_transfer(
+            &[],
+            credentials_core::admin_ops::status_result(&[], &[], 0, false),
+            TransferReply::Answer(transfer_status(vec![], false, progress(state, Some(code)))),
+        );
+        assert!(human.contains(sentence), "{human}");
+        assert_eq!(
+            human.contains("Run `ck auth recovery-key import --from-other-computer` to ask again."),
+            ask_again,
+            "{human}"
+        );
     }
 }
 
@@ -231,6 +579,7 @@ fn status_names_a_login_that_could_not_be_renewed_for_more_than_a_day() {
         token_url: "https://mcp.example.test/token".into(),
         client_id: None,
         client_secret: None,
+        mcp_token_auth: None,
         service_resource: None,
         scopes: Vec::new(),
     };

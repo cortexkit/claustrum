@@ -1777,6 +1777,7 @@ mod get_scoped_tests {
                         token_url: String::new(),
                         client_id: own_client.map(|_| "test-client".to_owned()),
                         client_secret: own_client.map(|_| "test-client-secret".to_owned().into()),
+                        mcp_token_auth: None,
                         service_resource: None,
                         scopes: own_client
                             .map(|provider| {
@@ -2472,6 +2473,7 @@ pub struct ReadSurface {
     engine: Arc<RefreshEngine>,
     fleet_record_guard: Option<credentials_core::fleet_record_guard::FleetRecordGuard>,
     pub(crate) fleet_carrier: crate::callosum_fleet::Carrier,
+    pub(crate) recovery_transfer_peers: Arc<crate::recovery_transfer::PeerEvidence>,
     pub(crate) approver_key: crate::approver_key::Keeper,
     /// Stands in for Agents and Projects when a question needs a Fonso's name.
     #[cfg(test)]
@@ -3284,6 +3286,7 @@ impl ReadSurface {
             engine,
             fleet_record_guard: None,
             fleet_carrier: crate::callosum_fleet::Carrier::default(),
+            recovery_transfer_peers: Arc::default(),
             approver_key: crate::approver_key::Keeper::default(),
             #[cfg(test)]
             fonsos: OnceLock::new(),
@@ -3387,19 +3390,25 @@ impl ReadSurface {
             .recovery_health_details
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let no_key =
-            no_key.then(
-                || match self.fleet_recovery.get().and_then(|fleet| fleet.status().0) {
-                    Some(id) => (
-                        "recovery_key_elsewhere",
-                        Cow::Owned(credentials_core::recovery::use_fleet_key(&id)),
-                    ),
-                    None => (
-                        "recovery_key_absent",
-                        Cow::Borrowed(crate::recovery_create_route::NO_KEY_DETAIL),
-                    ),
-                },
-            );
+        let (fleet_id, conflict) = self
+            .fleet_recovery
+            .get()
+            .map(|fleet| fleet.status())
+            .unwrap_or_default();
+        let different_key = !conflict && fleet_id.as_ref().is_some_and(|fleet_id| {
+            matches!(self.store().confirmed_recovery_key_state(),
+                Ok(credentials_core::recovery::ConfirmedRecoveryKeyState::Readable(id)) if &id != fleet_id)
+        });
+        let no_key = no_key.then(|| match fleet_id {
+            Some(id) => (
+                "recovery_key_elsewhere",
+                Cow::Owned(credentials_core::recovery::use_fleet_key(&id)),
+            ),
+            None => (
+                "recovery_key_absent",
+                Cow::Borrowed(crate::recovery_create_route::NO_KEY_DETAIL),
+            ),
+        });
         let earlier = self
             .earlier_recovery_key
             .lock()
@@ -3416,6 +3425,12 @@ impl ReadSurface {
             }),
             no_key,
             earlier.map(|text| ("earlier_recovery_key", Cow::Owned(text))),
+            different_key.then_some((
+                "recovery_key_differs_from_fleet",
+                Cow::Borrowed(
+                    "your other computers keep a different recovery key: see ck auth status",
+                ),
+            )),
         ]
         .into_iter()
         .flatten()
@@ -6213,6 +6228,7 @@ mod error_class_tests {
             section("## 19c. Desktop recovery-key creation"),
             section("## 19e. Desktop recovery-key import"),
             section("## 19f. Desktop password recovery files"),
+            section("## 19i. Local recovery transfers (`recovery-key-transfer/v1`)"),
             section("## 20. `operator.op`"),
             section("## 21. `login.start`"),
             section("## 22. Desktop key creation"),

@@ -16,7 +16,7 @@ use credentials_core::{
     store::vault_never_held_anything,
     usable::{open_store_read_only, read_db_key_id_read_only},
 };
-use resolver::{aside_folder, shell_quoted};
+use resolver::{aside_folder, shell_quoted, Custody, CustodyOperation};
 use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -46,6 +46,7 @@ pub(crate) struct Place<'a> {
 impl Place<'_> {
     /// Look at the vault that is where the backup's vault belongs.
     pub(crate) fn look_at_vault(&self) -> Result<Room, CliError> {
+        let custody = self.legacy_custody()?;
         let _lease = stopped_vault(self.data_dir)?;
         // A key file that is there belongs to this vault or to another one, and it stays.
         if let Some(path) = self.key_path.filter(|path| path.symlink_metadata().is_ok()) {
@@ -53,6 +54,9 @@ impl Place<'_> {
         }
         // This vault's own key moves with it. A store that is shut is found out now.
         self.look_at_key_store()?;
+        custody
+            .recheck(self.data_dir)
+            .map_err(CliError::MasterKey)?;
         if vault_never_held_anything(self.data_dir) {
             return Ok(Room::Vault { empty: true });
         }
@@ -66,12 +70,19 @@ impl Place<'_> {
     /// Look at the key store when no vault is there. A key in it belongs to a vault that
     /// was moved away by hand.
     pub(crate) fn look_at_key(&self) -> Result<Room, CliError> {
+        let custody = self.legacy_custody()?;
         if self.key_path.is_some() {
             // It may hold the backup's own key. `check_key_file_is_for` finds that out.
             return Ok(Room::Free);
         }
-        resolver::finish_setting_aside(self.data_dir).map_err(CliError::MasterKey)?;
-        if !self.look_at_key_store()? {
+        custody
+            .finish_setting_aside()
+            .map_err(CliError::MasterKey)?;
+        let occupied = self.look_at_key_store()?;
+        custody
+            .recheck(self.data_dir)
+            .map_err(CliError::MasterKey)?;
+        if !occupied {
             return Ok(Room::Free);
         }
         if self.options.has_flag("--set-aside") {
@@ -80,8 +91,25 @@ impl Place<'_> {
         Err(RecoveryRefusal::KeyStoreOccupied.with_detail(self.ways(left_key(self.data_dir))))
     }
 
+    fn legacy_custody(&self) -> Result<Custody, CliError> {
+        let custody = crate::custody_for(self.data_dir);
+        custody
+            .require_legacy(
+                self.key_path.is_some() || crate::non_empty_env("CK_MASTER_KEY_PATH").is_some(),
+                CustodyOperation::Recovery,
+            )
+            .map_err(CliError::MasterKey)?;
+        Ok(custody)
+    }
+
     /// Whether a key is stored for this folder. An error if the recovered key couldn't be.
     fn look_at_key_store(&self) -> Result<bool, CliError> {
+        crate::guard_custody(
+            self.data_dir,
+            self.key_path,
+            resolver::CustodyOperation::Recovery,
+        )
+        .map_err(CliError::MasterKey)?;
         if self.key_path.is_some() {
             return Ok(false);
         }
@@ -91,6 +119,9 @@ impl Place<'_> {
             // The person can give a password, which is asked for when the key is stored.
             Err(RecoveryCustodyError::Unavailable) if asks_for_password() => Ok(false),
             Err(RecoveryCustodyError::Unavailable) => Err(key_store_unavailable(None)),
+            Err(error @ RecoveryCustodyError::CustodyChanged) => {
+                Err(crate::recovery_cli::scoped_custody_error(error))
+            }
         }
     }
 
@@ -177,6 +208,13 @@ impl Place<'_> {
 impl Room {
     /// Move aside what stands in the place, and say where it is now.
     pub(crate) fn make(self, data_dir: &Path) -> Result<(), CliError> {
+        let custody = crate::custody_for(data_dir);
+        custody
+            .require_legacy(
+                crate::non_empty_env("CK_MASTER_KEY_PATH").is_some(),
+                CustodyOperation::Recovery,
+            )
+            .map_err(CliError::MasterKey)?;
         let date = today();
         match self {
             Room::Free => {}
@@ -190,10 +228,11 @@ impl Room {
                     )));
                 }
                 if empty {
-                    return set_empty_vault_aside(data_dir, lease);
+                    return set_empty_vault_aside(&custody, lease);
                 }
                 let password = has_password(data_dir);
-                let aside = resolver::set_vault_aside(data_dir, &date, lease, false)
+                let aside = custody
+                    .set_vault_aside(&date, lease, false)
                     .map_err(CliError::MasterKey)?;
                 let key = shell_quoted(&key_folder(&aside));
                 let aside = shell_quoted(&aside);
@@ -212,8 +251,7 @@ impl Room {
                 }
             }
             Room::Key => {
-                let aside =
-                    resolver::set_key_aside(data_dir, &date).map_err(CliError::MasterKey)?;
+                let aside = custody.set_key_aside(&date).map_err(CliError::MasterKey)?;
                 eprintln!(
                     "The key that was kept here now belongs to {}. Put the files of the vault you moved into that folder, and it opens there.",
                     shell_quoted(&aside)
@@ -224,9 +262,10 @@ impl Room {
     }
 }
 
-fn set_empty_vault_aside(data_dir: &Path, lease: StoreLease) -> Result<(), CliError> {
-    let aside =
-        resolver::set_vault_aside(data_dir, &today(), lease, true).map_err(CliError::MasterKey)?;
+fn set_empty_vault_aside(custody: &Custody, lease: StoreLease) -> Result<(), CliError> {
+    let aside = custody
+        .set_vault_aside(&today(), lease, true)
+        .map_err(CliError::MasterKey)?;
     let aside = shell_quoted(&aside);
     eprintln!("The empty vault that was here is now in {aside}.");
     Ok(())
@@ -235,6 +274,7 @@ fn set_empty_vault_aside(data_dir: &Path, lease: StoreLease) -> Result<(), CliEr
 /// A vault that never held anything, in whose place `bootstrap` makes a new one.
 pub(crate) struct EmptyVault {
     pub(crate) data_dir: PathBuf,
+    custody: Custody,
 }
 
 impl EmptyVault {
@@ -243,10 +283,17 @@ impl EmptyVault {
     pub(crate) fn find(data_dir: &Path, key_paths: &[PathBuf]) -> Result<Option<Self>, CliError> {
         let data_dir =
             std::path::absolute(data_dir).map_err(|error| CliError::Io(error.to_string()))?;
+        let custody = crate::custody_for(&data_dir);
+        crate::guard_scoped_move(&custody, true)?;
+        custody
+            .require_legacy(!key_paths.is_empty(), CustodyOperation::Normal)
+            .map_err(CliError::MasterKey)?;
         let store = store_path_in(&data_dir).symlink_metadata();
         if store.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
             // An earlier run may have stopped after the move and before it removed the key.
-            resolver::finish_setting_aside(&data_dir).map_err(CliError::MasterKey)?;
+            custody
+                .finish_setting_aside()
+                .map_err(CliError::MasterKey)?;
             return Ok(None);
         }
         let _lease = stopped_vault(&data_dir)?;
@@ -259,7 +306,7 @@ impl EmptyVault {
                 return Err(key_file_in_use(path));
             }
         }
-        Ok(Some(Self { data_dir }))
+        Ok(Some(Self { data_dir, custody }))
     }
 
     /// A folder that isn't there yet, to ask where a new vault would keep its key. Asking
@@ -271,14 +318,19 @@ impl EmptyVault {
     /// Move the vault with its key aside, and say where it is now. Everything else that
     /// can refuse comes before this.
     pub(crate) fn set_aside(&self) -> Result<(), CliError> {
+        self.custody
+            .recheck(&self.data_dir)
+            .map_err(CliError::MasterKey)?;
         let lease = stopped_vault(&self.data_dir)?;
         // Something may have come into it since the first look.
         if !vault_never_held_anything(&self.data_dir) {
             return Err(CliError::VaultNotEmpty);
         }
-        set_empty_vault_aside(&self.data_dir, lease)?;
+        set_empty_vault_aside(&self.custody, lease)?;
         // A key that could not be removed would be taken for the new vault's.
-        resolver::finish_setting_aside(&self.data_dir).map_err(CliError::MasterKey)
+        self.custody
+            .finish_setting_aside()
+            .map_err(CliError::MasterKey)
     }
 }
 
@@ -292,6 +344,8 @@ pub(crate) fn check_key_file_is_for(
     let Some(path) = key_path else {
         return Ok(());
     };
+    crate::guard_custody(data_dir, Some(path), resolver::CustodyOperation::Recovery)
+        .map_err(CliError::MasterKey)?;
     let sealed_under = open_store_read_only(store)
         .ok()
         .and_then(|conn| read_db_key_id_read_only(&conn));
@@ -384,7 +438,8 @@ fn stopped_vault(data_dir: &Path) -> Result<StoreLease, CliError> {
 /// record of where its key is, so the key itself is looked for.
 fn has_password(data_dir: &Path) -> bool {
     matches!(
-        resolver::key_source_with_overrides(data_dir, None, None),
+        crate::guard_custody(data_dir, None, resolver::CustodyOperation::Normal)
+            .and_then(|()| resolver::key_source_with_overrides(data_dir, None, None)),
         Ok(KeySource::Password)
     )
 }

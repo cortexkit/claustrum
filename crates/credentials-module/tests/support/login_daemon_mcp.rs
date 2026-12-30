@@ -83,9 +83,9 @@ impl StandIn {
                     match key.to_ascii_lowercase().as_str() {
                         "content-length" => length = value.trim().parse().unwrap(),
                         "content-type" => request.content_type = value.trim().to_owned(),
-                        "authorization" => request
+                        "authorization" | "user-agent" => request
                             .headers
-                            .push(("authorization".into(), value.trim().into())),
+                            .push((key.to_ascii_lowercase(), value.trim().into())),
                         _ => (),
                     }
                 }
@@ -344,6 +344,104 @@ async fn generic_mcp_document_start_and_refresh_use_the_public_document_client()
     let refresh = params(&requests[5].body);
     assert_eq!(refresh["grant_type"], "refresh_token");
     assert_eq!(refresh["refresh_token"], refresh_token);
+}
+
+#[tokio::test]
+async fn generic_mcp_post_secret_is_sealed_used_only_at_token_and_can_expire() {
+    let cases: Value = serde_json::from_slice(include_bytes!(
+        "../../../claustrum-providers/tests/fixtures/generic-mcp-discovery/dynamic-registration-cases.json"
+    )).unwrap();
+    let registration = &cases["coda"]["reply"];
+    let secret = registration["client_secret"].as_str().unwrap();
+    let client = registration["client_id"].as_str().unwrap();
+    let http = Arc::new(FixtureTransport::new(
+        document_discovery_replies(DOCUMENT_RESOURCE, DOCUMENT_ISSUER, true)
+            .into_iter()
+            .enumerate()
+            .map(|(index, reply)| {
+                if index == 2 {
+                    let mut metadata: Value = serde_json::from_slice(&reply.body).unwrap();
+                    metadata["client_id_metadata_document_supported"] = json!(false);
+                    Ok(provider_reply(200, metadata))
+                } else {
+                    Ok(reply)
+                }
+            })
+            .chain([
+                Ok(provider_reply(201, registration.clone())),
+                Ok(provider_reply(200, json!({"access_token":"inert-access", "refresh_token":"inert-refresh", "expires_in":3456}))),
+                Ok(provider_reply(200, json!({"access_token":"inert-rotation", "expires_in":3600}))),
+                Ok(provider_reply(401, json!({"error":"invalid_client", "error_description":secret}))),
+            ])
+            .collect(),
+    ));
+    let rig = rig(TestHooks {
+        transport: Some(http.clone()),
+        ..Default::default()
+    });
+    bind_desktop(&rig).await;
+    let credential_id = "oauth:mcp:mcp.example.test";
+    let start = call(
+        &rig,
+        "login.start",
+        json!({"provider":"mcp", "resource":DOCUMENT_RESOURCE, "replace":false}),
+    )
+    .await;
+    assert!(!start.to_string().contains(secret));
+    finish_sign_in(&rig, start, credential_id).await;
+    let record = rig.store.get(credential_id).unwrap();
+    assert!(!format!("{record:?}").contains(secret));
+    let oauth = record.oauth.unwrap();
+    assert!(!format!("{oauth:?}").contains(secret));
+    assert!(oauth
+        .client_secret
+        .as_ref()
+        .is_some_and(|s| s.expose() == secret));
+
+    let engine = RefreshEngine::new(
+        rig.store.clone(),
+        registered_refresh_adapters(Default::default()),
+        http.clone(),
+    );
+    assert!(engine
+        .get_with_refresh_status(credential_id, None, true)
+        .await
+        .is_ok());
+    let expired = engine
+        .get_with_refresh_status(credential_id, None, true)
+        .await
+        .err()
+        .unwrap();
+    assert!(!format!("{expired} {expired:?}").contains(secret));
+    assert_eq!(
+        rig.store.meta(credential_id).unwrap().state,
+        credentials_core::store::RecordState::NeedsReauth
+    );
+
+    let requests = http.requests();
+    assert_eq!(requests.len(), 7);
+    let dcr: Value = serde_json::from_slice(&requests[3].body).unwrap();
+    assert_eq!(dcr["token_endpoint_auth_method"], "none");
+    let token_url = format!("{DOCUMENT_ISSUER}/discovered-token");
+    for request in &requests[..4] {
+        assert_ne!(request.url, token_url);
+        assert!(!String::from_utf8_lossy(&request.body).contains(secret));
+    }
+    for (request, grant) in
+        requests[4..]
+            .iter()
+            .zip(["authorization_code", "refresh_token", "refresh_token"])
+    {
+        assert_eq!(request.url, token_url);
+        assert!(!request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
+        let body = params(&request.body);
+        assert_eq!(body["grant_type"], grant);
+        assert_eq!(body["client_id"], client);
+        assert!(body.get("client_secret").is_some_and(|s| s == secret));
+    }
 }
 
 /// OAuth lets a server leave out the refresh token. The login then works until its token
@@ -878,6 +976,14 @@ async fn generic_mcp_desktop_uses_the_resource_hint_for_registration_token_and_r
         json!([query["redirect_uri"]])
     );
     assert_eq!(registration["scope"], "read write");
+    assert!(requests.iter().enumerate().all(|(index, request)| {
+        // This GET represents the person's browser, not the vault.
+        let agent = request
+            .headers
+            .iter()
+            .find(|(name, _)| name == "user-agent");
+        agent.map(|(_, value)| value.as_str()) == (index != 4).then_some("CortexKit")
+    }));
     let exchange = params(&requests[5].body);
     let verifier_hash =
         URL_SAFE_NO_PAD.encode(Sha256::digest(exchange["code_verifier"].as_bytes()));
@@ -887,7 +993,7 @@ async fn generic_mcp_desktop_uses_the_resource_hint_for_registration_token_and_r
         assert_eq!(request.url, format!("{origin}/token"));
         assert_eq!(body["resource"], resource);
         assert_eq!(body["client_id"], "public-mcp");
-        assert!(request.headers.is_empty());
+        assert_eq!(request.headers, [("user-agent".into(), "CortexKit".into())]);
         assert!(!body.contains_key("client_secret"));
     }
     assert_eq!(params(&requests[6].body)["grant_type"], "refresh_token");
@@ -911,6 +1017,7 @@ async fn generic_mcp_desktop_refuses_a_different_resource_for_the_same_id_before
             token_url: "https://server.example.test/token".into(),
             client_id: Some("public-client".into()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         },

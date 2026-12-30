@@ -533,36 +533,53 @@ pub(super) fn load_retained(conn: &Connection, key: &MasterKey) -> rusqlite::Res
         "SELECT fingerprint, stream_key, floor, envelope, corrupt FROM sync_retained_lists
          ORDER BY fingerprint",
     )?;
-    let rows = stmt.query_map([], |row| {
-        let fingerprint: String = row.get(0)?;
-        let stream_key = row.get(1)?;
-        let floor = generation(&row.get::<_, String>(2)?)
-            .ok_or_else(|| rusqlite_err("invalid retained sync floor"))?;
-        let blob: Vec<u8> = row.get(3)?;
-        let corrupt: bool = row.get(4)?;
-        let list = if corrupt {
-            None
-        } else {
-            let binding = retained_binding_id(&fingerprint);
-            envelope::open(
-                key,
-                &blob,
-                &RecordBinding {
-                    credential_id: &binding,
-                    record_version: 1,
-                },
-            )
-            .ok()
-            .and_then(|bytes| List::decode_retained(&bytes))
-        };
-        Ok(Retained {
-            fingerprint,
-            stream_key,
-            floor,
-            list,
-        })
-    })?;
+    let rows = stmt.query_map([], |row| decode_retained_row(row, key))?;
     rows.collect()
+}
+
+pub(super) fn load_retained_peer(
+    conn: &Connection,
+    key: &MasterKey,
+    fingerprint: &str,
+    stream_key: &str,
+) -> rusqlite::Result<Option<Retained>> {
+    conn.query_row(
+        "SELECT fingerprint, stream_key, floor, envelope, corrupt FROM sync_retained_lists
+         WHERE fingerprint = ?1 AND stream_key = ?2",
+        params![fingerprint, stream_key],
+        |row| decode_retained_row(row, key),
+    )
+    .optional()
+}
+
+fn decode_retained_row(row: &rusqlite::Row<'_>, key: &MasterKey) -> rusqlite::Result<Retained> {
+    let fingerprint: String = row.get(0)?;
+    let stream_key = row.get(1)?;
+    let floor = generation(&row.get::<_, String>(2)?)
+        .ok_or_else(|| rusqlite_err("invalid retained sync floor"))?;
+    let blob: Vec<u8> = row.get(3)?;
+    let corrupt: bool = row.get(4)?;
+    let list = if corrupt {
+        None
+    } else {
+        let binding = retained_binding_id(&fingerprint);
+        envelope::open(
+            key,
+            &blob,
+            &RecordBinding {
+                credential_id: &binding,
+                record_version: 1,
+            },
+        )
+        .ok()
+        .and_then(|bytes| List::decode_retained(&bytes))
+    };
+    Ok(Retained {
+        fingerprint,
+        stream_key,
+        floor,
+        list,
+    })
 }
 
 fn seal_retained_list(
@@ -1487,6 +1504,10 @@ impl EncryptedStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod copies {
+        include!("store_sync_copies_tests.rs");
+    }
     use crate::store::{
         sync_local::tests::{count, item_meta},
         taxonomy_tests::rig,
@@ -2929,6 +2950,7 @@ mod tests {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             },

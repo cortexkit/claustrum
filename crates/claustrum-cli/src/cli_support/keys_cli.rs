@@ -5,14 +5,14 @@ use crate::cli_support::report::{reportln, requiredln};
 use super::{
     cli_support::make_room::EmptyVault, commit_admin, descriptor_for, has_flag, key_cli,
     non_empty_env, open_admin_store, open_sqlite, parse_credential_id, recovery_cli, required,
-    resolve_data_dir, resolve_store_key, resolver, resolver_config, store_op, store_path,
-    AdminAuditOp, AdminOpBody, AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs,
-    KeySource, MasterKey, MasterKeyError, ParsedOptions, ResolverConfig, StoreMode, StoreOpError,
-    SystemRandom, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    resolve_store_key, resolver, resolver_config, store_op, store_path, AdminAuditOp, AdminOpBody,
+    AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs, KeySource, MasterKey,
+    MasterKeyError, ParsedOptions, ResolverConfig, StoreMode, StoreOpError, SystemRandom,
+    VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use base64::Engine;
 use credentials_core::signing::PublicKey;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(super) const REPLACE_EMPTY_FLAG: &str = "--replace-empty";
 
@@ -25,14 +25,25 @@ recovery key brings the vault back. Make one now: ck auth recovery-key create";
 
 /// The vault that `--replace-empty` replaces, if the flag is given and a vault is there.
 pub(super) fn vault_to_replace(
-    globals: &ParsedOptions,
+    data_dir: &Path,
     options: &ParsedOptions,
     key_paths: &[PathBuf],
 ) -> Result<Option<EmptyVault>, CliError> {
     if !options.has_flag(REPLACE_EMPTY_FLAG) {
         return Ok(None);
     }
-    EmptyVault::find(&resolve_data_dir(globals)?.0, key_paths)
+    EmptyVault::find(data_dir, key_paths)
+}
+
+pub(super) fn bootstrap_custody(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+) -> Result<(PathBuf, resolver::Custody), CliError> {
+    let (data_dir, explicit) = crate::requested_data_dir(globals);
+    let custody = crate::custody_for(&data_dir);
+    crate::guard_scoped_move(&custody, options.has_flag(REPLACE_EMPTY_FLAG))?;
+    crate::check_roaming_data_dir(globals, &data_dir, explicit)?;
+    Ok((data_dir, custody))
 }
 
 /// The key files that `--key-path` and `CK_MASTER_KEY_PATH` name.
@@ -46,16 +57,28 @@ pub(super) fn cmd_bootstrap(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
-    let (data_dir, _) = resolve_data_dir(globals)?;
+    let (data_dir, custody) = bootstrap_custody(globals, options)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
-    let empty = vault_to_replace(globals, options, &named_key_files(globals))?;
+    if custody.scope().is_some() {
+        return cmd_scoped_bootstrap(&custody, key_path.as_deref(), options, None);
+    }
+    custody
+        .require_legacy(
+            key_path.is_some() || non_empty_env("CK_MASTER_KEY_PATH").is_some(),
+            resolver::CustodyOperation::Normal,
+        )
+        .map_err(CliError::MasterKey)?;
+    let empty = vault_to_replace(&data_dir, options, &named_key_files(globals))?;
     // Before the store is opened, which makes the vault's folder: if only a password is
     // left, nothing may be written.
-    let place = empty
+    let trial_custody = empty
         .as_ref()
-        .map_or_else(|| data_dir.clone(), EmptyVault::unused_folder);
-    let choice =
-        resolver::choose_key_source(&place, key_path.as_deref()).map_err(CliError::MasterKey)?;
+        .map(|vault| crate::custody_for(&vault.unused_folder()));
+    let choice = trial_custody
+        .as_ref()
+        .unwrap_or(&custody)
+        .choose_legacy(key_path.as_deref())
+        .map_err(CliError::MasterKey)?;
     if options.has_flag("--check") {
         return key_cli::print_choice(&choice, options.has_flag("--json"));
     }
@@ -63,7 +86,9 @@ pub(super) fn cmd_bootstrap(
     if let Some(empty) = empty {
         if let KeySource::OperatorPath { path } = &source {
             recovery_cli::check_key_path(&empty.data_dir, path)?;
-            resolver::try_key_file(&empty.data_dir, path).map_err(CliError::MasterKey)?;
+            custody
+                .try_legacy_key_file(path)
+                .map_err(CliError::MasterKey)?;
         }
         empty.set_aside()?;
     }
@@ -88,7 +113,7 @@ pub(super) fn cmd_bootstrap(
     // non-zero exit means one does not. The key_id is printed either way, which is what
     // lets an operator tell a fresh provision from a pre-existing vault -- the honest
     // difference between the two cases, rather than an exit code carrying it.
-    match resolver::bootstrap(&config) {
+    match custody.bootstrap_legacy(&config) {
         Ok(key) => {
             println!(
                 "provisioned a new master key (key_id {})",
@@ -104,20 +129,105 @@ pub(super) fn cmd_bootstrap(
             // read fails we still exit 0: `KeyAlreadyProvisioned` already proved a key
             // exists, which is the whole postcondition, and downgrading to a failure here
             // would reintroduce the conflation this arm exists to remove.
-            match resolver::resolve(&config, None) {
+            match custody.resolve(&config, None) {
                 Ok(key) => println!(
                     "already provisioned (key_id {}); nothing to do",
                     key.key_id().to_hex()
                 ),
-                Err(e) => println!(
-                    "already provisioned; nothing to do (the key is present but could not \
-                     be read back to name it: {e})"
-                ),
+                Err(e) => {
+                    custody
+                        .recheck(&config.data_dir)
+                        .map_err(CliError::MasterKey)?;
+                    println!(
+                        "already provisioned; nothing to do (the key is present but could not \
+                         be read back to name it: {e})"
+                    );
+                }
             }
             Ok(())
         }
         Err(other) => Err(CliError::MasterKey(other)),
     }
+}
+
+pub(super) fn cmd_scoped_bootstrap(
+    custody: &resolver::Custody,
+    key_path: Option<&Path>,
+    options: &ParsedOptions,
+    password: Option<&dyn Fn() -> Result<resolver::VaultPassword, CliError>>,
+) -> Result<(), CliError> {
+    let explicit_password = password.is_some();
+    let choice = custody
+        .choose_scoped_setup(key_path, explicit_password)
+        .map_err(CliError::MasterKey)?;
+    if options.has_flag("--check") {
+        return key_cli::print_choice(&choice, options.has_flag("--json"));
+    }
+    if !choice.existing && choice.source == Some(KeySource::Password) && password.is_none() {
+        return Err(CliError::PasswordNeeded);
+    }
+
+    let lease = custody
+        .acquire_setup_lease()
+        .map_err(|error| CliError::opening(error, false))?;
+    let plan = custody
+        .plan_scoped_setup(key_path, explicit_password, &lease)
+        .map_err(CliError::MasterKey)?;
+    let password = if plan.needs_password() {
+        Some(password.ok_or(CliError::PasswordNeeded)?()?)
+    } else {
+        None
+    };
+    match plan
+        .finish(password.as_ref())
+        .map_err(CliError::MasterKey)?
+    {
+        resolver::SetupOutcome::Provisioned {
+            source: KeySource::Password,
+            key,
+        } => {
+            super::password_cli::print_provisioned(&key);
+        }
+        resolver::SetupOutcome::Provisioned { source, key } => {
+            println!(
+                "provisioned a new master key (key_id {})",
+                key.key_id().to_hex()
+            );
+            if source == KeySource::SystemCredential {
+                println!("{SYSTEM_KEY_CAN_BE_LOST}");
+            }
+        }
+        resolver::SetupOutcome::Kept {
+            source,
+            key_id: Some(key_id),
+        } => {
+            println!(
+                "already provisioned (key_id {}); kept the existing key in {}",
+                key_id.to_hex(),
+                source.name()
+            );
+            if explicit_password {
+                println!("No new password was set.");
+            }
+        }
+        resolver::SetupOutcome::Kept {
+            source,
+            key_id: None,
+        } => {
+            println!(
+                "already provisioned; kept the existing key in {}\n{}",
+                source.name(),
+                resolver::LOCKED_SENTENCE
+            );
+            if explicit_password {
+                println!("No new password was set.");
+            }
+            if let Some(scope) = custody.scope() {
+                println!("If you forgot the password and this vault has never been keyed, move sealed-key-{scope}.json out of claustrum-key and run `ck auth bootstrap` again.");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Generate and store an Ed25519 signing key without creating a second copy outside
@@ -350,8 +460,9 @@ pub(super) fn cmd_rotate_master_key(global: &GlobalArgs) -> Result<(), CliError>
     let mut store = open_admin_store(global, false, None)?;
     let new_key = MasterKey::generate().map_err(|_| CliError::Io("csprng".to_string()))?;
     let new_key_id = new_key.key_id();
-    let outcome = store.rotate_master_key_offline(
+    let outcome = store.rotate_master_key_with_custody(
         &resolver_config(global),
+        Some(&global.custody),
         new_key,
         |error| eprintln!("{error}"),
         || {

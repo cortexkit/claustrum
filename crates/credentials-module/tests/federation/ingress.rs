@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use claustrum_daemon::test_access::federation::ingress::{
-    project_access_token, OP_CLEAR_CONDITION, OP_REMOTE_TOKEN, OP_REPORT_AUTH_FAILURE,
-    OP_REPORT_CONDITION, OP_TRANSFER_DELIVER, REMOTE_TOKEN_INFO,
+    is_federation_op, project_access_token, OP_CLEAR_CONDITION, OP_RECOVERY_KEY_COLLECT,
+    OP_RECOVERY_KEY_REQUEST, OP_REMOTE_TOKEN, OP_REPORT_AUTH_FAILURE, OP_REPORT_CONDITION,
+    OP_TRANSFER_DELIVER, REMOTE_TOKEN_INFO,
 };
 use claustrum_daemon::test_access::federation::{HomeAnswer, HomeVault, HOME_OP_DEADLINE};
 use credentials_core::audit::{AuditCtx, AuditOp};
@@ -25,7 +26,8 @@ use serde_json::{json, Value};
 use tokio::time::Instant;
 
 use crate::support::{
-    resolved_after_advance, wait_for_signal, wait_until, Held, HomeStore, Reply, TwoVaults,
+    catalogue_kind, resolved_after_advance, wait_for_signal, wait_until, Held, HomeStore, OpKind,
+    Reply, TwoVaults,
 };
 
 const PAIRING: &str = "pair-1";
@@ -241,6 +243,7 @@ fn oauth_record(adapter: &str, access: &str, refresh: &str, secret: Option<&str>
             token_url: "https://token.test/oauth".into(),
             client_id: Some("client".into()),
             client_secret: secret.map(|secret| secret.to_string().into()),
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec![],
         },
@@ -771,6 +774,17 @@ async fn the_allowlist_bearer_params_and_strict_parsing() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn recovery_key_peer_operations_are_allowlisted_with_distinct_carrier_kinds() {
+    assert!(is_federation_op(OP_RECOVERY_KEY_REQUEST));
+    assert!(is_federation_op(OP_RECOVERY_KEY_COLLECT));
+    assert_eq!(
+        catalogue_kind(OP_RECOVERY_KEY_REQUEST),
+        Some(OpKind::Mutate)
+    );
+    assert_eq!(catalogue_kind(OP_RECOVERY_KEY_COLLECT), Some(OpKind::Query));
 }
 
 // ---------------------------------------------------------------------------------

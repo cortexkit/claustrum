@@ -45,6 +45,7 @@ fn build_login(
         token_url,
         client_id: client_id.map(str::to_owned),
         client_secret: None,
+        mcp_token_auth: None,
         service_resource: None,
         scopes: scopes.iter().map(|&scope| scope.to_owned()).collect(),
     };
@@ -418,6 +419,7 @@ mod tests {
                     token_url: url.into(),
                     client_id: client_id.map(String::from),
                     client_secret: None,
+                    mcp_token_auth: None,
                     service_resource: None,
                     scopes: scopes.iter().copied().map(String::from).collect(),
                 },

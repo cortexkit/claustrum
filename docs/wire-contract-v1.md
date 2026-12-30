@@ -4555,6 +4555,91 @@ Error, as described in § 2.
 | `transfer_conflict` | permanent | Existing sender/id with a different body hash. |
 | `transfer_expired` | permanent | Identical resend of an expired transfer. |
 
+### Recovery-key transfer peer messages
+
+These are the v1 message bodies for `federation.recovery_key_request` (mutation)
+and `federation.recovery_key_collect` (query) on `claustrum/vault`. The shared
+codec does not grant transfer authority. Both operations are on the existing
+`vault` share; the carrier must authenticate a currently paired `fed-computer`
+caller. Neither operation takes bearer credentials. The vault checks the offer
+without reserving a request or filing a card. Starting repeats the checks and
+queues filing only after the signed request has been admitted. A request
+mutation never returns a seal, and a collection query neither files a card nor
+grants approval.
+
+An endpoint is exactly `{computer,machine_id,name}`. `computer` is
+`fed-computer:` and the first 16 bytes of SHA-256 of the raw 32-byte Noise
+static public key, in lowercase hex. The two endpoints must differ both by
+`computer` and by `machine_id`; a difference in one is not enough. Display the
+last eight hex characters, or both full 32-character fingerprints if those
+suffixes collide. The giver supplies both cleaned names in the offer. Keep those
+names unchanged in the request, card and seal. Names are for display, not routing.
+
+The mutation carries exactly `{body_b64url,signature_b64url}`. The decoded body
+is JCS with `v:"ck-vault-recovery-request/v1"`, `action`, `request_id`,
+`process_id`, `sender_binding_sha256`, `sender`, `receiver`, `fleet_id`,
+`sender_key_id`, `receiver_key_id`, `recovery_key_id`, `issued_at_ms` and
+`expires_at_ms`. `start` adds `receive_key_b64url` (1,184 ML-KEM public-key bytes
+followed by 32 X25519 public-key bytes); `cancel` and `ack` instead add
+`request_sha256`, the hash of the exact canonical start body alone. Sign using
+the receiver's current vault fleet-record Ed25519 key. The signing input is the
+following ASCII domain, then one NUL byte, then the exact canonical body, with
+no delimiter after it:
+
+| Action | Domain before the NUL |
+|---|---|
+| `start` | `ck-vault-recovery-start/v1` |
+| `cancel` | `ck-vault-recovery-cancel/v1` |
+| `ack` | `ck-vault-recovery-ack/v1` |
+
+The query is either `{action:"offer",recovery_key_id}` or
+`{action:"poll",process_id,request_id,request_sha256,nonce}`. A poll can also
+carry the `card_id` returned in a receipt. In all peer messages, `process_id`
+names the giver's boot, not the receiver's. Requests, nonces, machine IDs, fleets
+and recovery-key IDs are 32 lowercase hex characters; SHA-256 values are 64 and
+the fleet-record key IDs are 16. All base64url is canonical and unpadded. Peer
+signatures are raw 64-byte Ed25519 signatures, not DER.
+
+| Reply | Exact members besides `kind` |
+|---|---|
+| `offer` | `process_id,sender,receiver,fleet_id,recovery_key_id,sender_binding_sha256,issued_at_ms` |
+| `receipt` | `process_id,request_id,request_sha256,state`, plus `nonce` only on a poll reply. `waiting` and `approved` add `card_id,statement_b64url,answer_at`, where `answer_at` is `{phone,local_desktop}` (booleans). `failed` adds `reason` (a peer refusal code). `requesting`, `declined`, `expired`, `cancelled` and `delivered` add nothing. |
+| `sealed` | `context,encapsulation_b64url,ciphertext_b64url,signature_b64url` |
+
+A refusal is instead `{error:{code,class}}`. Permanent codes are
+`invalid_params`, `not_found`, `transfer_version`, `transfer_process_changed`,
+`transfer_binding_changed`, `transfer_request_conflict`, `transfer_expired`,
+`transfer_clock`, `transfer_key_unavailable`, `transfer_no_reader` and
+`transfer_approval_invalid`. Transient codes are `store_error`,
+`transfer_approvals_unavailable`, `transfer_capacity`, `transfer_request_unknown`
+and `transfer_receiver_busy`. Only `transfer_receiver_busy` adds `retry_at_ms`
+inside `error`; it is a hint in the giver's clock, not a local countdown.
+
+The seal's JCS context is its associated data. It contains exactly
+`v:"ck-vault-recovery-delivery/v1"`, `process_id`, `request_id`, `request_sha256`,
+`statement_sha256`, `card_id`, `sender`, `receiver`, `fleet_id`, `recovery_key_id`,
+`nonce`, `issued_at_ms` and `expires_at_ms`. The giver signs JCS
+`{v:"ck-vault-recovery-reply/v1",context,sealed_sha256}` with its current vault
+fleet-record key. `sealed_sha256` covers the 1,120 decoded encapsulation bytes
+and then the 72 decoded ciphertext bytes. Its window is at most 10,000 ms and
+must not extend beyond the signed request end.
+
+The signed request span is positive and at most 3,600,000 ms. A fresh offer,
+unknown start or seal permits 120,000 ms of timestamp skew in either direction,
+inclusive. A repeat with the same known ID and digest does not refresh its times.
+An early cancel may be older while its signed end is still live, but has the
+same bound on a future issue time. The receiver checks the card's positive span
+and end against the signed request's span and end, not the receiver's wall
+clock. The card's issue time is in the giver's clock. Device approval signatures
+are separate from all signatures above: strictly decode the Cingulate statement
+and envelope, and verify P-256 DER over the original envelope bytes against the
+eligible signer's current key. Neither a valid signature nor a receipt alone
+proves that a request is live or approval is authorized.
+
+See `crates/credentials-module/tests/fixtures/recovery-transfer-v1/` for written
+peer message and time samples. They do not establish that recovery transfer is
+enabled or that any phone is eligible to approve it.
+
 ### Federation audit targets
 
 The HMAC chain format is unchanged. `payload_hash` is SHA-256 of compact JSON with fields
@@ -6926,6 +7011,51 @@ No additional fields are accepted. This does not admit a direct caller to the ph
 or desktop route. The operator gets the desktop page, including its expiry sweep and
 current reports from other computers. If the vault cannot identify this computer in
 fleet mode, it refuses the operator read. An incomplete `catch_up` is not an empty list.
+
+##### `secret.copies_check` and `secret.copies`
+
+A vault advertises `secret-copies/v1` in `capabilities.provides`. Both operations are
+queries. They use the `secret.list` gates on the trusted desktop and paired phone
+routes, including the locked-vault response. The terminal sends the same members
+alongside `op` and `v: 2` in an authenticated `admin.op`. Other callers cannot use
+these operations. The phone need not be paired to the computer being removed: the
+pairing that matters is between that computer and the surviving vault.
+
+1. Before removal, send `secret.copies_check` with `{"fingerprint":"<32 lowercase hex>"}`.
+   This is the computer's pairing fingerprint in the surviving vault's current
+   `callosum.paired_devices_read`, not a machine id. The reply is
+   `{"check_id":"<32 lowercase hex>","expires_at_ms":n}`, even if the evidence is empty,
+   or `{"check_id":null,"reason":"not_paired"|"no_list"|"unknown"}`. `not_paired` also
+   covers the surviving computer itself; `no_list` means there is no readable list for
+   the current stream; `unknown` means the vault couldn't establish the pairing or
+   take the check. No saved names are returned at this step.
+2. Only after the account service confirms removal, send `secret.copies` with
+   `{"check_id":"<32 lowercase hex>"}` to the same vault from the same caller class
+   (and the same pairing for a phone). On cancellation, failure or an uncertain result,
+   do not send this request. The vault does not consult the account service's removal
+   history. A successful answer is `{"items":[…],"more":false}`, ordered by domain then
+   name, with up to 200 rows and `more: true` when additional rows matched. An expired,
+   unknown or foreign id answers `{"error":{"code":"check_unknown","class":"permanent"}}`.
+   Successful checks can be read again until they expire. Restart forgets all checks;
+   the vault keeps at most eight, evicting the oldest first. A check lasts at most one
+   hour, on either wall time or running time.
+
+Each item has `domain`, `name`, and `kind`. A `credential` also has `id` as in the
+caller's inventory, and `provider` when that inventory names one. The credential
+kinds are `api_key` and `token_key` (keys to change), `account` (a sign-in to end at
+its provider), and `dsn` and `opaque` (other saved credentials listed by the terminal).
+The `secret` kinds are `agent_api_key`, `site_login`, and `local_program`. Only
+`local_program` has `computer`, the display name for the computer whose program uses
+the password. If a reader doesn't know a kind, show the item's name anyway.
+
+The check uses only the selected peer's own publications and its held receipts for
+this vault's live items, including receipts for older versions. The reply keeps only
+the same rows still visible in the caller's lists. Internal keys, module tokens, and
+logins only lent to a computer are not included. Neither query writes the vault, audit,
+or sync state. These names are a precaution, not proof of use, of a copy of the current
+value, or that removing this computer erased a copy. With names, show “This list may be
+incomplete. Check other computers too.” Without names, show “CortexKit can't tell which
+keys or passwords were on that computer.”
 
 ##### `secret.list` after the switch to fleet permissions
 
@@ -11383,6 +11513,7 @@ once after the answer. It accepts:
 | `fleet-signature/v1`: the signing input of one `fleet-deny-lift/v1` record, with the same signer | the lift's canonical bytes | absent; [`denies`](#taking-back-a-lasting-dont-allow) stands beside it | absent |
 | `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
 | `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
+| `ck-vault-recovery-transfer-envelope/v1` | the one original transfer statement | absent | absent |
 | `ck-tap-key/v1`: the statement about [the key for everyday permissions](#the-key-for-everyday-permissions) | the same bytes as `input` | absent | absent |
 
 To sign a [v3 delete](#deleting-a-password-saved-on-another-computer), supply the
@@ -11392,6 +11523,21 @@ approved with a tap. The vault validates the exact bytes before looking up the
 target's display name, renders [the delete question](#confirming-a-delete-on-another-computer),
 and signs those same bytes. This doesn't change which fingerprint the key can
 sign for or which fingerprint a paired route accepts.
+
+**Giving a recovery key.** Supply the exact canonical transfer envelope as
+`input_b64url`, not a digest or prefixed signing input, and only its original
+statement in `statements_b64url`. All optional members must be absent. The
+envelope names the SHA-256 fingerprint of the vault-held key's raw uncompressed
+65-byte public point. The vault asks at the giving computer only for a matching
+pending request in this process. The question uses the receiving computer's
+name and ID, with both full IDs if their suffixes collide. After confirmation,
+the vault itself reads the bound card by ID. The exact card must still be
+pending and the read must be less than 1,500 ms old when signing. A missing,
+settled or replaced card, an ineligible signer, a request that has ended or any
+extra signing part gives permanent `text_not_signable`. A failed or late read
+other than `elicitation_not_found` gives transient
+`transfer_approvals_unavailable`. Success replies only with `signature_b64url`
+and does not authorize or send a recovery key.
 
 **One card, one check.** For a card with several signed things the person answers
 once and the vault signs once, over the [list text](#one-signature-for-a-whole-card)
@@ -12987,6 +13133,149 @@ changed candidate id or version, is `not_found` permanent.
 Acknowledgment clears the current hand-over condition but keeps its counter
 and does not clear an unreadable retained list.
 
+## 19i. Local recovery transfers (`recovery-key-transfer/v1`)
+
+Use the daemon-stamped, unscoped `operator_app:alfonso-desktop` route. These
+methods are also authenticated direct `admin.op` operations with `v:2`: sign
+the exact operation body with `op` and `v` beside the method's parameters.
+None of the methods has an offline form or changes `recovery.status`. The
+capability also covers the transfer text accepted by `approver.sign`.
+
+**Status.** Send `{}` to read `{boot_id,offers,offers_reason,known,conflict,transfer,giving,progress}`.
+Each offer is `{sender,receiver,recovery_key_id}` and offers are ordered by the
+sender's full `computer` ID. Endpoints are `{computer,machine_id,name}`. Offer
+names are the names on this computer; they are not statements from the giver.
+`known` means every paired computer has a verified key publication, possibly
+empty. `conflict` means two verified IDs differ, even if a computer is not
+eligible to offer its key. With offers, `offers_reason` is null. Otherwise it
+is `computer_removed`, `no_computer`, `unusable`, `no_key` or `unknown`, in that
+order. A refused, timed-out or unready roster read is not proof of absence or
+ineligibility.
+
+`transfer` is null or the latest receiving attempt. Send `{request_id}` to read
+only `{boot_id,transfer}` for that live or retained receiving attempt. IDs
+are 32 lowercase hex characters. An unknown ID returns `request_unknown`.
+Every successful status reply includes the vault process's `boot_id`; no
+refusal includes it.
+
+Send `{start_id}` instead of `{request_id}` to read only
+`{boot_id,question,handoff_age_ms}` for an outstanding or handed-off start call.
+`question` is true from acceptance until the local question is answered or the
+call ends without one. `handoff_age_ms` is null before handoff and thereafter
+the larger of the elapsed time and the nonnegative wall-clock difference.
+This status names no attempt and never substitutes for the reply to the start.
+A call without a handoff, once ended, returns `request_unknown`. The vault
+remembers up to 256 start IDs per process for an hour. Reusing an ID refuses
+the new start and makes timing unavailable for that ID, and an expired ID or
+one from an earlier process returns `request_unknown`.
+
+A receiving attempt is `{request_id,recovery_key_id,sender,receiver,expires_at_ms,state,reason,answer_at,retry_at_ms}`.
+Its state is `requesting`, `waiting`, `approved`, `committing`, `imported`,
+`declined`, `expired`, `cancelled`, `failed` or `unfinished`. Only `waiting`
+means filed and awaiting an answer. `approved` is still cancellable, while
+`committing` is past the last cancellable check. `answer_at` is null until a
+filing receipt supplies `{phone,local_desktop}`. `reason` is null except for
+`failed`, `unfinished` or a cancellation not yet confirmed. `retry_at_ms`
+is null except for `transfer_receiver_busy`, where it is in the giver's clock.
+
+Each `giving` entry is `{request_id,recovery_key_id,receiver,expires_at_ms,state}`.
+Its state is `requesting`, `waiting`, `approved`, `delivered`, `declined`,
+`expired`, `cancelled` or `failed`. After a seal was released, the state stays
+`approved` until the receiver acknowledges delivery, even on cancellation or
+expiry. Giving uses the statement's end. Receiving uses the signed request end
+before it accepts the first statement, and that statement's end thereafter.
+
+`progress` is null or `{request_id,state,expires_at_ms,code?}`. It follows the
+latest in-memory attempt while the vault holds that report: `requesting`,
+`waiting`, `approved`, `committing`, `stored`, `declined`, `expired`, `failed`,
+`cancelled` or `unfinished`. Incomplete cancellation is `cancelled` here.
+Without an in-memory report, the recorded phase and deadline apply: a prior
+request in `requesting` is `interrupted` with `recovery_transfer_interrupted`,
+and a prior `committing` is `unfinished` with `recovery_change_unfinished`.
+The recorded deadline may still be the signed end if the vault stopped after
+accepting a statement but before its next progress write. Status cannot resume,
+authorize or acknowledge a transfer.
+
+**Start.** `recovery.transfer_start {from,expect_id,replace,start_id}` takes the
+full sender `computer` ID, exact recovery key ID, an explicit replacement
+boolean, and a fresh random 32-lowercase-hex call ID. The vault checks the local
+key and obtains an authenticated offer before asking the person on this
+computer. The question uses the giver's offered names. An accepted local
+question hands the attempt over to the vault: `{result:"started",transfer}`
+does not wait for the remote person or promise the card has been filed.
+The same sender, key and replacement intent joins a live attempt without
+another question; different intent is `recovery_busy`. An equal readable key
+returns `{result:"already_kept",recovery_key_id}` without contacting the sender.
+A full start-ID table returns `recovery_busy`; a reused ID returns
+`invalid_params` before any peer work or prompt.
+
+**Cancel.** Send `{request_id}` from the same carrier class that started the
+receiving attempt. An unknown request or another carrier's request returns
+`request_unknown`. Success is `{result,transfer}`. The result is `cancelled`
+if the giver confirms cancellation, `cancelling` if confirmation is pending,
+`committing` if the last cancellable check passed, or `already_final` for a
+finished attempt. On `cancelling`, the transfer retains its previous state
+with `reason:"cancel_unconfirmed"`. A cancellation accepted locally stops
+delivery and import regardless of whether the giver confirms it.
+
+**Refusals.** An authenticated admin call's typed refusal is a normal
+`Response` containing the same refusal as on the desktop carrier. Status and
+cancel errors contain `code` and `class`. Once the start handler runs, its
+errors also contain `origin` (`local` or `sender`) and `prompt_shown`, and
+include `retry_at_ms` only for `transfer_receiver_busy`. A refusal before local
+confirmation does not change the receiving attempt or progress record.
+Failed admin authentication, a locked vault or an admin operation body that
+cannot be decoded still uses an `Error` frame on the admin carrier.
+
+The table covers refusals on the admitted Desktop route. A peer refusal can
+carry any of the peer transfer codes, even when a current peer would not
+normally use that code to answer an offer. The last two columns before the
+explanation apply only to start.
+
+<!-- recovery-transfer-desktop-refusals:begin -->
+| Code | Class | Operations | Start origin | Can show the question | When it happens |
+| --- | --- | --- | --- | --- | --- |
+| `account_password_missing` | `permanent` | start | local | yes | This computer could not ask for confirmation because the account password is missing. |
+| `approval_declined` | `permanent` | start | local | yes | The local confirmation was declined. |
+| `approval_unavailable` | `transient` | start | local | yes | The local confirmation service was unavailable or could not return a usable answer. |
+| `invalid_params` | `permanent` | status, start, cancel | local, sender | no | A request is malformed, a start ID was reused, or the peer refused the offer request as invalid. |
+| `not_found` | `permanent` | start | sender | no | The peer did not expose the requested object on this route. |
+| `recovery_busy` | `transient` | start | local | no | This computer cannot admit another start because an incompatible call, attempt or pending cancellations occupy it, or the start-ID table is full. |
+| `recovery_change_unfinished` | `transient` | start | local | yes | This vault has a pending key change or lost permission to write its store. |
+| `recovery_key_changed` | `permanent` | start | local | yes | The locally kept recovery key changed while start was checking the selection. |
+| `recovery_key_exists` | `permanent` | start | local | no | This computer already keeps a different readable key and replacement was not requested. |
+| `recovery_key_unreadable` | `permanent` | start | local | no | This computer cannot read its kept key and replacement was not requested. |
+| `request_unknown` | `permanent` | status, cancel | — | — | The ID cannot be read or cancelled, including when a different carrier owns the cancellation. |
+| `store_error` | `transient` | status, start, cancel | local, sender | yes (local only) | The local vault could not read or update transfer state, or the sender reported a store failure. |
+| `transfer_approval_invalid` | `permanent` | start | sender | no | The peer rejected the proof of approval for the transfer. |
+| `transfer_approvals_unavailable` | `transient` | start | sender | no | The peer could not use its approval service. |
+| `transfer_binding_changed` | `permanent` | start | sender | no | The peer found that the paired computer or bound signing key had changed. |
+| `transfer_capacity` | `transient` | start | sender | no | The peer has no room for another transfer. |
+| `transfer_clock` | `permanent` | start | sender | no | The sender's offer or the peer's view of the request is outside the acceptable clock skew. |
+| `transfer_computer_removed` | `permanent` | start | local | yes | This computer was removed from the account. |
+| `transfer_expired` | `permanent` | start | sender | no | The peer found that the transfer deadline had passed. |
+| `transfer_key_unavailable` | `permanent` | start | sender | no | The peer cannot provide the requested recovery key. |
+| `transfer_name_unusable` | `permanent` | start | sender | no | The offered name cannot be used to form the local confirmation question. |
+| `transfer_no_reader` | `permanent` | start | sender | no | The peer has no eligible way for a person to answer its approval question. |
+| `transfer_process_changed` | `permanent` | start | sender | no | The peer does not recognize the selected vault process. |
+| `transfer_receiver_busy` | `transient` | start | sender | no | The sender already has a live reservation for this receiver and supplies an earliest retry time. |
+| `transfer_reply_invalid` | `permanent` | start | sender | no | The sender's reply could not be decoded or did not match the selected offer. |
+| `transfer_request_conflict` | `permanent` | start | sender | no | The peer found a different transfer under the same request ID. |
+| `transfer_request_unknown` | `transient` | start | sender | no | The peer did not have the requested transfer. |
+| `transfer_sender_changed` | `permanent` | start | sender | yes | The sender's binding no longer matches the pairing, keys or roster evidence used to select it. |
+| `transfer_sender_unavailable` | `transient` | start | sender | no | The sender or the route to it did not answer in time or was not available. |
+| `transfer_version` | `permanent` | start | sender | no | The peer does not support the transfer protocol version in the request. |
+| `vault_locked` | `transient` | status, start, cancel | absent | no | The closed vault refused the call before running the transfer handler. |
+| `vault_update_needed` | `permanent` | start | sender | no | The sender does not expose the required transfer operation. |
+<!-- recovery-transfer-desktop-refusals:end -->
+
+A closed vault does not ask a question or include `origin` or `prompt_shown` in
+its Desktop start reply, so an app must not require `origin`. An app must handle
+an unknown refusal code according to its `class`.
+
+[Pinned refusal frame bodies](../crates/credentials-module/tests/fixtures/recovery-transfer-v1/local-refusal-frames.jsonl)
+are listed one body per line, without the frame header or line terminator.
+
 ## 20. `operator.op` — desktop vault operations
 
 The vault reads `RouteBindPeer.operator_app` (`operator-app/v1`). Its desktop
@@ -14180,14 +14469,23 @@ including on private networks. HTTP is allowed only at `127.0.0.1`, `[::1]`, or
 userinfo or a fragment. Discovery refuses a redirect to a different host and
 uses the vault HTTP client's response size and request time limits.
 
-The vault probes the server with an unauthenticated POST. It checks a 401 Bearer
+The vault probes the server with an unauthenticated POST and sends
+`User-Agent: CortexKit` on MCP OAuth requests. It checks a usable 401 Bearer
 challenge's `resource_metadata` URL first, then the path-aware and root RFC 9728
-well-known URLs. If a document is found, its `resource` must name this server (see
-below) and the first `authorization_servers` entry supplies the issuer. The vault checks
-path-aware then root RFC 8414 metadata and requires exact issuer equality. If no
-protected-resource document exists, it uses root RFC 8414 metadata on the
-server's origin. A challenge `scope` takes precedence over space-joined protected-
-resource `scopes_supported`; when neither is available, no scope is sent.
+well-known URLs. An unreadable challenge or a hint that violates the address rules
+doesn't prevent the well-known checks. A document returned by an allowed hint must
+still be valid. If a document is found, its `resource` must name this server (see
+below) and the first `authorization_servers` entry supplies the issuer. If no
+protected-resource document exists, the issuer is the server's origin.
+
+If the path-aware and root RFC 8414 documents are absent, the vault tries OpenID
+metadata. For an issuer with a path, it tries `/.well-known/openid-configuration`
+followed by the issuer path, then appends `/.well-known/openid-configuration` to
+the issuer path. For an issuer without a path, it tries the root address only.
+The issuer must match except for one trailing slash in its path. The vault keeps
+the spelling from the authorization server's own metadata. A readable challenge
+`scope` takes precedence over space-joined protected-resource `scopes_supported`;
+when neither is available, no scope is sent.
 
 <a id="names-an-mcp-server-may-give-itself"></a>
 **Names an MCP server may give itself.** The `resource` in a server's document follows
@@ -14196,19 +14494,20 @@ accepts two names:
 
 - The same address: scheme, host, port, path and query are equal. One slash at the end of
   the path doesn't count, so `https://host` equals `https://host/`.
-- The whole server: the server URL's origin, with an empty path or `/` and no query. For
-  example, `https://mcp.example.com/mcp` may name itself `https://mcp.example.com`. The
-  document must come from `/.well-known/oauth-protected-resource` at that origin, after
-  redirects. If a document from another place names the origin, the vault fetches the
-  origin's own document. That one must also name the origin, with the same first
-  `authorization_servers` entry, and the vault then uses it instead of the other one.
+- A name that covers the address: same origin and no query, at the same path or an
+  enclosing path at a `/` boundary. For example, `https://mcp.example.com/rest/mcp`
+  may name itself `https://mcp.example.com/rest`. The document must come from
+  `/.well-known/oauth-protected-resource` at that origin, after redirects. If a
+  document from another place makes this claim, the vault fetches the origin's own
+  document. It must give the same name and the same first `authorization_servers`
+  entry (allowing one trailing path slash); the vault uses the origin's document.
 
 The condition protects servers that host several tenants under different paths. A tenant
-can point the 401 challenge at a document of its own that names the whole server, and a
+can point the 401 challenge at a document of its own that names an enclosing path, and a
 token for that name would open the other tenants' data. Only the server itself controls
 the well-known place at its origin. Every other name is refused as `discovery_failed`
-(permanent): another host, scheme or port, a sibling or longer path, a parent path that
-isn't the origin, another query, userinfo or a fragment.
+(permanent): another host, scheme or port, a sibling or longer path, another query,
+userinfo or a fragment.
 
 The vault only sends a code to the server that issued it (RFC 9207). If the callback
 carries `iss`, it must equal the issuer exactly. If the metadata says
@@ -14219,9 +14518,14 @@ A server that doesn't announce `iss` is checked before the browser opens: its
 authorization and token endpoints must belong to the same site as its issuer. The same
 site is the same host, or two hosts under one name that a customer can register,
 according to the pinned [Public Suffix List](#public-suffix-list-and-crate-capabilities).
-The one exception is Dropbox: the issuer `https://www.dropbox.com` may use the token host
-`api.dropboxapi.com`. Another site is refused as `discovery_failed` (permanent), before
-a client is registered.
+There are three reviewed exceptions: `https://www.dropbox.com` may use the token
+host `api.dropboxapi.com`; `https://aa-mcp.adobe.io` may use `ims-na1.adobelogin.com`
+for both endpoints; `https://api.fathom.ai` may use `fathom.video` for authorization.
+A different host may also run the entire flow when authorization, token and
+registration endpoints all have the same origin. The vault then uses dynamic
+registration even if client document support is advertised. This keeps the code,
+client ID and token with the service that shows the sign-in page. Other endpoint
+combinations are refused as `discovery_failed` (permanent) before registration.
 
 These checks can't detect a hostile server that sends the browser on from its own
 sign-in page to another service, if that other service never sends `iss`.
@@ -14231,7 +14535,7 @@ On each start, including a replacement, the vault uses
 without registration if the authorization server advertises
 `client_id_metadata_document_supported: true`. Before using the document, the
 vault fetches it without redirects and checks its exact bytes against a pinned
-digest. Otherwise, the vault registers a public client if `registration_endpoint`
+digest. Otherwise, or when a different host must run the entire flow, the vault registers a client if `registration_endpoint`
 is advertised, or refuses with `registration_unsupported` if neither is offered.
 
 Some servers that offer both ways compare the callback address literally and refuse the
@@ -14239,7 +14543,7 @@ document, because its loopback callback names no port (RFC 8252 section 7.3 tell
 ignore the port). If a server offers both, the vault therefore asks its authorization
 address once before the browser opens, with a state and challenge that it doesn't use
 again, no cookies and no redirect followed. After a 4xx answer other than 408 and 429 it
-registers a public client with this sign-in's exact callback; if that fails, too, it goes
+registers a client with this sign-in's exact callback; if that fails, too, it goes
 on with the document. Any other answer, or none, keeps the document. A refusal in the
 browser or at token exchange does not trigger a retry with dynamic registration. Existing
 records keep their client until replaced.
@@ -14251,9 +14555,13 @@ answers 400, 401, 403 or 422, `login.start` refuses with `registration_refused`
 providers. Any other failed registration is `login_start_failed` (`transient`).
 `ck auth login` prints the same message, followed by the HTTP status.
 
-Both paths use an authorization code and PKCE S256. Dynamic registration uses
-`token_endpoint_auth_method: "none"` and the same loopback redirect as the token
-exchange. Authorize, token exchange and every refresh carry one OAuth `resource`: the
+Both paths use an authorization code and PKCE S256. Dynamic registration uses the
+same loopback redirect as the token exchange. It requests `none` if
+`token_endpoint_auth_methods_supported` is absent or lists it. Otherwise it requests
+`client_secret_basic`, then `client_secret_post`, in that order of preference. It
+will use either secret method explicitly returned by the registration endpoint if
+the reply includes a non-empty `client_secret`. Unsupported methods and missing
+required secrets are refused. Authorize, token exchange and every refresh carry one OAuth `resource`: the
 name that the server's document gives, in the server's own spelling, because the
 authorization server compares it with the name it knows. Without a document, it is the
 exact server URL from `login.start`. The record's visible `resource`, in every listing and
@@ -14264,8 +14572,10 @@ providers send their pinned `resource`.
 The `oauth` record uses provider `mcp`, `auth_method: "oauth"` and the `connector`
 and `mcp-native` groups. The sealed record keeps the server URL, the server's own name if it is spelled
 differently, the issuer, token endpoint and client id, plus
-any secret returned by registration. The public client does not send such a
-secret. Refresh uses that recorded endpoint and name without rediscovery.
+any secret returned by registration and the confidential client's method. Only the
+token endpoint receives the secret, in the Basic header or the form body according
+to that method. Public clients and older generic MCP records without a method do
+not send such a secret. Refresh uses that recorded endpoint and name without rediscovery.
 `invalid_grant`, `invalid_client` and `unauthorized_client` latch `needs_reauth`: the
 client was registered for this login alone, so a server that has forgotten it won't
 accept it again. The same applies to the hosted MCP providers. Other refusals and

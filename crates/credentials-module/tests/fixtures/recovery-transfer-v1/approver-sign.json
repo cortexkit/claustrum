@@ -1,0 +1,145 @@
+{
+  "cases": [
+    {
+      "answer": null,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "text_not_signable"
+          }
+        }
+      },
+      "caller": "alfonso-desktop",
+      "case": "no-live-request",
+      "connected_devices_calls": [],
+      "frame": "Response",
+      "question": null,
+      "request": {
+        "method": "approver.sign",
+        "params": {
+          "input_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYmRhMGQ5YzQ0ODU3OWRmYmM0NWVlYWFhMDkwN2Q2ODJiOTE1Zjc4MzEzNjYxMjhhYmU3MTczZDRkMWJhYWQ1NSIsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwic3RhdGVtZW50X3NoYTI1NiI6IjY5N2RhZmY3MzFhMjQwMTkyMGZiYzNkZDUwZmIwYjBiMDkyNWI0OTZjNDYxMGI3NGIwNzIzMjMxNGI4NWJmZTAiLCJ2IjoiY2stdmF1bHQtcmVjb3ZlcnktdHJhbnNmZXItZW52ZWxvcGUvdjEifQ",
+          "statements_b64url": [
+            "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJmbGVldF9pZCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiJjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMjIyMjIyMjIiLCJtYWNoaW5lX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGIiLCJuYW1lIjoiVmF1bHQgcmVjZWl2ZXIg4pyI77iPIn0sInJlY292ZXJ5X2tleV9pZCI6ImYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIiwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwicmVxdWVzdF9zaGEyNTYiOiJlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmIiwic2VuZGVyIjp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibWFjaGluZV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibmFtZSI6IlZhdWx0IGdpdmVyIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          ]
+        }
+      }
+    },
+    {
+      "answer": null,
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "text_not_signable"
+          }
+        }
+      },
+      "caller": "alfonso-desktop",
+      "case": "extra-signing-part",
+      "connected_devices_calls": [],
+      "frame": "Response",
+      "question": null,
+      "request": {
+        "method": "approver.sign",
+        "params": {
+          "input_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYmRhMGQ5YzQ0ODU3OWRmYmM0NWVlYWFhMDkwN2Q2ODJiOTE1Zjc4MzEzNjYxMjhhYmU3MTczZDRkMWJhYWQ1NSIsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwic3RhdGVtZW50X3NoYTI1NiI6IjY5N2RhZmY3MzFhMjQwMTkyMGZiYzNkZDUwZmIwYjBiMDkyNWI0OTZjNDYxMGI3NGIwNzIzMjMxNGI4NWJmZTAiLCJ2IjoiY2stdmF1bHQtcmVjb3ZlcnktdHJhbnNmZXItZW52ZWxvcGUvdjEifQ",
+          "statements_b64url": [
+            "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJmbGVldF9pZCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiJjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMjIyMjIyMjIiLCJtYWNoaW5lX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGIiLCJuYW1lIjoiVmF1bHQgcmVjZWl2ZXIg4pyI77iPIn0sInJlY292ZXJ5X2tleV9pZCI6ImYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIiwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwicmVxdWVzdF9zaGEyNTYiOiJlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmIiwic2VuZGVyIjp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibWFjaGluZV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibmFtZSI6IlZhdWx0IGdpdmVyIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          ],
+          "tap_statement_b64url": "dGFw"
+        }
+      }
+    },
+    {
+      "answer": {
+        "answered_at": "this_computer",
+        "interactive": true,
+        "op": "operator.confirm",
+        "outcome": "confirmed"
+      },
+      "body": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "text_not_signable"
+          }
+        }
+      },
+      "caller": "alfonso-desktop",
+      "case": "card-missing",
+      "connected_devices_calls": [],
+      "frame": "Response",
+      "question": "Give the recovery key to Vault receiver ✈ (33333333333333333333333322222222) from 22222222222222222222222222222222?",
+      "request": {
+        "method": "approver.sign",
+        "params": {
+          "input_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYmRhMGQ5YzQ0ODU3OWRmYmM0NWVlYWFhMDkwN2Q2ODJiOTE1Zjc4MzEzNjYxMjhhYmU3MTczZDRkMWJhYWQ1NSIsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwic3RhdGVtZW50X3NoYTI1NiI6IjY5N2RhZmY3MzFhMjQwMTkyMGZiYzNkZDUwZmIwYjBiMDkyNWI0OTZjNDYxMGI3NGIwNzIzMjMxNGI4NWJmZTAiLCJ2IjoiY2stdmF1bHQtcmVjb3ZlcnktdHJhbnNmZXItZW52ZWxvcGUvdjEifQ",
+          "statements_b64url": [
+            "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJmbGVldF9pZCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiJjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMjIyMjIyMjIiLCJtYWNoaW5lX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGIiLCJuYW1lIjoiVmF1bHQgcmVjZWl2ZXIg4pyI77iPIn0sInJlY292ZXJ5X2tleV9pZCI6ImYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIiwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwicmVxdWVzdF9zaGEyNTYiOiJlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmIiwic2VuZGVyIjp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibWFjaGluZV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibmFtZSI6IlZhdWx0IGdpdmVyIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          ]
+        }
+      }
+    },
+    {
+      "answer": {
+        "answered_at": "this_computer",
+        "interactive": true,
+        "op": "operator.confirm",
+        "outcome": "confirmed"
+      },
+      "body": {
+        "result": {
+          "error": {
+            "class": "transient",
+            "code": "transfer_approvals_unavailable"
+          }
+        }
+      },
+      "caller": "alfonso-desktop",
+      "case": "approvals-unavailable",
+      "connected_devices_calls": [],
+      "frame": "Response",
+      "question": "Give the recovery key to Vault receiver ✈ (33333333333333333333333322222222) from 22222222222222222222222222222222?",
+      "request": {
+        "method": "approver.sign",
+        "params": {
+          "input_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYmRhMGQ5YzQ0ODU3OWRmYmM0NWVlYWFhMDkwN2Q2ODJiOTE1Zjc4MzEzNjYxMjhhYmU3MTczZDRkMWJhYWQ1NSIsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwic3RhdGVtZW50X3NoYTI1NiI6IjY5N2RhZmY3MzFhMjQwMTkyMGZiYzNkZDUwZmIwYjBiMDkyNWI0OTZjNDYxMGI3NGIwNzIzMjMxNGI4NWJmZTAiLCJ2IjoiY2stdmF1bHQtcmVjb3ZlcnktdHJhbnNmZXItZW52ZWxvcGUvdjEifQ",
+          "statements_b64url": [
+            "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJmbGVldF9pZCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiJjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMjIyMjIyMjIiLCJtYWNoaW5lX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGIiLCJuYW1lIjoiVmF1bHQgcmVjZWl2ZXIg4pyI77iPIn0sInJlY292ZXJ5X2tleV9pZCI6ImYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIiwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwicmVxdWVzdF9zaGEyNTYiOiJlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmIiwic2VuZGVyIjp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibWFjaGluZV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibmFtZSI6IlZhdWx0IGdpdmVyIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          ]
+        }
+      }
+    },
+    {
+      "answer": {
+        "answered_at": "this_computer",
+        "interactive": true,
+        "op": "operator.confirm",
+        "outcome": "confirmed"
+      },
+      "body": {
+        "result": {
+          "signature_b64url": "MEQCIBjrWAT7UV5omZt9ZEXPldrRsQKKzq31kI_0l7UP_eQNAiBlmbKx0bXPukAdA0gzPUMdXY_2Mh6rKJ971-dB37myhw"
+        }
+      },
+      "caller": "alfonso-desktop",
+      "case": "signed",
+      "connected_devices_calls": [],
+      "frame": "Response",
+      "question": "Give the recovery key to Vault receiver ✈ (33333333333333333333333322222222) from 22222222222222222222222222222222?",
+      "request": {
+        "method": "approver.sign",
+        "params": {
+          "input_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYmRhMGQ5YzQ0ODU3OWRmYmM0NWVlYWFhMDkwN2Q2ODJiOTE1Zjc4MzEzNjYxMjhhYmU3MTczZDRkMWJhYWQ1NSIsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwic3RhdGVtZW50X3NoYTI1NiI6IjY5N2RhZmY3MzFhMjQwMTkyMGZiYzNkZDUwZmIwYjBiMDkyNWI0OTZjNDYxMGI3NGIwNzIzMjMxNGI4NWJmZTAiLCJ2IjoiY2stdmF1bHQtcmVjb3ZlcnktdHJhbnNmZXItZW52ZWxvcGUvdjEifQ",
+          "statements_b64url": [
+            "eyJleHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJmbGVldF9pZCI6ImFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiaXNzdWVkX2F0X21zIjoxNzAwMDAwMDAwMDAwLCJyZWNlaXZlX2tleV9zaGEyNTYiOiJjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkIiwicmVjZWl2ZXIiOnsiY29tcHV0ZXIiOiJmZWQtY29tcHV0ZXI6MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMjIyMjIyMjIiLCJtYWNoaW5lX2lkIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGIiLCJuYW1lIjoiVmF1bHQgcmVjZWl2ZXIg4pyI77iPIn0sInJlY292ZXJ5X2tleV9pZCI6ImYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxZjFmMWYxIiwicmVxdWVzdF9pZCI6ImExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwicmVxdWVzdF9zaGEyNTYiOiJlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmZWZlZmVmIiwic2VuZGVyIjp7ImNvbXB1dGVyIjoiZmVkLWNvbXB1dGVyOjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwibWFjaGluZV9pZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhIiwibmFtZSI6IlZhdWx0IGdpdmVyIn0sInYiOiJjay12YXVsdC1yZWNvdmVyeS10cmFuc2Zlci1zdGF0ZW1lbnQvdjEifQ"
+          ]
+        }
+      }
+    }
+  ],
+  "format": "recovery-transfer-approver-sign-v1",
+  "key_fingerprint": "bda0d9c448579dfbc45eeaaa0907d682b915f7831366128abe7173d4d1baad55",
+  "public_key_b64url": "BEYtuhrk_BqWi02s8gzdbb4frjSqlxUUpj00BcPRz9ODtYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj-Cpd6v0MT3eE"
+}

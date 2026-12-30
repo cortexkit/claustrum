@@ -622,6 +622,7 @@ pub async fn google_sign_in(
         token_url: google_login::TOKEN_URL.to_string(),
         client_id: Some(client_id),
         client_secret: None,
+        mcp_token_auth: None,
         service_resource: None,
         scopes: provider
             .scopes()
@@ -1081,6 +1082,7 @@ pub async fn device_record(
                 token_url: github_copilot::TOKEN_URL.into(),
                 client_id: Some(github_copilot::CLIENT_ID.into()),
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: vec!["read:user".into()],
             };
@@ -1223,6 +1225,9 @@ fn wire_oauth_record(
         client_secret: registration
             .and_then(mcp::Registration::client_secret)
             .cloned(),
+        mcp_token_auth: registration
+            .filter(|_| matches!(wire.exchange, ExchangeWire::GenericMcp))
+            .and_then(mcp::Registration::token_auth_method),
         service_resource: registration
             .and_then(mcp::Registration::service_resource)
             .map(str::to_owned),

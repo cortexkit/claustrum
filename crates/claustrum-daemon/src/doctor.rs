@@ -7,11 +7,14 @@ use cortexkit_doctor::{
     Evidence, EvidenceValue, Finding, FindingId, Fix, Mode, PathCategory, Severity,
 };
 use credentials_core::contract::MODULE_ID;
-use credentials_core::resolver::{self, ClosedState, ClosedVault, KeySource, StartLook};
+use credentials_core::resolver::{
+    self, ClosedState, ClosedVault, Custody, CustodyState, KeyNameState, KeyNameUnsafe, KeySource,
+    SourceObject, StartLook, StoreKeyState,
+};
 use rusqlite::{config::DbConfig, Connection, OpenFlags};
 use std::ffi::OsString;
-use std::fs::{self, File, Metadata};
-use std::io::{self, Read};
+use std::fs::{self, Metadata};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -63,9 +66,21 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         };
     let fleet = home.join("cortexkit");
     let vault = fleet.join(MODULE_ID);
+    let custody =
+        resolver::read_custody_for_diagnostics(&vault, home, cortexkit_doctor::MAX_OUTPUT_BYTES);
+    let key_name = key_name_finding(&custody);
+    let wrong_key_source = matches!(
+        custody.state(),
+        CustodyState::Invalid {
+            not_this_computer: true,
+            ..
+        }
+    );
+    let has_custody_finding = key_name.is_some() || wrong_key_source;
+    let mut findings: Vec<_> = key_name.into_iter().collect();
     for dir in [&fleet, &vault] {
         if metadata(dir)?.is_none() {
-            return Ok(vec![]);
+            return Ok(findings);
         }
         // A person may keep the folder on another disk and leave a link here. The vault
         // follows it, and so does this check.
@@ -74,15 +89,15 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         }
     }
 
-    let mut findings = Vec::new();
     if let Some(permissions) = permissions(&vault, deadline)? {
         findings.push(permissions);
     }
     let store = vault.join(STORE);
-    let key_source = vault.join(KEY_SOURCE);
-    if metadata(&store)?.is_some()
-        && metadata(&key_source)?.is_some()
-        && !readable_key_source(&key_source)
+    let store_exists = metadata(&store)?.is_some();
+    if !wrong_key_source
+        && (store_exists || matches!(custody.key_name(), KeyNameState::Matching(_)))
+        && !matches!(custody.source_object(), SourceObject::Absent)
+        && !custody.source_is_readable()
     {
         findings.push(finding(
             "key_source.unreadable", "key_source_unreadable", Severity::Error,
@@ -94,18 +109,110 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
     }
     // The daemon and ck auth take their writer lease beside store.db, where
     // Store looks by default. Keep the SQLite findings separate until the
-    // library confirms that no writer used the store during the check.
-    match Store::new(store).read(|uri| inspect_store(uri, mode, deadline)) {
-        Ok(Some(checked)) => findings.extend(checked?),
-        Ok(None) => {}
-        Err(not_read) => findings.push(not_read.finding()),
+    // library confirms that no writer used the store during the check. The
+    // same guard applies to advice based on whether this store has been keyed.
+    let key_state =
+        match Store::new(store).read(|uri| inspect_store(uri, mode, deadline, wrong_key_source)) {
+            Ok(Some(Ok((checked, state)))) => {
+                findings.extend(checked);
+                state
+            }
+            // A refused SQLite read must not hide a custody finding already known from disk.
+            Ok(Some(Err(_))) if has_custody_finding => StoreKeyState::Unverified,
+            Ok(Some(Err(error))) => return Err(error.into()),
+            Ok(None)
+                if wrong_key_source
+                    && !store_exists
+                    && cortexkit_lease::FileLeaseStore::new(&vault)
+                        .any_held()
+                        .is_ok_and(|held| !held) =>
+            {
+                StoreKeyState::NeverKeyed
+            }
+            Ok(None) => StoreKeyState::Unverified,
+            Err(not_read) => {
+                findings.push(not_read.finding());
+                StoreKeyState::Unverified
+            }
+        };
+    if wrong_key_source {
+        findings.push(key_source_not_this_computer(key_state));
     }
-    findings.extend(closed_vault(&vault, deadline));
+    if custody.scope().is_none() && !matches!(custody.state(), CustodyState::Invalid { .. }) {
+        findings.extend(closed_vault(&vault, custody, deadline));
+    }
     Ok(findings)
 }
 
+fn key_name_finding(custody: &Custody) -> Option<Finding> {
+    let selected_v2 =
+        custody.scope().is_some() && matches!(custody.state(), CustodyState::Selected(_));
+    match custody.key_name() {
+        KeyNameState::None if selected_v2 && custody.is_ordinary() => {
+            let step = if custody.machine_id_is_readable() {
+                "Restart the vault."
+            } else {
+                "Restart the CortexKit service. If this finding stays, send a doctor report."
+            };
+            Some(finding(
+                "key_name.not_current",
+                "key_name_not_current",
+                Severity::Warning,
+                format!(
+                    "The protection of the Credential Vault key's name is not up to date. {step}"
+                ),
+                vec![],
+            ))
+        }
+        KeyNameState::Unsafe(cause) => {
+            let severity = if selected_v2 {
+                Severity::Warning
+            } else {
+                Severity::Error
+            };
+            let finding = finding(
+                "key_name.unreadable",
+                "key_name_unreadable",
+                severity,
+                format!("The Credential Vault can't check its key-name record: {cause}."),
+                vec![],
+            );
+            Some(match cause {
+                KeyNameUnsafe::NotOwnerOnly | KeyNameUnsafe::MachineIdAbsent => finding,
+                _ => finding
+                    .with_detail("Without the record, the vault may use the old key names.")
+                    .expect("fixed detail"),
+            })
+        }
+        KeyNameState::Matching(_) | KeyNameState::None => None,
+    }
+}
+
+fn key_source_not_this_computer(state: StoreKeyState) -> Finding {
+    let (step, command) = match state {
+        StoreKeyState::Keyed => ("Run `ck auth recover` to repair it.", "ck auth recover"),
+        StoreKeyState::NeverKeyed => (
+            "Move `key-source` out of the vault folder and run `ck auth bootstrap`.",
+            "ck auth bootstrap",
+        ),
+        StoreKeyState::Unverified => (
+            "Run `ck auth key status` to see the next step. Do not remove the record.",
+            "ck auth key status",
+        ),
+    };
+    finding(
+        "key_source.not_this_computer",
+        "key_source_not_this_computer",
+        Severity::Error,
+        format!("The Credential Vault's key record doesn't belong to this computer. {step}"),
+        vec![],
+    )
+    .with_commands(vec![command.into()])
+    .expect("fixed command")
+}
+
 /// What the health of a closed vault says as well. It is found for a stopped vault, too.
-fn closed_vault(vault: &Path, deadline: Instant) -> Option<Finding> {
+fn closed_vault(vault: &Path, custody: Custody, deadline: Instant) -> Option<Finding> {
     // A vault that holds its lease has its key, even if this session can't reach the store
     // where the key is, as over SSH.
     if resolver::store_in_use(vault) {
@@ -113,9 +220,9 @@ fn closed_vault(vault: &Path, deadline: Instant) -> Option<Finding> {
     }
     // A key store that doesn't answer must not keep the other findings back.
     let (tell, told) = std::sync::mpsc::channel();
-    let data_dir = vault.to_owned();
     std::thread::spawn(move || {
-        let _ = tell.send(resolver::look_before_start(&data_dir, None));
+        let looked = custody.look_before_start(None);
+        let _ = tell.send(looked);
     });
     let left = deadline.saturating_duration_since(Instant::now());
     let Ok(Ok(StartLook::Closed(closed, _))) = told.recv_timeout(left) else {
@@ -163,47 +270,6 @@ fn is_link(meta: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-fn open_regular(path: &Path) -> io::Result<File> {
-    #[cfg(unix)]
-    let file = {
-        use rustix::fs::{open, Mode, OFlags};
-        File::from(open(
-            path,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-            Mode::empty(),
-        )?)
-    };
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?
-    };
-    let meta = file.metadata()?;
-    if is_link(&meta) || !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    Ok(file)
-}
-
-fn readable_key_source(path: &Path) -> bool {
-    // Custody metadata is only two lines. Do not read an unbounded malformed
-    // file, consult the source it names, or surface parser messages with its contents.
-    let mut raw = String::new();
-    let limit = cortexkit_doctor::MAX_OUTPUT_BYTES;
-    open_regular(path)
-        .and_then(|file| file.take((limit + 1) as u64).read_to_string(&mut raw))
-        .is_ok_and(|bytes| {
-            bytes <= limit && credentials_core::resolver::parse_key_source_record(&raw).is_ok()
-        })
 }
 
 fn finding(
@@ -351,7 +417,12 @@ fn shell_arg(arg: &str) -> String {
     format!("'{escaped}'")
 }
 
-fn inspect_store(uri: &str, mode: Mode, deadline: Instant) -> Result<Vec<Finding>, LocalError> {
+fn inspect_store(
+    uri: &str,
+    mode: Mode,
+    deadline: Instant,
+    check_key_state: bool,
+) -> Result<(Vec<Finding>, StoreKeyState), LocalError> {
     let open = || {
         let mut conn = Connection::open_with_flags(
             uri,
@@ -367,7 +438,12 @@ fn inspect_store(uri: &str, mode: Mode, deadline: Instant) -> Result<Vec<Finding
 
     let conn = match open() {
         Ok(opened) => opened,
-        Err(_) if mode == Mode::Full => return Ok(vec![quick_check_failed("store_unreadable")]),
+        Err(_) if mode == Mode::Full => {
+            return Ok((
+                vec![quick_check_failed("store_unreadable")],
+                StoreKeyState::Unverified,
+            ));
+        }
         Err(_) => return Err(LocalError),
     };
     let mut findings = Vec::new();
@@ -385,11 +461,16 @@ fn inspect_store(uri: &str, mode: Mode, deadline: Instant) -> Result<Vec<Finding
                 "store_damaged"
             };
             findings.push(quick_check_failed(cause));
-            return Ok(findings);
+            return Ok((findings, StoreKeyState::Unverified));
         }
     }
     metadata.map_err(|_| LocalError)?;
-    Ok(findings)
+    let key_state = if check_key_state {
+        resolver::read_store_key_state(&conn).unwrap_or(StoreKeyState::Unverified)
+    } else {
+        StoreKeyState::Unverified
+    };
+    Ok((findings, key_state))
 }
 
 fn quick_check_failed(cause: &'static str) -> Finding {

@@ -232,7 +232,7 @@ async fn publish_current(
 #[path = "hub_recovery_key_tests.rs"]
 mod tests;
 
-type RecoveryStatus = (Option<String>, bool, bool);
+pub(crate) type RecoveryStatus = (Option<String>, bool, bool);
 const UNKNOWN: RecoveryStatus = (None, false, false);
 
 pub(crate) struct FleetRecovery(watch::Sender<RecoveryStatus>);
@@ -355,11 +355,22 @@ async fn connection_changed(
     true
 }
 
-pub(crate) async fn collect(
+#[cfg(test)]
+async fn collect(
+    hub: Arc<dyn Hub>,
+    bindings: watch::Receiver<Option<HubBindings>>,
+    fleet: Arc<FleetRecovery>,
+    resets: watch::Sender<()>,
+) {
+    collect_observing(hub, bindings, fleet, resets, None).await;
+}
+
+pub(crate) async fn collect_observing(
     hub: Arc<dyn Hub>,
     mut bindings: watch::Receiver<Option<HubBindings>>,
     fleet: Arc<FleetRecovery>,
     resets: watch::Sender<()>,
+    transfer: Option<&crate::recovery_transfer::PeerEvidence>,
 ) {
     let mut connections = hub.connection_changes();
     let mut state = hub.connection_state();
@@ -374,11 +385,27 @@ pub(crate) async fn collect(
         let connected = state
             .as_ref()
             .is_none_or(|state| matches!(*state.borrow(), ConnectionState::Connected));
+        let publication = transfer.map(|evidence| {
+            evidence.publication_watch(
+                hub.box_id(),
+                joined.as_ref(),
+                connections.clone(),
+                state.clone(),
+            )
+        });
+        let publication_changed = || async {
+            if let Some(publication) = &publication {
+                publication.changed(joined.as_ref()).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
         let opened = tokio::select! {
             biased;
             changed = connections.changed() => { if changed.is_err() { return; } continue; }
             changed = connection_changed(&mut state, &resets) => { if !changed { return; } continue; }
             changed = bindings.changed() => { if changed.is_err() { return; } continue; }
+            _ = publication_changed() => continue,
             opened = hub.watch_bucket(RECOVERY_KEY), if connected => opened,
         };
         if let Ok(mut stream) = opened {
@@ -398,21 +425,33 @@ pub(crate) async fn collect(
                         if changed.is_err() { fleet.set(UNKNOWN); return; }
                         continue 'watch;
                     }
+                    _ = publication_changed() => continue 'watch,
                     event = stream.next() => match event {
                         Some(Ok(HubEvent::Entry(entry))) => {
                             peers.record(entry, hub.box_id(), joined.as_ref());
                             if caught_up {
-                                fleet.set(peers.status(joined.as_ref()));
+                                let status = peers.status(joined.as_ref());
+                                if let Some(publication) = &publication {
+                                    publication.publish(&peers.verified, status.clone());
+                                }
+                                fleet.set(status);
                             }
                         }
                         Some(Ok(HubEvent::CaughtUp)) => {
                             caught_up = true;
                             backoff.reset();
-                            fleet.set(peers.status(joined.as_ref()));
+                            let status = peers.status(joined.as_ref());
+                            if let Some(publication) = &publication {
+                                publication.publish(&peers.verified, status.clone());
+                            }
+                            fleet.set(status);
                         }
                         Some(Ok(HubEvent::BucketReset { bucket })) if bucket == RECOVERY_KEY => {
                             caught_up = false;
                             peers.verified.clear();
+                            if let Some(publication) = &publication {
+                                publication.clear();
+                            }
                             fleet.set(UNKNOWN);
                             resets.send_modify(|()| {});
                         }
@@ -423,10 +462,14 @@ pub(crate) async fn collect(
             }
         }
         fleet.set(UNKNOWN);
+        if let Some(publication) = &publication {
+            publication.clear();
+        }
         tokio::select! {
             changed = connections.changed() => if changed.is_err() { return; },
             changed = connection_changed(&mut state, &resets) => if !changed { return; },
             changed = bindings.changed() => if changed.is_err() { return; },
+            _ = publication_changed() => {},
             _ = sleep(backoff.next_delay()) => {},
         }
     }

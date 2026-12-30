@@ -14,6 +14,49 @@ impl Stores {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn recorded_recovery_stops_when_the_key_name_starts_matching() {
+    use crate::resolver::{Custody, KeyNameRecord, KeyScope};
+
+    let root = TestTempDir::new("recorded-recovery-custody-change");
+    let home = root.canonicalize().unwrap();
+    let data = home.join("cortexkit/claustrum");
+    fs::create_dir_all(&data).unwrap();
+    let path = home.join("operator.key");
+    fs::write(
+        data.join("key-source"),
+        format!("version:1\nfile:{}\n", path.display()),
+    )
+    .unwrap();
+    let key = MasterKey::from_bytes([0x62; 32]);
+    KeySource::OperatorPath { path }
+        .backend()
+        .store_slot(&data, KeySlot::Next, &key)
+        .unwrap();
+
+    let custody = Custody::read(&data, &home);
+    assert!(custody.recorded_custody(key.key_id()).unwrap().is_some());
+
+    let machine_id = "0123456789abcdef0123456789abcdef";
+    fs::write(data.with_file_name("machine-id"), machine_id).unwrap();
+    let name = data.with_file_name("vault-key-name");
+    fs::write(
+        &name,
+        KeyNameRecord {
+            machine_id: machine_id.parse().unwrap(),
+            scope: KeyScope::from_bytes([0x51; 16]),
+        }
+        .encode(),
+    )
+    .unwrap();
+    cortexkit_lease::protect_file(&name).unwrap();
+    assert!(matches!(
+        custody.recorded_custody(key.key_id()),
+        Err(MasterKeyError::KeySourceInvalid(_))
+    ));
+}
+
 #[test]
 fn a_new_vault_takes_the_first_way_that_really_works() {
     use Fails::*;

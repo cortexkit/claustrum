@@ -813,6 +813,10 @@ fn route_reply(
                     return (FrameType::Error, json!({"message":message}));
                 }
                 AdminOpBody::Status { .. } | AdminOpBody::SetProviders { .. } => {}
+                // The status asks for this, too, and says nothing about it when it's refused.
+                AdminOpBody::RecoveryTransferStatus(_) => {
+                    return (FrameType::Error, json!({"message":"unsupported"}));
+                }
                 AdminOpBody::SecretSwitchDryRun(_) => {
                     return (
                         FrameType::Response,

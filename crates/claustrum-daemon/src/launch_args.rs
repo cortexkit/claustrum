@@ -2,25 +2,7 @@
 
 use std::path::PathBuf;
 
-use credentials_core::resolver::{self, ResolverConfig};
-
 use super::{refuse_launch, ModuleError};
-
-/// Read the master-key backend recorded in `key-source`; file overrides from the
-/// flag and environment must agree with it, using the same resolver as `ck auth`.
-pub(super) fn resolver_config_from_env(data_dir: PathBuf) -> Result<ResolverConfig, ModuleError> {
-    resolver_config_from_args(data_dir, std::env::args_os().skip(1))
-}
-
-pub(super) fn resolver_config_from_args(
-    data_dir: PathBuf,
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<ResolverConfig, ModuleError> {
-    let key_path = key_path_from_args(args)?;
-    let source = resolver::key_source(&data_dir, key_path.as_deref())
-        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
-    Ok(ResolverConfig { data_dir, source })
-}
 
 /// The key file that `--key-path` names.
 pub(super) fn key_path_from_args(

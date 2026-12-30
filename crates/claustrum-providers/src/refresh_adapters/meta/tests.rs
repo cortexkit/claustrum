@@ -94,6 +94,7 @@ fn meta_assumed_key_expiry_is_fresh_one_tick_before_24h_and_expired_at_24h() {
         token_url: String::new(),
         client_id: None,
         client_secret: None,
+        mcp_token_auth: None,
         service_resource: None,
         scopes: vec![],
     };

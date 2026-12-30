@@ -66,6 +66,8 @@ mod fleet_ssh;
 mod hour_sending;
 #[path = "access_cingulate_lost_cards.rs"]
 mod lost_cards;
+#[path = "access_cingulate_recovery_transfer.rs"]
+mod recovery_transfer;
 #[path = "access_cingulate_secret_switch.rs"]
 mod secret_switch;
 #[path = "access_cingulate_subject_names.rs"]
@@ -190,6 +192,7 @@ impl Fixture {
             Arc::clone(&self.rig.store),
             self.client(),
             Arc::clone(self.rig.routes.phone_requests()),
+            Arc::default(),
         ))
     }
 }

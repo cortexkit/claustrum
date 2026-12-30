@@ -1,0 +1,111 @@
+{
+  "cases": [
+    {
+      "case": "open-get",
+      "reply": {
+        "error": {
+          "code": "elicitation_not_found",
+          "message": "elicitation_not_found: elicitation is no longer retained"
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_4"
+        }
+      }
+    },
+    {
+      "case": "open-await",
+      "reply": {
+        "error": {
+          "code": "elicitation_not_owner",
+          "message": "elicitation has no matching owner"
+        }
+      },
+      "request": {
+        "method": "consent.await",
+        "params": {
+          "elicitation_id": "el_4",
+          "timeout_ms": 0
+        }
+      }
+    },
+    {
+      "case": "allowed-get",
+      "reply": {
+        "error": {
+          "code": "elicitation_not_found",
+          "message": "elicitation_not_found: elicitation is no longer retained"
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        }
+      }
+    },
+    {
+      "case": "allowed-await",
+      "reply": {
+        "error": {
+          "code": "elicitation_not_owner",
+          "message": "elicitation has no matching owner"
+        }
+      },
+      "request": {
+        "method": "consent.await",
+        "params": {
+          "elicitation_id": "el_1",
+          "timeout_ms": 0
+        }
+      }
+    },
+    {
+      "case": "declined-get",
+      "reply": {
+        "error": {
+          "code": "elicitation_not_found",
+          "message": "elicitation_not_found: elicitation is no longer retained"
+        }
+      },
+      "request": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_2"
+        }
+      }
+    },
+    {
+      "case": "answers-from-the-start",
+      "reply": {
+        "result": {
+          "cursor": 2,
+          "records": []
+        }
+      },
+      "request": {
+        "method": "consent.answers",
+        "params": {
+          "since": 0
+        }
+      }
+    },
+    {
+      "case": "answers-from-the-cursor-saved-meanwhile",
+      "reply": {
+        "result": {
+          "cursor": 2,
+          "records": []
+        }
+      },
+      "request": {
+        "method": "consent.answers",
+        "params": {
+          "since": 2
+        }
+      }
+    }
+  ]
+}

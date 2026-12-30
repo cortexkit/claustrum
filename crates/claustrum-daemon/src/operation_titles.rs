@@ -20,6 +20,8 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ),
     ("access.approve", "Approve a plugin's access"),
     ("secret.list", "List secrets"),
+    ("secret.copies_check", "Check for copies"),
+    ("secret.copies", "List keys and passwords to change"),
     ("secret.delete", "Delete a secret"),
     ("secret.revoke_grant", "Stop a Fonso from using a secret"),
     ("secret.home", "Show where secrets are kept"),
@@ -126,6 +128,15 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ),
     (recovery_import_route::IMPORT, "Import a recovery key"),
     (recovery_status_route::STATUS, "Show recovery key status"),
+    (crate::transfer_local::STATUS, "Show recovery key transfers"),
+    (
+        crate::transfer_local::START,
+        "Request a recovery key transfer",
+    ),
+    (
+        crate::transfer_local::CANCEL,
+        "Cancel a recovery key transfer",
+    ),
     (
         federation::sync_resolve::OP,
         "Keep one copy of a synced key",
@@ -215,6 +226,11 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         "Ask before a sign-in moves here",
     ),
     ("federation.login_move_take", "Take over a sign-in"),
+    ("federation.recovery_key_request", "Request a recovery key"),
+    (
+        "federation.recovery_key_collect",
+        "Read a recovery key request",
+    ),
     (
         "federation.login_move_cancel",
         "Stop a sign-in from moving here",

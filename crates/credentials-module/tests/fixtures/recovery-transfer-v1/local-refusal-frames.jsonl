@@ -1,0 +1,8 @@
+{"result":{"error":{"class":"permanent","code":"invalid_params"}}}
+{"result":{"error":{"class":"permanent","code":"request_unknown"}}}
+{"result":{"error":{"class":"transient","code":"store_error"}}}
+{"result":{"error":{"class":"transient","code":"vault_locked"}}}
+{"code":"admin_refused","message":"vault_locked/transient"}
+{"code":"admin_refused","message":"auth failed"}
+{"code":"admin_refused","message":"admin op body not decodable: EOF while parsing an object at line 1 column 1"}
+{"result":{"error":{"class":"permanent","code":"invalid_params","origin":"local","prompt_shown":false}}}

@@ -791,26 +791,32 @@ fn hub_audience_grants_admit_only_reserved_ckbus_without_refused_writes() {
 }
 
 #[test]
-fn backup_audiences_admit_only_engram_and_grants_do_not_cover_each_other() {
-    let (_root, store) = rig("backup-audiences", 198);
-    for (audience, other_audience) in [
-        (BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE),
-        (BACKUP_READ_AUDIENCE, BACKUP_ENABLE_AUDIENCE),
-        (RESTORE_AUDIENCE, BACKUP_READ_AUDIENCE),
-        (BACKUP_READ_AUDIENCE, RESTORE_AUDIENCE),
+fn reserved_audiences_admit_only_their_module_and_grants_do_not_cover_each_other() {
+    let (_root, store) = rig("reserved-audiences", 198);
+    let backup = ("engram", "backup_audience_reserved");
+    for (audience, other_audience, (module, code)) in [
+        (BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE, backup),
+        (BACKUP_READ_AUDIENCE, BACKUP_ENABLE_AUDIENCE, backup),
+        (RESTORE_AUDIENCE, BACKUP_READ_AUDIENCE, backup),
+        (BACKUP_READ_AUDIENCE, RESTORE_AUDIENCE, backup),
+        (
+            COMPUTER_LINK_AUDIENCE,
+            "cortexkit-account",
+            ("callosum", "computer_link_audience_reserved"),
+        ),
     ] {
         let declaration =
             json!({"v":1,"grants":[{"audience":audience,"operation":"account_token"}]});
-        let (engram, diagnostics) = parse_declared_grants("engram", &declaration);
+        let (declared, diagnostics) = parse_declared_grants(module, &declaration);
         assert_eq!(diagnostics, DeclarationDiagnostics::default());
         let covers = |name| {
             store
                 .read_grant_covers(
                     "reserved",
-                    "engram",
+                    module,
                     name,
                     GrantOperation::AccountToken,
-                    &engram,
+                    &declared,
                 )
                 .unwrap()
         };
@@ -821,16 +827,12 @@ fn backup_audiences_admit_only_engram_and_grants_do_not_cover_each_other() {
         assert_eq!(diagnostics.skipped_count, 1);
         assert_eq!(
             diagnostics.skipped[0].reason,
-            format!("{audience} audience is reserved for reserved:engram")
+            format!("{audience} audience is reserved for reserved:{module}")
         );
 
         let tip = store.audit_tip().unwrap();
         let before = store.list_read_grants().unwrap();
-        for (kind, id) in [
-            ("reserved", "ckbus"),
-            ("enrolled", "engram"),
-            ("direct", ""),
-        ] {
+        for (kind, id) in [("reserved", "ckbus"), ("enrolled", module), ("direct", "")] {
             let error = store
                 .create_read_grant_audited(
                     kind,
@@ -841,13 +843,14 @@ fn backup_audiences_admit_only_engram_and_grants_do_not_cover_each_other() {
                     AuditCtx::admin(AuditOp::GrantCreate),
                 )
                 .unwrap_err();
-            assert_eq!(error.wire_code(), Some("backup_audience_reserved"));
+            assert_eq!(error.wire_code(), Some(code));
             assert_eq!(error.wire_class(), Some("permanent"));
             assert_eq!(store.list_read_grants().unwrap(), before);
             assert_eq!(store.audit_tip().unwrap(), tip);
         }
     }
     assert_eq!(account_token_lifetime_s(RESTORE_AUDIENCE), 900);
+    assert_eq!(account_token_lifetime_s(COMPUTER_LINK_AUDIENCE), 900);
 }
 
 #[test]

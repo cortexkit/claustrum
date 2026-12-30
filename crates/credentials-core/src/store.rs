@@ -1313,6 +1313,9 @@ pub enum StoreOpError {
     /// Hosted message-hub tokens belong only to the supervised ck-bus module.
     HubAudienceReserved,
     BackupAudienceReserved,
+    /// Tokens that link a computer's account key with its Connected Devices belong only to
+    /// that module, which holds the other half of the proof.
+    ComputerLinkAudienceReserved,
     /// The vault transfer key is `Active`, so every operation that would change its
     /// state, payload, identity or kind is refused: the federation peers sealed to it
     /// could not open anything signed by a replacement. Recovery is an operator
@@ -1588,6 +1591,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::BusKeyReserved => f.write_str("bus_key_reserved: bus signing keys admit only exact read/sign grants to reserved:ckbus and no handles"),
             StoreOpError::HubAudienceReserved => f.write_str("hub_audience_reserved: cortexkit-hub audience admits only account_token grants to reserved:ckbus"),
             StoreOpError::BackupAudienceReserved => f.write_str("backup_audience_reserved: backup audiences admit only account_token grants to reserved:engram"),
+            StoreOpError::ComputerLinkAudienceReserved => f.write_str("computer_link_audience_reserved: cortexkit-computer-link audience admits only account_token grants to reserved:callosum"),
             StoreOpError::TransferKeyProtected => f.write_str(
                 "transfer_key_protected: the vault transfer key is active, so its record cannot be replaced, re-identified, invalidated, retired, reactivated or removed",
             ),
@@ -1703,6 +1707,7 @@ impl StoreOpError {
             StoreOpError::BusKeyReserved => Some("bus_key_reserved"),
             StoreOpError::HubAudienceReserved => Some("hub_audience_reserved"),
             StoreOpError::BackupAudienceReserved => Some("backup_audience_reserved"),
+            StoreOpError::ComputerLinkAudienceReserved => Some("computer_link_audience_reserved"),
             StoreOpError::TransferKeyProtected => Some("transfer_key_protected"),
             StoreOpError::PolicyRootProtected => Some("policy_root_protected"),
             StoreOpError::GitHubAppCompanionProtected => Some("github_app_companion_protected"),
@@ -2506,7 +2511,7 @@ pub use declared_grants::{
 use grants::reserved_account_token_audience;
 pub use grants::{
     account_token_audience_admits, account_token_lifetime_s, ACCOUNT_TOKEN_AUDIENCES,
-    BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE, RESTORE_AUDIENCE,
+    BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE, COMPUTER_LINK_AUDIENCE, RESTORE_AUDIENCE,
 };
 
 pub use policy_token::{

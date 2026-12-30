@@ -246,7 +246,9 @@ fn validate_declared_grant(module_id: &str, grant: &DeclaredGrant) -> Result<(),
         grant.operation,
     )
     .map_err(|error| match error {
-        StoreOpError::HubAudienceReserved | StoreOpError::BackupAudienceReserved => {
+        StoreOpError::HubAudienceReserved
+        | StoreOpError::BackupAudienceReserved
+        | StoreOpError::ComputerLinkAudienceReserved => {
             reserved_account_token_audience(&grant.selector)
                 .expect("a reserved audience refusal has a policy")
                 .declaration_reason

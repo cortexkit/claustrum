@@ -75,6 +75,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `invalid_principal` | permanent | a grant principal is not `reserved` or contains `|` |
 | `hub_audience_reserved` | permanent | an `account_token` grant for `cortexkit-hub` names any principal other than `reserved:ckbus`; no grant or audit row is written |
 | `backup_audience_reserved` | permanent | an `account_token` grant for either backup audience names any principal other than `reserved:engram`; no grant or audit row is written |
+| `computer_link_audience_reserved` | permanent | an `account_token` grant for `cortexkit-computer-link` names any principal other than `reserved:callosum`; no grant or audit row is written |
 | `account_login_required` | auth_required | this computer needs a valid local account enrollment; run `ck account login` |
 | `enrollment_name_has_grants` | permanent | enrollment approval needs explicit consent to inherit existing name-bound grants; revoke them first or pass `--keep-grants` |
 | `invalid_plan_tier` | permanent | a plan tier set with `ck auth set-plan` is outside `^[a-z][a-z0-9_]{0,31}$` |
@@ -105,7 +106,7 @@ with `needs_reauth`. While a renewal is still running, its intent doesn't change
 **Codes from the admin write path, not the read surface:** `invalid_category_name`,
 `invalid_service_name`, `service_in_provider_catalog`,
 `invalid_provider_id`, `invalid_credential_id`, `invalid_principal`, `invalid_plan_tier`,
-`charge_basis_override_not_allowed`, `enrollment_name_has_grants`, `hub_audience_reserved`, `backup_audience_reserved`,
+`charge_basis_override_not_allowed`, `enrollment_name_has_grants`, `hub_audience_reserved`, `backup_audience_reserved`, `computer_link_audience_reserved`,
 `condition_home_owned`, `kind_mismatch`, and `approval_stale` are store-taxonomy
 refusals (`StoreOpError::wire_code` in `credentials-core/src/store.rs`). A read never
 produces them. Every other code in the table is a `ReadError` the read surface emits;
@@ -3211,8 +3212,8 @@ machine signing access. Request (optional fields may be omitted):
 
 `audience` is an exact string. The supported account-service audiences are
 `cortexkit-runners`, `cortexkit-account`, `cortexkit-webhook-relay`, `cortexkit-hub`,
-`cortexkit-account:backup-enable`, `cortexkit-account:backup-read`, and
-`cortexkit-engram:restore`.
+`cortexkit-account:backup-enable`, `cortexkit-account:backup-read`,
+`cortexkit-engram:restore` and `cortexkit-computer-link`.
 Authorization uses the same scoped principal resolver as other scoped operations:
 an explicitly presented enrollment token takes precedence over the route-bound
 reserved principal; a bad token never falls back to ambient authority. Unknown,
@@ -3233,6 +3234,11 @@ with a reason; Engram may declare either one. At use time other principals recei
 the uniform `not_found`/`permanent` even with a grant row, without contacting any
 service or showing a prompt. An enrollment token cannot assume Engram's authority.
 A grant for one backup audience does not cover the other.
+
+`cortexkit-computer-link` admits only `reserved:callosum`, in the same way
+(`computer_link_audience_reserved`/`permanent`). With this token and a signature of its
+own, Connected Devices tells the account that its entry and this computer's account key
+belong to one computer.
 
 The sole grant form is operation `account_token`, selector kind `audience`, selector
 exactly equal to the requested audience. Category, prefix, and wildcard coverage do
@@ -9746,8 +9752,13 @@ Fleet vaults file the card; in forwarded mode, on the home itself, Code Tools fi
 using `statement_b64url`. Before saving a new request the vault waits at most 3 seconds
 for `consent.app_features` to show a single app with `secret-use-approval`,
 `secret-use-envelope` and `secret-program-input`, and `catalog.list` to show
-`secret-program-input/v1` on Approvals. If either check fails or the answer is unreadable,
-the vault stores no request and answers exactly `{"status":"approval_required"}`. An
+`secret-program-input/v1` on Approvals. If a check fails, the vault stores no request and
+answers `approval_required` without `request_id`. From version 0.12.0 on, it says which
+check: `{"status":"approval_required","reason":"no_app_can_show"}` means that Approvals
+takes the card, but none of the apps it knows can show it, or it knows none; the person has
+to update an app or open it. `{"status":"approval_required"}` without `reason` means no
+answer in time, an unreadable one, or an Approvals without the capability. Older vaults send
+this one in every case. Both are [recorded](../crates/credentials-module/tests/fixtures/program-input-v1/unfiled.json). An
 open request returns the same card on an identical repeat. If Approvals loses a card
 that the vault filed, the vault files it again only after that same readiness check
 passes, preserving its statement bytes, dedup key and deadline. It waits and checks

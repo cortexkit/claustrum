@@ -1161,11 +1161,12 @@ you turned one off. `ck auth secret phone-gate status` prints both. To turn one 
 `ck auth federation mapping on` or `ck auth secret phone-gate on`. See
 [Switches the vault turns on by itself](#switches-the-vault-turns-on-by-itself).
 
-Phone key registration, secret approvals (Fonso and flow), secret deletion and
-manifest approvals require a verified production build of the phone app. A simulator or
-development build receives `phone_not_attested` (permanent), even if the phone's
-key was registered before. Nothing is written and no audit row is added. Listing,
-home discovery and deposits keep their existing behavior; they cannot grant access.
+Phone key registration, secret approvals (Fonso and flow), secret deletion, replacing a
+saved secret's value and manifest approvals require a verified production build of the
+phone app. A simulator or development build receives `phone_not_attested` (permanent),
+even if the phone's key was registered before. Nothing is written and no audit row is added. Listing,
+home discovery and deposits that create a new secret do not grant access and do not need
+that build mark.
 Use the production app through Callosum, which verifies the build (Apple App Attest
 for the iPhone app today; an Android app needs Callosum's Android attestation), with
 daemon 0.49.0 or newer, then open a new phone route. The vault advertises `peer-build/v1` so the
@@ -1232,11 +1233,11 @@ One conversation can have 8 open questions, and the vault 256. After the move th
 back the oldest one that no program has asked for during 30 seconds when a new one comes. Before
 the move it refuses the new one with `pending_limit` until one is answered or ends.
 
-Names are 1 to 64 bytes of `A-Z a-z 0-9 . _ -`, starting with a letter or digit, and they
-are **create-only**: a second `put` of a name is refused, whether the existing row is
-active or `corrupt`, because silently replacing a record a Fonso already holds a grant to
-is not a repair. Delete first, which is a separate audited act that also removes the
-record's grants and its pending approval requests.
+Names are 1 to 64 bytes of `A-Z a-z 0-9 . _ -`, starting with a letter or digit.
+`put` is **create-only**: a second `put` of a name is refused, whether the existing row
+is active or `corrupt`. To change a readable key, [edit it](#edit-a-saved-key-or-login).
+To replace a corrupt record, delete it before saving it again. Deleting is a separate
+audited act that also removes the record's grants and its pending approval requests.
 
 `put`, `delete` and a plain-ID `revoke` are ordinary operator writes: through the master-key admin MAC
 when the daemon is running (`admin.secret_put`, `admin.secret_delete`,
@@ -1289,6 +1290,71 @@ provider, not just in the vault. Removal does not erase copies. The check lasts 
 most an hour, never prompts to unlock the vault or key store, and may miss keys or
 passwords even when it lists none. Check other computers too.
 
+### Edit a saved key or login
+
+You can change a saved API key's websites, a login's origins, or the value of either
+without deleting it. A saved `sudo` password can take a new value only, on the computer
+where it works. Edit from the terminal, the Alfonso app on this computer, or a supported
+paired phone app, not from a paired desktop. A phone needs a verified production build to
+replace the value.
+
+A new value keeps the key's existing permissions, including for automations. Adding a
+website doesn't give an existing permission or open approval access to it. Removing a
+website takes it out of those permissions for good, even if you add it again later.
+A permission ends if none of its reviewed websites remain. An open approval based on a
+removed rule is taken back; a late answer has no effect.
+
+An edit that makes a change always asks **Verify it's you**, even at the lowest safety
+level. Check the key name and each added website, including its port and path. The question
+never shows the value. For a synced key it says, "Fonsos on other computers may have to ask
+again." If the vault can't verify the key's history after syncing, the question says that
+Fonsos have to ask again here too. If the key changed while you were reviewing it, list it
+again before retrying. If it is waiting for a replacement from another computer, wait for
+the replacement before editing it.
+
+The terminal command needs the running vault; it doesn't work with the vault stopped.
+Use `ck auth secret edit --name <name>` with one or more of these options:
+
+- For an API key: `--add-host RULE` and `--remove-host RULE`. Write a rule as
+  `<host>[:<port>][<path_prefix>]`, with brackets around an IPv6 address. No path means
+  every path on that host and port.
+- For a site login: `--add-origin ORIGIN` and `--remove-origin ORIGIN`.
+- To replace the value: `--new-value`. Enter it at the prompt, as with `ck auth secret put`;
+  never give the value as an argument.
+
+Repeat or combine the website options for that kind of secret, and add `--new-value` if
+you want both changes at once. For a removal, copy the full rule or origin from
+`ck auth secret list`, without `rule=`, `origin=` or `(every path)`. If the removal doesn't
+match exactly one listed entry, nothing changes and the command prints the current rules.
+All other entries stay as they are. The command reads the current list and revision itself
+and prints the updated list without the value.
+
+```sh
+ck auth secret edit --name ops-github --remove-host api.github.com/repos \
+  --add-host api.github.com/reports --new-value
+ck auth secret edit --name ops-board --add-origin https://board-alt.example.com
+```
+
+Only when adding the first website to a programs-only key can you set `--location`, as
+with `put`. If you omit it for that first website, the command uses the bearer header. A key
+that already has a website keeps its location. Adding the first website keeps the key's
+program places on this computer; on other computers, programs have to be allowed again.
+An edit can't remove the last website. If you need the API key without a website, save it
+under a new name with `--programs-only` instead.
+
+### Approve one destination per automation and saved API key
+
+A new approval for an automation that asks for a saved API key by name allows one HTTPS
+destination on port 443: the requested host and path prefix, with the requested HTTP
+methods. For example, approving `GET /reports` allows `GET /reports/monthly` on that host,
+not `/reports2` or `POST /reports`. The approval doesn't include the key's other websites,
+and existing permissions keep what they covered.
+
+An automation that needs two destinations with the same key value needs two saved keys,
+one for each destination. Requesting another destination or set of methods under the same
+name doesn't add a second permission. Once approved, it replaces the previous permission
+for that automation on the asking computer.
+
 ### Give a saved key to a program on this computer
 
 An API key for a Fonso can have websites, programs, or both. To save one without a website,
@@ -1296,10 +1362,8 @@ use `ck auth secret put --programs-only` (optionally with `--this-computer-only`
 website flags. The value must be one line of UTF-8, between 1 and 1,024 bytes with no control
 characters. A website key can have program places too, but its value must meet that same rule
 to add a place or use it for a run. Removing or confirming a place doesn't change any website
-permission. An edit can add
-the first website to a program-only key (`ck auth secret edit <name> --add-host <host>`); its
-places here stay, and on your other computers programs have to be allowed again. An edit can't
-take the last website away. Save a new key instead.
+permission. See [Edit a saved key or login](#edit-a-saved-key-or-login) to add a first website
+without removing the places on this computer.
 
 On the computer that has the program, use:
 
@@ -1324,6 +1388,8 @@ remove the old place and add the shorter one. List and remove work with the vaul
 paired phone you can confirm or remove a place, not add one; a paired desktop can only list.
 
 Every run asks for **Allow once**. Review the program paths, each argument and the folder.
+Changing only the websites leaves open requests and unused approvals for program runs on
+this computer in place. Changing the value ends them, so the program must ask again.
 Code Tools asks with `secret.use` and `use: "program_input"` and gives the program the key on
 standard input, not in an argument. CortexKit can't check what the program does with it. If you
 stop the run before the key is released, Code Tools can send `secret.cancel` with the same

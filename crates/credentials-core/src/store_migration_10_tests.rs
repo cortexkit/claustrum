@@ -1739,6 +1739,8 @@ fn remove_secret_edit_additions(tables: &mut TableRows) {
         "secret_edit_initialization",
         "secret_edit_receipts",
         "secret_switch_card_withdrawals",
+        "sync_secret_continuations",
+        "sync_secret_replacement_waits",
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "{table}");
     }

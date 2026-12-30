@@ -20,6 +20,8 @@ mod identity;
 pub(super) mod live;
 #[path = "store_sync_memory.rs"]
 mod memory;
+#[path = "store_sync_replacement.rs"]
+pub(super) mod replacement;
 #[path = "store_sync_reread.rs"]
 mod reread;
 #[path = "store_sync_resolve.rs"]

@@ -305,6 +305,9 @@ impl EncryptedStore {
             }));
         }
         let name = SyncName::Secret(edit.name);
+        if let Some(refusal) = super::sync::replacement::refusal(conn, edit.name)? {
+            return Ok(Err(refusal.into()));
+        }
         if let Err(refusal) = SyncChangeReview::Person(edit.items).check(self, conn, name)? {
             return Ok(Err(refusal.into()));
         }

@@ -452,6 +452,8 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
         "secret_edit_receipts",
         "secret_program_places",
         "secret_switch_card_withdrawals",
+        "sync_secret_continuations",
+        "sync_secret_replacement_waits",
         "terminal_history_outbox",
     ] {
         assert_eq!(after.remove(table), Some(vec![]));

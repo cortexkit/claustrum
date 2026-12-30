@@ -1032,6 +1032,7 @@ mod phone_value_deposits {
     use credentials_core::{
         agent_secret::{self, SecretMaterial, SecretScope},
         kem,
+        store::{SecretEdit, SecretEditOutcome},
     };
 
     const DEPOSIT_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
@@ -1053,6 +1054,10 @@ mod phone_value_deposits {
             )
             .unwrap();
         rig.store.ensure_secret_deposit_key().unwrap();
+        register_keys(rig, PHONE, "pairing-fixture")
+    }
+
+    fn register_keys(rig: &Rig, fingerprint: &str, pairing: &str) -> String {
         let sender = kem::generate_key().unwrap();
         let (deposit_pub, _) = kem::public_half(&sender).unwrap();
         let signer = p256::ecdsa::SigningKey::from_bytes((&[7u8; 32]).into()).unwrap();
@@ -1067,14 +1072,7 @@ mod phone_value_deposits {
         .unwrap();
         assert_eq!(
             rig.store
-                .secret_phone_operation(
-                    PHONE,
-                    Some("pairing-fixture"),
-                    0,
-                    &registered,
-                    || true,
-                    || 0
-                )
+                .secret_phone_operation(fingerprint, Some(pairing), 0, &registered, || true, || 0)
                 .unwrap(),
             json!({"status":"stored"})
         );
@@ -1082,18 +1080,27 @@ mod phone_value_deposits {
     }
 
     fn seal(rig: &Rig, sender: &str, name: &str, replacement: Option<&str>) -> Value {
-        let member = this_computer();
+        seal_for_member(rig, sender, name, replacement, &this_computer())
+    }
+
+    fn seal_for_member(
+        rig: &Rig,
+        sender: &str,
+        name: &str,
+        replacement: Option<&str>,
+        member: &str,
+    ) -> Value {
         let aad = match replacement {
             Some(incarnation) => agent_secret::deposit_replace_aad(
                 DEPOSIT_ID,
-                &member,
+                member,
                 name,
                 &scope(),
                 incarnation,
                 1,
                 std::iter::empty(),
             ),
-            None => agent_secret::deposit_aad(DEPOSIT_ID, &member, name, &scope()),
+            None => agent_secret::deposit_aad(DEPOSIT_ID, member, name, &scope()),
         }
         .unwrap();
         let material = SecretMaterial::ApiKey(NEW_VALUE.to_vec().into());
@@ -1173,7 +1180,7 @@ mod phone_value_deposits {
     }
 
     #[tokio::test]
-    async fn stores_one_edit_and_returns_the_original_receipt_even_after_deletion() {
+    async fn replacement_retries_return_only_the_callers_matching_receipt_even_after_deletion() {
         const SEED: u8 = 196;
         let rig = rig(SEED);
         let sender = register(&rig);
@@ -1240,6 +1247,42 @@ mod phone_value_deposits {
             code(&ordinary(&rig, "key.deposit", &provider).await),
             "deposit_conflict"
         );
+
+        // The scope-edit route adds a prefix to the caller ID; the deposit route does not.
+        // Call the store directly so both requests use the same second phone's caller ID.
+        let mut other = phone();
+        other.fingerprint = "2".repeat(32);
+        let other_pairing = "other-pairing-fixture";
+        register_keys(&rig, &other.fingerprint, other_pairing);
+        let mut other_roster = roster();
+        other_roster["devices"][0]["fingerprint"] = json!(other.fingerprint);
+        other_roster["devices"][0]["pairing_id"] = json!(other_pairing);
+        let unchanged_scope = json!({"host":"x.test"});
+        let edit = SecretEdit {
+            edit_id: DEPOSIT_ID,
+            name: SECRET,
+            incarnation: &incarnation,
+            revision: 2,
+            scope: Some(&unchanged_scope),
+            material_b64url: None,
+            items: None,
+        };
+        let SecretEditOutcome::Complete(scope_edit) = rig
+            .store
+            .review_secret_edit(&edit, &other.device().route_id(), &|_| Ok(()))
+            .unwrap()
+        else {
+            panic!("the unchanged scope should record a receipt without confirmation");
+        };
+        assert_eq!(scope_edit.incarnation, incarnation);
+        assert_eq!(scope_edit.revision, 2);
+        assert!(!scope_edit.already_edited);
+        assert_eq!(
+            code(&replace(&rig, &other, other_roster, &body).await.unwrap()),
+            "deposit_conflict",
+            "a scope-edit receipt must not tell another phone that its replacement was saved"
+        );
+
         rig.store
             .secret_operator_delete_audited(SECRET, "fixture")
             .unwrap();
@@ -1252,11 +1295,11 @@ mod phone_value_deposits {
         );
         assert_eq!(audit_len(&rig.store), before_retry);
         assert_eq!(requests(&rig).len(), 1);
-        assert_eq!(deposit_state(&rig), (1, 1, 0));
+        assert_eq!(deposit_state(&rig), (1, 2, 0));
     }
 
     #[tokio::test]
-    async fn refuses_before_asking_and_never_treats_replacement_as_create() {
+    async fn refuses_wrong_computer_or_unregistered_phone_and_never_treats_replacement_as_create() {
         let rig = rig(197);
         let sender = register(&rig);
         let incarnation = secret(&rig.store, SECRET);
@@ -1281,6 +1324,23 @@ mod phone_value_deposits {
                     .unwrap()
             ),
             "phone_not_registered"
+        );
+        let mut re_paired = roster();
+        re_paired["devices"][0]["pairing_id"] = json!("pairing-without-registered-keys");
+        assert_eq!(
+            code(&replace(&rig, &phone(), re_paired, &body).await.unwrap()),
+            "phone_not_registered",
+            "the phone must be told to register its keys for the new pairing"
+        );
+        let for_other_computer = seal_for_member(&rig, &sender, SECRET, Some(&incarnation), HOME);
+        assert_eq!(
+            code(
+                &replace(&rig, &phone(), roster(), &for_other_computer)
+                    .await
+                    .unwrap()
+            ),
+            "not_found",
+            "a saved key here cannot be replaced by an envelope addressed to another computer"
         );
         for invalid in [json!([]), json!(null)] {
             let mut request = body.clone();
@@ -1384,6 +1444,98 @@ mod phone_value_deposits {
                     .unwrap()["revision"],
                 1
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_person_can_confirm_after_the_initial_deposit_deadline() {
+        let rig = rig_with(198, None, |_, _| None);
+        let (stand, mut prompts) = StandIn::hold(&rig.admin);
+        let sender = register(&rig);
+        let incarnation = secret(&rig.store, SECRET);
+        let body = seal(&rig, &sender, SECRET, Some(&incarnation));
+        let caller = phone();
+        let replacement = replace(&rig, &caller, roster(), &body);
+        tokio::pin!(replacement);
+
+        let answer = tokio::select! {
+            reply = &mut replacement => panic!("expected a confirmation prompt, got {reply:?}"),
+            answer = prompts.recv() => answer.unwrap(),
+        };
+        tokio::time::advance(PHONE_OP_DEADLINE).await;
+        answer.send(()).unwrap();
+        assert_eq!(
+            replacement.await,
+            Some(json!({"status":"edited","incarnation":incarnation,"revision":2})),
+            "waiting for the person's answer must not use up the confirmed write's budget"
+        );
+        assert_eq!(stand.requests.lock().unwrap().len(), 1);
+        assert_eq!(deposit_state(&rig), (1, 1, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closed_route_or_expired_admission_cannot_replace_a_saved_key_after_confirmation() {
+        for rebind in [false, true] {
+            let rig = rig_with(198, None, |_, _| None);
+            let (_, mut prompts) = StandIn::hold(&rig.admin);
+            let sender = register(&rig);
+            let incarnation = secret(&rig.store, SECRET);
+            let body = seal(&rig, &sender, SECRET, Some(&incarnation));
+            let before = audit_len(&rig.store);
+            let caller = phone();
+            let replacement = replace(&rig, &caller, roster(), &body);
+            tokio::pin!(replacement);
+
+            let answer = tokio::select! {
+                reply = &mut replacement => panic!("expected a confirmation prompt, got {reply:?}"),
+                answer = prompts.recv() => answer.unwrap(),
+            };
+            let (locked, wait_for_lock) = tokio::sync::oneshot::channel();
+            let (unlock, wait_for_unlock) = tokio::sync::oneshot::channel();
+            let store = Arc::clone(&rig.store);
+            let writer = tokio::task::spawn_blocking(move || {
+                store.with_fleet_record_transaction(|_| {
+                    locked.send(()).unwrap();
+                    wait_for_unlock.blocking_recv().unwrap();
+                    Ok(())
+                })
+            });
+            wait_for_lock.await.unwrap();
+            answer.send(()).unwrap();
+            // Let the confirmed edit queue for the writer before changing the route or clock.
+            tokio::select! {
+                biased;
+                reply = &mut replacement => panic!("replacement finished before acquiring the writer: {reply:?}"),
+                () = std::future::ready(()) => {},
+            }
+            if rebind {
+                rig.epochs.lock().unwrap().insert(CHANNEL, EPOCH - 1);
+            } else {
+                tokio::time::advance(PHONE_OP_DEADLINE).await;
+            }
+            unlock.send(()).unwrap();
+            writer.await.unwrap().unwrap();
+
+            let reply = replacement.await;
+            if rebind {
+                assert_eq!(reply, None, "no reply may go to a different route epoch");
+            } else {
+                assert_eq!(
+                    code(&reply.unwrap()),
+                    "pairing_unavailable",
+                    "the phone must be told to retry when its write waits past the deadline"
+                );
+            }
+            assert_eq!(
+                rig.store
+                    .secret_edit_listed_row(SECRET, None)
+                    .unwrap()
+                    .unwrap()["revision"],
+                1,
+                "the approved value must not be written after its route or admission expires"
+            );
+            assert_eq!(deposit_state(&rig), (0, 0, 1));
+            assert_eq!(audit_len(&rig.store), before);
         }
     }
 

@@ -344,6 +344,81 @@ fn phone_program_only_deposit_stores_the_explicit_empty_scope_and_lists_local_ma
 }
 
 #[test]
+fn a_desktop_cannot_get_a_saved_key_replacement_review_even_with_registered_phone_keys() {
+    use crate::store::{
+        DepositReplaces, PhoneDepositReplacement, SecretEditError, SecretEditOutcome,
+    };
+
+    let (_root, store, sender) = setup("phone-replace-not-desktop");
+    let existing = deposit(&store, &sender, "service-key", ID, scope(), key());
+    let stored = run(&store, Some("pair-A"), &PhoneOperation::Deposit(existing)).unwrap();
+    let incarnation = stored["incarnation"].as_str().unwrap();
+    let mut replacement = PhoneDeposit {
+        deposit_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW".into(),
+        member_id: MEMBER.into(),
+        name: "service-key".into(),
+        scope: scope(),
+        enc: vec![],
+        ciphertext: vec![],
+    };
+    let aad = agent_secret::deposit_replace_aad(
+        &replacement.deposit_id,
+        MEMBER,
+        &replacement.name,
+        &replacement.scope,
+        incarnation,
+        1,
+        std::iter::empty(),
+    )
+    .unwrap();
+    let new_key = SecretMaterial::ApiKey(Secret::new(b"replacement-fixture".to_vec()));
+    (replacement.enc, replacement.ciphertext) = crate::kem::seal_auth(
+        &sender,
+        &store.secret_deposit_public_key().unwrap().public_key,
+        agent_secret::deposit_plaintext(&new_key).expose(),
+        agent_secret::DEPOSIT_INFO,
+        &aad,
+    )
+    .unwrap();
+    let request = PhoneDepositReplacement::prepare(
+        replacement,
+        DepositReplaces {
+            incarnation: incarnation.into(),
+            revision: 1,
+            items: None,
+        },
+    )
+    .unwrap();
+    let pairing = ApproverPairing {
+        id: "pair-A".into(),
+        approval_key_fingerprint: None,
+        phone_proof: PhoneProof::Unreported,
+    };
+    let review = |class| {
+        store.review_phone_deposit_replacement(
+            &request,
+            ApproverDevice {
+                class,
+                fingerprint: FP,
+            },
+            &pairing,
+            || Ok(()),
+        )
+    };
+    assert!(matches!(
+        review(ApproverClass::Phone),
+        Ok(SecretEditOutcome::Confirm(_))
+    ));
+    assert!(
+        matches!(
+            review(ApproverClass::App),
+            Err(SecretEditError::Deposit(SecretError::NotFound))
+        ),
+        "a desktop must not learn about a phone-only replacement, even with the same fingerprint and pairing"
+    );
+}
+
+#[test]
 fn phone_deposit_checks_home_switch_member_and_proof_before_unusable_material() {
     use crate::agent_secret::{SecretRule, UnusableKeyReason};
     let (_root, store, sender) = setup("phone-unusable-order");

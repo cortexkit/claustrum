@@ -472,7 +472,7 @@ async fn reviewed_proof_and_terminal_confirmation_drain_a_full_window_after_rest
     ).unwrap();
     running.stop().await;
     store
-        .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Accepted)
+        .finish_local_fleet_revoke_fixture(&id, LocalRevokeSubmission::Accepted)
         .unwrap();
     drop(store);
 

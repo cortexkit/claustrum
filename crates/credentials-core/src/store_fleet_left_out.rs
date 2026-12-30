@@ -35,7 +35,7 @@ impl LeftOut {
         named(&self.approval_keys, fingerprint)
     }
 
-    fn may_have_signed(&self, signer: &Signer) -> bool {
+    pub(crate) fn may_have_signed(&self, signer: &Signer) -> bool {
         match signer {
             Signer::Device { fingerprint } => self.may_hold_key(fingerprint),
             Signer::Computer { box_id } => named(&self.computers, box_id),
@@ -51,8 +51,9 @@ fn named(set: &BTreeSet<Option<String>>, id: &str) -> bool {
 
 /// A caught-up notice that doesn't count yet.
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub(super) struct KeptBackNotice {
+pub(in crate::store) struct KeptBackNotice {
     pub fleet_id: String,
+    pub request: String,
     pub through: String,
     pub receipt_id: i64,
 }
@@ -85,7 +86,7 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     /// Write only a change, so that repeated reads wake nobody.
-    pub(super) fn set_left_out(&self, left_out: &LeftOut) -> rusqlite::Result<()> {
+    pub(crate) fn set_left_out(&self, left_out: &LeftOut) -> rusqlite::Result<()> {
         if self
             .stored::<LeftOut>(LEFT_OUT_SETTING)?
             .unwrap_or_default()
@@ -99,11 +100,9 @@ impl FleetRecordTransaction<'_, '_> {
         write_setting_tx(self.tx, LEFT_OUT_SETTING, &super::encode(left_out)?)
     }
 
-    /// Whether a removal for `fleet` waits because the key book left out who signed it.
-    pub(super) fn removal_awaits_left_out_signer(&self, fleet: &str) -> rusqlite::Result<bool> {
-        let Some(left_out) = self.stored::<LeftOut>(LEFT_OUT_SETTING)? else {
-            return Ok(false);
-        };
+    /// A removal may still need checking, or the checked book may have left out its signer.
+    pub(in crate::store) fn removal_blocks_caught_up(&self, fleet: &str) -> rusqlite::Result<bool> {
+        let left_out = self.stored::<LeftOut>(LEFT_OUT_SETTING)?;
         for record in self.held_records()? {
             if record.phase != RecordPhase::Held
                 || record.header.kind != Kind::Revoke
@@ -111,6 +110,13 @@ impl FleetRecordTransaction<'_, '_> {
             {
                 continue;
             }
+            if matches!(
+                record.answer.reason.as_deref(),
+                Some("keybook_unavailable" | "fleet_mismatch" | "no_current_fleet")
+            ) {
+                return Ok(true);
+            }
+            let Some(left_out) = &left_out else { continue };
             for container in self.containers(&record.header.key)? {
                 let signed: Signed = serde_json::from_slice(&container.bytes)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -122,16 +128,15 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(false)
     }
 
-    pub(super) fn keep_back_caught_up(&self, notice: &KeptBackNotice) -> rusqlite::Result<()> {
+    pub(in crate::store) fn keep_back_caught_up(
+        &self,
+        notice: &KeptBackNotice,
+    ) -> rusqlite::Result<()> {
         write_setting_tx(self.tx, CAUGHT_UP_SETTING, &super::encode(notice)?)
     }
 
-    pub(super) fn kept_back_caught_up(&self) -> rusqlite::Result<Option<KeptBackNotice>> {
+    pub(in crate::store) fn kept_back_caught_up(&self) -> rusqlite::Result<Option<KeptBackNotice>> {
         self.stored(CAUGHT_UP_SETTING)
-    }
-
-    pub(super) fn forget_kept_back_caught_up(&self) -> rusqlite::Result<()> {
-        self.forget_setting(CAUGHT_UP_SETTING)
     }
 
     /// Whether a caught-up notice for `fleet` is here and waits for such a removal. Asking

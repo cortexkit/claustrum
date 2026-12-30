@@ -618,7 +618,7 @@ async fn what_an_earlier_deletion_left_behind_ends_once() {
     assert!(end());
     let pending = store.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
     store
-        .finish_local_fleet_revoke(&pending.record_id, LocalRevokeSubmission::Refused)
+        .finish_local_fleet_revoke_fixture(&pending.record_id, LocalRevokeSubmission::Refused)
         .unwrap();
     assert!(end());
     assert_eq!(local_intents(store), queued("refused"));

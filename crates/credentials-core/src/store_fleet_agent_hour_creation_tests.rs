@@ -76,17 +76,7 @@ fn login_call(store: &EncryptedStore) -> SecretUse {
 }
 
 fn reopen(root: &TestTempDir, store: EncryptedStore) -> EncryptedStore {
-    drop(store);
-    let descriptor = cortexkit_store::StorageDescriptor {
-        module_id: crate::contract::MODULE_ID.into(),
-        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
-        isolation: cortexkit_store::Isolation::Module,
-        backend: cortexkit_store::StorageBackend::Sqlite {
-            path: root.join("store.db").to_string_lossy().into_owned(),
-        },
-    };
-    let sqlite = crate::test_support::open_ready_sqlite(&descriptor).unwrap();
-    EncryptedStore::open(sqlite, crate::key::MasterKey::from_bytes([71; 32])).unwrap()
+    reopen_caught_up(root, store, FLEET)
 }
 
 fn ask(

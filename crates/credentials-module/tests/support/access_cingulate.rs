@@ -380,6 +380,10 @@ fn fleet_agent_card_seed(f: &Fixture) {
         "UPDATE secret_permission_state SET mode='fleet';
          INSERT INTO settings (name,value,updated_at_ms) VALUES ('fleet.current','{MIGRATION_FLEET}',0);"
     )).unwrap();
+    f.rig
+        .store
+        .fleet_records_caught_up(MIGRATION_FLEET, 0)
+        .unwrap();
     f.stand
         .set_catalog_modules(fleet_agent_catalog(FLEET_AGENT_CARD_CAPABILITIES));
     // The vault asks this for the card of a saved login, also at an older Approvals.

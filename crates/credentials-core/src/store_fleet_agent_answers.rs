@@ -584,6 +584,12 @@ fn store_error(_: impl std::error::Error) -> SecretError {
     SecretError::StoreError
 }
 
+enum AnswerKey {
+    Verified,
+    NeedsBookkeeping,
+    Rejected,
+}
+
 /// The fleet key book's verdict on the device that signed a local answer.
 fn device_verified(
     tx: &Transaction<'_>,
@@ -592,24 +598,38 @@ fn device_verified(
     envelope: &ApprovalEnvelope,
     bytes: &[u8],
     signature: &[u8],
-) -> rusqlite::Result<bool> {
+    wait_for_bookkeeping: bool,
+) -> rusqlite::Result<AnswerKey> {
     let fingerprint = &envelope.device_fingerprint;
     // An unknown key is `approval_key_unknown`; an unpaired one is `pairing_revoked`.
     let Some(device) = keys.device(fingerprint) else {
-        return Ok(false);
+        return Ok(AnswerKey::Rejected);
     };
     if device
         .removed_after
         .is_some_and(|removed| removed >= device.registered_at_ms)
     {
-        return Ok(false);
+        return Ok(AnswerKey::Rejected);
     }
     // A device re-paired after filing is `pairing_revoked` whatever the envelope's issue
     // time says.
-    if !super::super::approval::key_may_answer(tx, request_id, fingerprint)? {
-        return Ok(false);
+    let may_answer = super::super::approval::key_may_answer(tx, request_id, fingerprint)?;
+    if may_answer && verify_approval_signature(bytes, signature, &device.public_key).is_ok() {
+        return Ok(AnswerKey::Verified);
     }
-    Ok(verify_approval_signature(bytes, signature, &device.public_key).is_ok())
+    if !may_answer && wait_for_bookkeeping {
+        let never_counted = tx.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM fleet_counted_device_keys WHERE fingerprint = ?1)
+                 AND NOT EXISTS(SELECT 1 FROM fleet_approver_key_removals WHERE fingerprint = ?1)",
+            [fingerprint],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if never_counted && verify_approval_signature(bytes, signature, &device.public_key).is_ok()
+        {
+            return Ok(AnswerKey::NeedsBookkeeping);
+        }
+    }
+    Ok(AnswerKey::Rejected)
 }
 
 /// The local grant a verified answer creates. A local program's grant also stores the
@@ -851,6 +871,28 @@ impl EncryptedStore {
         selection_at_ms: i64,
         install_clock: impl FnOnce() -> i64,
     ) -> Result<(), SecretError> {
+        self.settle_local_card_answers(keys, selection_at_ms, install_clock, false)
+            .map(|_| ())
+    }
+
+    /// A valid watched key can be seen before the roster records its first generation.
+    /// Keep a signed answer pending in that case, without inventing a registration.
+    pub fn settle_watched_card_answers_with_clock(
+        &self,
+        keys: &impl KeyBook,
+        selection_at_ms: i64,
+        install_clock: impl FnOnce() -> i64,
+    ) -> Result<bool, SecretError> {
+        self.settle_local_card_answers(keys, selection_at_ms, install_clock, true)
+    }
+
+    fn settle_local_card_answers(
+        &self,
+        keys: &impl KeyBook,
+        selection_at_ms: i64,
+        install_clock: impl FnOnce() -> i64,
+        wait_for_bookkeeping: bool,
+    ) -> Result<bool, SecretError> {
         self.fenced_write(|tx| {
             // The caller looked for waiting cards before loading the key book. That
             // time can select answers but cannot date the grants installed here.
@@ -867,6 +909,7 @@ impl EncryptedStore {
                     .collect::<rusqlite::Result<_>>()?;
                 rows
             };
+            let mut needs_bookkeeping = false;
             for (card_id, request_id, bytes, signature) in waiting {
                 let Some(card) = load(tx, &request_id)? else {
                     continue;
@@ -876,10 +919,12 @@ impl EncryptedStore {
                     [&card_id],
                     |r| r.get(0),
                 )?;
-                let settled = match matching_envelope(&card, &choice, &bytes) {
-                    Some(envelope)
-                        if device_verified(tx, keys, &request_id, &envelope, &bytes, &signature)? =>
-                    {
+                let Some(envelope) = matching_envelope(&card, &choice, &bytes) else {
+                    reject(tx, &request_id)?;
+                    continue;
+                };
+                let settled = match device_verified(tx, keys, &request_id, &envelope, &bytes, &signature, wait_for_bookkeeping)? {
+                    AnswerKey::Verified => {
                         let actor = format!("fed-device:{}", envelope.device_fingerprint);
                         self.settle_local_answer(
                             tx,
@@ -891,13 +936,17 @@ impl EncryptedStore {
                             installed_at_ms,
                         )?
                     }
-                    _ => false,
+                    AnswerKey::NeedsBookkeeping => {
+                        needs_bookkeeping = true;
+                        continue;
+                    }
+                    AnswerKey::Rejected => false,
                 };
                 if !settled {
                     reject(tx, &request_id)?;
                 }
             }
-            Ok(())
+            Ok(needs_bookkeeping)
         })
         .map_err(store_error)
     }

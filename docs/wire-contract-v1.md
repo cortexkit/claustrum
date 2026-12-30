@@ -10013,9 +10013,11 @@ terminal `cancelled` on `CANCEL`, approximately 250 ms coalescing and sheddable 
 `bot_grants.active` returns exactly `{mode, generation, bindings}` with `mode: "grants"`.
 Bindings are `[{service: "github", agent, identity: "github_app:<slug>", resources}]` with
 sorted lowercase `owner/name` resources. `agent` is the recorded bot holder.
-The view uses the inventory after the grants-mode holder rule and ignores the
-fleet pause. A binding includes a repository while any of its rows survives;
-removed and expired rows do not contribute.
+Only grant rows for a uniquely active App and its recorded holder contribute.
+Bindings stay listed during a fleet pause; the list is not permission to act, and
+token requests that otherwise qualify are refused with `grant_paused` (transient).
+A binding includes a repository while any of its rows survives; real removals
+still take effect during a pause, and removed and expired rows do not contribute.
 
 Every commit that changes this view advances `generation`. An apply followed by a
 revoke advances it twice even if a watch coalesces both writes and the bindings
@@ -10143,6 +10145,10 @@ version, sealed-record digest, repository set and permissions can share one mint
 and can reuse the result until five minutes before expiry.
 The shared mint has 30 seconds for installation discovery and token exchange
 together. It returns `github_unavailable` if the deadline passes.
+For shared credentials, the transaction that records use makes the final
+authorization check after provider work; a use committed before the hold
+acknowledgment belongs before that acknowledgment.
+
 No writer transaction is held during the GitHub call. Before handing out any
 token, the writer transaction rechecks the role, the caller’s exact grant, the
 fleet grant and scope, credential row and token expiry. The handoff commit decides
@@ -11175,8 +11181,9 @@ keys, what a release would find. A kind that the vault doesn't hold in fleet rec
 to the named fleet and nothing is asked. The bots' own open cards are withdrawn at the join,
 because their records name the former fleet.
 
-**When.** After `fleet.records_caught_up` for the new fleet has ended its pause. Until then
-the vault asks Connected Devices with `callosum.fleet_resync {}` every 60 seconds.
+**When.** After a correlated `fleet.records_caught_up` for the new fleet has ended its
+pause. The vault asks Connected Devices with `callosum.fleet_resync {request}` once the
+watch names the new fleet without a hold.
 
 **What gets on the card.** The vault looks at each row of the list again. It leaves off, for
 good, what has ended since: a permission removed on this computer or by its automation, a
@@ -11871,13 +11878,70 @@ fields with the wrong type return `invalid_params`.
 | `fleet.record_deliver` | `{container_b64url}` | `{}` after taking in the delivery. The string contains the signed container in unpadded base64url, at most 143,134 characters (107,350 bytes). Delivery is at least once. |
 | `fleet.record_shown` | `{container_b64url}` | `{}` after taking in or discarding a display-only offer. The container has the same encoding and limits as ordinary delivery. |
 | `fleet.records_held` | `{cursor?}` | `{containers_b64url, next_cursor?}`. Up to 64 containers, bounded also by the local route frame's body limit. |
-| `fleet.records_caught_up` | `{through, fleet_id?}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). If present, `fleet_id` must be a string of 32 lowercase hex digits; `null` is invalid. |
+| `fleet.records_caught_up` | `{through, fleet_id?, request?}` | `{}` once earlier received delivery requests finish, without waiting for report replies. `through` is the carrier's bucket sequence (an unsigned 64-bit JSON integer). If present, `fleet_id` must be a string of 32 lowercase hex digits; `null` is invalid. Only an answer echoing the current catch-up `request` for the fleet can clear a pause. |
+| `fleet.recovery_inventory` | `{hold, fleet_id, snapshot?, cursor?}` | `{snapshot, containers_b64url, next_cursor?, to_sign}`. Omit both continuation fields on the first page; send both on later pages. |
 
-After its secrets switch, by command or by itself, the vault holds approved secret
-permissions back until it has a `fleet.records_caught_up` newer than the switch. It asks for one with
-`callosum.fleet_resync {}` right after the switch, and every 60 seconds until it has one. It
-does the same after a join while it has
-[permissions to ask for](#keeping-permissions-after-a-join).
+**Books and resync.** The vault reads `callosum.fleet_keybook_watch` in order. Only the last
+readable book of the watch supplies signature keys; roster reads and locally stored key
+history cannot authorize a signature. Before a readable book, or after an unreadable book
+or lost watch, new signatures wait. A valid book without `fleet_id` never releases a hold
+or opens the startup gate. A valid book with `fleet_id` and with `hold` absent or null
+releases the hold, but a null or different fleet does not permit shared use. During a
+pause the vault still permits local use, revocation and evidence exchange.
+
+`callosum.fleet_resync {request, hold}` acknowledges a hold after shared use has been fenced
+and both the stored pause and the matching local recovery mark are durable. The mark lets the
+vault detect a stale copy of its store at startup. The vault can acknowledge a hold even
+without a named fleet.
+`callosum.fleet_resync {request}` asks for catch-up only when an authoritative book names the
+current fleet and no hold stands. An unsatisfied wait gets a new request on watch reopening;
+retries after silence keep the same request and are timed from the last delivered record.
+A release, fleet or membership change, mark mismatch, recovery, adoption or secrets switch
+can require a new catch-up. Unnamed or stale answers never clear a pause, even if they arrive
+in order. A correlated answer can wait for a readable book or an unresolved waiting signer
+that the book may have left out.
+
+**Recovery inventory (`record-hold/v1`).** A program may use this operation only when the
+manifest declares the capability. The declaration is off by default and can only be
+enabled at build time. The vault enforces the pause and catch-up rules and serves the
+authenticated recovery route even in builds without the declaration. Only the daemon-attested
+`reserved:callosum` principal bound with the exact `callosum-self` harness on its live local
+route can use it, regardless of the mapping gates. Other dispatch callers receive the uniform
+`not_found` before parameter decoding. This does not change `fleet.records_held` admission.
+
+The reply gives the exact retained container bytes as unpadded base64url: ordinary removals
+in delivery order, signed returns in retention order, then grants in delivery order. The
+grant delivery deadline governs inventory inclusion, not whether a previously delivered
+grant can still be accepted. A foreign removal waiting on an unknown signer can be returned;
+it does not count toward `to_sign`. A removal addressed only to other computers is returned
+only if its verified signed return was retained. `to_sign` is the number of unresolved own
+removals across the snapshot, including ones whose offers were accepted or refused. Only a
+last page without `next_cursor` and with `to_sign` zero is complete.
+
+Each page reads the standing hold, fleet, eligible evidence and unresolved removals at one
+evaluation time in one store transaction. The 64-lowercase-hex `snapshot` covers the computer,
+fleet, hold, ordered retained bytes and unresolved own removal identities and digests. It is
+unchanged by submission attempts or page size alone. An opaque cursor binds that snapshot
+to the particular live route bind, which the vault checks again at handoff. The page has at
+most 64 entries and at most 4,194,283 body bytes, including the `result` wrapper.
+
+For well-formed parameters the vault checks, in order: a hold or fleet that is not standing
+(`hold_unknown`, transient); a cursor of the wrong form, including a `fleet.records_held`
+cursor (`cursor_invalid`, final); a cursor from a prior bind or vault restart, or a snapshot
+that is no longer current (`snapshot_changed`, transient); and a cursor for a different
+snapshot than the one sent (`cursor_invalid`, final). On `snapshot_changed`, start at the
+first page. Unreadable evidence or a store failure returns `store_error` (transient), never
+a partial page. The two operations do not accept each other's cursors.
+
+**Vault recovery deviations.** Compared with the `cortexkit-fleet-guard` 0.3.11 contract,
+the vault uses grants and removals, not denies and lifts.
+It requires a catch-up when stored membership is missing or changes, once per run in the
+tokenless case, and at startup if any own removal remains
+unresolved. It never falls back to answer order. The private mark uses a random number;
+the snapshot has wider evidence inputs, and the cursor is separately bound to the route.
+The vault retains an exact verified return addressed only to other computers when it matches
+an unresolved own removal under a hold. Those bytes are recovery inventory, not ordinary
+held records or permission to use anything.
 
 A container is the JSON object `{record, signer, signature, digests?, payload?}` of
 `cortexkit-fleet-records` 0.2.3, at most 107,350 bytes with all its whitespace. Without
@@ -11894,7 +11958,7 @@ stores the delivered bytes and never builds a container anew: `fleet.records_hel
 restart, a delivery after a recovery and a copy kept for another computer all use exactly
 those bytes. A vault that takes lists advertises `signature-list/v1`.
 
-Start listing with `{}`. Echo `next_cursor` as the opaque string `cursor` to
+Start `fleet.records_held` with `{}`. Echo `next_cursor` as the opaque string `cursor` to
 continue, even across a process restart. An absent `next_cursor` ends the scan;
 a malformed cursor returns `invalid_params`. A page reflects committed storage
 at the time of the request, not a snapshot of all pages taken at the first page.
@@ -13619,6 +13683,12 @@ and `token_ends_soon_ids` alongside the existing health fields when the count is
 positive. The count and bounded ID sample have the supervisor [health](#6-health)
 semantics above. At zero, both keys are omitted from `admin.status` (unlike the
 supervisor metrics).
+
+Live `admin.status` includes `connected_devices: "update_needed"` when Connected
+Devices does not recognize the fleet keybook watch or rejects the `request` or
+`hold` member of a fleet resync call. The field is omitted otherwise. Connection
+loss, a not-ready reply or a book without a `membership` token does not indicate
+that Connected Devices needs an update.
 
 ### `operator.op` failure mapping
 

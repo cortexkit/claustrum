@@ -104,6 +104,12 @@ impl Vault {
             )
             .unwrap();
         let devices = json!({"devices":[phone_row(&db, 1, phone)]});
+        let snapshot = keybook::decode_devices(&devices).unwrap();
+        store.reconcile_fleet_devices(Some(&snapshot), 1).unwrap();
+        surface.fleet_carrier.set_test_book(
+            &surface,
+            &fixture_watch_book(&surface, &devices, &json!({"peers":[]})),
+        );
         assert!(surface
             .fleet_carrier
             .stub
@@ -146,6 +152,11 @@ impl Vault {
             )
             .unwrap();
         self.set_mode("fleet");
+        if let Some(request) = self.store.test_fleet_catch_up_question(FLEET) {
+            self.store
+                .record_fleet_caught_up(Some(FLEET), 1, Some(&request))
+                .unwrap();
+        }
     }
 
     async fn dispatch(&self, channel: u16, method: &str, params: Value) -> (FrameType, Value) {

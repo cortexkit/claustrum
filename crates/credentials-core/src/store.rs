@@ -173,6 +173,9 @@ const SECRET_PROGRAM_STARTS_SCHEMA_VERSION: u32 = 109;
 const SECRET_SYNC_REPLACEMENT_SCHEMA_VERSION: u32 = 110;
 const SECRET_FLOW_DESTINATION_SCHEMA_VERSION: u32 = 111;
 const CREDENTIAL_LINEAGE_SCHEMA_VERSION: u32 = 112;
+/// Durable holds, catch-up eligibility and signed returns for this vault's removals.
+const FLEET_GUARD_STATE_SCHEMA_VERSION: u32 = 113;
+const FLEET_WAITING_CONTAINERS_SCHEMA_VERSION: u32 = 114;
 
 #[path = "store_replacement.rs"]
 mod replacement;
@@ -1843,7 +1846,10 @@ pub struct EncryptedStore {
     writes: tokio::sync::watch::Sender<()>,
     replacement: replacement::ReplacementRuntime,
     grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier,
+    fleet_guard_gate: fleet_guard_state::FleetGuardGate,
+    fleet_guard_mark: fleet_guard_mark::Publication,
     local_fleet_revoke_ready: tokio::sync::Notify,
+    warned_fleet_revoke_intents: std::sync::Mutex<std::collections::HashSet<(bool, i64)>>,
     /// Set while a transaction queues a fleet revoke; its commit turns it into the wake above.
     fleet_revoke_queued: AtomicBool,
     /// When this process last finished deleting long closed approval cards.
@@ -2396,8 +2402,13 @@ pub mod push_keys;
 
 #[path = "store_bot_grants_view.rs"]
 mod bot_grants_view;
+#[path = "store_fleet_guard_mark.rs"]
+mod fleet_guard_mark;
+#[path = "store_fleet_guard_state.rs"]
+pub mod fleet_guard_state;
 #[path = "store_fleet_records.rs"]
 pub mod fleet_records;
+pub use fleet_records::recovery_inventory as fleet_recovery_inventory;
 #[path = "store_recovery_transfer.rs"]
 mod recovery_transfer_store;
 pub use recovery_transfer_store::{
@@ -2577,6 +2588,7 @@ impl EncryptedStore {
     pub fn open(store: SqliteStore, key: MasterKey) -> Result<Self, StoreOpError> {
         let audit_key = load_or_create_audit_key(&store, &key)?;
         let encrypted = Self::from_open_store(store, key, audit_key);
+        encrypted.initialize_fleet_guard_mark()?;
         encrypted.initialize_secret_edit_store()?;
         encrypted.end_program_starts_on_open()?;
         encrypted.start_sync_store()?;
@@ -2612,6 +2624,7 @@ impl EncryptedStore {
         let audit_key = load_existing_audit_key(&store, &key)?;
         migrations::configure_durability(&store)?;
         let encrypted = Self::from_open_store(store, key, audit_key);
+        encrypted.initialize_fleet_guard_mark()?;
         encrypted.initialize_secret_edit_store()?;
         encrypted.end_program_starts_on_open()?;
         Ok(encrypted)
@@ -2629,7 +2642,10 @@ impl EncryptedStore {
             writes: tokio::sync::watch::channel(()).0,
             replacement: Default::default(),
             grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
+            fleet_guard_gate: fleet_guard_state::FleetGuardGate::default(),
+            fleet_guard_mark: fleet_guard_mark::Publication::default(),
             local_fleet_revoke_ready: tokio::sync::Notify::new(),
+            warned_fleet_revoke_intents: Default::default(),
             fleet_revoke_queued: AtomicBool::new(false),
             closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64::new(
                 store_agent_secrets::fleet_agent_cards::NEVER_CLEANED,
@@ -2815,7 +2831,17 @@ impl EncryptedStore {
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
         after_commit: impl FnOnce(&T),
     ) -> Result<T, StoreError> {
-        self.fenced_write_with_change_count(
+        let value = self.fenced_write_defer_mark(f, after_commit)?;
+        self.publish_fleet_guard_mark_best_effort();
+        Ok(value)
+    }
+
+    fn fenced_write_defer_mark<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
+        after_commit: impl FnOnce(&T),
+    ) -> Result<T, StoreError> {
+        self.commit_fenced_write(
             |tx| {
                 // Count the operation's row changes, including triggers, but not the
                 // lease claim the store may have written before calling this closure.
@@ -2837,7 +2863,24 @@ impl EncryptedStore {
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<(T, bool)>,
         after_commit: impl FnOnce(&T),
     ) -> Result<T, StoreError> {
-        self.epoch_fenced_transaction(f).map(|(value, changed)| {
+        let value = self.commit_fenced_write(f, after_commit)?;
+        self.publish_fleet_guard_mark_best_effort();
+        Ok(value)
+    }
+
+    // Some callers must release a live gate or require strict publication
+    // before returning. They handle the mark themselves after this boundary.
+    fn commit_fenced_write<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<(T, bool)>,
+        after_commit: impl FnOnce(&T),
+    ) -> Result<T, StoreError> {
+        let out = self.epoch_fenced_transaction(|tx| {
+            let (value, changed) = f(tx)?;
+            Ok((value, changed, self.fleet_guard_mark.tracked_change(tx)?))
+        });
+        out.map(|(value, changed, dirty)| {
+            self.fleet_guard_mark.note_commit(dirty);
             after_commit(&value);
             self.signal_queued_fleet_revoke();
             self.signal_commit(changed);
@@ -2921,7 +2964,7 @@ impl EncryptedStore {
     /// Run a test-only closure with mutable access to the live writer so tests can
     /// install and remove connection-local SQLite hooks.
     #[cfg(test)]
-    fn with_raw_writer_mut<T>(
+    pub(crate) fn with_raw_writer_mut<T>(
         &self,
         f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<T>,
     ) -> Result<T, StoreOpError> {
@@ -2929,7 +2972,7 @@ impl EncryptedStore {
     }
 
     #[cfg(test)]
-    fn clear_writer_authorizer(&self) -> Result<(), StoreOpError> {
+    pub(crate) fn clear_writer_authorizer(&self) -> Result<(), StoreOpError> {
         use rusqlite::hooks::{AuthContext, Authorization};
         self.with_raw_writer_mut(|conn| {
             conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)

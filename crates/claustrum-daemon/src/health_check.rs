@@ -304,6 +304,18 @@ fn report_for(
         if let Some(HealthNotice::Degraded { code, .. }) = snapshot.sync_notice {
             codes.push(code);
         }
+        if *status != HealthStatus::Failing && surface.store().connected_devices_update_needed() {
+            *status = HealthStatus::Degraded;
+            codes.push("connected_devices_update_needed");
+            let advice = credentials_core::contract::CONNECTED_DEVICES_UPDATE_ADVICE;
+            match detail {
+                Some(detail) => {
+                    detail.push_str("; ");
+                    detail.push_str(advice);
+                }
+                None => *detail = Some(advice.into()),
+            }
+        }
         let text = visible.and_then(|open| open.text());
         if let Some(text) = text {
             *status = HealthStatus::Degraded;

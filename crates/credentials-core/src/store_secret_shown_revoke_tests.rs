@@ -190,7 +190,7 @@ fn shown_revoke_checks_local_gates_before_and_after_lookup_even_on_failure() {
     for (close, open) in [
         ("UPDATE secret_permission_state SET mode='forwarded'", "UPDATE secret_permission_state SET mode='fleet'"),
         ("UPDATE secret_switch_runs SET caught_up_receipt_id=NULL", "UPDATE secret_switch_runs SET caught_up_receipt_id=1"),
-        ("INSERT INTO fleet_paused_fleets(fleet_id, paused) SELECT value, 1 FROM settings WHERE name='fleet.current'", "DELETE FROM fleet_paused_fleets"),
+        ("UPDATE fleet_paused_fleets SET paused = 1", "UPDATE fleet_paused_fleets SET paused = 0"),
         ("INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.computer_removed_from_account', 'true', 0)", "DELETE FROM settings WHERE name='fleet.computer_removed_from_account'"),
     ] {
         let good = ShownRevokeEvidence::Lookup { group: snapshot(&store, &r), reply: Some(reply(&[(&r, applied_a())])) };
@@ -333,7 +333,8 @@ fn shown_revoke_large_group_is_not_queried_and_crossing_the_limit_wins_over_grou
 
 fn queued(store: &EncryptedStore) -> (String, Vec<u8>, String, Option<String>) {
     store.store.with_conn(|conn| conn.query_row(
-        "SELECT record_id, record, target_computer_id, row_key FROM fleet_secret_off_target_removal_intents",
+        "SELECT record_id, record, target_computer_id, row_key FROM fleet_secret_off_target_removal_intents
+         WHERE open_request IS NOT NULL ORDER BY rowid DESC",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )).unwrap()
 }
@@ -406,7 +407,7 @@ async fn terminal_history_remote_secret_revokes_keep_only_the_checked_permission
 }
 
 #[test]
-fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
+fn shown_revoke_is_atomic_and_refused_history_does_not_block_another_computer() {
     let (_root, store) = taxonomy_tests::rig("shown-revoke-queue", 74);
     secret_page::switched(&store, FLEET, true);
     let (r, _) = offer(&store, A, "first", None, 44);
@@ -499,9 +500,9 @@ fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
     assert_eq!(queued(&store).2, A);
     assert_eq!(state(&store), (1, 1));
     store
-        .finish_local_fleet_revoke(&first_id, LocalRevokeSubmission::Refused)
+        .finish_local_fleet_revoke_fixture(&first_id, LocalRevokeSubmission::Refused)
         .unwrap();
-    assert_eq!(state(&store), (0, 1));
+    assert_eq!(state(&store), (1, 1));
     assert!(store.fleet_shown_revoke_probes().unwrap().is_empty());
     let restored = store
         .secret_desktop_list_with(
@@ -516,7 +517,7 @@ fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
         .unwrap();
     assert_eq!(restored["shown_grants"][0]["can_revoke"], true);
     assert_eq!(apply(&store, &other, &good), revoked);
-    assert_eq!(state(&store), (1, 2));
+    assert_eq!(state(&store), (2, 2));
     assert_ne!(queued(&store).0, first_id);
     assert_eq!(queued(&store).2, B);
 }
@@ -653,7 +654,7 @@ fn shown_revoke_checked_cancel_is_decided_per_member_and_selector() {
         assert_eq!(apply(&store, &r, &good), revoked);
         let (revoke_id, _, _, _) = queued(&store);
         store
-            .finish_local_fleet_revoke(&revoke_id, LocalRevokeSubmission::Refused)
+            .finish_local_fleet_revoke_fixture(&revoke_id, LocalRevokeSubmission::Refused)
             .unwrap();
         if retire {
             let page = store
@@ -727,6 +728,98 @@ async fn deliver(store: &EncryptedStore, bytes: &[u8], key: &SigningKey) {
         )
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn refused_shown_revoke_reopens_the_same_record_and_clears_on_confirmation() {
+    let (_root, store) = taxonomy_tests::rig("refused-shown-retry", 76);
+    secret_page::switched(&store, FLEET, true);
+    let (request, _) = offer(&store, A, "first", None, 44);
+    let statuses = [(&request, applied_a())];
+    let good = evidence(&store, &request, &statuses);
+    let revoked = Ok(json!({"outcome":"revoked"}));
+    assert_eq!(apply(&store, &request, &good), revoked);
+    let first = store
+        .fleet_shown_revoke_probes()
+        .unwrap()
+        .remove(0)
+        .revoke
+        .unwrap();
+    let first_offer = store.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    assert_eq!(first_offer.record_id, first.id);
+    store
+        .finish_local_fleet_revoke(&first_offer, LocalRevokeSubmission::Refused)
+        .unwrap();
+    assert_eq!(state(&store), (1, 1));
+    assert!(store.fleet_shown_revoke_probes().unwrap().is_empty());
+    let page = store
+        .secret_desktop_list_with(
+            FleetPageInputs {
+                machine: Some(MACHINE),
+                shown_groups: &[snapshot(&store, &request)],
+                shown_statuses: Some(&reply(&statuses).statuses),
+                ..Default::default()
+            },
+            || NOW + 1,
+        )
+        .unwrap();
+    assert_eq!(page["shown_grants"][0]["can_revoke"], true);
+
+    assert_eq!(apply(&store, &request, &good), revoked);
+    let retry = store.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    assert_eq!(retry.record_id, first.id);
+    assert_eq!(retry.record, first_offer.record);
+    assert_eq!(state(&store), (1, 2));
+    // A reply from the original request must not remove the marker for its retry.
+    store
+        .finish_local_fleet_revoke(&first_offer, LocalRevokeSubmission::Refused)
+        .unwrap();
+    let probes = store.fleet_shown_revoke_probes().unwrap();
+    assert_eq!(probes.len(), 1);
+    assert_eq!(probes[0].revoke.as_ref(), Some(&first));
+    store
+        .finish_local_fleet_revoke(&retry, LocalRevokeSubmission::Accepted)
+        .unwrap();
+    store
+        .settle_shown_revokes(
+            &probes,
+            Some(&reply(&[]).roster),
+            &BTreeSet::new(),
+            &BTreeSet::from([(A.into(), first)]),
+            21,
+        )
+        .unwrap();
+    assert!(store.fleet_shown_revoke_probes().unwrap()[0]
+        .revoke
+        .is_none());
+
+    let signer = SigningKey::from_bytes((&[47; 32]).into()).unwrap();
+    let identity = Signer::Device {
+        fingerprint: fingerprint(signer.verifying_key().to_encoded_point(false).as_bytes()),
+    };
+    let signed = fleet_records::signed(
+        &Record::decode(&retry.record).unwrap(),
+        None,
+        &identity,
+        &signer,
+    );
+    for _ in 0..2 {
+        deliver(&store, &signed, &signer).await;
+        assert!(store.fleet_shown_revoke_probes().unwrap().is_empty());
+        store
+            .store
+            .with_conn(|conn| {
+                let finished: (bool, bool, bool) = conn.query_row(
+                    "SELECT refused, open_request IS NULL, completed_at_ms IS NOT NULL
+                 FROM fleet_secret_off_target_removal_intents",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                assert_eq!(finished, (true, true, true));
+                Ok(())
+            })
+            .unwrap();
+    }
 }
 
 #[tokio::test]

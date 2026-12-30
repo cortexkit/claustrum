@@ -226,7 +226,26 @@ fn setup(tag: &str, machine: &str) -> (TestTempDir, EncryptedStore) {
     );
     // Count the approver before any card records the registration generations it accepts.
     keys(&store, machine);
+    store.fleet_records_caught_up(FLEET, 0).unwrap();
     (root, store)
+}
+
+fn reopen_caught_up(root: &TestTempDir, store: EncryptedStore, fleet: &str) -> EncryptedStore {
+    drop(store);
+    let descriptor = cortexkit_store::StorageDescriptor {
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+        isolation: cortexkit_store::Isolation::Module,
+        backend: cortexkit_store::StorageBackend::Sqlite {
+            path: root.join("store.db").to_string_lossy().into_owned(),
+        },
+    };
+    let sqlite = crate::test_support::open_ready_sqlite(&descriptor).unwrap();
+    let store = EncryptedStore::open(sqlite, crate::key::MasterKey::from_bytes([71; 32])).unwrap();
+    // Restart clears in-process admission. These tests stand in for Connected Devices
+    // delivering the same fleet key book before the next credential request.
+    store.fleet_records_caught_up(fleet, 0).unwrap();
+    store
 }
 
 fn keys(store: &EncryptedStore, machine: &str) -> FleetKeyBook {
@@ -797,6 +816,54 @@ fn an_answer_from_the_feed_by_a_first_time_key_settles_a_card_filed_before_it() 
     let (_root, store) = setup("fleet-ssh-first-time", SSH_MACHINE);
     settle_by_second_device(&store, 30, 40);
     assert_eq!(once_grants(&store), 1);
+}
+
+#[test]
+fn watched_card_waits_for_first_counting_but_rejects_a_newer_registration() {
+    use crate::fleet_record_guard::WatchedKeyRows;
+    for reregistered in [false, true] {
+        let (_root, store) = setup("fleet-ssh-watch-counting", SSH_MACHINE);
+        assert_eq!(sign(&store), approval_required());
+        let (id, statement) = open_card(&store);
+        file_with_approvals(&store, &id, "card-1");
+        let second = second_device();
+        let public = second.verifying_key().to_encoded_point(false);
+        let fingerprint = cortexkit_fleet_records::fingerprint(public.as_bytes());
+        let answer = envelope(&id, &statement, "once", &fingerprint);
+        feed(&store, allow_record_by(&second, "card-1", &answer));
+        let watched = |since: u64| {
+            WatchedKeyRows::decode(
+                &json!({"computers":[], "devices":[{
+            "fingerprint":fingerprint,"public_key_b64url":URL_SAFE_NO_PAD.encode(public.as_bytes()),
+            "registered_at_ms":since}]}),
+                SSH_MACHINE,
+            )
+            .unwrap()
+            .verification_keys(&store)
+            .unwrap()
+        };
+
+        assert!(store
+            .settle_watched_card_answers_with_clock(&watched(21), NOW, || NOW)
+            .unwrap());
+        assert_eq!(once_grants(&store), 0);
+        assert_eq!(open_cards(&store), 1);
+        assert!(store.fleet_card_answers_unverified(NOW).unwrap());
+
+        keys_with_second(&store, SSH_MACHINE, Some(21), 22);
+        let since = if reregistered {
+            keys_with_second(&store, SSH_MACHINE, None, 23);
+            keys_with_second(&store, SSH_MACHINE, Some(30), 31);
+            30
+        } else {
+            21
+        };
+        assert!(!store
+            .settle_watched_card_answers_with_clock(&watched(since), NOW, || NOW)
+            .unwrap());
+        assert_eq!(once_grants(&store), usize::from(!reregistered) as i64);
+        assert_eq!(open_cards(&store), 0);
+    }
 }
 
 #[test]

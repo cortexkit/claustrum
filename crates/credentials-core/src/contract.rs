@@ -24,6 +24,10 @@ use sha2::{Digest, Sha256};
 /// the CLI builds the storage descriptor with it; they MUST match.
 pub const MODULE_ID: &str = "claustrum";
 
+/// Shared wording for live vault health and `ck auth status`.
+pub const CONNECTED_DEVICES_UPDATE_ADVICE: &str = "Permissions shared between your computers \
+    are paused, because Connected Devices on this computer is too old. Update it with `ck upgrade`.";
+
 /// The source revision this binary was built from, or `"unknown"`.
 ///
 /// WHY A BINARY HAS TO CARRY THIS. Nothing else in a shipped Mach-O identifies its

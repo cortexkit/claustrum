@@ -230,7 +230,9 @@ pub(crate) fn discard_for_recovery(
             |row| row.get(0),
         )
         .optional()?;
-    if let Some(current) = current.filter(|current| !current.is_empty()) {
+    if super::super::read_schema_version(tx)? >= super::super::FLEET_GUARD_STATE_SCHEMA_VERSION {
+        super::super::fleet_guard_state::invalidate_for_recovery(tx)?;
+    } else if let Some(current) = current.filter(|current| !current.is_empty()) {
         super::pause_fleet(tx, &current)?;
     }
     // A removal covers a counting period for the same fingerprint if its last-seen
@@ -374,6 +376,15 @@ impl FleetRecordTransaction<'_, '_> {
         rows.collect()
     }
 
+    pub(crate) fn stored_computer_keys(&self, computer: &str) -> rusqlite::Result<Vec<[u8; 32]>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT public_key FROM fleet_own_key_history WHERE machine_id = ?1
+             UNION SELECT public_key FROM fleet_peer_key_versions WHERE box_id = ?1",
+        )?;
+        let keys = stmt.query_map([computer], |row| row.get(0))?;
+        keys.collect()
+    }
+
     /// Replace the set of listed peer key versions after a successful read,
     /// retaining when each version was first seen.
     pub fn reconcile_peer_keys(&self, versions: &[PeerKey]) -> rusqlite::Result<()> {
@@ -458,7 +469,6 @@ impl FleetRecordTransaction<'_, '_> {
         observed_at_ms: u64,
     ) -> rusqlite::Result<BTreeMap<String, DeviceKey>> {
         self.set_removed_from_account(snapshot.removed_from_account)?;
-        self.set_left_out(&snapshot.left_out)?;
         let first = desktop_key(self.tx)?.map(|key| fingerprint(&key));
         let listed = snapshot
             .self_app
@@ -592,6 +602,35 @@ impl FleetRecordTransaction<'_, '_> {
             });
         }
         Ok(book)
+    }
+
+    /// Recorded removals can narrow only keys in the watch. Keep the recorded cutoff
+    /// and counting period until the watch qualifies the key for a new period.
+    pub(crate) fn narrow_watched_device_keys(
+        &self,
+        devices: &mut BTreeMap<String, DeviceKey>,
+    ) -> rusqlite::Result<()> {
+        let local = desktop_key(self.tx)?.map(|key| fingerprint(&key));
+        for (fingerprint, removed) in self.removed_keys()? {
+            let Some(key) = devices.get_mut(&fingerprint) else {
+                continue;
+            };
+            let is_local = local.as_ref() == Some(&fingerprint);
+            let threshold = if is_local {
+                removed.fleet_since_ms
+            } else {
+                removed.removed_at_ms
+            };
+            if key.registered_at_ms <= threshold {
+                key.registered_at_ms = removed.fleet_since_ms;
+            } else if is_local {
+                key.registered_at_ms = key
+                    .registered_at_ms
+                    .max(removed.removed_at_ms.saturating_add(1));
+            }
+            key.removed_after = key.removed_after.max(Some(removed.removed_at_ms));
+        }
+        Ok(())
     }
 
     pub(crate) fn change_desktop_key(

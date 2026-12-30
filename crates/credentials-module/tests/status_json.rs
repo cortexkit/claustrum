@@ -129,6 +129,10 @@ impl Vault {
         if let Some(known) = known {
             result["fleet_recovery_key_known"] = json!(known);
         }
+        self.online_status_with(args, result)
+    }
+
+    fn online_status_with(&self, args: &[&str], result: Value) -> String {
         self.online_status_with_transfer(args, result, TransferReply::Refused)
     }
 
@@ -537,6 +541,56 @@ fn recovery_transfer_status_explains_failed_interrupted_and_declined_requests() 
             "{human}"
         );
     }
+}
+
+#[test]
+fn status_reports_the_connected_devices_update_once_and_only_when_live() {
+    let vault = Vault::with_source("connected-devices-update", true);
+    let mut result = credentials_core::admin_ops::status_result(&[], &[], 0, false);
+    let advice = "Permissions shared between your computers are paused, because Connected \
+        Devices on this computer is too old. Update it with `ck upgrade`.";
+
+    let old = vault.online_status_with(&[], result.clone());
+    assert!(
+        !old.contains(advice),
+        "an older vault omits the member: {old}"
+    );
+    result["connected_devices"] = json!("update_needed");
+    let human = vault.online_status_with(&[], result.clone());
+    assert_eq!(human.lines().filter(|line| *line == advice).count(), 1);
+    let output: Value =
+        serde_json::from_str(&vault.online_status_with(&["--json"], result)).unwrap();
+    assert_eq!(output["connected_devices"], "update_needed");
+    assert!(vault.json_status().get("connected_devices").is_none());
+}
+
+#[test]
+fn status_keeps_transfer_progress_before_the_connected_devices_advice() {
+    let vault = Vault::with_source("transfer-and-connected-devices", true);
+    let mut result = credentials_core::admin_ops::status_result(&[], &[], 0, false);
+    result["connected_devices"] = json!("update_needed");
+    let transfer = || {
+        TransferReply::Answer(transfer_status(
+            vec![offer()],
+            false,
+            progress("waiting", None),
+        ))
+    };
+    let stdout = vault.online_status_with_transfer(&["--json"], result.clone(), transfer());
+    let output: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(output["recovery_transfer"]["state"], "waiting");
+    assert_eq!(output["recovery_transfer_supported"], true);
+    assert_eq!(output["connected_devices"], "update_needed");
+    let index = |member| stdout.find(member).unwrap();
+    assert!(index("\"recovery_transfer\":") < index("\"recovery_transfer_supported\":"));
+    assert!(index("\"recovery_transfer_supported\":") < index("\"connected_devices\":"));
+
+    let human = vault.online_status_with_transfer(&[], result, transfer());
+    let transfer_at = human.find("Recovery key transfer").expect(&human);
+    let advice_at = human
+        .find(credentials_core::contract::CONNECTED_DEVICES_UPDATE_ADVICE)
+        .expect(&human);
+    assert!(transfer_at < advice_at, "{human}");
 }
 
 #[test]

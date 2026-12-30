@@ -646,6 +646,8 @@ struct StatusJson<'a> {
     /// it can't, or didn't say.
     #[serde(skip_serializing_if = "Option::is_none")]
     recovery_transfer_supported: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connected_devices: Option<&'static str>,
     #[serde(flatten)]
     catalog_copy: Option<credentials_core::charge_basis::CatalogCopyStatus>,
     /// Sign-ins on their way to another computer; absent when there is none.
@@ -711,6 +713,8 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     let status = result["status"].as_str().unwrap_or("unknown");
     let total = result["credentials_total"].as_u64().unwrap_or(0);
     let serving = result["active"].as_u64().unwrap_or(0);
+    let connected_devices =
+        (result["connected_devices"] == "update_needed").then_some("update_needed");
     use credentials_core::settings::{MediaKeysForNewKeys, TerminalWidening};
     let db = credentials_core::usable::open_store_read_only(&store_path(global)).ok();
     let transfer_view = status_view::read(global);
@@ -769,6 +773,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             fleet_recovery_key_known: result["fleet_recovery_key_known"].as_bool() == Some(true),
             recovery_transfer,
             recovery_transfer_supported: transfer_view.is_some().then_some(true),
+            connected_devices,
             catalog_copy,
             moving: leaving
                 .iter()
@@ -868,6 +873,12 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         for line in progress.lines(transfer_view.as_ref()) {
             reportln!("{line}")?;
         }
+    }
+    if connected_devices.is_some() {
+        reportln!(
+            "{}",
+            credentials_core::contract::CONNECTED_DEVICES_UPDATE_ADVICE
+        )?;
     }
     reportln!()?;
     print_inventory(&inventory, &result, false)?;

@@ -131,6 +131,9 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
         Value::Null,
         Value::Null,
         Value::Null,
+        Value::Integer(0), // refused
+        Value::Null,       // latest offer result
+        Value::Null,       // signed container hash
     ]);
     assert_eq!(snapshot(), expected);
     db.with_conn(|conn| {
@@ -231,6 +234,68 @@ fn release_0_8_2_can_read_the_snapshot_not_the_upgraded_store() {
 }
 
 #[test]
+fn guard_migrations_preserve_removal_history_from_97_and_102() {
+    for version in [97, 102] {
+        let (_dir, db) = rig(&format!("guard-upgrade-{version}"));
+        migrate_through_for_test(&db, version).unwrap();
+        db.with_conn(|conn| {
+            assert_eq!(read_schema_version(conn)?, version);
+            conn.execute_batch(
+                "INSERT INTO fleet_local_revoke_intents
+                   (record_id, grant_id, fleet_id, machine_id, issued_at_ms, state, record, record_digest)
+                 VALUES ('old-refusal','grant-a','fleet','box',1,'refused',x'CA','digest-a'),
+                        ('old-acceptance','grant-b','fleet','box',2,'accepted',x'FE','digest-b');
+                 INSERT INTO fleet_secret_off_target_removal_intents
+                   (fleet_id, target_computer_id, record_id, record_digest, record, grant_id, completed_at_ms)
+                 VALUES ('fleet','other','open','digest-c',x'AB','grant-c',NULL),
+                        ('fleet','other','done','digest-d',x'CD','grant-d',20);
+                 INSERT INTO fleet_paused_fleets VALUES ('fleet',1,'20');
+                 INSERT INTO settings (name, value, updated_at_ms)
+                 VALUES ('fleet.caught_up_kept_back','legacy receipt',1);",
+            )?;
+            if version == 102 {
+                conn.execute_batch(
+                    "INSERT INTO fleet_pending_shown_revokes
+                       (fleet_id, grant_id, target_computer_id, pairing_fingerprint, revoke_id, revoke_digest)
+                     VALUES ('fleet','grant-c','other','fingerprint','open','digest-c');",
+                )?;
+            }
+            Ok(())
+        }).unwrap();
+
+        EncryptedStore::migrate(&db).unwrap();
+        db.with_conn(|conn| {
+            assert_eq!(read_schema_version(conn)?, super::tests::EXPECTED_LATEST_SCHEMA);
+            assert_eq!(rows(conn,
+                "SELECT state, refused, latest_offer_result, record FROM fleet_local_revoke_intents ORDER BY issued_at_ms",
+            )?, [
+                vec![Value::Text("refused".into()), Value::Integer(1), Value::Null, Value::Blob(vec![0xca])],
+                vec![Value::Text("accepted".into()), Value::Integer(0), Value::Text("accepted".into()), Value::Blob(vec![0xfe])],
+            ]);
+            assert_eq!(rows(conn,
+                "SELECT record_id, open_request, completed_at_ms FROM fleet_secret_off_target_removal_intents ORDER BY record_id",
+            )?, [
+                vec![Value::Text("done".into()), Value::Null, Value::Integer(20)],
+                vec![Value::Text("open".into()), Value::Text("open".into()), Value::Null],
+            ]);
+            assert_eq!(rows(conn, "SELECT paused, last_through, invalidation_cause FROM fleet_paused_fleets")?,
+                [vec![Value::Integer(1), Value::Text("20".into()), Value::Text("missing_catch_up".into())]]);
+            assert!(rows(conn, "SELECT * FROM settings WHERE name = 'fleet.caught_up_kept_back'")?.is_empty());
+            assert!(rows(conn, "SELECT * FROM fleet_waiting_containers")?.is_empty());
+            let pending = rows(conn,
+                "SELECT revoke_id, revoke_digest FROM fleet_pending_shown_revokes",
+            )?;
+            if version == 102 {
+                assert_eq!(pending, [vec![Value::Text("open".into()), Value::Text("digest-c".into())]]);
+            } else {
+                assert!(pending.is_empty());
+            }
+            Ok(())
+        }).unwrap();
+    }
+}
+
+#[test]
 fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
     let (_dir, db) = rig("columns");
     let tables = || {
@@ -251,23 +316,24 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
         .map(String::as_str)
         .collect();
     assert_eq!(added, TABLES.map(|(table, _)| table));
-    let check_shapes = |conn: &Connection, with_provenance: bool| {
+    let check_shapes = |conn: &Connection, at_current_schema: bool| {
         let mut columns = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
         for (table, expected) in TABLES {
             let mut expected = expected.split_whitespace().collect::<Vec<_>>();
-            if with_provenance && table.starts_with("retired_") {
+            if at_current_schema && table.starts_with("retired_") {
                 expected.push("provenance");
             }
-            if with_provenance && table == "retired_flow_entry_grants" {
+            if at_current_schema && table == "retired_flow_entry_grants" {
                 expected.push("bound_at_request");
             }
-            if with_provenance && table == "retired_secret_grants" {
+            if at_current_schema && table == "retired_secret_grants" {
                 expected.push("sign_in");
             }
-            if with_provenance && matches!(table, "secret_agent_cards" | "retired_secret_grants") {
+            if at_current_schema && matches!(table, "secret_agent_cards" | "retired_secret_grants")
+            {
                 expected.push("sudo_start_id");
             }
-            if with_provenance
+            if at_current_schema
                 && matches!(
                     table,
                     "secret_agent_cards"
@@ -279,11 +345,19 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             {
                 expected.push("covered");
             }
-            if with_provenance && table == "secret_switch_runs" {
+            if at_current_schema && table == "secret_switch_runs" {
                 expected.push("card_key");
             }
-            if with_provenance && table == "retired_secret_flow_grants" {
+            if at_current_schema && table == "retired_secret_flow_grants" {
                 expected.push("destination");
+            }
+            if at_current_schema && table == "fleet_secret_off_target_removal_intents" {
+                expected.extend([
+                    "refused",
+                    "latest_offer_result",
+                    "signed_container_hash",
+                    "open_request",
+                ]);
             }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?
@@ -295,7 +369,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "{table}"
             );
         }
-        if with_provenance {
+        if at_current_schema {
             let actual: Vec<String> = columns
                 .query_map(["secret_switch_card_withdrawals"], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -327,7 +401,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             };
             let live = describe(table.to_owned())?;
             assert_eq!(live, describe(format!("retired_{table}"))?, "{table}");
-            if with_provenance {
+            if at_current_schema {
                 let provenance = vec![
                     Value::Text("provenance".into()),
                     Value::Text("TEXT".into()),
@@ -358,6 +432,8 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "bot_grant_proposal_groups",
                 "bot_grant_proposal_repos",
                 "first_verified_fleet",
+                "fleet_guard_question",
+                "fleet_guard_state",
                 "fleet_join",
                 "fleet_join_card_records",
                 "fleet_join_cards",
@@ -365,7 +441,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "fleet_record_arrivals",
                 "fleet_local_action_removals",
                 "fleet_pending_shown_revokes",
+                "fleet_retained_signed_returns",
                 "fleet_secret_covered",
+                "fleet_waiting_containers",
                 "grant_revoke_applications",
                 "grant_revoke_confirmations",
                 "grant_revoke_narrowed_pairs",

@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use super::{
     left_out::KeptBackNotice, sql_i64, EncryptedStore, FleetRecordTransaction, StoreOpError,
 };
+use crate::store::fleet_guard_state::{invalidate_for_guard_pause, retire_question, PauseCause};
 use crate::sync_seal::SecretsMode;
 
 /// Shared state for the switch command, its reruns, and the Secrets page.
@@ -85,83 +86,59 @@ impl EncryptedStore {
             .map_err(Into::into)
     }
 
-    /// Record a named receipt and clear the pause if it is for the current fleet.
+    /// Simulate a matching watch book and an answer to the current catch-up question.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fleet_records_caught_up(
         &self,
         fleet_id: &str,
         through: u64,
     ) -> Result<(), StoreOpError> {
-        self.record_fleet_caught_up(Some(fleet_id), through)
+        self.test_answer_fleet_catch_up(fleet_id, through)
             .map(|_| ())
-    }
-
-    /// Record a carrier receipt. A legacy receipt without a fleet id is stored with
-    /// an empty fleet id and cannot clear a pause or qualify for catch-up. Returns true
-    /// only when the receipt opens the switch's gate and held records should be rechecked.
-    ///
-    /// A notice for the current fleet is kept back while a removal waits because the key book
-    /// left out who signed it. It counts when that has ended (`count_kept_back_caught_up`).
-    pub fn record_fleet_caught_up(
-        &self,
-        fleet_id: Option<&str>,
-        through: u64,
-    ) -> Result<bool, StoreOpError> {
-        let fleet_id = fleet_id.unwrap_or_default();
-        self.fenced_write_with_change_count(
-            |raw_tx| {
-                let tx = FleetRecordTransaction::for_read(raw_tx, self);
-                let now = u64::try_from(crate::store::now_ms()).unwrap_or_default();
-                // SQLite INTEGER is signed; decimal text preserves the full unsigned revision.
-                let through = through.to_string();
-                raw_tx.execute(
-                    "INSERT INTO fleet_records_caught_up_receipts
-                        (fleet_id, through_revision, received_at_ms) VALUES (?1, ?2, ?3)",
-                    params![fleet_id, through, sql_i64(now)?],
-                )?;
-                let receipt_id = raw_tx.last_insert_rowid();
-                if fleet_id.is_empty() || tx.current_fleet()? != fleet_id {
-                    // This is a receipt only; it must not wake the guard or change a pause.
-                    return Ok((false, false));
-                }
-                let notice = KeptBackNotice {
-                    fleet_id: fleet_id.into(),
-                    through,
-                    receipt_id,
-                };
-                if tx.removal_awaits_left_out_signer(fleet_id)? {
-                    tx.keep_back_caught_up(&notice)?;
-                    return Ok((false, true));
-                }
-                let opened = tx.count_caught_up(&notice)?;
-                self.refresh_dirty_bot_grants(raw_tx, || now)?;
-                Ok((opened, true))
-            },
-            |_| {},
-        )
-        .map_err(Into::into)
     }
 }
 
-/// Whether Connected Devices has reported the records of `fleet` caught up to this vault.
-pub(super) fn caught_up_in(conn: &rusqlite::Connection, fleet: &str) -> rusqlite::Result<bool> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM fleet_records_caught_up_receipts WHERE fleet_id = ?1)",
-        [fleet],
-        |row| row.get(0),
-    )
+/// A historical receipt alone does not qualify the current fleet for the switch.
+pub(super) fn caught_up_in(
+    vault: &EncryptedStore,
+    tx: &rusqlite::Transaction<'_>,
+    fleet: &str,
+) -> rusqlite::Result<bool> {
+    vault.shared_fleet_allowed_in(tx, fleet)
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    pub(in crate::store) fn record_caught_up_history(
+        &self,
+        fleet: &str,
+        through: u64,
+    ) -> rusqlite::Result<i64> {
+        // SQLite INTEGER is signed; decimal text preserves the full unsigned revision.
+        self.tx.execute(
+            "INSERT INTO fleet_records_caught_up_receipts
+             (fleet_id, through_revision, received_at_ms) VALUES (?1, ?2, ?3)",
+            params![fleet, through.to_string(), crate::store::now_ms()],
+        )?;
+        Ok(self.tx.last_insert_rowid())
+    }
+
     /// End the pause of the notice's fleet and, after a secrets switch, the wait for its records.
     /// Returns whether the second happened.
-    fn count_caught_up(&self, notice: &KeptBackNotice) -> rusqlite::Result<bool> {
-        self.forget_kept_back_caught_up()?;
-        self.tx.execute(
-            "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through)
-             VALUES (?1, 0, ?2) ON CONFLICT(fleet_id) DO UPDATE
-             SET paused = 0, last_through = excluded.last_through",
-            params![notice.fleet_id, notice.through],
-        )?;
+    pub(in crate::store) fn count_caught_up(
+        &self,
+        notice: &KeptBackNotice,
+        membership: Option<&str>,
+    ) -> rusqlite::Result<bool> {
+        if self.tx.execute(
+            "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through, membership, mark_number)
+             SELECT ?1, 0, ?2, ?3, mark_number FROM fleet_guard_state WHERE singleton = 1
+             ON CONFLICT(fleet_id) DO UPDATE SET paused = 0, last_through = excluded.last_through,
+               membership = excluded.membership, mark_number = excluded.mark_number, invalidation_cause = NULL",
+            params![notice.fleet_id, notice.through, membership],
+        )? != 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        retire_question(self.tx)?;
         Ok(self.permission_mode_is_fleet()?
             && self.tx.execute(
                 "UPDATE secret_switch_runs SET caught_up_receipt_id = ?1
@@ -169,22 +146,6 @@ impl FleetRecordTransaction<'_, '_> {
                    AND catch_up_after_receipt_id < ?1",
                 [notice.receipt_id],
             )? > 0)
-    }
-
-    /// Count the notice that was kept back, once no removal waits for a left out signer. Call it
-    /// after the held records have been evaluated, so that such a removal counts first.
-    pub(crate) fn count_kept_back_caught_up(&self) -> rusqlite::Result<()> {
-        let Some(notice) = self.kept_back_caught_up()? else {
-            return Ok(());
-        };
-        // Another fleet since then: its records have their own notice.
-        if notice.fleet_id != self.current_fleet()? {
-            return self.forget_kept_back_caught_up();
-        }
-        if !self.removal_awaits_left_out_signer(&notice.fleet_id)? {
-            self.count_caught_up(&notice)?;
-        }
-        Ok(())
     }
 
     /// Call inside the switch commit, after setting the mode to `fleet`. This marks
@@ -203,17 +164,22 @@ impl FleetRecordTransaction<'_, '_> {
         {
             return Err(rusqlite::Error::InvalidQuery);
         }
-        Ok(())
+        let fleet = self.current_fleet()?;
+        if fleet.is_empty() {
+            retire_question(self.tx)
+        } else {
+            invalidate_for_guard_pause(self.tx, &fleet, PauseCause::SecretSwitch)
+        }
     }
 
-    /// Whether a caught-up receipt names the current fleet. Without a current fleet there
-    /// is nothing to receive, and the switch refuses with its own `no_current_fleet`.
+    /// Without a current fleet there is nothing to receive, and the switch refuses with
+    /// its own `no_current_fleet`.
     pub(crate) fn caught_up_in_current_fleet(&self) -> rusqlite::Result<bool> {
         let fleet = self.current_fleet()?;
         if fleet.is_empty() {
             return Ok(true);
         }
-        caught_up_in(self.tx, &fleet)
+        caught_up_in(self.vault(), self.tx, &fleet)
     }
 
     pub(crate) fn secret_catch_up_status(&self) -> rusqlite::Result<SecretCatchUpStatus> {

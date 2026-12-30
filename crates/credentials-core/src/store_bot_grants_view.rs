@@ -24,6 +24,8 @@ pub struct BotGrantsSnapshot {
     pub bindings: Vec<BotGrantBinding>,
     #[serde(skip)]
     pub next_expiry_ms: Option<u64>,
+    #[serde(skip)]
+    pub shared_paused: bool,
 }
 
 struct Recorded {
@@ -139,12 +141,13 @@ impl Projection {
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
     }
 
-    fn snapshot(self, generation: u64) -> BotGrantsSnapshot {
+    fn snapshot(self, generation: u64, shared_paused: bool) -> BotGrantsSnapshot {
         BotGrantsSnapshot {
             mode: "grants",
             generation,
             bindings: self.bindings,
             next_expiry_ms: self.next_expiry_ms,
+            shared_paused,
         }
     }
 }
@@ -176,8 +179,10 @@ impl EncryptedStore {
 
     /// Return the projection and generation from the same SQLite snapshot. If
     /// expiry changed the view, recompute it in the transaction that records the
-    /// new generation so concurrent commits cannot separate the two. Refuses while
-    /// unread permission removals would leave grants out, and then records nothing.
+    /// new generation so concurrent commits cannot separate the two. A fleet pause
+    /// leaves bindings listed: the inventory alone is not permission to act, and
+    /// the vault can refuse token release. Refuses while the local revocation queue
+    /// would leave bindings out, and then records nothing.
     pub fn bot_grants_snapshot(
         &self,
         clock: impl Fn() -> u64,
@@ -204,7 +209,10 @@ impl EncryptedStore {
             } else {
                 recorded.generation
             };
-            Ok(Ok(Some(view.snapshot(generation))))
+            let records = FleetRecordTransaction::for_read(tx, self);
+            let fleet = records.current_fleet()?;
+            let shared_paused = !fleet.is_empty() && records.fleet_is_paused(&fleet)?;
+            Ok(Ok(Some(view.snapshot(generation, shared_paused))))
         };
         let read = self.store.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;

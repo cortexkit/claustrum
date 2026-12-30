@@ -14,7 +14,7 @@ const FAR_END: i64 = 9_999_999_999_999;
 type Change = fn(&EncryptedStore);
 
 /// A forwarding vault that meets every condition the store knows: bot permissions on cards,
-/// a named fleet, and one delivery receipt for it.
+/// a named fleet, and a correlated catch-up for it.
 fn ready_rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
     let (dir, descriptor, store) = forwarded_rig();
     store.set_authorization_mode_for_test("grants").unwrap();
@@ -242,18 +242,17 @@ fn each_missing_condition_of_this_vault_holds_it_and_writes_nothing() {
         ),
         (
             |store| {
-                sql(store, "DELETE FROM fleet_records_caught_up_receipts", []);
+                sql(store, "DELETE FROM fleet_paused_fleets", []);
             },
             AutomaticSwitchHold::NothingDelivered,
         ),
         (
-            // A receipt of the group the computer was in before says nothing about this one.
             |store| {
-                sql(
-                    store,
-                    "UPDATE fleet_records_caught_up_receipts SET fleet_id = ?1",
-                    [FLEET_B],
-                );
+                let book = crate::store::fleet_guard_state::GuardBook::decode(
+                    &serde_json::json!({"box_id": MACHINE, "fleet_id": null, "devices": [], "computers": []}),
+                    MACHINE,
+                ).unwrap();
+                store.submit_fleet_guard_book(&book, || Ok(())).unwrap();
             },
             AutomaticSwitchHold::NothingDelivered,
         ),
@@ -295,6 +294,15 @@ fn each_missing_condition_of_this_vault_holds_it_and_writes_nothing() {
         assert_eq!(everything(&store), before, "{hold:?}");
         assert!(!mode_is_fleet(&store), "{hold:?}");
     }
+}
+
+#[test]
+fn a_receipt_without_a_question_is_not_automatic_switch_readiness() {
+    let (_dir, _, store) = forwarded_rig();
+    store.set_authorization_mode_for_test("grants").unwrap();
+    assert!(!store.record_fleet_caught_up(Some(FLEET), 1, None).unwrap());
+    assert_eq!(attempt(&store), held(AutomaticSwitchHold::NothingDelivered));
+    assert!(!mode_is_fleet(&store));
 }
 
 #[test]
@@ -342,6 +350,9 @@ fn a_failure_inside_the_commit_leaves_the_vault_as_it_was_and_the_next_try_moves
 
     drop(store);
     let store = reopen(&descriptor);
+    assert_eq!(attempt(&store), held(AutomaticSwitchHold::NothingDelivered));
+    // The failed commit did not invalidate eligibility. The matching book alone restores it.
+    assert!(store.test_fleet_catch_up_question(FLEET).is_none());
     assert!(matches!(attempt(&store), AutomaticSwitch::Switched { .. }));
     assert_eq!(switch_audit(&store).len(), 1);
 }

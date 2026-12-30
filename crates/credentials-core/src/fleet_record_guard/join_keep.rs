@@ -87,13 +87,13 @@ fn pairs(actions: &[StoredAction]) -> BTreeSet<(String, String)> {
 /// before the change.
 pub(crate) fn note_join(
     store: &EncryptedStore,
-    tx: &Transaction<'_>,
+    write: &Transaction<'_>,
     machine: Option<&str>,
     former: &str,
     new_fleet: &str,
     now: u64,
 ) -> rusqlite::Result<JoinCounts> {
-    let tx = FleetRecordTransaction::for_read(tx, store);
+    let tx = FleetRecordTransaction::for_read(write, store);
     if !tx.join_tables_present()? {
         return Ok(JoinCounts::default());
     }
@@ -116,8 +116,8 @@ pub(crate) fn note_join(
             refused: false,
         })
         .collect();
-    // No key is released while its fleet waits for removals.
-    if !tx.fleet_is_paused(former)? {
+    // This list offers to keep permissions; it does not authorize use of the former fleet.
+    if !keys.is_empty() && store.former_fleet_list_allowed_in(write, former)? {
         rows.extend(keys.into_iter().map(|key| KeptRow {
             actions: BTreeSet::new(),
             grant_id: key.key.id,

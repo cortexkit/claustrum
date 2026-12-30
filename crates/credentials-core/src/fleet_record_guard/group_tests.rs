@@ -108,6 +108,7 @@ async fn recheck(
 async fn unresolved_group_holds_the_entire_grant_without_applying_replacements() {
     let (_dir, _, store) = rig();
     fleet(&store, FLEET);
+    store.fleet_records_caught_up(FLEET, 0).unwrap();
     app(&store, "demo", "20418", Some(AGENT));
     let guard = FleetRecordGuard::new(MACHINE.into());
     let secret = key(3);
@@ -189,6 +190,7 @@ async fn accepted_groups_keep_replacements_during_vocabulary_withdrawal_and_rest
     let (_dir, descriptor, store) = rig();
     store.set_authorization_mode_for_test("policy").unwrap();
     fleet(&store, FLEET);
+    store.fleet_records_caught_up(FLEET, 0).unwrap();
     app(&store, "demo", "20418", Some(AGENT));
     let guard = FleetRecordGuard::new(MACHINE.into());
     let secret = key(3);
@@ -222,6 +224,7 @@ async fn accepted_groups_keep_replacements_during_vocabulary_withdrawal_and_rest
     drop(store);
 
     let store = reopen(&descriptor);
+    submit_test_book(&store, json!({"fleet_id": FLEET, "membership": "test"}));
     let expected = recheck(&guard, &store, 12, &book, &reports).await;
     assert_eq!(expected.0.len(), 1);
     assert!(expected.0.values().all(|row| {
@@ -267,6 +270,7 @@ async fn accepted_groups_keep_replacements_during_vocabulary_withdrawal_and_rest
     drop(store);
 
     let store = reopen(&descriptor);
+    submit_test_book(&store, json!({"fleet_id": FLEET, "membership": "test"}));
     assert_eq!(recheck(&guard, &store, 14, &book, &reports).await, expected);
     check_answers(&store, applied());
     drop(store);
@@ -403,6 +407,7 @@ async fn inventory_pairs_union_and_filter_by_exact_digest_and_row() {
         deliver(&guard, &store, &bytes, 14, &book, &reports).await,
         applied()
     );
+    store.fleet_records_caught_up(FLEET, 0).unwrap();
     assert_eq!(
         recheck(&guard, &store, 14, &book, &reports).await.0[&demo][JOB_LOG],
         BTreeSet::from([separate.id])

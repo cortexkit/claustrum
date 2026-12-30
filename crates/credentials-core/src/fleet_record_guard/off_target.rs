@@ -6,7 +6,7 @@ use cingulate_grant::{Decision, Holder, Row, SubjectKind};
 use cortexkit_fleet_records::{self as records, Cancel, Computers, Kind, Record, Refusal, Signer};
 
 use super::{
-    answer,
+    answer, applied,
     delivery::{decode_grant_payload, Delivery},
     effect::fleet_gate,
     secret_delivery::{is_secret, signed_sign_in},
@@ -17,6 +17,7 @@ use crate::store::{
     sha256_hex_of_bytes,
 };
 
+#[derive(Clone, Copy)]
 pub(super) enum OffTarget<'a> {
     Refuse,
     Verify { first_computer: &'a str },
@@ -67,12 +68,31 @@ pub(super) fn deliver(
 ) -> rusqlite::Result<Step<RecordAnswer>> {
     if let OffTarget::Verify { first_computer } = route {
         let fleet = &incoming.header.fleet_id;
-        if !keys_loaded && fleet_gate(env.fleet, fleet).is_none() {
+        if incoming.header.kind == Kind::Revoke
+            && tx.has_retained_signed_return(&incoming.header, bytes)?
+        {
+            return Ok(Step::Done(applied(), None));
+        }
+        let current = fleet_gate(env.fleet, fleet).is_none();
+        if !keys_loaded && current {
             return Ok(Step::NeedKeys);
         }
         let hash = sha256_hex_of_bytes(bytes);
-        if !settle(tx, env, incoming, bytes, &hash, first_computer)? {
-            tx.hold_off_target_container(fleet, &hash, bytes)?;
+        match settle(tx, env, incoming, bytes, &hash, first_computer)? {
+            Settlement::Retained => return Ok(Step::Done(applied(), None)),
+            Settlement::Settled => {}
+            Settlement::Waiting => {
+                let arrival = if env.waiting_bounds && !tx.has_off_target_container(fleet, &hash)? {
+                    Some(env.now)
+                } else {
+                    None
+                };
+                env.wait_for_key(tx, incoming, &hash, bytes.len(), arrival)?;
+                tx.hold_off_target_container(fleet, &hash, bytes)?;
+                if current && tx.is_unresolved_held_return(&incoming.header, incoming.raw)? {
+                    return Ok(Step::Done(answer("record_unsettled"), None));
+                }
+            }
         }
     }
     Ok(Step::Done(answer("wrong_computer"), None))
@@ -89,7 +109,7 @@ pub(super) fn recheck(
         let incoming =
             Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
         if let Some(OffTarget::Verify { first_computer }) = classify(&incoming, env.machine) {
-            settle(
+            let settlement = settle(
                 tx,
                 env,
                 &incoming,
@@ -97,6 +117,13 @@ pub(super) fn recheck(
                 &container.hash,
                 first_computer,
             )?;
+            if matches!(settlement, Settlement::Waiting) {
+                if env.should_expire(tx, &incoming, &container.hash)? {
+                    tx.drop_off_target_container(env.fleet, &container.hash)?;
+                } else {
+                    env.wait_for_key(tx, &incoming, &container.hash, container.bytes.len(), None)?;
+                }
+            }
         } else {
             tx.drop_off_target_container(env.fleet, &container.hash)?;
         }
@@ -104,7 +131,12 @@ pub(super) fn recheck(
     Ok(())
 }
 
-// Returns false only if a later attempt can still verify this container.
+enum Settlement {
+    Waiting,
+    Settled,
+    Retained,
+}
+
 fn settle(
     tx: &FleetRecordTransaction<'_, '_>,
     env: &Evaluation<'_>,
@@ -112,17 +144,19 @@ fn settle(
     bytes: &[u8],
     hash: &str,
     first_computer: &str,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Settlement> {
     let header = &incoming.header;
     let Some(keys) = env
         .keys
         .filter(|_| fleet_gate(env.fleet, &header.fleet_id).is_none())
     else {
-        return Ok(false);
+        return Ok(Settlement::Waiting);
     };
-    match records::verify(
+    let result = env.verify_container(
+        tx,
+        incoming,
         bytes,
-        &records::Context {
+        records::Context {
             expected_kinds: &[Kind::Grant, Kind::Revoke],
             fleet_id: env.fleet,
             machine_id: first_computer,
@@ -131,7 +165,9 @@ fn settle(
             // Late copies still verify; the delivery window limits authority on the target.
             first_apply: header.deliver_until_ms.is_some_and(|end| env.now <= end),
         },
-    ) {
+    )?;
+    let mut settlement = Settlement::Settled;
+    match result {
         Ok(verified) => match (verified.record, verified.payload) {
             (Record::Grant(grant), Some(payload)) => {
                 let Computers::Listed(computers) = &grant.computers else {
@@ -143,17 +179,20 @@ fn settle(
                 tx.keep_inert_copy(header, first_computer, incoming.raw, &payload)?;
             }
             (Record::Revoke(_), None) => {
-                tx.keep_off_target_revoke(header, incoming.raw, env.now)?
+                if tx.retain_verified_signed_return(header, incoming.raw, hash, bytes)? {
+                    settlement = Settlement::Retained;
+                }
+                tx.keep_off_target_revoke(header, incoming.raw, env.now)?;
             }
             _ => return Err(rusqlite::Error::InvalidQuery),
         },
-        Err(Refusal::SignerUnknown) => return Ok(false),
+        Err(Refusal::SignerUnknown) => return Ok(Settlement::Waiting),
         // Signer removal, bad signatures and all other terminal refusals discard only
         // this container. A different container for the same record can still verify.
         Err(_) => {}
     }
     tx.drop_off_target_container(env.fleet, hash)?;
-    Ok(true)
+    Ok(settlement)
 }
 
 /// A Secrets-page inventory entry, not an accepted grant or a source of permissions.

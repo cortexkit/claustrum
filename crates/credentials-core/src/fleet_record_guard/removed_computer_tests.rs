@@ -89,7 +89,7 @@ async fn a_bots_permission_counts_only_while_the_computer_is_in_the_account() {
     // reason: the pause ends by itself, and the permission would not count then either.
     f.intent_db()
         .execute(
-            "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+            "UPDATE fleet_paused_fleets SET paused = 1 WHERE fleet_id = ?1",
             [FLEET],
         )
         .unwrap();

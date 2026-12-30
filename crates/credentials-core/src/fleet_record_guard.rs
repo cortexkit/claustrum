@@ -2,19 +2,25 @@
 //! reports; this module does not expose a wire operation or grant permissions.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     future::Future,
-    sync::{Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard,
+    },
 };
 
 use cortexkit_fleet_records::{
+    self as records,
     result::{ResultRecord, State},
-    EffectiveSet, KeyBook, Kind, MAX_CONTAINER_BYTES,
+    EffectiveSet, KeyBook, Kind, Refusal, MAX_CONTAINER_BYTES,
 };
 
 use crate::agent_policy::github_vocabulary::{
     CarriedGithubVocabulary as Vocabulary, GithubActionSupport, DEFAULT_GITHUB_VOCABULARY,
 };
+use crate::store::fleet_guard_state::BookEpoch;
 use crate::store::fleet_records::{
     FleetRecordTransaction, HeldRecord, HoldOutcome, RecordAnswer, RecordKey, RecordPhase,
     SecretCatchUpStatus, StoredAction,
@@ -62,7 +68,7 @@ pub(crate) use inventory::{
     withhold_uncovered_fallbacks, FleetPermissionTarget, SplitPermissionGroup,
 };
 pub(crate) use join_keep::note_join;
-pub use keybook::{FleetKeyBook, KeyBookSnapshot};
+pub use keybook::{FleetKeyBook, KeyBookSnapshot, WatchedKeyRows};
 pub(crate) use off_target::list_inert_secret_copies;
 pub(crate) use off_target::CheckedShownCancels;
 pub use off_target::{InertSecretCopy, InertSecretCopyRow};
@@ -94,6 +100,27 @@ pub use shown::{record_shown, RecordShownError};
 /// Maximum unpadded base64url size of a container the guard can decode.
 pub const MAX_CONTAINER_B64URL: usize = (MAX_CONTAINER_BYTES * 4).div_ceil(3);
 
+/// Read the identity and scope of stored evidence without verifying it again.
+pub(crate) fn recovery_evidence(
+    bytes: &[u8],
+    computer: &str,
+) -> Option<(crate::store::fleet_records::RecordHeader, bool)> {
+    let delivery = delivery::Delivery::decode(bytes).ok()?;
+    let (issuer, scope) = match &delivery.record {
+        records::Record::Grant(grant) => (&grant.issuer, &grant.computers),
+        records::Record::Revoke(revoke) => (&revoke.issuer, &revoke.computers),
+        _ => return None,
+    };
+    if issuer != "claustrum" {
+        return None;
+    }
+    let addressed = match scope {
+        records::Computers::Listed(ids) => ids.iter().any(|id| id == computer),
+        _ => true,
+    };
+    Some((delivery.header, addressed))
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -101,6 +128,7 @@ pub struct FleetRecordGuard {
     machine: String,
     dispatch: Mutex<dispatch::Dispatch>,
     vocabulary: &'static Vocabulary,
+    waiting_full: AtomicBool,
     #[cfg(test)]
     secret_action: Option<&'static cingulate_grant::Action>,
     #[cfg(test)]
@@ -150,6 +178,9 @@ struct Evaluation<'a> {
     recovered_grants: BTreeMap<String, String>,
     now: u64,
     keys: Option<&'a dyn KeyBook>,
+    watched_rows: Option<&'a WatchedKeyRows>,
+    waiting_bounds: bool,
+    waiting_overflow: Cell<bool>,
     vocabulary: &'a Vocabulary,
     /// The published action `use`. A test can put another one in its place.
     secret_action: &'a cingulate_grant::Action,
@@ -157,6 +188,64 @@ struct Evaluation<'a> {
 }
 
 impl Evaluation<'_> {
+    fn wait_for_key(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        delivery: &delivery::Delivery<'_>,
+        hash: &str,
+        bytes: usize,
+        arrival: Option<u64>,
+    ) -> rusqlite::Result<()> {
+        if self.waiting_bounds {
+            let signer = delivery
+                .signer
+                .as_ref()
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            if !tx.track_waiting_container(
+                &delivery.header.key,
+                hash,
+                signer,
+                bytes,
+                arrival.unwrap_or(self.now),
+                arrival.is_some(),
+            )? {
+                self.waiting_overflow.set(true);
+            }
+        }
+        Ok(())
+    }
+
+    fn should_expire(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        delivery: &delivery::Delivery<'_>,
+        hash: &str,
+    ) -> rusqlite::Result<bool> {
+        if self
+            .watched_rows
+            .zip(delivery.signer.as_ref())
+            .is_some_and(|(book, signer)| !book.names(signer))
+        {
+            return tx.waiting_container_expired(hash, self.now);
+        }
+        Ok(false)
+    }
+
+    fn verify_container(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        incoming: &delivery::Delivery<'_>,
+        bytes: &[u8],
+        context: records::Context<'_>,
+    ) -> rusqlite::Result<Result<records::Verified, Refusal>> {
+        if self.waiting_bounds && incoming.bad_list_digest {
+            Ok(Err(Refusal::SignatureInvalid))
+        } else if let Some(watched) = self.watched_rows {
+            watched.verify(tx, incoming.signer.as_ref(), bytes, context)
+        } else {
+            Ok(records::verify(bytes, &context))
+        }
+    }
     /// Whether this vault had accepted exactly this record before a recovery deleted it. Its
     /// delivery deadline was met then and doesn't end it now.
     fn accepted_before(&self, key: &RecordKey) -> bool {
@@ -169,12 +258,15 @@ enum Step<T> {
     Done(T, Option<dispatch::Batch>),
 }
 
+type WatchInput<'a> = Option<(BookEpoch, &'a WatchedKeyRows)>;
+
 impl FleetRecordGuard {
     pub fn new(machine: String) -> Self {
         Self {
             machine,
             dispatch: Mutex::default(),
             vocabulary: &DEFAULT_GITHUB_VOCABULARY,
+            waiting_full: AtomicBool::new(false),
             #[cfg(test)]
             secret_action: None,
             #[cfg(test)]
@@ -222,105 +314,163 @@ impl FleetRecordGuard {
         read_keys: impl Future<Output = Option<K>>,
         sink: &dyn ReportSink,
     ) -> Result<RecordAnswer, StoreOpError> {
+        self.deliver_from(store, bytes, now_ms, read_keys, None, sink)
+            .await
+    }
+
+    pub async fn deliver_watched(
+        &self,
+        store: &EncryptedStore,
+        bytes: &[u8],
+        now_ms: impl Fn() -> u64,
+        watched: WatchInput<'_>,
+        sink: &dyn ReportSink,
+    ) -> Result<RecordAnswer, StoreOpError> {
+        self.deliver_from(
+            store,
+            bytes,
+            now_ms,
+            std::future::ready(None::<FleetKeyBook>),
+            Some(watched),
+            sink,
+        )
+        .await
+    }
+
+    async fn deliver_from<K: KeyBook>(
+        &self,
+        store: &EncryptedStore,
+        bytes: &[u8],
+        now_ms: impl Fn() -> u64,
+        read_keys: impl Future<Output = Option<K>>,
+        watched: Option<WatchInput<'_>>,
+        sink: &dyn ReportSink,
+    ) -> Result<RecordAnswer, StoreOpError> {
         let incoming = match delivery::Delivery::decode(bytes) {
             Ok(delivery) => delivery,
             Err(code) => return Ok(answer(code)),
         };
+        let route = off_target::classify(&incoming, &self.machine);
+        if watched.is_some()
+            && incoming.bad_list_digest
+            && !(incoming.header.kind == Kind::Revoke
+                && matches!(route, Some(off_target::OffTarget::Verify { .. })))
+        {
+            return Ok(answer("signature_invalid"));
+        }
         let container_hash = sha256_hex_of_bytes(bytes);
         // A lazy KeyBook read can finish after a timely receipt's deadline.
         let mut received_at = None;
         let mut dropped_shown = false;
         let mut run = |keys| {
-            self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
-                let key = &incoming.header.key;
-                if !dropped_shown {
-                    tx.drop_shown_delivery(&incoming.header.fleet_id, key);
-                    dropped_shown = true;
-                }
-                if let Some(route) = off_target::classify(&incoming, env.machine) {
-                    let step = off_target::deliver(tx, env, &incoming, bytes, route, loaded)?;
-                    if matches!(step, Step::Done(..)) {
-                        tx.forget_unheld_arrival(key, &container_hash)?;
-                    }
-                    return Ok(step);
-                }
-                if incoming.header.kind == Kind::Grant && incoming.header.fleet_id == env.fleet {
-                    tx.observe_agent_card_delivery(key, env.fleet, env.now)?;
-                }
-                let arrived_at = match received_at {
-                    Some(at) => at,
-                    None => {
-                        *received_at.insert(tx.record_arrival(&container_hash)?.unwrap_or(env.now))
-                    }
-                };
-                match delivery::replay(tx, key)? {
-                    Some(delivery::Replay::Conflict) => {
-                        tx.forget_unheld_arrival(key, &container_hash)?;
-                        return Ok(Step::Done(answer("record_conflict"), None));
-                    }
-                    Some(delivery::Replay::Settled) => {
-                        let mut row = tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?;
-                        if row.phase == RecordPhase::Accepted {
-                            effect::accepted_answers(tx, env)?;
-                            row = tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?;
+            self.transact(
+                store,
+                sink,
+                &now_ms,
+                keys,
+                watched,
+                |tx, env, loaded, dispatch| {
+                    if watched.is_some() && incoming.bad_list_digest {
+                        if env.fleet == incoming.header.fleet_id
+                            && tx.is_unresolved_held_return(&incoming.header, incoming.raw)?
+                        {
+                            tx.drop_off_target_container(env.fleet, &container_hash)?;
+                            return Ok(Step::Done(answer("wrong_computer"), None));
                         }
-                        let batch = dispatch.plan_redelivery(tx, env.fleet, &row, bytes)?;
-                        tx.forget_unheld_arrival(key, &container_hash)?;
-                        return Ok(Step::Done(row.answer, batch));
+                        return Ok(Step::Done(answer("signature_invalid"), None));
                     }
-                    None => {}
-                }
-                match incoming.stage_one(env) {
-                    Ok(_) => {}
-                    Err(code) => {
-                        tx.forget_unheld_arrival(key, &container_hash)?;
-                        let reply = answer(code);
-                        if code == "display_mismatch" {
-                            if let Some(held) = tx.containers(key)?.first() {
-                                tx.finalize(key, &held.hash, &reply)?;
-                                return Ok(Step::Done(
-                                    reply,
-                                    Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
-                                ));
+                    let key = &incoming.header.key;
+                    if !dropped_shown {
+                        tx.drop_shown_delivery(&incoming.header.fleet_id, key);
+                        dropped_shown = true;
+                    }
+                    if let Some(route) = route {
+                        let step = off_target::deliver(tx, env, &incoming, bytes, route, loaded)?;
+                        if matches!(step, Step::Done(..)) {
+                            tx.forget_unheld_arrival(key, &container_hash)?;
+                        }
+                        return Ok(step);
+                    }
+                    if incoming.header.kind == Kind::Grant && incoming.header.fleet_id == env.fleet
+                    {
+                        tx.observe_agent_card_delivery(key, env.fleet, env.now)?;
+                    }
+                    let arrived_at = match received_at {
+                        Some(at) => at,
+                        None => *received_at
+                            .insert(tx.record_arrival(&container_hash)?.unwrap_or(env.now)),
+                    };
+                    match delivery::replay(tx, key)? {
+                        Some(delivery::Replay::Conflict) => {
+                            tx.forget_unheld_arrival(key, &container_hash)?;
+                            return Ok(Step::Done(answer("record_conflict"), None));
+                        }
+                        Some(delivery::Replay::Settled) => {
+                            let mut row = tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?;
+                            if row.phase == RecordPhase::Accepted {
+                                effect::accepted_answers(tx, env)?;
+                                row = tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?;
                             }
+                            let batch = dispatch.plan_redelivery(tx, env.fleet, &row, bytes)?;
+                            tx.forget_unheld_arrival(key, &container_hash)?;
+                            return Ok(Step::Done(row.answer, batch));
                         }
-                        return Ok(Step::Done(reply, None));
+                        None => {}
                     }
-                }
-                let gate = effect::fleet_gate(env.fleet, &incoming.header.fleet_id);
-                if gate.is_none() && !loaded {
-                    return Ok(Step::NeedKeys);
-                }
-                let first = tx.held(key)?.is_none();
-                let HoldOutcome::Held { .. } = tx.hold(
-                    &incoming.header,
-                    bytes,
-                    &answer(gate.unwrap_or("keybook_unavailable")),
-                )?
-                else {
-                    return Err(rusqlite::Error::InvalidQuery);
-                };
-                let delivered = delivery::Delivered {
-                    hash: &container_hash,
-                    arrived_at,
-                    first,
-                };
-                let reply = delivery::settle_held(tx, key, env, Some(delivered))?
-                    .ok_or(rusqlite::Error::InvalidQuery)?;
-                effect::accepted_answers(tx, env)?;
-                let reply = if matches!(
-                    reply.reason.as_deref(),
-                    Some("signature_invalid" | "signer_removed")
-                ) {
-                    reply
-                } else {
-                    tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?.answer
-                };
-                Ok(Step::Done(
-                    reply,
-                    Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
-                ))
-            })
+                    match incoming.stage_one(env) {
+                        Ok(_) => {}
+                        Err(code) => {
+                            tx.forget_unheld_arrival(key, &container_hash)?;
+                            let reply = answer(code);
+                            if code == "display_mismatch" {
+                                if let Some(held) = tx.containers(key)?.first() {
+                                    tx.finalize(key, &held.hash, &reply)?;
+                                    return Ok(Step::Done(
+                                        reply,
+                                        Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
+                                    ));
+                                }
+                            }
+                            return Ok(Step::Done(reply, None));
+                        }
+                    }
+                    let gate = effect::fleet_gate(env.fleet, &incoming.header.fleet_id);
+                    if gate.is_none() && !loaded {
+                        return Ok(Step::NeedKeys);
+                    }
+                    let first = tx.held(key)?.is_none();
+                    let new_container = env.waiting_bounds && !tx.has_container(key, bytes)?;
+                    let HoldOutcome::Held { .. } = tx.hold(
+                        &incoming.header,
+                        bytes,
+                        &answer(gate.unwrap_or("keybook_unavailable")),
+                    )?
+                    else {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    };
+                    let delivered = delivery::Delivered {
+                        hash: &container_hash,
+                        arrived_at,
+                        first,
+                        new_container,
+                    };
+                    let reply = delivery::settle_held(tx, key, env, Some(delivered))?
+                        .ok_or(rusqlite::Error::InvalidQuery)?;
+                    effect::accepted_answers(tx, env)?;
+                    let reply = if matches!(
+                        reply.reason.as_deref(),
+                        Some("signature_invalid" | "signer_removed")
+                    ) {
+                        reply
+                    } else {
+                        tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?.answer
+                    };
+                    Ok(Step::Done(
+                        reply,
+                        Some(dispatch.plan(tx, env.fleet, Recheck::LocalChange)?),
+                    ))
+                },
+            )
         };
         if let Some(answer) = run(None)? {
             return Ok(answer);
@@ -339,48 +489,86 @@ impl FleetRecordGuard {
         read_keys: impl Future<Output = Option<K>>,
         sink: &dyn ReportSink,
     ) -> Result<EffectiveSet, StoreOpError> {
+        self.recheck_from(store, now_ms, trigger, read_keys, None, sink)
+            .await
+    }
+
+    pub async fn recheck_watched(
+        &self,
+        store: &EncryptedStore,
+        now_ms: impl Fn() -> u64,
+        trigger: Recheck,
+        watched: WatchInput<'_>,
+        sink: &dyn ReportSink,
+    ) -> Result<EffectiveSet, StoreOpError> {
+        self.recheck_from(
+            store,
+            now_ms,
+            trigger,
+            std::future::ready(None::<FleetKeyBook>),
+            Some(watched),
+            sink,
+        )
+        .await
+    }
+
+    async fn recheck_from<K: KeyBook>(
+        &self,
+        store: &EncryptedStore,
+        now_ms: impl Fn() -> u64,
+        trigger: Recheck,
+        read_keys: impl Future<Output = Option<K>>,
+        watched: Option<WatchInput<'_>>,
+        sink: &dyn ReportSink,
+    ) -> Result<EffectiveSet, StoreOpError> {
         let run = |keys| {
-            self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
-                let held = tx.held_in_delivery_order()?;
-                if !loaded && !env.fleet.is_empty() {
-                    if tx.has_off_target_containers(env.fleet)? {
-                        return Ok(Step::NeedKeys);
-                    }
-                    for row in held.iter().filter(|row| {
-                        row.phase == RecordPhase::Held && row.header.fleet_id == env.fleet
-                    }) {
-                        if let Some(container) = tx.containers(&row.header.key)?.first() {
-                            let record = delivery::Delivery::decode(&container.bytes)
-                                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                            if record.stage_one(env).is_ok() {
-                                return Ok(Step::NeedKeys);
+            self.transact(
+                store,
+                sink,
+                &now_ms,
+                keys,
+                watched,
+                |tx, env, loaded, dispatch| {
+                    let held = tx.held_in_delivery_order()?;
+                    if !loaded && !env.fleet.is_empty() {
+                        if tx.has_off_target_containers(env.fleet)? {
+                            return Ok(Step::NeedKeys);
+                        }
+                        for row in held.iter().filter(|row| {
+                            row.phase == RecordPhase::Held && row.header.fleet_id == env.fleet
+                        }) {
+                            if let Some(container) = tx.containers(&row.header.key)?.first() {
+                                let record = delivery::Delivery::decode(&container.bytes)
+                                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                                if record.stage_one(env).is_ok() {
+                                    return Ok(Step::NeedKeys);
+                                }
                             }
                         }
                     }
-                }
-                off_target::recheck(tx, env)?;
-                tx.hold_changed_secret_destinations(env.fleet, env.now, env.secret_catalog)?;
-                flow_bindings::retire_stale_flow_preparations(
-                    tx,
-                    Some(env.machine),
-                    None,
-                    env.now,
-                )?;
-                for row in held
-                    .into_iter()
-                    .filter(|row| row.phase == RecordPhase::Held)
-                {
-                    if delivery::replay(tx, &row.header.key)?.is_none() {
-                        delivery::settle_held(tx, &row.header.key, env, None)?;
+                    off_target::recheck(tx, env)?;
+                    tx.hold_changed_secret_destinations(env.fleet, env.now, env.secret_catalog)?;
+                    flow_bindings::retire_stale_flow_preparations(
+                        tx,
+                        Some(env.machine),
+                        None,
+                        env.now,
+                    )?;
+                    for row in held
+                        .into_iter()
+                        .filter(|row| row.phase == RecordPhase::Held)
+                    {
+                        if delivery::replay(tx, &row.header.key)?.is_none() {
+                            delivery::settle_held(tx, &row.header.key, env, None)?;
+                        }
                     }
-                }
-                tx.count_kept_back_caught_up()?;
-                let effective = effect::accepted_answers(tx, env)?;
-                Ok(Step::Done(
-                    effective,
-                    Some(dispatch.plan(tx, env.fleet, trigger)?),
-                ))
-            })
+                    let effective = effect::accepted_answers(tx, env)?;
+                    Ok(Step::Done(
+                        effective,
+                        Some(dispatch.plan(tx, env.fleet, trigger)?),
+                    ))
+                },
+            )
         };
         if let Some(effective) = run(None)? {
             return Ok(effective);
@@ -395,6 +583,7 @@ impl FleetRecordGuard {
         sink: &dyn ReportSink,
         now_ms: impl FnOnce() -> u64,
         keys: Option<Option<&dyn KeyBook>>,
+        watched: Option<WatchInput<'_>>,
         evaluate: impl FnOnce(
             &FleetRecordTransaction<'_, '_>,
             &Evaluation<'_>,
@@ -406,28 +595,79 @@ impl FleetRecordGuard {
         let secret_action = &secret_delivery::SECRET_ACTIONS.only_use;
         #[cfg(test)]
         let secret_action = self.secret_action.unwrap_or(secret_action);
-        let step = store.with_fleet_record_transaction_at(now_ms, |tx, now| {
-            evaluate(
+        let overflow = Cell::new(false);
+        let step = store.fleet_record_commit_at(now_ms, |tx, now| {
+            let waiting_before = if watched.is_some() {
+                tx.waiting_usage()?
+            } else {
+                (0, 0)
+            };
+            let fleet = tx.current_fleet()?;
+            let watched_rows = watched.flatten().and_then(|(epoch, rows)| {
+                store
+                    .fleet_guard_book_checks_fleet(epoch, &fleet)
+                    .then_some(rows)
+            });
+            let watch_keys = watched_rows.map(|rows| rows.keys_in(tx)).transpose()?;
+            let evaluation = Evaluation {
+                machine: &self.machine,
+                fleet: &fleet,
+                secret_switch_records: tx.secret_switch_record_ids()?,
+                join_records: tx.join_card_records()?,
+                recovered_grants: tx.recovered_grants()?,
+                now,
+                keys: keys
+                    .flatten()
+                    .or(watch_keys.as_ref().map(|keys| keys as &dyn KeyBook)),
+                watched_rows,
+                waiting_bounds: watched.is_some(),
+                waiting_overflow: Cell::new(false),
+                vocabulary: self.vocabulary,
+                secret_action,
+                secret_catalog: self.secret_catalog(),
+            };
+            let step = evaluate(
                 tx,
-                &Evaluation {
-                    machine: &self.machine,
-                    fleet: &tx.current_fleet()?,
-                    secret_switch_records: tx.secret_switch_record_ids()?,
-                    join_records: tx.join_card_records()?,
-                    recovered_grants: tx.recovered_grants()?,
-                    now,
-                    keys: keys.flatten(),
-                    vocabulary: self.vocabulary,
-                    secret_action,
-                    secret_catalog: self.secret_catalog(),
-                },
-                keys.is_some(),
+                &evaluation,
+                keys.is_some() || watched.is_some(),
                 &dispatch,
-            )
-        })?;
-        match step {
+            )?;
+            if evaluation.waiting_overflow.get() {
+                overflow.set(true);
+                Err(rusqlite::Error::InvalidQuery)
+            } else if watched.is_some() {
+                let after = tx.waiting_usage()?;
+                Ok((
+                    step,
+                    after.0 < waiting_before.0 || after.1 < waiting_before.1,
+                ))
+            } else {
+                Ok((step, false))
+            }
+        });
+        let step = match step {
+            Err(_) if overflow.get() => {
+                if !self.waiting_full.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(target: "ck_claustrum::fleet_record_guard", "fleet key waiting capacity exhausted");
+                }
+                return Err(StoreOpError::Store(
+                    "fleet key waiting capacity exhausted".into(),
+                ));
+            }
+            other => other?,
+        };
+        if step.1 {
+            self.waiting_full.store(false, Ordering::Relaxed);
+        }
+        match step.0 {
             Step::NeedKeys => Ok(None),
             Step::Done(value, batch) => {
+                if let Err(error) = store.retry_fleet_guard_mark() {
+                    if let Some(batch) = batch {
+                        dispatch.defer_unpublished(batch);
+                    }
+                    return Err(error);
+                }
                 if let Some(batch) = batch {
                     dispatch.send(batch, sink);
                 }
@@ -613,6 +853,7 @@ fn answer(code: &str) -> RecordAnswer {
         "no_current_fleet"
         | "fleet_mismatch"
         | "keybook_unavailable"
+        | "record_unsettled"
         | "migration_held"
         | "signer_unknown"
         | "vocabulary_unknown"

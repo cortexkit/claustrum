@@ -117,7 +117,7 @@ impl Rig {
             for record in &removals {
                 let id = record["id"].as_str().unwrap();
                 self.store
-                    .finish_local_fleet_revoke(id, LocalRevokeSubmission::Accepted)
+                    .finish_local_fleet_revoke_fixture(id, LocalRevokeSubmission::Accepted)
                     .unwrap();
             }
             self.store.finalize_pending_grant_revokes().unwrap();

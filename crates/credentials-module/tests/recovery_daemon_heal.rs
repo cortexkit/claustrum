@@ -255,12 +255,26 @@ impl RunningVault {
         descriptor: &StorageDescriptor,
         envs: &[(&str, &std::ffi::OsStr)],
     ) -> Self {
+        Self::start_program(
+            root,
+            descriptor,
+            envs,
+            dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-claustrum"))),
+        )
+        .await
+    }
+
+    async fn start_program(
+        root: &std::path::Path,
+        descriptor: &StorageDescriptor,
+        envs: &[(&str, &std::ffi::OsStr)],
+        mut command: std::process::Command,
+    ) -> Self {
         // Stand in for the supervisor so the built module runs its real HELLO,
         // store open, health probe and credential route without a second daemon.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let connection_path = root.join("connection.json");
         let connection = write_connection(&listener, &connection_path);
-        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-claustrum")));
         command
             .env_clear()
             .env("HOME", root.canonicalize().unwrap())
@@ -447,6 +461,116 @@ impl RunningVault {
         assert!(
             status.success(),
             "module did not shut down cleanly: {status}"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "release reader gate: requires CK_TEST_PREVIOUS_VAULT to point to a 0.10.0 ck-claustrum"]
+async fn previous_vault_refuses_a_migrated_store_with_a_standing_hold_on_both_starts() {
+    use credentials_core::store::{
+        fleet_guard_state::{GuardBook, StandingHold},
+        newest_migration_version,
+    };
+    use std::{path::Path, process::Stdio};
+
+    let binary = PathBuf::from(
+        std::env::var_os("CK_TEST_PREVIOUS_VAULT").expect("set CK_TEST_PREVIOUS_VAULT"),
+    )
+    .canonicalize()
+    .unwrap();
+    let root = tmp_root("old-reader-held-store");
+    let data_dir = root.canonicalize().unwrap().join("vault");
+    let key_path = root.join("master.key");
+    let key = resolver::bootstrap(&ResolverConfig {
+        data_dir: data_dir.clone(),
+        source: KeySource::OperatorPath {
+            path: key_path.clone(),
+        },
+    })
+    .unwrap();
+    let db = data_dir.join("store.db");
+    let descriptor = StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: db.to_str().unwrap().into(),
+        },
+    };
+    let envs = [("CK_MASTER_KEY_PATH", key_path.as_os_str())];
+    let start = |capture_stderr: bool| {
+        let mut command = std::process::Command::new(&binary);
+        command.current_dir(&*root);
+        if capture_stderr {
+            command.stderr(Stdio::piped());
+        }
+        RunningVault::start_program(&root, &descriptor, &envs, command)
+    };
+
+    // Let the older executable create and serve its own schema before migrating the
+    // very same database. A launch, transport or key failure cannot pass either control.
+    let mut previous = start(false).await;
+    previous.opened().await;
+    previous.stop().await;
+    fn version(path: &Path) -> u32 {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row(
+                "SELECT MAX(version) FROM cortexkit_schema_version",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+    let old_schema = version(&db);
+    let new_schema = newest_migration_version();
+    assert!(
+        old_schema < new_schema,
+        "old schema {old_schema}, new schema {new_schema}"
+    );
+
+    let sqlite = open_sqlite(&descriptor).unwrap();
+    EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
+    let store = EncryptedStore::open(sqlite, key).unwrap();
+    let fleet = "a".repeat(32);
+    store.fleet_name_current(&fleet).unwrap();
+    store.start_fleet_guard().unwrap();
+    let book = GuardBook::decode(
+        &json!({"box_id":"fixture","fleet_id":fleet,"hold":"reader-gate","devices":[],"computers":[]}),
+        "fixture",
+    )
+    .unwrap();
+    store
+        .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
+        .unwrap();
+    drop(store);
+
+    for launch in 1..=2 {
+        let previous = start(true).await;
+        let output = timeout(SETUP_TIMEOUT, previous.child.wait_with_output())
+            .await
+            .expect("the older executable stayed up after receiving the held store")
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "old reader start {launch} succeeded"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected =
+            format!("the data is at schema {new_schema}, this program knows {old_schema}");
+        assert!(
+            stderr.contains(&expected),
+            "old reader start {launch}: {stderr}"
+        );
+        assert_eq!(version(&db), new_schema);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        assert_eq!(
+            StandingHold::read(&conn).unwrap(),
+            Some(StandingHold {
+                id: "reader-gate".into(),
+                fleet: Some(fleet.clone())
+            }),
         );
     }
 }

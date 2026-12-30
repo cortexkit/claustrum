@@ -1080,7 +1080,27 @@ pub(crate) fn serve_agent_use_attempt(
 ) -> UseAnswer {
     let card = OwnCardLifetime::TenMinutes;
     serve_agent_use(store, machine, principal, params, fresh_card, card, clock)
+        .map(AgentUseAnswer::into_reply)
         .unwrap_or_else(|NeedsCardLifetime| UseAnswer::Reply(SecretError::StoreError.body()))
+}
+
+pub(crate) enum AgentUseAnswer {
+    Answer(UseAnswer),
+    /// The same wire refusal as an unread local queue, without the fresh-card fallback.
+    SharedPaused,
+}
+
+impl AgentUseAnswer {
+    pub(crate) fn into_reply(self) -> UseAnswer {
+        match self {
+            Self::Answer(answer) => answer,
+            Self::SharedPaused => UseAnswer::Reply(SecretError::GrantRevocationsPending.body()),
+        }
+    }
+
+    pub(crate) fn pending_queue(&self) -> bool {
+        matches!(self, Self::Answer(UseAnswer::Reply(reply)) if crate::grant_revoke_wait::pending_body(reply))
+    }
 }
 
 /// Caller admission precedes parsing and diagnostics. Only Agent Foundational Toolkit and Browser and
@@ -1094,11 +1114,14 @@ pub(crate) fn serve_agent_use(
     fresh_card: bool,
     card: OwnCardLifetime,
     clock: impl Fn() -> i64,
-) -> Result<UseAnswer, NeedsCardLifetime> {
+) -> Result<AgentUseAnswer, NeedsCardLifetime> {
+    use credentials_core::store::{FleetAgentUseAttempt, FleetCardMode};
+    use AgentUseAnswer::Answer;
+
     let basal_flow = matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "basal")
         && is_flow_addressed(params);
     if (is_local_use(params) || (is_target_only(params) && !basal_flow)) && !aft(principal) {
-        return Ok(UseAnswer::Reply(SecretError::NotFound.body()));
+        return Ok(Answer(UseAnswer::Reply(SecretError::NotFound.body())));
     }
     let sender = match principal {
         Some(Principal::Reserved { module_id }) if module_id == "basal" => SecretSender::Basal,
@@ -1106,27 +1129,27 @@ pub(crate) fn serve_agent_use(
         Some(Principal::Reserved { module_id }) if module_id == "cerebellum" => {
             SecretSender::Cerebellum
         }
-        _ => return Ok(UseAnswer::Reply(SecretError::NotFound.body())),
+        _ => return Ok(Answer(UseAnswer::Reply(SecretError::NotFound.body()))),
     };
     if let Err(answer) = sudo_start_id(params) {
-        return Ok(answer);
+        return Ok(Answer(answer));
     }
     if sender == SecretSender::Basal {
-        return Ok(flow::serve_use(store, machine, params, clock));
+        return Ok(Answer(flow::serve_use(store, machine, params, clock)));
     }
     let stamp = match admit_agent_stamp(store, params) {
         Ok(stamp) => stamp,
-        Err(refused) => return Ok(refused.explained()),
+        Err(refused) => return Ok(Answer(refused.explained())),
     };
     // Record admitted local observations even if the target or grant later refuses use.
     if let Some(stamp) = &stamp {
         if let Err(error) = observe_head_stamp(store, stamp) {
-            return Ok(UseAnswer::Reply(error.body()));
+            return Ok(Answer(UseAnswer::Reply(error.body())));
         }
     }
     let call = match parse_use(store, sender, params) {
         Ok(call) => call,
-        Err(refused) => return Ok(refused.explained()),
+        Err(refused) => return Ok(Answer(refused.explained())),
     };
     let (scope, parent) = match &call {
         ParsedUse::Named(call) => (&call.scope, call.worker_parent.as_ref()),
@@ -1147,30 +1170,41 @@ pub(crate) fn serve_agent_use(
         .and_then(|stamp| fleet_stamp(stamp, scope, parent))
         .unwrap_or(VerifiedAgentStamp::Ephemeral);
     let fleet = match (&call, machine.zip(original_asking.as_ref())) {
-        (ParsedUse::Named(call), Some((machine, asking))) if fresh_card => {
-            store.fleet_agent_use_fresh_card(machine, stamp, asking, call, &clock)
-        }
-        (ParsedUse::ByTarget(call), Some((machine, asking))) if fresh_card => {
-            store.fleet_agent_use_by_target_fresh_card(machine, stamp, asking, call, &clock)
-        }
         (_, None) if fresh_card => match store.secret_release_mode_is_fleet() {
-            Ok(true) => return Ok(UseAnswer::Reply(OpenCard::approval_required(None))),
-            Ok(false) => Ok(FleetAgentUse::ForwardedMode),
+            Ok(true) => return Ok(Answer(UseAnswer::Reply(OpenCard::approval_required(None)))),
+            Ok(false) => Ok(FleetAgentUseAttempt::Done(FleetAgentUse::ForwardedMode)),
             Err(_) => Err(SecretError::StoreError.into()),
         },
-        (ParsedUse::Named(call), Some((machine, asking))) => {
-            store.fleet_agent_use_for_card(machine, stamp, asking, call, &clock)
-        }
-        (ParsedUse::ByTarget(call), Some((machine, asking))) => {
-            store.fleet_agent_use_by_target_for_card(machine, stamp, asking, call, &clock)
-        }
-        (ParsedUse::Named(call), None) => store.fleet_agent_use(machine, stamp, call, &clock),
-        (ParsedUse::ByTarget(call), None) => {
-            store.fleet_agent_use_by_target(machine, stamp, call, &clock)
-        }
+        (ParsedUse::Named(call), Some((machine, asking))) => store.fleet_agent_use_with_card_mode(
+            machine,
+            stamp,
+            asking,
+            call,
+            fresh_card,
+            FleetCardMode::Old,
+            &clock,
+        ),
+        (ParsedUse::ByTarget(call), Some((machine, asking))) => store
+            .fleet_agent_use_by_target_with_card_mode(
+                machine,
+                stamp,
+                asking,
+                call,
+                fresh_card,
+                FleetCardMode::Old,
+                &clock,
+            ),
+        (ParsedUse::Named(call), None) => store
+            .fleet_agent_use(machine, stamp, call, &clock)
+            .map(FleetAgentUseAttempt::Done),
+        (ParsedUse::ByTarget(call), None) => store
+            .fleet_agent_use_by_target(machine, stamp, call, &clock)
+            .map(FleetAgentUseAttempt::Done),
     };
     let result = match fleet {
-        Ok(FleetAgentUse::ForwardedMode) => {
+        Ok(FleetAgentUseAttempt::SharedPaused) => return Ok(AgentUseAnswer::SharedPaused),
+        Ok(FleetAgentUseAttempt::NeedsCardMode) => Err(SecretError::StoreError.into()),
+        Ok(FleetAgentUseAttempt::Done(FleetAgentUse::ForwardedMode)) => {
             let used = match call {
                 ParsedUse::Named(call) => {
                     store.secret_use_with_own_card(&call, fresh_card, card, clock)
@@ -1185,14 +1219,16 @@ pub(crate) fn serve_agent_use(
                 Err(refusal) => Err(refusal),
             }
         }
-        Ok(FleetAgentUse::Released(outcome)) => Ok(outcome),
+        Ok(FleetAgentUseAttempt::Done(FleetAgentUse::Released(outcome))) => Ok(outcome),
         // The vault files the card itself; the caller learns only which one to wait for.
-        Ok(FleetAgentUse::ApprovalRequired { card, .. }) => {
-            return Ok(UseAnswer::Reply(OpenCard::approval_required(card.as_ref())));
+        Ok(FleetAgentUseAttempt::Done(FleetAgentUse::ApprovalRequired { card, .. })) => {
+            return Ok(Answer(UseAnswer::Reply(OpenCard::approval_required(
+                card.as_ref(),
+            ))));
         }
         Err(error) => Err(error),
     };
-    Ok(match result {
+    Ok(Answer(match result {
         Ok(outcome) => {
             if let Some((id, now)) = outcome.last_use {
                 let store = Arc::clone(store);
@@ -1205,7 +1241,7 @@ pub(crate) fn serve_agent_use(
             error => UseAnswer::Reply(with_reason(local_body(error), refusal.reason)),
         },
         Err(refusal) => UseAnswer::Reply(with_reason(refusal.error.body(), refusal.reason)),
-    })
+    }))
 }
 
 /// The forwardable form of a secret call from `principal`, or `None` for program input or

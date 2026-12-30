@@ -225,11 +225,12 @@ impl Joining {
     }
 
     async fn records_arrive(&self, fleet: &str) {
+        let request = self.rig.store.test_fleet_catch_up_question(fleet).unwrap();
         let reply = self
             .op(
                 "callosum",
                 "fleet.records_caught_up",
-                json!({"through":7, "fleet_id":fleet}),
+                json!({"through":7, "fleet_id":fleet, "request":request}),
             )
             .await;
         assert_eq!(reply, json!({}));

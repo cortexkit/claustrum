@@ -825,8 +825,9 @@ fn store_rows_with_sync_item(
                         );
                     }
                     // Mutators read wall time, and opening each copy of the fixture
-                    // mints a different startup recovery id. Preserve NULL so a
-                    // missing transition cannot compare equal to a recorded one.
+                    // mints a different sync recovery id and fleet rollback mark.
+                    // Preserve NULL so a missing transition cannot compare equal
+                    // to a recorded one.
                     if normalize_local_values
                         && matches!(
                             (table.as_str(), name),
@@ -834,6 +835,7 @@ fn store_rows_with_sync_item(
                                 | ("credential_plan_tiers", "observed_at_ms")
                                 | ("enrolled_consumers", "revoked_at_ms")
                                 | ("sync_state", "recovery_id")
+                                | ("fleet_guard_state", "mark_number")
                         )
                     {
                         format!("CASE WHEN {column} IS NOT NULL THEN 0 END")

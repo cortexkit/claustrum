@@ -667,7 +667,7 @@ async fn admin_shown_revoke_decoders_reject_closed_shapes_before_evidence() {
 const LOCAL_GATES: [(&str, &str); 4] = [
     ("UPDATE secret_permission_state SET mode='forwarded'", "UPDATE secret_permission_state SET mode='fleet'"),
     ("UPDATE secret_switch_runs SET caught_up_receipt_id=NULL", "UPDATE secret_switch_runs SET caught_up_receipt_id=1"),
-    ("INSERT INTO fleet_paused_fleets(fleet_id, paused) SELECT value, 1 FROM settings WHERE name='fleet.current'", "DELETE FROM fleet_paused_fleets"),
+    ("UPDATE fleet_paused_fleets SET paused=1 WHERE fleet_id=(SELECT value FROM settings WHERE name='fleet.current')", "UPDATE fleet_paused_fleets SET paused=0 WHERE fleet_id=(SELECT value FROM settings WHERE name='fleet.current')"),
     ("INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.computer_removed_from_account', 'true', 0)", "DELETE FROM settings WHERE name='fleet.computer_removed_from_account'"),
 ];
 
@@ -1081,7 +1081,7 @@ async fn admin_shown_revoke_checks_cancel_scope_row_and_action_at_the_fence() {
         )
         .unwrap();
     rig.store
-        .finish_local_fleet_revoke(
+        .finish_local_fleet_revoke_fixture(
             &intent,
             credentials_core::store::fleet_records::LocalRevokeSubmission::Refused,
         )
@@ -1103,7 +1103,7 @@ async fn admin_shown_revoke_checks_cancel_scope_row_and_action_at_the_fence() {
     let calls = asker.calls();
     assert_eq!(result(rig.request(OP_OPERATOR_OP, op).await), not_found());
     assert_eq!(asker.calls(), calls);
-    assert_eq!(revoke_count(&rig), (0, 1));
+    assert_eq!(revoke_count(&rig), (1, 1));
 }
 
 #[tokio::test]

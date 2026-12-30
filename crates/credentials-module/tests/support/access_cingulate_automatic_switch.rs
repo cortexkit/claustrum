@@ -10,6 +10,7 @@ use super::{
 use crate::{
     automatic_secret_switch as automatic, secret_switch_preflight::REQUIRED_APPROVALS_CAPABILITIES,
 };
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use credentials_core::{
     store::fleet_records::{AutomaticSwitchHold, AutomaticSwitchState, SecretCatchUpStatus},
     sync_seal::SecretsMode,
@@ -128,20 +129,18 @@ async fn a_new_vault_moves_by_itself_and_approves_its_first_secret_with_a_fleet_
             rusqlite::params![PHONE, phone_key],
         )
         .unwrap();
-    f.answer(
-        DEVICES,
-        devices(vec![json!({
-            "fingerprint": PHONE, "pairing_id": "fixture-pairing", "class": "phone",
-            "approval_key_source": "self", "approval_key_fingerprint": sha256_hex(&phone_key),
-            "fleet_records": true, "fleet_since_ms": 1,
-        })]),
-    );
+    let phone_row = json!({
+        "fingerprint": PHONE, "pairing_id": "fixture-pairing", "class": "phone",
+        "approval_key_source": "self", "approval_key_fingerprint": sha256_hex(&phone_key),
+        "approval_public_key_b64url": URL_SAFE_NO_PAD.encode(&phone_key),
+        "fleet_records": true, "fleet_since_ms": 1,
+    });
+    f.answer(DEVICES, devices(vec![phone_row.clone()]));
     f.answer("callosum.peer_keys_read", Reply::Ok(json!({"peers": []})));
     f.answer(
         "callosum.fleet_result_report",
         Reply::Ok(json!({"queued": true})),
     );
-    f.answer("callosum.fleet_resync", Reply::Ok(json!({})));
     f.answer(ANSWERS, page(0, vec![]));
     f.answer(
         FILINGS,
@@ -162,6 +161,7 @@ async fn a_new_vault_moves_by_itself_and_approves_its_first_secret_with_a_fleet_
     }
 
     // The daemon's own tasks, started as at a real start.
+    let watch = f.rig.surface.fleet_carrier.test_watch();
     let _carrier = AbortOnDrop(tokio::spawn(
         crate::callosum_fleet::Carrier::start(
             &f.rig.surface,
@@ -186,8 +186,37 @@ async fn a_new_vault_moves_by_itself_and_approves_its_first_secret_with_a_fleet_
     assert!(held(&f, AutomaticSwitchHold::NothingDelivered));
     assert!(!attempt(&f).await && !moved(&f));
     assert!(!f.stand.saw_method("callosum.fleet_resync"));
-    let caught_up = |through: u64| json!({"through": through, "fleet_id": MIGRATION_FLEET});
-    routed(&f, CALLOSUM, "fleet.records_caught_up", caught_up(1)).await;
+    let caught_up =
+        |request: &str| json!({"through": 1, "fleet_id": MIGRATION_FLEET, "request": request});
+    routed(
+        &f,
+        CALLOSUM,
+        "fleet.records_caught_up",
+        json!({"through": 1, "fleet_id": MIGRATION_FLEET}),
+    )
+    .await;
+    assert!(held(&f, AutomaticSwitchHold::NothingDelivered));
+    assert!(!moved(&f));
+
+    // Connected Devices publishes its first book after the vault is already waiting.
+    let book = crate::callosum_fleet::fixture_watch_book(
+        &f.rig.surface,
+        &json!({"devices": [phone_row]}),
+        &json!({"peers": []}),
+    );
+    watch
+        .send(crate::federation::outbound::SubscriptionEvent::Data(book))
+        .await
+        .unwrap();
+    wait_until(|| f.rig.store.fleet_guard_book_epoch().is_some()).await;
+    let before_switch = f.rig.store.fleet_guard_catch_up_request().unwrap().unwrap();
+    routed(
+        &f,
+        CALLOSUM,
+        "fleet.records_caught_up",
+        caught_up(&before_switch),
+    )
+    .await;
 
     // The receipt wakes the task; nobody asks for anything.
     wait_until(|| moved(&f)).await;
@@ -199,13 +228,27 @@ async fn a_new_vault_moves_by_itself_and_approves_its_first_secret_with_a_fleet_
         f.requests(FILINGS).is_empty(),
         "there is nothing to re-approve"
     );
-    // As after a switch by hand, the vault asks at once for a receipt newer than the move.
-    wait_until(|| f.stand.saw_method("callosum.fleet_resync")).await;
+    // The move invalidates eligibility until its own question is answered.
+    let after_switch = f.rig.store.fleet_guard_catch_up_request().unwrap().unwrap();
+    assert_ne!(before_switch, after_switch);
+    routed(
+        &f,
+        CALLOSUM,
+        "fleet.records_caught_up",
+        caught_up(&before_switch),
+    )
+    .await;
     assert_eq!(
         f.rig.store.secret_catch_up_status().unwrap(),
         SecretCatchUpStatus::Pending
     );
-    routed(&f, CALLOSUM, "fleet.records_caught_up", caught_up(1)).await;
+    routed(
+        &f,
+        CALLOSUM,
+        "fleet.records_caught_up",
+        caught_up(&after_switch),
+    )
+    .await;
     assert_eq!(
         f.rig.store.secret_catch_up_status().unwrap(),
         SecretCatchUpStatus::Complete

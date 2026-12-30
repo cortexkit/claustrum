@@ -74,14 +74,26 @@ impl AutomaticSwitchState {
     /// Read the state from one connection, without the master key, so `ck auth status` can
     /// explain it too.
     pub fn read(conn: &Connection, now_ms: i64) -> rusqlite::Result<Self> {
+        Self::read_with_catch_up(conn, now_ms, |_| Ok(false))
+    }
+
+    fn read_with_catch_up(
+        conn: &Connection,
+        now_ms: i64,
+        eligible: impl FnOnce(&str) -> rusqlite::Result<bool>,
+    ) -> rusqlite::Result<Self> {
         if secrets::permission_mode_is_fleet(conn)? {
             return Ok(Self::Switched);
         }
-        Ok(hold(conn, now_ms)?.map_or(Self::Clear, Self::Held))
+        Ok(hold(conn, now_ms, eligible)?.map_or(Self::Clear, Self::Held))
     }
 }
 
-fn hold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<AutomaticSwitchHold>> {
+fn hold(
+    conn: &Connection,
+    now_ms: i64,
+    eligible: impl FnOnce(&str) -> rusqlite::Result<bool>,
+) -> rusqlite::Result<Option<AutomaticSwitchHold>> {
     if let Some(held) = live_permissions(conn, now_ms)? {
         return Ok(Some(held));
     }
@@ -129,7 +141,7 @@ fn hold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<AutomaticSwit
     let Some(fleet) = fleet.filter(|_| !removed) else {
         return Ok(Some(AutomaticSwitchHold::FleetUnnamed));
     };
-    if !caught_up_in(conn, &fleet)? {
+    if !eligible(&fleet)? {
         return Ok(Some(AutomaticSwitchHold::NothingDelivered));
     }
     Ok(None)
@@ -161,7 +173,7 @@ fn live_permissions(
 }
 
 impl EncryptedStore {
-    /// [`AutomaticSwitchState::read`] on the open store.
+    /// Read readiness with the open store's live gate, in the same snapshot as its rows.
     pub fn automatic_switch_state(
         &self,
         now_ms: i64,
@@ -169,7 +181,9 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let read = conn.unchecked_transaction()?;
-                AutomaticSwitchState::read(&read, now_ms)
+                AutomaticSwitchState::read_with_catch_up(&read, now_ms, |fleet| {
+                    caught_up_in(self, &read, fleet)
+                })
             })
             .map_err(Into::into)
     }
@@ -180,7 +194,9 @@ impl FleetRecordTransaction<'_, '_> {
         &self,
         now_ms: i64,
     ) -> rusqlite::Result<AutomaticSwitchState> {
-        AutomaticSwitchState::read(self.tx, now_ms)
+        AutomaticSwitchState::read_with_catch_up(self.tx, now_ms, |fleet| {
+            caught_up_in(self.vault(), self.tx, fleet)
+        })
     }
 
     /// What the readiness checks read from this vault, as this transaction sees it.

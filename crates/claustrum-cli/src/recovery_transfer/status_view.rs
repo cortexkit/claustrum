@@ -40,10 +40,14 @@ pub(crate) fn read(global: &GlobalArgs) -> Option<View> {
 }
 
 impl View {
-    pub(crate) fn offer_lines(&self) -> impl Iterator<Item = String> + '_ {
+    /// The offers that would give this computer a key it doesn't use yet, not `kept`.
+    pub(crate) fn offer_lines<'a>(
+        &'a self,
+        kept: Option<&'a str>,
+    ) -> impl Iterator<Item = String> + 'a {
         self.offers
             .iter()
-            .filter(|offer| offer.valid())
+            .filter(move |offer| offer.valid() && kept != Some(offer.recovery_key_id.as_str()))
             .filter_map(|offer| {
                 let (from, to) =
                     offer_display_ids(&offer.sender.computer, &offer.receiver.computer)?;

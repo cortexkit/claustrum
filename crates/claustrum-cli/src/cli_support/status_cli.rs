@@ -865,7 +865,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         }
     }
     if let Some(view) = &transfer_view {
-        for line in view.offer_lines() {
+        for line in view.offer_lines(recovery.key_id.as_deref()) {
             reportln!("{line}")?;
         }
     }

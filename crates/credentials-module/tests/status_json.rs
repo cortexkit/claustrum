@@ -442,6 +442,29 @@ fn recovery_transfer_status_omits_invalid_offers() {
 }
 
 #[test]
+fn recovery_transfer_status_leaves_out_the_key_that_this_computer_uses_already() {
+    let vault = Vault::with_source("transfer-same-key", true);
+    vault.keep_recovery_key();
+    let mut same = offer();
+    same["recovery_key_id"] = vault.json_status()["recovery_key_id"].clone();
+    assert!(same["recovery_key_id"].is_string());
+    let human = vault.online_status_with_transfer(
+        &[],
+        credentials_core::admin_ops::status_result(&[], &[], 0, false),
+        TransferReply::Answer(transfer_status(vec![same, offer()], false, Value::Null)),
+    );
+    let lines: Vec<_> = human
+        .lines()
+        .filter(|line| line.starts_with("Recovery key available"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{human}");
+    assert!(
+        lines[0].ends_with(&format!("key ID {TRANSFER_KEY}.")),
+        "{human}"
+    );
+}
+
+#[test]
 fn recovery_transfer_answer_names_the_giver_without_changing_json() {
     let vault = Vault::with_source("transfer-answer", true);
     let run = |json_output: bool, local_desktop: bool, phone: bool| {

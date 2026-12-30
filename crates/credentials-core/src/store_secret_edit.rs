@@ -440,6 +440,47 @@ impl EncryptedStore {
         }))
     }
 
+    /// Once the mark is set, later sync items of this name will be ignored. Give
+    /// the row a new sync identity before its old item is retired. A row whose
+    /// rule history is in doubt must also give up its local reviews.
+    pub(super) fn reset_secret_sync_identity_for_mark_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: &str,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        if super::read_schema_version(tx)? < super::SECRET_EDIT_SCHEMA_VERSION {
+            return Ok(Ok(()));
+        }
+        let Some((incarnation, unproven)) = tx
+            .query_row(
+                "SELECT incarnation, unproven FROM agent_secrets
+                 WHERE name=?1 AND kind IN ('agent_api_key', 'site_login')",
+                [name],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?
+        else {
+            return Ok(Ok(()));
+        };
+        if unproven {
+            let Some((row, material)) = self.read_secret_edit_row(tx, name)? else {
+                return Ok(Err(StoreOpError::ThisComputerOnlyNotApplicable));
+            };
+            self.reseal_secret_edit(tx, &row, &row.scope, &material)?;
+        } else {
+            tx.execute(
+                "UPDATE agent_secrets SET lineage=?2, held_item=NULL, held_version=NULL
+                 WHERE incarnation=?1",
+                params![incarnation, mint_rule_id()?],
+            )?;
+            tx.execute(
+                "UPDATE agent_secret_rules SET sync_id=NULL WHERE incarnation=?1",
+                [&incarnation],
+            )?;
+        }
+        Ok(Ok(()))
+    }
+
     fn reseal_secret_edit(
         &self,
         tx: &Transaction<'_>,

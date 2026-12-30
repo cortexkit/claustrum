@@ -220,6 +220,51 @@ fn canonical_noop_records_only_a_caller_bound_receipt_that_survives_deletion() {
 }
 
 #[test]
+fn a_marked_value_edit_publishes_only_after_clearing_the_mark() {
+    let (_root, store) = rig("edit-marked-value", 38);
+    let scope = api(json!({"host":"api.test"}));
+    let original = SecretMaterial::ApiKey(Secret::new(b"fixture-original-token-e9".to_vec()));
+    let incarnation = put(&store, &scope, &original, true);
+    let next = new_material();
+    let b64url = encoded(&next);
+    let edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: None,
+        material_b64url: Some(&b64url),
+        items: None,
+    };
+    let review = question(&store, &edit);
+    let reply = store
+        .commit_secret_edit(&edit, CALLER, &review, &admit)
+        .unwrap();
+    assert_eq!(reply.incarnation, incarnation);
+    assert_eq!(reply.revision, 2);
+    assert!(metadata(&store).4);
+    assert_eq!(count(&store, "sync_owned_items"), 0);
+    assert_eq!(count(&store, "sync_replace_notes"), 0);
+
+    store
+        .set_secret_this_computer_only_approved(
+            NAME,
+            crate::store::this_computer_only::ReviewedRow::default(),
+            false,
+            None,
+            CALLER,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .unwrap();
+    assert_eq!(metadata(&store).1, 2);
+    assert!(!metadata(&store).4);
+    let published = item_value(&store, SyncName::Secret(NAME));
+    let expected = base64::engine::general_purpose::STANDARD
+        .encode(agent_secret::deposit_plaintext(&next).expose());
+    assert!(published["material"].as_str() == Some(expected.as_str()));
+}
+
+#[test]
 fn the_commit_rechecks_the_mark_admission_and_disappearance() {
     let (_root, store) = rig("edit-raced", 38);
     let incarnation = put(

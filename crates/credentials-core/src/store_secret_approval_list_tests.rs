@@ -93,8 +93,8 @@ fn count_key(store: &EncryptedStore, device: &Device, is_local: bool) {
     store
         .fenced_write(|tx| {
             tx.execute(
-                "INSERT OR REPLACE INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state)
-                 VALUES (?1,?2,100,?3,'counting')",
+                "INSERT OR REPLACE INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state, answer_since_ms)
+                 VALUES (?1,?2,100,?3,'counting', 100)",
                 rusqlite::params![device.fingerprint(), device.public(), is_local],
             )
         })

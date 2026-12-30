@@ -322,6 +322,7 @@ fn acceptance_and_late_replacement_reserve_and_delete_sibling_answers() {
 fn local(key: &[u8], since: u64) -> DeviceSnapshot {
     DeviceSnapshot {
         devices: vec![],
+        own_apps: Vec::new(),
         self_app: Some(LocalDeviceObservation {
             approval_key_fingerprint: fingerprint(key),
             fleet_since_ms: since,
@@ -334,9 +335,18 @@ fn local(key: &[u8], since: u64) -> DeviceSnapshot {
 fn absent() -> DeviceSnapshot {
     DeviceSnapshot {
         devices: vec![],
+        own_apps: Vec::new(),
         self_app: None,
         removed_from_account: false,
         left_out: Default::default(),
+    }
+}
+
+fn own_app(key: &[u8], since: u64) -> OwnAppObservation {
+    OwnAppObservation {
+        approval_key_fingerprint: fingerprint(key),
+        approval_public_key: key.to_vec(),
+        fleet_since_ms: since,
     }
 }
 
@@ -344,8 +354,8 @@ fn put_counted(store: &EncryptedStore, key: &[u8], since: u64, is_local: bool) {
     store
         .with_fleet_record_transaction(|tx| {
             tx.tx.execute(
-                "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state)
-                 VALUES (?1, ?2, ?3, ?4, 'counting')",
+                "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state, answer_since_ms)
+                 VALUES (?1, ?2, ?3, ?4, 'counting', ?3)",
                 params![fingerprint(key), key, sql_i64(since)?, is_local],
             )?;
             Ok(())
@@ -411,10 +421,13 @@ fn real_recovery_discards_every_fleet_record_and_peer_version_but_keeps_signing_
     }
     let signing_meta = signing_ids.map(|id| store.meta(id).unwrap().record_version);
     let public = [9; 65];
+    let remote = [8; 65];
+    let mut snapshot = local(&public, 10);
+    snapshot.own_apps.push(own_app(&remote, 11));
     store
         .with_fleet_record_transaction(|tx| {
             tx.set_desktop_key(Some(&public), 5)?;
-            tx.reconcile_devices(&local(&public, 10), 12)?;
+            tx.reconcile_devices(&snapshot, 12)?;
             let header = header("accepted", "one", Kind::Grant);
             let hash = hold(tx, &header, b"accepted");
             let grant = grant(&header, &[]);
@@ -494,11 +507,92 @@ fn real_recovery_discards_every_fleet_record_and_peer_version_but_keeps_signing_
         30
     );
     assert_eq!(count_state(&store, &public).0, "unreconciled");
+    assert_eq!(count_state(&store, &remote).0, "unreconciled");
     assert_eq!(store.fleet_desktop_key().unwrap(), None);
-    let book = observed(&store, &local(&public, 10), 90);
+    let book = observed(&store, &snapshot, 90);
     assert_eq!(store.fleet_desktop_key().unwrap(), Some(public.to_vec()));
     assert_eq!(book[&fingerprint(&public)].registered_at_ms, 10);
     assert_eq!(book[&fingerprint(&public)].removed_after, None);
+    assert_eq!(book[&fingerprint(&remote)].registered_at_ms, 11);
+    assert_eq!(count_state(&store, &remote).0, "counting");
+    assert!(store
+        .with_fleet_record_transaction(|tx| tx.records_only_answer_key(&fingerprint(&remote)))
+        .unwrap());
+}
+
+#[test]
+fn own_apps_periods_are_ranked_within_each_list_and_filtered_before_merging() {
+    let (_dir, _, store) = rig("fleet-own-apps-periods");
+    let key = [6; 65];
+    let id = fingerprint(&key);
+    let paired = |since| DeviceObservation {
+        device_fingerprint: "paired".into(),
+        pairing_id: "pair".into(),
+        approval_key_fingerprint: id.clone(),
+        approval_public_key: Some(key.to_vec()),
+        fleet_records: true,
+        fleet_since_ms: since,
+    };
+    let mut snapshot = absent();
+    snapshot.own_apps = vec![own_app(&key, 110), own_app(&key, 120)];
+    assert_eq!(observed(&store, &snapshot, 125)[&id].registered_at_ms, 120);
+    snapshot.devices = vec![paired(100), paired(130)];
+    assert_eq!(observed(&store, &snapshot, 135)[&id].registered_at_ms, 120);
+    snapshot.own_apps.clear();
+    assert_eq!(observed(&store, &snapshot, 140)[&id].registered_at_ms, 130);
+    assert!(removals(&store).is_empty());
+
+    snapshot.devices.clear();
+    snapshot.own_apps = vec![own_app(&key, 120)];
+    assert_eq!(observed(&store, &snapshot, 145)[&id].registered_at_ms, 120);
+    let removed = observed(&store, &absent(), 150);
+    assert_eq!(
+        (removed[&id].registered_at_ms, removed[&id].removed_after),
+        (120, Some(150))
+    );
+    assert_eq!(removals(&store)[&id].removed_at_ms, 150);
+
+    snapshot.devices = vec![paired(300)];
+    let repaired = observed(&store, &snapshot, 310);
+    assert_eq!(
+        (repaired[&id].registered_at_ms, repaired[&id].removed_after),
+        (300, Some(150))
+    );
+    assert_eq!(count_state(&store, &key).0, "counting");
+}
+
+#[test]
+fn own_apps_cannot_override_self_app_and_unknown_forms_do_not_retire_a_key() {
+    let (_dir, _, store) = rig("fleet-own-apps-self");
+    let key = [6; 65];
+    let id = fingerprint(&key);
+    let other = [7; 65];
+    let other_id = fingerprint(&other);
+    let mut snapshot = local(&key, 100);
+    snapshot.own_apps = vec![own_app(&key, 10), own_app(&other, 20)];
+    store
+        .with_fleet_record_transaction(|tx| tx.set_desktop_key(Some(&key), 1))
+        .unwrap();
+    let book = observed(&store, &snapshot, 120);
+    assert_eq!(book[&id].registered_at_ms, 100);
+    assert!(!store
+        .with_fleet_record_transaction(|tx| tx.records_only_answer_key(&id))
+        .unwrap());
+    assert_eq!(book[&other_id].registered_at_ms, 20);
+
+    snapshot.own_apps.clear();
+    snapshot
+        .left_out
+        .approval_keys
+        .insert(Some(other_id.clone()));
+    assert!(!observed(&store, &snapshot, 150).contains_key(&other_id));
+    assert!(removals(&store).is_empty());
+    snapshot.left_out.approval_keys.clear();
+    snapshot.own_apps.push(own_app(&other, 20));
+    assert_eq!(
+        observed(&store, &snapshot, 160)[&other_id].registered_at_ms,
+        20
+    );
 }
 
 #[test]
@@ -605,6 +699,7 @@ fn restored_phone_and_fed_app_rows_wait_for_vault_registration_without_a_removal
                 fleet_since_ms: 15,
             })
             .collect(),
+        own_apps: Vec::new(),
         self_app: None,
         removed_from_account: false,
         left_out: Default::default(),
@@ -706,6 +801,7 @@ fn unflagged_registered_device_never_counts_and_retires_a_previously_counted_key
             fleet_records: false,
             fleet_since_ms: 10,
         }],
+        own_apps: Vec::new(),
         self_app: None,
         removed_from_account: false,
         left_out: Default::default(),
@@ -758,6 +854,7 @@ fn a_listed_removed_key_only_counts_after_the_latest_removal_time() {
             fleet_records: true,
             fleet_since_ms: 10,
         }],
+        own_apps: Vec::new(),
         self_app: None,
         removed_from_account: false,
         left_out: Default::default(),

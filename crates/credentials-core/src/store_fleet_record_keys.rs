@@ -38,9 +38,17 @@ pub struct LocalDeviceObservation {
     pub fleet_since_ms: u64,
 }
 
+/// A records signer vouched for by a computer in the same snapshot.
+pub struct OwnAppObservation {
+    pub approval_key_fingerprint: String,
+    pub approval_public_key: Vec<u8>,
+    pub fleet_since_ms: u64,
+}
+
 /// Complete, successfully decoded snapshot; never construct one from a failed read.
 pub struct DeviceSnapshot {
     pub devices: Vec<DeviceObservation>,
+    pub own_apps: Vec<OwnAppObservation>,
     pub self_app: Option<LocalDeviceObservation>,
     /// The account service has said that this computer was removed from the person's
     /// account. A reply that doesn't mention it means that it was not.
@@ -110,6 +118,17 @@ struct Candidate {
 }
 
 impl Candidate {
+    fn offer(slot: &mut Option<Self>, candidate: Self) {
+        // Only a row with a matching key can set the time for this list.
+        if slot.as_ref().is_none_or(|current| {
+            candidate.public_key.is_some()
+                && (current.public_key.is_none()
+                    || candidate.fleet_since_ms > current.fleet_since_ms)
+        }) {
+            *slot = Some(candidate);
+        }
+    }
+
     fn qualifies(&self, removal: Option<&RemovedKey>) -> bool {
         self.public_key.is_some()
             && removal.is_none_or(|key| {
@@ -120,6 +139,39 @@ impl Candidate {
                 };
                 self.fleet_since_ms > threshold
             })
+    }
+}
+
+#[derive(Default)]
+struct Candidates {
+    device: Option<Candidate>,
+    own_app: Option<Candidate>,
+}
+
+impl Candidates {
+    fn counting(&self, removal: Option<&RemovedKey>) -> Option<(&Candidate, u64, Option<u64>)> {
+        let qualifies = |candidate: &&Candidate| candidate.qualifies(removal);
+        let device = self.device.as_ref().filter(qualifies);
+        // The local registration takes precedence, even if it cannot be verified yet.
+        if self
+            .device
+            .as_ref()
+            .is_some_and(|candidate| candidate.is_local)
+        {
+            return device.map(|local| (local, local.fleet_since_ms, Some(local.fleet_since_ms)));
+        }
+        let own_app = self.own_app.as_ref().filter(qualifies);
+        match (device, own_app) {
+            (Some(device), own_app) => Some((
+                device,
+                own_app.map_or(device.fleet_since_ms, |app| {
+                    app.fleet_since_ms.min(device.fleet_since_ms)
+                }),
+                Some(device.fleet_since_ms),
+            )),
+            (None, Some(app)) => Some((app, app.fleet_since_ms, None)),
+            (None, None) => None,
+        }
     }
 }
 
@@ -492,7 +544,7 @@ impl FleetRecordTransaction<'_, '_> {
             // one. The key for everyday permissions belonged to it.
             end_tap_key_tx(self.tx, self.audit_key)?;
         }
-        let mut candidates = BTreeMap::new();
+        let mut candidates = BTreeMap::<_, Candidates>::new();
         for device in snapshot
             .devices
             .iter()
@@ -504,21 +556,33 @@ impl FleetRecordTransaction<'_, '_> {
                 }
                 None => registered_key(self.tx, device)?,
             };
-            let candidate = candidates
-                .entry(device.approval_key_fingerprint.clone())
-                .or_insert(Candidate {
-                    public_key: None,
+            Candidate::offer(
+                &mut candidates
+                    .entry(device.approval_key_fingerprint.clone())
+                    .or_default()
+                    .device,
+                Candidate {
+                    public_key,
                     fleet_since_ms: device.fleet_since_ms,
                     is_local: false,
-                });
-            // If multiple rows name a key, only a row with a matching key can set its counting time.
-            if public_key.is_some()
-                && (candidate.public_key.is_none()
-                    || device.fleet_since_ms > candidate.fleet_since_ms)
-            {
-                candidate.public_key = public_key;
-                candidate.fleet_since_ms = device.fleet_since_ms;
-            }
+                },
+            );
+        }
+        for app in &snapshot.own_apps {
+            let public_key = (fingerprint(&app.approval_public_key)
+                == app.approval_key_fingerprint)
+                .then(|| app.approval_public_key.clone());
+            Candidate::offer(
+                &mut candidates
+                    .entry(app.approval_key_fingerprint.clone())
+                    .or_default()
+                    .own_app,
+                Candidate {
+                    public_key,
+                    fleet_since_ms: app.fleet_since_ms,
+                    is_local: false,
+                },
+            );
         }
         let previous = read_counted(self.tx)?;
         if let Some(local) = &snapshot.self_app {
@@ -535,14 +599,14 @@ impl FleetRecordTransaction<'_, '_> {
             }
             let public_key =
                 registered.filter(|key| fingerprint(key) == local.approval_key_fingerprint);
-            candidates.insert(
-                local.approval_key_fingerprint.clone(),
-                Candidate {
-                    public_key,
-                    fleet_since_ms: local.fleet_since_ms,
-                    is_local: true,
-                },
-            );
+            candidates
+                .entry(local.approval_key_fingerprint.clone())
+                .or_default()
+                .device = Some(Candidate {
+                public_key,
+                fleet_since_ms: local.fleet_since_ms,
+                is_local: true,
+            });
         }
 
         let mut removals = self.removed_keys()?;
@@ -554,17 +618,16 @@ impl FleetRecordTransaction<'_, '_> {
                 stop_counting(self.tx, &key.fingerprint, observed_at_ms)?;
                 continue;
             }
-            let removal_time = match key.state {
-                CountingState::Counting
-                    if !listed.is_some_and(|candidate| {
-                        (!key.is_local || candidate.is_local)
-                            && candidate.qualifies(removals.get(&key.fingerprint))
-                    }) =>
-                {
-                    observed_at_ms
+            if let Some(listed) = listed {
+                if listed.counting(removals.get(&key.fingerprint)).is_none() {
+                    // A listed key without a qualifying period is not evidence of removal.
+                    stop_counting(self.tx, &key.fingerprint, observed_at_ms)?;
                 }
-                CountingState::Unreconciled(restored_at_ms) if listed.is_none() => restored_at_ms,
-                _ => continue,
+                continue;
+            }
+            let removal_time = match key.state {
+                CountingState::Counting => observed_at_ms,
+                CountingState::Unreconciled(restored_at_ms) => restored_at_ms,
             };
             retire(self.tx, &key, removal_time)?;
             retired = true;
@@ -574,34 +637,39 @@ impl FleetRecordTransaction<'_, '_> {
         }
 
         let mut book = BTreeMap::new();
-        for (fingerprint, candidate) in candidates {
+        for (fingerprint, rows) in candidates {
             let removal = removals.get(&fingerprint);
-            if !candidate.qualifies(removal) {
-                continue;
-            }
-            let Some(public_key) = candidate.public_key else {
+            let Some((candidate, fleet_since_ms, answer_since_ms)) = rows.counting(removal) else {
                 continue;
             };
+            let public_key = candidate
+                .public_key
+                .as_ref()
+                .ok_or(rusqlite::Error::InvalidQuery)?;
             let removed_after = removal.map(|key| key.removed_at_ms);
             self.tx.execute(
-                "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state) \
-                 VALUES (?1, ?2, ?3, ?4, 'counting') ON CONFLICT(fingerprint) DO UPDATE SET \
-                   fleet_since_ms = MAX(fleet_since_ms, excluded.fleet_since_ms), is_local = excluded.is_local, \
+                "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, answer_since_ms, state) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'counting') ON CONFLICT(fingerprint) DO UPDATE SET \
+                   fleet_since_ms = excluded.fleet_since_ms, is_local = excluded.is_local, \
+                   answer_since_ms = CASE WHEN excluded.answer_since_ms IS NULL THEN NULL \
+                     ELSE MAX(COALESCE(answer_since_ms, excluded.answer_since_ms), excluded.answer_since_ms) END, \
                    state = 'counting', restored_at_ms = NULL \
-                 WHERE state != 'counting' OR fleet_since_ms < excluded.fleet_since_ms OR is_local != excluded.is_local",
-                params![fingerprint, public_key, sql_i64(candidate.fleet_since_ms)?, candidate.is_local],
+                 WHERE state != 'counting' OR fleet_since_ms != excluded.fleet_since_ms OR is_local != excluded.is_local \
+                    OR (answer_since_ms IS NULL) != (excluded.answer_since_ms IS NULL) \
+                    OR answer_since_ms < excluded.answer_since_ms",
+                params![fingerprint, public_key, sql_i64(fleet_since_ms)?, candidate.is_local, answer_since_ms.map(sql_i64).transpose()?],
             )?;
             // Keep the actual removal cutoff so pre-removal grants stay refused. The
             // verifier needs a registration strictly after that cutoff to accept new grants;
             // only its view is adjusted, not the last-seen timestamp stored above.
             let registered_at_ms = match removed_after {
-                Some(cutoff) if candidate.is_local => candidate.fleet_since_ms.max(cutoff + 1),
-                _ => candidate.fleet_since_ms,
+                Some(cutoff) if candidate.is_local => fleet_since_ms.max(cutoff + 1),
+                _ => fleet_since_ms,
             };
             book.insert(
                 fingerprint,
                 DeviceKey {
-                    public_key,
+                    public_key: public_key.clone(),
                     registered_at_ms,
                     removed_after,
                 },
@@ -621,29 +689,62 @@ impl FleetRecordTransaction<'_, '_> {
     /// and counting period until the watch qualifies the key for a new period.
     pub(crate) fn narrow_watched_device_keys(
         &self,
-        devices: &mut BTreeMap<String, DeviceKey>,
-    ) -> rusqlite::Result<()> {
+        devices: &BTreeMap<String, Vec<DeviceKey>>,
+    ) -> rusqlite::Result<BTreeMap<String, DeviceKey>> {
         let local = desktop_key(self.tx)?.map(|key| fingerprint(&key));
-        for (fingerprint, removed) in self.removed_keys()? {
-            let Some(key) = devices.get_mut(&fingerprint) else {
-                continue;
-            };
-            let is_local = local.as_ref() == Some(&fingerprint);
-            let threshold = if is_local {
-                removed.fleet_since_ms
-            } else {
-                removed.removed_at_ms
-            };
-            if key.registered_at_ms <= threshold {
-                key.registered_at_ms = removed.fleet_since_ms;
-            } else if is_local {
-                key.registered_at_ms = key
-                    .registered_at_ms
-                    .max(removed.removed_at_ms.saturating_add(1));
-            }
-            key.removed_after = key.removed_after.max(Some(removed.removed_at_ms));
-        }
-        Ok(())
+        let removals = self.removed_keys()?;
+        Ok(devices
+            .iter()
+            .filter_map(|(id, rows)| {
+                let first = rows.first()?;
+                let removed = removals.get(id);
+                let removed_after = rows
+                    .iter()
+                    .filter_map(|row| row.removed_after)
+                    .max()
+                    .max(removed.map(|removal| removal.removed_at_ms));
+                let is_local = local.as_ref() == Some(id);
+                // A stale row cannot mask a later registration of the same key. Select the
+                // earliest live period only after comparing every row with the cutoff.
+                let first_live = rows
+                    .iter()
+                    .filter_map(|row| {
+                        let start = row.registered_at_ms;
+                        let start = match removed {
+                            Some(removed) if is_local => {
+                                if start <= removed.fleet_since_ms {
+                                    return None;
+                                }
+                                start.max(removed.removed_at_ms.saturating_add(1))
+                            }
+                            _ => start,
+                        };
+                        removed_after
+                            .is_none_or(|cutoff| start > cutoff)
+                            .then_some(start)
+                    })
+                    .min();
+                let registered_at_ms = first_live.unwrap_or_else(|| {
+                    removed.map_or_else(
+                        || {
+                            rows.iter()
+                                .map(|row| row.registered_at_ms)
+                                .min()
+                                .unwrap_or(first.registered_at_ms)
+                        },
+                        |removal| removal.fleet_since_ms,
+                    )
+                });
+                Some((
+                    id.clone(),
+                    DeviceKey {
+                        public_key: first.public_key.clone(),
+                        registered_at_ms,
+                        removed_after,
+                    },
+                ))
+            })
+            .collect())
     }
 
     pub(crate) fn change_desktop_key(

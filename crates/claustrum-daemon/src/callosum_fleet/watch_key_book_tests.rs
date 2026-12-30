@@ -202,6 +202,15 @@ fn feed_local_answer(store: &EncryptedStore, at: i64, phone: &SigningKey) {
 
 #[tokio::test(start_paused = true)]
 async fn fleet_watch_settles_a_local_card_answer_without_a_bookkeeping_read() {
+    watch_local_card_answer(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fleet_watch_own_apps_key_cannot_settle_an_answer_on_wake() {
+    watch_local_card_answer(true).await;
+}
+
+async fn watch_local_card_answer(records_only: bool) {
     const AT: i64 = 1_700_000_000_000;
     let (surface, _, store, db, _root) = scoped_rig_with_db(246);
     let surface = ready_surface(surface);
@@ -213,7 +222,12 @@ async fn fleet_watch_settles_a_local_card_answer_without_a_bookkeeping_read() {
         )
         .unwrap();
     let phone = SigningKey::from_bytes((&[7; 32]).into()).unwrap();
-    let devices = json!({"devices":[phone_row(&db, 1, &phone)]});
+    let device = phone_row(&db, 1, &phone);
+    let devices = if records_only {
+        json!({"devices": []})
+    } else {
+        json!({"devices": [device]})
+    };
     let snapshot = keybook::decode_devices(&devices).unwrap();
     store.reconcile_fleet_devices(Some(&snapshot), 1).unwrap();
     let call = file_local_use(&store, AT);
@@ -231,7 +245,22 @@ async fn fleet_watch_settles_a_local_card_answer_without_a_bookkeeping_read() {
     // Keep the other settlement path in the retry loop blocked at its roster read.
     let _read = keybook.read().await;
     assert!(store.fleet_card_answers_unverified(AT + 1).unwrap());
-    let book = fixture_watch_book(&surface, &devices, &json!({"peers":[]}));
+    let mut book = fixture_watch_book(&surface, &devices, &json!({"peers":[]}));
+    if records_only {
+        let computer = "0000000000000000000000000000000b";
+        let roster = json!({
+            "devices": [{"class": "computer", "fingerprint": computer, "pairing_id": "pair"}],
+            "own_apps": [{"computer": computer, "pairing_id": "pair", "fleet_records": true,
+                "fleet_since_ms": 1, "approval_key_form": "p256_sec1",
+                "approval_key_fingerprint": device["approval_key_fingerprint"],
+                "approval_public_key_b64url": device["approval_public_key_b64url"]}]
+        });
+        let decoded = keybook::decode_devices(&roster).unwrap();
+        store.reconcile_fleet_devices(Some(&decoded), 2).unwrap();
+        book["devices"] = json!([{"fingerprint": device["approval_key_fingerprint"],
+            "public_key_b64url": device["approval_public_key_b64url"],
+            "registered_at_ms": 1, "box_id": computer}]);
+    }
     watch.send(SubscriptionEvent::Data(book)).await.unwrap();
     tokio::time::timeout(
         Duration::from_secs(60),
@@ -239,5 +268,13 @@ async fn fleet_watch_settles_a_local_card_answer_without_a_bookkeeping_read() {
     )
     .await
     .unwrap();
-    assert_eq!(local_use_status(&store, &call, AT + 1), "released");
+    assert!(!store.fleet_card_answers_unverified(AT + 1).unwrap());
+    assert_eq!(
+        local_use_status(&store, &call, AT + 1),
+        if records_only {
+            "approval_required"
+        } else {
+            "released"
+        }
+    );
 }

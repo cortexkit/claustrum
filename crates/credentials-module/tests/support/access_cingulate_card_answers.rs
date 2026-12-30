@@ -235,6 +235,7 @@ impl Answers {
                     })
                     .into_iter()
                     .collect(),
+                own_apps: Vec::new(),
                 self_app: None,
                 removed_from_account: false,
                 left_out: Default::default(),

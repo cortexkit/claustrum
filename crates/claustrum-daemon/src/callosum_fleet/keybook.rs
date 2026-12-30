@@ -12,7 +12,8 @@ use credentials_core::{
     federation::{is_lower_hex_16_bytes, is_lower_hex_sha256},
     fleet_record_guard::KeyBookSnapshot,
     store::fleet_records::{
-        DeviceObservation, DeviceSnapshot, LeftOut, LocalDeviceObservation, PeerKey,
+        DeviceObservation, DeviceSnapshot, LeftOut, LocalDeviceObservation, OwnAppObservation,
+        PeerKey,
     },
     EncryptedStore,
 };
@@ -124,7 +125,7 @@ fn decode_phone_key(encoded: &Value) -> Option<Vec<u8>> {
     Some(key.to_vec())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ApprovalKeyForm {
     P256Sec1,
@@ -143,6 +144,15 @@ impl ApprovalKeyForm {
 const APPROVAL_KEY_FORM: &str = "approval_key_form";
 const APPROVAL_PUBLIC_KEY: &str = "approval_public_key_b64url";
 
+fn matches_approval_fingerprint(key: &[u8], fingerprint: &str) -> bool {
+    let actual: String = digest(&SHA256, key)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    actual == fingerprint
+}
+
 fn decode_desktop_key(row: &Value, approval_key_fingerprint: &str) -> Option<Option<Vec<u8>>> {
     let (form, encoded) = match (row.get(APPROVAL_KEY_FORM), row.get(APPROVAL_PUBLIC_KEY)) {
         (None, None) => return Some(None),
@@ -158,22 +168,78 @@ fn decode_desktop_key(row: &Value, approval_key_fingerprint: &str) -> Option<Opt
         return None;
     }
     validate_approval_key(key).ok()?;
-    let fingerprint: String = digest(&SHA256, key)
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if approval_key_fingerprint != fingerprint {
+    if !matches_approval_fingerprint(key, approval_key_fingerprint) {
         return None;
     }
     // The fleet-record verifier selects the algorithm by the validated key length.
     Some(Some(key.to_vec()))
 }
 
+#[derive(Deserialize)]
+struct OwnApp<'a> {
+    computer: &'a str,
+    pairing_id: &'a str,
+    approval_key_fingerprint: &'a str,
+    approval_public_key_b64url: &'a str,
+    approval_key_form: &'a str,
+    fleet_records: bool,
+    fleet_since_ms: u64,
+}
+
+fn decode_own_apps(
+    body: &Value,
+    computers: &BTreeSet<(&str, &str)>,
+    left_out: &mut LeftOut,
+) -> Option<Vec<OwnAppObservation>> {
+    let Some(rows) = body.get("own_apps") else {
+        return Some(Vec::new());
+    };
+    let mut apps = Vec::new();
+    for row in rows.as_array()? {
+        let app = OwnApp::deserialize(row).ok()?;
+        if !is_lower_hex_16_bytes(app.computer)
+            || app.pairing_id.is_empty()
+            || !app.fleet_records
+            || i64::try_from(app.fleet_since_ms).is_err()
+            || app.approval_key_form.is_empty()
+        {
+            return None;
+        }
+        let key = URL_SAFE_NO_PAD
+            .decode(app.approval_public_key_b64url)
+            .ok()?;
+        if key.is_empty() || !matches_approval_fingerprint(&key, app.approval_key_fingerprint) {
+            return None;
+        }
+        let form = ApprovalKeyForm::deserialize(row.get(APPROVAL_KEY_FORM)?).ok();
+        if let Some(form) = form {
+            if key.len() != form.key_len() || validate_approval_key(&key).is_err() {
+                return None;
+            }
+        }
+        if !computers.contains(&(app.computer, app.pairing_id)) {
+            continue;
+        }
+        if form.is_none() {
+            left_out
+                .approval_keys
+                .insert(Some(app.approval_key_fingerprint.into()));
+            continue;
+        }
+        apps.push(OwnAppObservation {
+            approval_key_fingerprint: app.approval_key_fingerprint.into(),
+            approval_public_key: key,
+            fleet_since_ms: app.fleet_since_ms,
+        });
+    }
+    Some(apps)
+}
+
 pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
     let rows = refuse_or_list(body, "devices")?;
     let removed_from_account = decode_removed_from_account(body)?;
     let mut identities = BTreeSet::new();
+    let mut computers = BTreeSet::new();
     let mut devices = Vec::new();
     let mut left_out = LeftOut::default();
     for row in rows {
@@ -185,6 +251,9 @@ pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
             || pairing.is_empty()
         {
             return None;
+        }
+        if class == "computer" {
+            computers.insert((fingerprint, pairing));
         }
         if [
             APPROVAL_KEY_FINGERPRINT,
@@ -259,6 +328,7 @@ pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
     };
     Some(DeviceSnapshot {
         devices,
+        own_apps: decode_own_apps(body, &computers, &mut left_out)?,
         self_app,
         removed_from_account,
         left_out,
@@ -446,5 +516,62 @@ mod tests {
             let peers = json!({"peers": [peer(FIRST, "computer", json!(FIRST)), bad]});
             assert!(decode_snapshot(&devices, &peers, 9).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn own_apps_require_a_matching_computer_and_pairing_but_never_become_devices() {
+        let key = p256::ecdsa::SigningKey::from_bytes((&[7; 32]).into()).unwrap();
+        let public = key.verifying_key().to_encoded_point(false);
+        let bytes = public.as_bytes();
+        let fingerprint = digest(&SHA256, bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let computer = json!({"fingerprint": FIRST, "class": "computer", "pairing_id": "pairing"});
+        let app = json!({"computer": FIRST, "pairing_id": "pairing", "approval_key_fingerprint": fingerprint,
+            "approval_public_key_b64url": URL_SAFE_NO_PAD.encode(bytes), "approval_key_form": "p256_sec1",
+            "fleet_records": true, "fleet_since_ms": 120});
+        for body in [
+            json!({"devices": [computer]}),
+            json!({"devices": [computer], "own_apps": []}),
+        ] {
+            assert!(decode_devices(&body).unwrap().own_apps.is_empty());
+        }
+        let mut body = json!({"devices": [computer], "own_apps": [app, app]});
+        let parsed = decode_devices(&body).unwrap();
+        assert!(parsed.devices.is_empty());
+        assert_eq!(parsed.own_apps.len(), 2);
+        assert_eq!(parsed.own_apps[0].approval_public_key, bytes);
+
+        body["own_apps"][0]["approval_key_form"] = json!("future_key");
+        let parsed = decode_devices(&body).unwrap();
+        assert_eq!(parsed.own_apps.len(), 1);
+        assert!(parsed.left_out.approval_keys.contains(&Some(fingerprint)));
+        body["devices"][0]["pairing_id"] = json!("other");
+        let parsed = decode_devices(&body).unwrap();
+        assert!(parsed.own_apps.is_empty());
+        assert_eq!(parsed.left_out, LeftOut::default());
+
+        for (field, invalid) in [
+            ("approval_public_key_b64url", json!("bad=")),
+            ("approval_key_fingerprint", json!("00".repeat(32))),
+            ("approval_key_form", Value::Null),
+            ("fleet_records", json!(false)),
+            ("fleet_since_ms", json!(-1)),
+        ] {
+            let mut bad = app.clone();
+            bad[field] = invalid;
+            assert!(
+                decode_devices(&json!({"devices": [computer], "own_apps": [app, bad]})).is_none(),
+                "{field}"
+            );
+        }
+        let mut bad = app.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .remove("approval_public_key_b64url");
+        assert!(decode_devices(&json!({"devices": [computer], "own_apps": [bad]})).is_none());
+        assert!(decode_devices(&json!({"devices": [computer], "own_apps": null})).is_none());
     }
 }

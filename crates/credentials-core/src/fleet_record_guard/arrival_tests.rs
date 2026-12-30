@@ -483,6 +483,20 @@ async fn an_answered_card_waits_with_its_held_answer() {
                     params![FLEET, MACHINE, AGENT, SECRET_INC, request_body, deadline],
                 )?;
                 if answered {
+                    // The watch verifies the signature; the paired-device roster is the
+                    // separate proof the key was eligible to answer at filing.
+                    let public_key = public(&signer(), None).public_key;
+                    let fingerprint = records::fingerprint(&public_key);
+                    tx.test_execute(
+                        "INSERT INTO fleet_counted_device_keys
+                            (fingerprint, public_key, fleet_since_ms, is_local, state, answer_since_ms)
+                         VALUES (?1, ?2, 0, 0, 'counting', 0)",
+                        params![fingerprint, public_key],
+                    )?;
+                    tx.test_execute(
+                        "INSERT INTO secret_filed_request_generations VALUES ('request-1', ?1, 0)",
+                        [&fingerprint],
+                    )?;
                     tx.test_execute(
                         "INSERT INTO secret_pending_answers
                             (card_id, request_id, answered_choice_id, expires_at_ms, container, container_hash)

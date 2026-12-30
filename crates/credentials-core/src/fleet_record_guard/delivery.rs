@@ -300,6 +300,21 @@ pub(super) fn settle_held(
         let selected = pinned_here.is_none_or(|hash| hash == container.hash);
         let record =
             Delivery::decode(&container.bytes).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let pending_answer_may_apply = if let Some(Signer::Device { fingerprint }) = &record.signer
+        {
+            if let Some(request) = tx.pending_card_answer_request(key, &container.hash)? {
+                if tx.records_only_answer_key(fingerprint)? {
+                    // The device period may have ended since Approvals passed on the answer.
+                    tx.discard_records_only_card_answer(&request, key, &container.hash)?;
+                    return Ok(Some(answer("answer_pending")));
+                }
+                tx.key_may_answer(&request, fingerprint)?
+            } else {
+                true
+            }
+        } else {
+            true
+        };
         let payload = match record.stage_one(env) {
             Ok(payload) => payload,
             Err(code @ ("display_mismatch" | "keep_existing_not_covered")) => {
@@ -361,6 +376,7 @@ pub(super) fn settle_held(
                 },
             )?;
             match result {
+                Ok(_) if !pending_answer_may_apply => "answer_pending",
                 Ok(verified) => {
                     if env.waiting_bounds {
                         tx.note_container_key_checked(key, &container.hash)?;

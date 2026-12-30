@@ -5,7 +5,7 @@
 use super::super::*;
 use crate::audit::{AuditCtx, AuditOp};
 use crate::recovery::RecoveryAudit;
-use crate::store::fleet_records::{DeviceObservation, DeviceSnapshot};
+use crate::store::fleet_records::{DeviceObservation, DeviceSnapshot, OwnAppObservation};
 use crate::store::store_agent_secrets::{DesktopApprovalCheck, DesktopApprovalOp, PhoneOperation};
 use crate::store::{sha256_hex_of_bytes, taxonomy_tests::rig};
 use crate::test_support::TestTempDir;
@@ -117,8 +117,8 @@ fn setup(tag: &str) -> (TestTempDir, EncryptedStore) {
             )?;
             crate::store::secret_coverage::seed_rules(tx, &incarnation(), &scope)?;
             tx.execute(
-                "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state)
-                 VALUES (?1,?2,100,0,'counting')",
+                "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state, answer_since_ms)
+                 VALUES (?1,?2,100,0,'counting', 100)",
                 rusqlite::params![key_fp(&consent()), public(&consent())],
             )?;
             Ok(())
@@ -282,6 +282,15 @@ fn forge_as(
 /// Reconcile a Connected Devices read listing exactly `devices`, each a consent key and the
 /// time it joined the fleet, as the vault does on every successful read.
 fn observe(store: &EncryptedStore, devices: &[(&SigningKey, u64)], at: u64) {
+    observe_with_own_apps(store, devices, &[], at);
+}
+
+fn observe_with_own_apps(
+    store: &EncryptedStore,
+    devices: &[(&SigningKey, u64)],
+    apps: &[(&SigningKey, u64)],
+    at: u64,
+) -> std::collections::BTreeMap<String, cortexkit_fleet_records::DeviceKey> {
     let devices = devices
         .iter()
         .map(|(key, since)| DeviceObservation {
@@ -295,6 +304,14 @@ fn observe(store: &EncryptedStore, devices: &[(&SigningKey, u64)], at: u64) {
         .collect();
     let snapshot = DeviceSnapshot {
         devices,
+        own_apps: apps
+            .iter()
+            .map(|(key, since)| OwnAppObservation {
+                approval_key_fingerprint: key_fp(key),
+                approval_public_key: public(key),
+                fleet_since_ms: *since,
+            })
+            .collect(),
         self_app: None,
         removed_from_account: false,
         left_out: Default::default(),
@@ -302,7 +319,7 @@ fn observe(store: &EncryptedStore, devices: &[(&SigningKey, u64)], at: u64) {
     store
         .reconcile_fleet_devices(Some(&snapshot), at)
         .unwrap()
-        .unwrap();
+        .unwrap()
 }
 
 /// The writes `ck auth recover` commits to a restored vault, with the recovery dated `at`,
@@ -370,6 +387,104 @@ fn register_phone(store: &EncryptedStore) {
             || NOW,
         )
         .unwrap();
+}
+
+#[test]
+fn own_apps_key_is_unknown_to_secret_approve_until_first_device_setup() {
+    let (_root, store) = fleet_setup("fleet-approve-own-app");
+    let app = second_device();
+    let book = observe_with_own_apps(&store, &[(&consent(), 100)], &[(&app, 120)], 130);
+    assert_eq!(book[&key_fp(&app)].registered_at_ms, 120);
+    let request = file_card(&store, MACHINE, None, &call("worker"));
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM secret_filed_request_generations"
+        ),
+        1
+    );
+    assert_eq!(
+        approve_as(&store, &app, &[&request], "once"),
+        refused(&[&request], "approval_key_unknown")
+    );
+    assert!(card_active(&store, &request));
+    assert_eq!(grants(&store), 0);
+
+    let book = observe_with_own_apps(
+        &store,
+        &[(&consent(), 100), (&app, 140)],
+        &[(&app, 120)],
+        145,
+    );
+    assert_eq!(book[&key_fp(&app)].registered_at_ms, 120);
+    assert_eq!(
+        approve_as(&store, &app, &[&request], "once"),
+        granted(&[&request])
+    );
+}
+
+#[test]
+fn own_apps_demotion_starts_no_removal_and_never_lets_the_device_answer_an_old_card() {
+    let (_root, store) = fleet_setup("fleet-approve-own-app-demotion");
+    let app = consent();
+    let fingerprint = key_fp(&app);
+    let book = observe_with_own_apps(&store, &[(&app, 100)], &[(&app, 120)], 130);
+    assert_eq!(book[&fingerprint].registered_at_ms, 100);
+    let old = file_card(&store, MACHINE, None, &call("worker"));
+
+    let book = observe_with_own_apps(&store, &[], &[(&app, 151)], 150);
+    assert_eq!(
+        (
+            book[&fingerprint].registered_at_ms,
+            book[&fingerprint].removed_after
+        ),
+        (151, None)
+    );
+    assert_eq!(
+        count(
+            &store,
+            "SELECT registration_generation FROM fleet_counted_device_keys"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM fleet_approver_key_removals"),
+        0
+    );
+    assert_eq!(
+        approve_as(&store, &app, &[&old], "once"),
+        refused(&[&old], "approval_key_unknown")
+    );
+    assert!(card_active(&store, &old));
+    let while_gone = file_card(&store, MACHINE, None, &call("worker"));
+
+    let book = observe_with_own_apps(&store, &[(&app, 300)], &[(&app, 151)], 310);
+    assert_eq!(book[&fingerprint].registered_at_ms, 151);
+    assert_eq!(
+        count(
+            &store,
+            "SELECT answer_since_ms FROM fleet_counted_device_keys"
+        ),
+        300
+    );
+    assert_eq!(
+        count(
+            &store,
+            "SELECT registration_generation FROM fleet_counted_device_keys"
+        ),
+        1
+    );
+    for request in [&old, &while_gone] {
+        assert_eq!(
+            approve_as(&store, &app, &[request], "once"),
+            refused(&[request], "pairing_revoked")
+        );
+    }
+    let newer = file_card(&store, MACHINE, None, &call("worker"));
+    assert_eq!(
+        approve_as(&store, &app, &[&newer], "once"),
+        granted(&[&newer])
+    );
 }
 
 #[test]
@@ -742,7 +857,7 @@ fn a_device_repaired_after_filing_is_pairing_revoked_for_good() {
     let second = file_card(&store, MACHINE, None, &call("worker"));
     execute(
         &store,
-        "UPDATE fleet_counted_device_keys SET fleet_since_ms=300 WHERE fleet_since_ms=100",
+        "UPDATE fleet_counted_device_keys SET fleet_since_ms=300, answer_since_ms=300 WHERE fleet_since_ms=100",
     );
     assert_eq!(
         approve(&store, &[&second], "once"),

@@ -260,6 +260,12 @@ fn keys_with_second(
     second_since: Option<u64>,
     observed_at_ms: u64,
 ) -> FleetKeyBook {
+    device_snapshot(second_since, observed_at_ms)
+        .reconcile(store, &FleetRecordGuard::new(machine.into()))
+        .unwrap()
+}
+
+fn device_snapshot(second_since: Option<u64>, observed_at_ms: u64) -> KeyBookSnapshot {
     let device = |fingerprint: &str, key: &SigningKey, fleet_since_ms| {
         let public = key.verifying_key().to_encoded_point(false);
         DeviceObservation {
@@ -279,6 +285,7 @@ fn keys_with_second(
     KeyBookSnapshot {
         devices: DeviceSnapshot {
             devices,
+            own_apps: Vec::new(),
             self_app: None,
             removed_from_account: false,
             left_out: Default::default(),
@@ -287,8 +294,6 @@ fn keys_with_second(
         peer_versions: vec![],
         observed_at_ms,
     }
-    .reconcile(store, &FleetRecordGuard::new(machine.into()))
-    .unwrap()
 }
 
 fn sign(store: &EncryptedStore) -> Value {
@@ -707,6 +712,7 @@ fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
     let snapshot = || KeyBookSnapshot {
         devices: DeviceSnapshot {
             devices: vec![],
+            own_apps: Vec::new(),
             self_app: Some(LocalDeviceObservation {
                 approval_key_fingerprint: held.fingerprint.clone(),
                 fleet_since_ms: 1,
@@ -863,6 +869,54 @@ fn watched_card_waits_for_first_counting_but_rejects_a_newer_registration() {
             .unwrap());
         assert_eq!(once_grants(&store), usize::from(!reregistered) as i64);
         assert_eq!(open_cards(&store), 0);
+    }
+}
+
+#[test]
+fn own_apps_key_neither_settles_nor_waits_on_the_approvals_wake() {
+    use crate::fleet_record_guard::WatchedKeyRows;
+    use crate::store::fleet_records::OwnAppObservation;
+
+    for roster_caught_up in [false, true] {
+        let (_root, store) = setup("fleet-ssh-records-only", SSH_MACHINE);
+        assert_eq!(sign(&store), approval_required());
+        let (id, statement) = open_card(&store);
+        file_with_approvals(&store, &id, "card-1");
+        let app = second_device();
+        let point = app.verifying_key().to_encoded_point(false);
+        let fingerprint = cortexkit_fleet_records::fingerprint(point.as_bytes());
+        let mut snapshot = device_snapshot(None, 130);
+        snapshot.devices.own_apps.push(OwnAppObservation {
+            approval_key_fingerprint: fingerprint.clone(),
+            approval_public_key: point.as_bytes().to_vec(),
+            fleet_since_ms: 120,
+        });
+        if roster_caught_up {
+            snapshot.reconcile_bookkeeping(&store).unwrap();
+        }
+        let answer = envelope(&id, &statement, "once", &fingerprint);
+        feed(&store, allow_record_by(&app, "card-1", &answer));
+        assert_eq!(
+            store.fleet_card_answers_unverified(NOW).unwrap(),
+            !roster_caught_up
+        );
+        if !roster_caught_up {
+            snapshot.reconcile_bookkeeping(&store).unwrap();
+        }
+        let rows = WatchedKeyRows::decode(
+            &json!({"computers":[], "devices":[{
+            "fingerprint":fingerprint, "public_key_b64url":URL_SAFE_NO_PAD.encode(point.as_bytes()),
+            "registered_at_ms":120, "box_id":SSH_MACHINE}]}),
+            SSH_MACHINE,
+        )
+        .unwrap();
+        let keys = rows.verification_keys(&store).unwrap();
+        assert!(!store
+            .settle_watched_card_answers_with_clock(&keys, NOW, || NOW)
+            .unwrap());
+        assert!(!store.fleet_card_answers_unverified(NOW).unwrap());
+        assert_eq!(once_grants(&store), 0);
+        assert_eq!(open_cards(&store), 1);
     }
 }
 
@@ -2200,6 +2254,7 @@ fn rsa_answer(
                 fleet_records: true,
                 fleet_since_ms: 30,
             }],
+            own_apps: Vec::new(),
             self_app: None,
             removed_from_account: false,
             left_out: Default::default(),

@@ -191,6 +191,7 @@ impl Answers {
                     device(ROUTE_FP, "fixture-pairing", &self.device),
                     device("0000000000000000000000000000000b", "second-pairing", second),
                 ],
+                own_apps: Vec::new(),
                 self_app: None,
                 removed_from_account: false,
                 left_out: Default::default(),

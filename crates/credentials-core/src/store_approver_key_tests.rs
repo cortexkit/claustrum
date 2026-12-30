@@ -168,6 +168,7 @@ impl Rig {
 fn list(store: &EncryptedStore, public_key: &[u8]) {
     let snapshot = DeviceSnapshot {
         devices: Vec::new(),
+        own_apps: Vec::new(),
         self_app: Some(LocalDeviceObservation {
             approval_key_fingerprint: fingerprint(public_key),
             fleet_since_ms: 10,

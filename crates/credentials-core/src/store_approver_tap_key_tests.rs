@@ -19,6 +19,7 @@ fn tap_key() -> NewApproverKey {
 fn snapshot(listed: Option<&[u8]>) -> DeviceSnapshot {
     DeviceSnapshot {
         devices: Vec::new(),
+        own_apps: Vec::new(),
         self_app: listed.map(|key| LocalDeviceObservation {
             approval_key_fingerprint: fingerprint(key),
             fleet_since_ms: 10,

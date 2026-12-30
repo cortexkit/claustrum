@@ -593,6 +593,50 @@ impl FleetRecordTransaction<'_, '_> {
             .map(|(_, hash, hour)| (hash, hour)))
     }
 
+    /// Only the exact bytes referred to by a local card are being considered as its answer.
+    pub(crate) fn pending_card_answer_request(
+        &self,
+        key: &RecordKey,
+        hash: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        let tx = self.transaction();
+        if !secret_permission_schema_present(tx)? {
+            return Ok(None);
+        }
+        tx.query_row(
+            "SELECT a.request_id FROM secret_pending_answers a
+               JOIN secret_prepared_records p USING(request_id)
+               JOIN secret_agent_cards c USING(request_id)
+              WHERE p.record_id = ?1 AND p.record_digest = ?2 AND a.container_hash = ?3
+                AND a.answered_choice_id = 'grant:' || p.record_id AND c.active = 1",
+            params![key.id, key.digest, hash],
+            |r| r.get(0),
+        )
+        .optional()
+    }
+
+    pub(crate) fn discard_records_only_card_answer(
+        &self,
+        request_id: &str,
+        key: &RecordKey,
+        hash: &str,
+    ) -> rusqlite::Result<()> {
+        answers::discard_records_only_answer(self.transaction(), request_id)?;
+        self.drop_invalid_signature(key, hash)
+    }
+
+    pub(crate) fn records_only_answer_key(&self, fingerprint: &str) -> rusqlite::Result<bool> {
+        super::approval::records_only_answer_key(self.connection(), fingerprint)
+    }
+
+    pub(crate) fn key_may_answer(
+        &self,
+        request_id: &str,
+        fingerprint: &str,
+    ) -> rusqlite::Result<bool> {
+        super::approval::key_may_answer(self.connection(), request_id, fingerprint)
+    }
+
     /// A bad signature concerns one container; a final record refusal concerns every
     /// signature on these record bytes. Neither is evidence against another digest.
     pub(crate) fn void_pinned_card_answer(
@@ -1070,6 +1114,14 @@ fn observe_record(
         }
     }
     let id = card.request_id;
+    if state == Some("answered")
+        && choice != "decline"
+        && card.settled.is_none()
+        && answers::names_records_only_key(tx, choice, record)?
+    {
+        tracing::warn!(target: "approvals", "ignored a saved-key card answer from a records-only key");
+        return Ok(());
+    }
     hour::observe_deadline(tx, now, Some(&id))?;
     match state {
         Some("answered") => {

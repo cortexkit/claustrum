@@ -625,8 +625,8 @@ fn a_saved_key_statement_filed_before_the_switch_is_refused_as_invalid_params() 
         .fenced_write(|tx| {
             tx.execute("UPDATE secret_permission_state SET mode='fleet'", [])?;
             tx.execute(
-                "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state) \
-                 VALUES (?1,?2,100,0,'counting')",
+                "INSERT INTO fleet_counted_device_keys (fingerprint,public_key,fleet_since_ms,is_local,state, answer_since_ms) \
+                 VALUES (?1,?2,100,0,'counting', 100)",
                 params![fingerprint, public],
             )
         })

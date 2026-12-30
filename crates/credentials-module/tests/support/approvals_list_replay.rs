@@ -84,8 +84,8 @@ async fn the_vault_grants_the_recorded_secret_approve_beside_an_install_card() {
             let public = decoded(&signing_input[name][device]["public_key_b64url"]);
             rig.db()
                 .execute(
-                    "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state)
-                     VALUES (?1, ?2, 100, ?3, 'counting')",
+                    "INSERT INTO fleet_counted_device_keys (fingerprint, public_key, fleet_since_ms, is_local, state, answer_since_ms)
+                     VALUES (?1, ?2, 100, ?3, 'counting', 100)",
                     rusqlite::params![sha256_hex(&public), public, device == "local-desktop"],
                 )
                 .unwrap();

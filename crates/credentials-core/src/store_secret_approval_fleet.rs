@@ -141,7 +141,7 @@ pub(in crate::store) fn key_may_answer(
     let current: Option<i64> = conn
         .query_row(
             "SELECT registration_generation FROM fleet_counted_device_keys
-              WHERE fingerprint = ?1 AND state = 'counting'",
+              WHERE fingerprint = ?1 AND state = 'counting' AND answer_since_ms IS NOT NULL",
             [fingerprint],
             |r| r.get(0),
         )
@@ -234,10 +234,24 @@ pub(in crate::store) fn record_counting_keys(
     conn.execute(
         "INSERT INTO secret_filed_request_generations (request_id, fingerprint, registration_generation)
            SELECT ?1, fingerprint, registration_generation FROM fleet_counted_device_keys
-            WHERE state = 'counting'",
+             WHERE state = 'counting' AND answer_since_ms IS NOT NULL",
         [request_id],
     )?;
     Ok(())
+}
+
+/// A records signer is not an answering device. In particular, a removal from an older
+/// period must not turn its answer into a terminal refusal of the current request.
+pub(in crate::store) fn records_only_answer_key(
+    conn: &Connection,
+    fingerprint: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM fleet_counted_device_keys
+                        WHERE fingerprint = ?1 AND answer_since_ms IS NULL)",
+        [fingerprint],
+        |r| r.get(0),
+    )
 }
 
 /// Check the signing device against the fleet key book stored by the last Connected
@@ -251,6 +265,9 @@ fn device_check(
     verified: &mut bool,
 ) -> rusqlite::Result<Result<(), Refusal>> {
     let fingerprint = envelope.device_fingerprint.as_str();
+    if records_only_answer_key(conn, fingerprint)? {
+        return Ok(Err(Refusal::Code(APPROVAL_KEY_UNKNOWN)));
+    }
     if signature.this_computer {
         // The row stays when a key is removed, so a removed key of this computer still gets
         // the answer below. Another device's key names the wrong device for this route.
@@ -268,7 +285,7 @@ fn device_check(
     let counting: Option<Vec<u8>> = conn
         .query_row(
             "SELECT public_key FROM fleet_counted_device_keys
-              WHERE fingerprint = ?1 AND state = 'counting'",
+              WHERE fingerprint = ?1 AND state = 'counting' AND answer_since_ms IS NOT NULL",
             [fingerprint],
             |r| r.get(0),
         )

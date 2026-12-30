@@ -35,14 +35,15 @@ impl KeyBook for FleetKeyBook {
 /// Key rows of one readable watch snapshot. Invalid rows cannot borrow keys from another
 /// row with the same identity, or from the vault's bookkeeping reads.
 pub struct WatchedKeyRows {
-    keys: FleetKeyBook,
+    devices: BTreeMap<String, Vec<DeviceKey>>,
+    computers: BTreeMap<String, Vec<[u8; 32]>>,
     named_computers: BTreeSet<String>,
     left_out: LeftOut,
 }
 
 impl WatchedKeyRows {
     pub fn decode(book: &Value, machine: &str) -> Option<Self> {
-        let mut devices = BTreeMap::<String, DeviceKey>::new();
+        let mut devices = BTreeMap::<String, Vec<DeviceKey>>::new();
         let mut computers = BTreeMap::<String, Vec<[u8; 32]>>::new();
         let mut named_computers = BTreeSet::new();
         let mut left_out = LeftOut::default();
@@ -52,13 +53,7 @@ impl WatchedKeyRows {
                 .and_then(Value::as_str)
                 .filter(|id| is_lower_hex_sha256(id));
             if let Some((id, key)) = id.and_then(|id| decode_device(row, id).map(|key| (id, key))) {
-                devices
-                    .entry(id.into())
-                    .and_modify(|before| {
-                        before.registered_at_ms = before.registered_at_ms.min(key.registered_at_ms);
-                        before.removed_after = before.removed_after.max(key.removed_after);
-                    })
-                    .or_insert(key);
+                devices.entry(id.into()).or_default().push(key);
             } else {
                 left_out.approval_keys.insert(id.map(Into::into));
             }
@@ -86,7 +81,8 @@ impl WatchedKeyRows {
             keys.dedup();
         }
         Some(Self {
-            keys: FleetKeyBook { devices, computers },
+            devices,
+            computers,
             named_computers,
             left_out,
         })
@@ -104,11 +100,9 @@ impl WatchedKeyRows {
         &self,
         tx: &FleetRecordTransaction<'_, '_>,
     ) -> rusqlite::Result<FleetKeyBook> {
-        let mut devices = self.keys.devices.clone();
-        tx.narrow_watched_device_keys(&mut devices)?;
         Ok(FleetKeyBook {
-            devices,
-            computers: self.keys.computers.clone(),
+            devices: tx.narrow_watched_device_keys(&self.devices)?,
+            computers: self.computers.clone(),
         })
     }
 
@@ -126,7 +120,7 @@ impl WatchedKeyRows {
         else {
             return Ok(result);
         };
-        if self.keys.computers.get(box_id).is_none_or(Vec::is_empty) {
+        if self.computers.get(box_id).is_none_or(Vec::is_empty) {
             return Ok(result);
         }
         let stored = tx.stored_computer_keys(box_id)?;
@@ -155,7 +149,7 @@ impl WatchedKeyRows {
     pub(super) fn names(&self, signer: &Signer) -> bool {
         self.left_out.may_have_signed(signer)
             || match signer {
-                Signer::Device { fingerprint } => self.keys.devices.contains_key(fingerprint),
+                Signer::Device { fingerprint } => self.devices.contains_key(fingerprint),
                 Signer::Computer { box_id } => self.named_computers.contains(box_id),
                 _ => false,
             }
@@ -344,25 +338,57 @@ mod tests {
             {"box_id": bad, "paired": "yes", "public_keys_b64url": [encoded(6)]}
         ]});
         let rows = WatchedKeyRows::decode(&book, own).unwrap();
-        assert_eq!(rows.keys.computer(own), [[1; 32]]);
-        assert_eq!(rows.keys.computer(peer), [[2; 32], [3; 32]]);
-        assert!(rows.keys.computer(unpaired).is_empty());
-        assert!(rows.keys.computer(bad).is_empty());
+        let (_dir, _, store) = super::super::tests::rig();
+        let keys = rows.verification_keys(&store).unwrap();
+        assert_eq!(keys.computer(own), [[1; 32]]);
+        assert_eq!(keys.computer(peer), [[2; 32], [3; 32]]);
+        assert!(keys.computer(unpaired).is_empty());
+        assert!(keys.computer(bad).is_empty());
         assert_eq!(rows.left_out.computers, BTreeSet::from([Some(bad.into())]));
         let id = |index: usize| book["devices"][index]["fingerprint"].as_str().unwrap();
-        let merged = rows.keys.device(id(0)).unwrap();
+        let merged = keys.device(id(0)).unwrap();
         assert_eq!(
             (merged.registered_at_ms, merged.removed_after),
             (6, Some(22))
         );
-        assert!(rows.keys.device(id(2)).is_none());
-        assert!(rows
-            .keys
+        assert!(keys.device(id(2)).is_none());
+        assert!(keys
             .device(book["tap_devices"][0]["fingerprint"].as_str().unwrap())
             .is_none());
         assert_eq!(
             rows.left_out.approval_keys,
             BTreeSet::from([None, Some(id(2).into())])
         );
+    }
+
+    #[test]
+    fn own_apps_watch_period_before_removal_does_not_mask_repaired_device() {
+        let (_dir, _, store) = super::super::tests::rig();
+        let signer = p256::ecdsa::SigningKey::from_bytes((&[3; 32]).into()).unwrap();
+        let public = signer.verifying_key().to_encoded_point(false);
+        let fingerprint = sha256_hex_of_bytes(public.as_bytes());
+        let machine = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let device = |start| {
+            json!({"fingerprint": fingerprint,
+            "public_key_b64url": URL_SAFE_NO_PAD.encode(public.as_bytes()),
+            "registered_at_ms": start})
+        };
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute(
+                    "INSERT INTO fleet_approver_key_removals VALUES (?1, ?2, 120, 150)",
+                    rusqlite::params![fingerprint, public.as_bytes()],
+                )
+            })
+            .unwrap();
+        let mut own_app = device(120);
+        own_app["box_id"] = json!(machine);
+        let book = json!({"devices": [own_app, device(300)], "computers": []});
+        let keys = WatchedKeyRows::decode(&book, machine)
+            .unwrap()
+            .verification_keys(&store)
+            .unwrap();
+        let key = keys.device(&fingerprint).unwrap();
+        assert_eq!((key.registered_at_ms, key.removed_after), (300, Some(150)));
     }
 }

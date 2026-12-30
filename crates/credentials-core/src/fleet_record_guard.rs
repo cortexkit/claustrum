@@ -459,7 +459,7 @@ impl FleetRecordGuard {
                     effect::accepted_answers(tx, env)?;
                     let reply = if matches!(
                         reply.reason.as_deref(),
-                        Some("signature_invalid" | "signer_removed")
+                        Some("signature_invalid" | "signer_removed" | "answer_pending")
                     ) {
                         reply
                     } else {

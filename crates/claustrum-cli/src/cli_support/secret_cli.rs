@@ -656,11 +656,14 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let others_can_read = material_file.as_deref().is_some_and(others_can_read);
     let material = match material_file {
         Some(path) => read_material_file(&path, &kind)?,
-        None => prompt_material(if kind == "local-program" {
-            local_use.as_deref().expect("validated local use")
-        } else {
-            &kind
-        })?,
+        None => prompt_material(
+            if kind == "local-program" {
+                local_use.as_deref().expect("validated local use")
+            } else {
+                &kind
+            },
+            false,
+        )?,
     };
     let (op_kind, host, origin) = match kind.as_str() {
         "api-key" => ("agent_api_key", host, None),
@@ -954,7 +957,9 @@ fn read_field(mut input: impl std::io::BufRead) -> Result<String, CliError> {
     Ok(crate::line_end::cut(&line).to_owned())
 }
 
-fn prompt_material(kind: &str) -> Result<Material, CliError> {
+/// `edit` asks for a new value of a saved secret. Nobody can read a login back, so a field
+/// left empty there stays as it is.
+fn prompt_material(kind: &str, edit: bool) -> Result<Material, CliError> {
     use std::io::IsTerminal;
     // At a terminal a secret field is read with echo off, so the key never appears on
     // screen, in scrollback or in a captured transcript. Piped input has no echo to turn
@@ -982,11 +987,24 @@ fn prompt_material(kind: &str) -> Result<Material, CliError> {
             Ok(Material::ApiKey(key.into_bytes()))
         }
         _ => {
-            let username = prompt("Username", false)?;
-            let password = prompt("Password", true)?;
+            let labels = if edit {
+                [
+                    "Username (leave empty to keep it)",
+                    "New password (leave empty to keep it)",
+                    "otpauth:// URI (leave empty to keep it)",
+                ]
+            } else {
+                ["Username", "Password", "otpauth:// URI (optional)"]
+            };
+            let username = prompt(labels[0], false)?;
+            let password = prompt(labels[1], true)?;
             // The otpauth URI carries the TOTP seed, so it is as secret as the password.
-            let otpauth = prompt("otpauth:// URI (optional)", true)?;
-            if username.is_empty() || password.is_empty() {
+            let otpauth = prompt(labels[2], true)?;
+            if edit {
+                if username.is_empty() && password.is_empty() && otpauth.is_empty() {
+                    return Err(CliError::Usage("nothing to change was entered".into()));
+                }
+            } else if username.is_empty() || password.is_empty() {
                 return Err(CliError::Usage(
                     "a site login needs a username and a password".into(),
                 ));

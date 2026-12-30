@@ -13,6 +13,8 @@ formatters. A lost route has no reply (`null` in that file).
   The phone value sample substitutes `<opaque>` for the fresh encapsulation and
   ciphertext; `deposit-aad.json` pins the underlying framed bytes with zero and
   two reviewed items. Its `fields` array is an unframed, ordered view of the bytes.
+* `desktop-login-value.json`: a login that gets a new password. The fields sent empty stay
+  as they are; all of them empty is refused.
 * `no-change.json`: reordering the same rules leaves the revision unchanged.
 * `desktop-row-lost.json`, `desktop-mark-changed.json`, `desktop-scope-gate-changed.json`:
   requests whose state changes after the question but before the yes.

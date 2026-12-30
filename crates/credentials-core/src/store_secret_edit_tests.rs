@@ -975,3 +975,52 @@ fn a_local_program_value_edit_keeps_its_unsigned_permission_with_the_switch_off(
         })
         .unwrap();
 }
+
+#[test]
+fn an_empty_field_of_a_new_login_value_keeps_the_saved_one() {
+    let (_root, store) = rig("edit-login-fields", 38);
+    let login = |username: &str, password: &str, otpauth: Option<&str>| SecretMaterial::SiteLogin {
+        username: Secret::new(username.to_owned()),
+        password: Secret::new(password.to_owned()),
+        otpauth: otpauth.map(|uri| Secret::new(uri.to_owned())),
+    };
+    let codes = |label: &str| format!("otpauth://totp/{label}?secret=JBSWY3DPEHPK3PXP");
+    let scope = SecretScope::from_input("site_login", &json!({"origin":"https://x.test"}), None)
+        .unwrap()
+        .canonicalized()
+        .unwrap();
+    let old = codes("old");
+    let new = codes("new");
+    let incarnation = put(&store, &scope, &login("ann", "first", Some(&old)), true);
+    let edit = |material: &SecretMaterial, edit_id: &str, revision: u64| {
+        let value = encoded(material);
+        let edit = SecretEdit {
+            edit_id,
+            name: NAME,
+            incarnation: &incarnation,
+            revision,
+            scope: None,
+            material_b64url: Some(&value),
+            items: None,
+        };
+        let review = match store.review_secret_edit(&edit, CALLER, &admit)? {
+            SecretEditOutcome::Confirm(review) => review,
+            SecretEditOutcome::Complete(_) => panic!("a new value needs confirmation"),
+        };
+        store.commit_secret_edit(&edit, CALLER, &review, &admit)
+    };
+    let saved = || {
+        store
+            .with_raw_conn(|conn| Ok(store.read_secret_edit_row(conn, NAME)?.unwrap().1))
+            .unwrap()
+    };
+
+    assert!(matches!(
+        edit(&login("", "", None), FIRST, 1),
+        Err(SecretEditError::InvalidParams)
+    ));
+    edit(&login("", "second", None), FIRST, 1).unwrap();
+    assert_eq!(saved(), login("ann", "second", Some(&old)));
+    edit(&login("bob", "", Some(&new)), NEXT, 2).unwrap();
+    assert_eq!(saved(), login("bob", "second", Some(&new)));
+}

@@ -2859,7 +2859,7 @@ Keep a slow retry beside it in case the notice is lost.
 (`locked_frames_tests.rs` checks each shape.)
 
 **A damaged database.** If SQLite damage keeps the vault from starting, the vault stays
-registered but isn't ready. Health is `failing`, `metrics.damaged` is
+registered and takes routes. Health is `failing`, `metrics.damaged` is
 `store_damaged`, and `summary` tells the operator to run `ck doctor`. Routes get the same
 refusal codes, classes, and shapes as when the vault is locked. A refusal with a message
 says the database is damaged. The vault releases the store and its writer lease once any
@@ -14193,7 +14193,9 @@ first website; `scope.location` is required then and follows the same rules as
 The kind and this-computer-only mark do not change. A local-program password
 here can take a new value only; signing keys and other computers' local-program
 passwords are not editable. Use the same material encoding and scope limits
-as for `admin.secret_put`. Include `items` for a synced name as for
+as for `admin.secret_put`. For a login, an empty user name, password or `otpauth`
+stays as it is, because no app can read the saved ones back; all three empty is
+`invalid_params`. Taking the codes away needs a new login. Include `items` for a synced name as for
 `admin.secret_delete`; the edit does not choose between conflicting values.
 
 After route admission and request decoding, the vault performs these checks in

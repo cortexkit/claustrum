@@ -1320,7 +1320,9 @@ Use `ck auth secret edit --name <name>` with one or more of these options:
   every path on that host and port.
 - For a site login: `--add-origin ORIGIN` and `--remove-origin ORIGIN`.
 - To replace the value: `--new-value`. Enter it at the prompt, as with `ck auth secret put`;
-  never give the value as an argument.
+  never give the value as an argument. For a site login, a field you leave empty stays as it
+  is, so you can change just the password. To take its codes away, delete the login and save
+  it again.
 
 Repeat or combine the website options for that kind of secret, and add `--new-value` if
 you want both changes at once. For a removal, copy the full rule or origin from

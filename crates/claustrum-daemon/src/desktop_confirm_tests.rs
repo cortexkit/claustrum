@@ -1158,6 +1158,41 @@ mod secret_edits {
         assert_eq!(one_summary(&stand), format!("Edit {NAME}: add {}/reports/full.", api_host()));
     }
 
+    /// An app can't read a login back, so it sends the fields that the person left alone empty.
+    #[tokio::test]
+    async fn desktop_secret_edit_of_a_login_sends_only_the_new_password() {
+        let (rig, stand) = setup(true, false, confirmed()).await;
+        let login = |username: &str, password: &str| {
+            let value = SecretMaterial::SiteLogin {
+                username: username.to_owned().into(),
+                password: password.to_owned().into(),
+                otpauth: None,
+            };
+            sc_b64(agent_secret::deposit_plaintext(&value).expose())
+        };
+        assert_eq!(operator(&rig, json!({
+            "op":"admin.secret_put", "v":2, "kind":"site_login", "name":NAME,
+            "origin":format!("https://{}", api_host()),
+            "material_b64url":login("fixture-user", "first-fixture-password"),
+        })).await["status"], "stored");
+        let row = saved_row(&rig).await;
+        let mut empty = request(&row, NEXT_ID);
+        empty["material_b64url"] = json!(login("", ""));
+        let refused = operator(&rig, empty.clone()).await;
+        assert_eq!(refused["error"]["code"], "invalid_params");
+        no_prompt(&stand);
+
+        let mut edit = request(&row, ID);
+        edit["material_b64url"] = json!(login("", "second-fixture-password"));
+        let edited = operator(&rig, edit.clone()).await;
+        assert_eq!(edited["status"], "edited");
+        let confirmation = serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap();
+        record_secret_edit_sample("desktop-login-value.json", json!({
+            "method":"operator.op", "params":edit, "confirmation":confirmation, "result":edited,
+            "every_field_empty":{"params":empty, "result":refused},
+        }));
+    }
+
     #[tokio::test]
     async fn desktop_secret_edit_rechecks_features_after_the_question() {
         let rig = unasked_rig(true, false).await;

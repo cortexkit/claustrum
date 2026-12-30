@@ -286,15 +286,15 @@ fn the_vendored_account_move_vectors_are_the_bytes_callosum_recorded() {
         ),
         (
             include_bytes!("../fixtures/callosum/key-book-removed-v3/cases.json").as_slice(),
-            "29517418a98e68eb7b57063f59a8a83285483af57a1d3d210c1d4fa1fbe11c61",
+            "20d80723b5020d3664d94806b21954c470700ae61adb839096789969d4cb8582",
         ),
         (
             include_bytes!("../fixtures/callosum/key-book-removed-v3/README.md").as_slice(),
-            "0855f3623ba3d519b2bf3ac28ab295df398fec516fac8f7c4dbae5813253e90a",
+            "1fac4fe7b6556665faf9ded030eca1c85525c0b57e7d3756aea7671a9c89f837",
         ),
         (
             include_bytes!("../fixtures/callosum/key-book-removed-v3/SHA256SUMS").as_slice(),
-            "e7a769e51f99e4f6863f3b396312081f35b82bfdac07dbd32ec76215cf73424d",
+            "b5617f743a26127eef76770c7660a5a67768e2dfdb0e1c130e857d0278025a22",
         ),
     ] {
         assert_eq!(sha256_hex(bytes), checksum, "must match VENDORED.md");

@@ -131,10 +131,11 @@ fn claustrum_daemon_body(source: &str) -> &str {
             "match args.split_first() {",
             "Some((verb, rest)) if verb == \"doctor\" => doctor::run(rest),",
             "Some((verb, rest)) if verb == \"copied\" => copied::run(rest),",
+            "Some((verb, rest)) if verb == \"restore-key\" => restore_key_command::run(rest),",
             "_ => std::process::Termination::report(daemon_main(args)),",
             "}",
         ],
-        "only the offline commands bypass daemon initialization",
+        "only these commands bypass daemon initialization",
     );
     main_body(
         source,
@@ -184,6 +185,26 @@ fn ck_auth_hardens_immediately_after_tls_setup() {
         .trim_start()
         .starts_with("if let Err(error) = credentials_core::harden_process() {"),
         "ck-auth must fail closed on process hardening immediately after TLS setup",
+    );
+}
+
+#[test]
+fn the_restore_key_command_protects_the_process_before_reading_the_words() {
+    let source = include_str!("../../claustrum-daemon/src/restore_key_command.rs");
+    let body = main_body(source, "fn invoke(path: PathBuf) -> EntryAnswer {");
+    let (checks, _) = body
+        .split_once("return EntryAnswer::unavailable();")
+        .unwrap();
+    assert_eq!(
+        checks.split_whitespace().collect::<Vec<_>>(),
+        r#"
+        if io::stdin().is_terminal()
+            || subc_os::protect_current_thread().is_err()
+            || credentials_core::harden_process().is_err()
+        {
+        "#
+        .split_whitespace()
+        .collect::<Vec<_>>(),
     );
 }
 

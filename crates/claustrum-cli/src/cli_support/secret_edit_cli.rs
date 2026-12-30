@@ -87,7 +87,7 @@ pub(super) fn run(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
             SecretScope::SiteLogin { .. } | SecretScope::SiteLoginOrigins { .. } => "site-login",
             _ => "api-key",
         };
-        let material = prompt_material(kind)?;
+        let material = prompt_material(kind, true)?;
         Some(
             base64::engine::general_purpose::URL_SAFE_NO_PAD
                 .encode(frame_plaintext(&material).expose()),

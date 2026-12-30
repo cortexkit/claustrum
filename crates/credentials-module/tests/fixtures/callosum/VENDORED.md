@@ -22,9 +22,9 @@ the corresponding test pins. A preview is pinned by digest until its tag is publ
 | `paired-devices-v12/cases.json` | `test-vectors/paired-devices-v12/cases.json` | preview | — | `5e88cb9a1af730c2c40a94964c16e91d53cb0a5a665c1363b7442766088b289e` |
 | `paired-devices-v12/README.md` | `test-vectors/paired-devices-v12/README.md` | preview | — | `9d74bd13cb41de07787a693a6a90bf68962504dfb87f58c0831e9d90dc9b694a` |
 | `paired-devices-v12/SHA256SUMS` | `test-vectors/paired-devices-v12/SHA256SUMS` | preview | — | `f6c34edf9816f4488411cb993d5ce38b19fd38a906d011eda81d77df51f57afd` |
-| `key-book-removed-v3/cases.json` | `test-vectors/key-book-removed-v3/cases.json` | preview | — | `29517418a98e68eb7b57063f59a8a83285483af57a1d3d210c1d4fa1fbe11c61` |
-| `key-book-removed-v3/README.md` | `test-vectors/key-book-removed-v3/README.md` | preview | — | `0855f3623ba3d519b2bf3ac28ab295df398fec516fac8f7c4dbae5813253e90a` |
-| `key-book-removed-v3/SHA256SUMS` | `test-vectors/key-book-removed-v3/SHA256SUMS` | preview | — | `e7a769e51f99e4f6863f3b396312081f35b82bfdac07dbd32ec76215cf73424d` |
+| `key-book-removed-v3/cases.json` | `test-vectors/key-book-removed-v3/cases.json` | preview | — | `20d80723b5020d3664d94806b21954c470700ae61adb839096789969d4cb8582` |
+| `key-book-removed-v3/README.md` | `test-vectors/key-book-removed-v3/README.md` | preview | — | `1fac4fe7b6556665faf9ded030eca1c85525c0b57e7d3756aea7671a9c89f837` |
+| `key-book-removed-v3/SHA256SUMS` | `test-vectors/key-book-removed-v3/SHA256SUMS` | preview | — | `b5617f743a26127eef76770c7660a5a67768e2dfdb0e1c130e857d0278025a22` |
 | `peer-keys-v4/cases.json` | `test-vectors/peer-keys-v4/cases.json` | `peer-keys-vectors-v4.0` (preview) | — | `ca3deafe53ee84449c26f43c66c975020289765ec7bc9ae468d32d73f10c4b8b` |
 | `peer-keys-v4/README.md` | `test-vectors/peer-keys-v4/README.md` | `peer-keys-vectors-v4.0` (preview) | — | `7073768fd77230ec7f8a521b26ce2777b72e1097b6d612a1a66eea04c83f2137` |
 | `peer-keys-v4/SHA256SUMS` | `test-vectors/peer-keys-v4/SHA256SUMS` | `peer-keys-vectors-v4.0` (preview) | — | `9e919264c8798096ce5f41032af1e65725971a5d69332c03f45ffcbe59bd9a79` |

@@ -1,0 +1,41 @@
+{
+  "confirmation": {
+    "op": "operator.confirm",
+    "route_channel": 212,
+    "route_epoch": 17,
+    "summary": "Edit operations-key: replace the value."
+  },
+  "every_field_empty": {
+    "params": {
+      "edit_id": "01HF7YAT000000000000000002",
+      "incarnation": "0123456789abcdef0123456789abcdef",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "name": "operations-key",
+      "op": "admin.secret_edit",
+      "revision": 1,
+      "v": 1
+    },
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "invalid_params",
+        "message": "The operation parameters are invalid."
+      }
+    }
+  },
+  "method": "operator.op",
+  "params": {
+    "edit_id": "01HF7YAT000000000000000001",
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEAAAAAAAAAABcAAAAAAAAAc2Vjb25kLWZpeHR1cmUtcGFzc3dvcmQAAAAAAAAAAA",
+    "name": "operations-key",
+    "op": "admin.secret_edit",
+    "revision": 1,
+    "v": 1
+  },
+  "result": {
+    "incarnation": "0123456789abcdef0123456789abcdef",
+    "revision": 2,
+    "status": "edited"
+  }
+}

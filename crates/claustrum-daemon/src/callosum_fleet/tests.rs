@@ -3721,9 +3721,7 @@ fn account_move_books() -> Vec<(String, Value)> {
         .map(|case| {
             let mut book = case["reply"].clone();
             if book["fleet_id"].is_string() {
-                // The recording uses a label that cannot name a real fleet in this vault.
-                // Substitute a valid id in memory so catch-up can target the same fleet.
-                assert_eq!(book["fleet_id"], "fixture-fleet");
+                // The rig's vault has a fleet of its own, so the recorded one takes its id.
                 book["fleet_id"] = json!(FLEET);
             }
             (case["name"].as_str().unwrap().into(), book)

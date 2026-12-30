@@ -344,7 +344,10 @@ async fn naming_removal_only_vault_is_replay_safe_and_adopt_keeps_the_old_scope(
     wait_until(|| observer.audit_removals() == 1).await;
     observer.assert_events(&[("", 3)], &[3]);
     let before = rows(&observer.db);
+    let watches = observer.watch_count();
     wait_for_signal(name(&p.b, F_B)).await;
+    // Naming the group makes the vault read the roster again and open a new watch.
+    wait_until(|| observer.watch_count() > watches).await;
     observer.assert_events(&[(F_B, 3)], &[3]);
     assert_eq!(rows(&observer.db)[0].3, before[0].3);
     observer.replay_then_end(&[3]).await;

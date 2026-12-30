@@ -7,6 +7,7 @@ use super::sync::{SyncChangeReview, SyncName};
 use super::{now_ms, rusqlite_err, EncryptedStore, StoreOpError, SyncResolveCandidate};
 use crate::agent_secret::{self, SecretError, SecretMaterial, SecretScope, ValidationError};
 use crate::audit::{payload_fingerprint, AuditOp};
+use crate::secret::Secret;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 use subtle::ConstantTimeEq;
@@ -390,7 +391,15 @@ impl EncryptedStore {
                 .map(|material| (value.scope, Some(material))),
         };
         let (scope, replacement) = match contents {
-            Ok(contents) => contents,
+            Ok((scope, replacement)) => {
+                match replacement
+                    .map(|value| keep_empty_login_fields(value, &old_material))
+                    .transpose()
+                {
+                    Ok(replacement) => (scope, replacement),
+                    Err(error) => return Ok(Err(error)),
+                }
+            }
             Err(error) => return Ok(Err(error)),
         };
         let adds_first_website = matches!(row.scope, SecretScope::ProgramsOnly)
@@ -662,6 +671,47 @@ fn edit_contents(
         .map(|material| agent_secret::decode_put_material(&scope, material))
         .transpose()?;
     Ok((scope, replacement))
+}
+
+/// Nobody can read a saved login back, so a person who changes only the password can't send
+/// the rest again. An empty field of a login therefore stays as it is.
+fn keep_empty_login_fields(
+    value: SecretMaterial,
+    old: &SecretMaterial,
+) -> Result<SecretMaterial, SecretEditError> {
+    let (
+        SecretMaterial::SiteLogin {
+            username,
+            password,
+            otpauth,
+        },
+        SecretMaterial::SiteLogin {
+            username: old_username,
+            password: old_password,
+            otpauth: old_otpauth,
+        },
+    ) = (&value, old)
+    else {
+        return Ok(value);
+    };
+    if username.expose().is_empty() && password.expose().is_empty() && otpauth.is_none() {
+        return Err(SecretEditError::InvalidParams);
+    }
+    let keep = |new: &Secret<String>, old: &Secret<String>| {
+        Secret::new(
+            if new.expose().is_empty() { old } else { new }
+                .expose()
+                .clone(),
+        )
+    };
+    Ok(SecretMaterial::SiteLogin {
+        username: keep(username, old_username),
+        password: keep(password, old_password),
+        otpauth: otpauth
+            .as_ref()
+            .or(old_otpauth.as_ref())
+            .map(|uri| Secret::new(uri.expose().clone())),
+    })
 }
 
 fn edit_scope(live: &SecretScope, fields: &Value) -> Result<SecretScope, SecretEditError> {

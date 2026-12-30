@@ -3205,6 +3205,22 @@ this computer, not whether the other computer saw the cancellation. If the vault
 does not answer the status query, only a recorded final outcome appears; absence
 of progress does not mean an import is safe to repeat.
 
+After Approvals reconnects, a still-running giving vault can read the same card by ID,
+even if the answer no longer appears in the feed. A restarted giving vault does not
+resume the request. If the receiver already kept the key, a lost acknowledgement does
+not undo the import. The giver may still show the request as approved, so use the
+receiver's status to check what it kept.
+
+**Before enabling connected import.** Two isolated vault loops exercised against test
+stand-ins do not establish that production Connected Devices and Approvals work together.
+Before enabling it, the release owner must verify replay of the checked-in
+[Connected Devices roster](../crates/credentials-module/tests/fixtures/callosum/paired-devices-v11/)
+and [Approvals exchanges](../crates/credentials-module/tests/fixtures/cingulate/),
+including the card read after reconnect, and confirm that a directly paired production
+phone presents its own verified, attested approval key. Enable the feature only with
+the release owner's clearance after a trial with two real computers and a separate
+backup and restore trial.
+
 **Offline import in a terminal or during setup.** For a terminal import, start the
 provisioned destination vault to read `fleet_recovery_key_id` from `ck auth status --json`.
 If the fleet id is `null` and `fleet_recovery_key_known` is `false`, absence of a

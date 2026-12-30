@@ -1,6 +1,7 @@
 use std::{
     net::Ipv4Addr,
     path::PathBuf,
+    process::Stdio,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -84,6 +85,15 @@ pub struct Daemon {
 
 impl Daemon {
     pub async fn start(vault: &Vault) -> Self {
+        Self::launch(vault, false).await
+    }
+
+    #[allow(dead_code)]
+    pub async fn start_quiet(vault: &Vault) -> Self {
+        Self::launch(vault, true).await
+    }
+
+    async fn launch(vault: &Vault, quiet: bool) -> Self {
         // Stand in for the supervisor; the subprocess runs the real route handlers.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -107,6 +117,9 @@ impl Daemon {
             .env("HOME", vault.root.canonicalize().unwrap())
             .arg("--subc")
             .arg(path);
+        if quiet {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
         let mut child = Command::from(command).kill_on_drop(true).spawn().unwrap();
         let (mut peer, _) = tokio::select! {
             accepted = timeout(SETUP_TIMEOUT, listener.accept()) => accepted.expect("module did not connect").unwrap(),

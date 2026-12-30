@@ -4994,6 +4994,9 @@ pub mod probe {
 
 #[cfg(test)]
 mod tests {
+    mod recovery_transfer_loop_tests {
+        include!("recovery_transfer_loop_tests.rs");
+    }
     mod incarnation_tests {
         include!("incarnation_tests.rs");
     }

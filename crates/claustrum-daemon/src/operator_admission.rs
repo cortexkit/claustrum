@@ -289,6 +289,7 @@ fn secret_edit_refusal_samples() {
             "cannot_show_every_added_rule",
             refusal("limit_exceeded", "permanent"),
         ),
+        ("last_website", refusal("last_website", "permanent")),
         ("unknown_or_corrupt_row", store_refusal(&E::NotFound)),
         (
             "unsupported_op_version",

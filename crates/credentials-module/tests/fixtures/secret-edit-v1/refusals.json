@@ -76,6 +76,13 @@
       "reason": "too_short"
     }
   },
+  "last_website": {
+    "error": {
+      "class": "permanent",
+      "code": "last_website",
+      "message": "The vault refused the operation."
+    }
+  },
   "missing_reviewed_items": {
     "error": {
       "class": "permanent",

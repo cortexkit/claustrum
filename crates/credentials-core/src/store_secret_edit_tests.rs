@@ -72,6 +72,112 @@ pub(super) fn metadata(store: &EncryptedStore) -> (String, i64, i64, i64, bool) 
 }
 
 #[test]
+fn first_website_requires_location_and_refuses_unusable_saved_or_replacement_values() {
+    let (_root, store) = rig("edit-first-website", 38);
+    let short = SecretMaterial::ApiKey(Secret::new(b"short".to_vec()));
+    let incarnation = put(&store, &SecretScope::ProgramsOnly, &short, true);
+    let before = store.secret_desktop_list(|| 1_000).unwrap();
+    assert_eq!(before["program_secrets"][0]["name"], NAME);
+    assert_eq!(before["secrets"], json!([]));
+    let mut edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: None,
+        material_b64url: None,
+        items: None,
+    };
+    for fields in [
+        json!({"host":"api.test"}),
+        json!({"host":"api.test", "location":null}),
+        json!({"rules":[], "location":HOUSE}),
+    ] {
+        assert!(matches!(
+            store.review_secret_edit(
+                &SecretEdit {
+                    scope: Some(&fields),
+                    ..edit
+                },
+                CALLER,
+                &admit
+            ),
+            Err(SecretEditError::InvalidParams)
+        ));
+    }
+    let website = json!({"host":"api.test", "location":HOUSE});
+    let replacement = encoded(&short);
+    edit.scope = Some(&website);
+    for material_b64url in [None, Some(replacement.as_str())] {
+        edit.material_b64url = material_b64url;
+        assert!(matches!(
+            store.review_secret_edit(&edit, CALLER, &admit),
+            Err(SecretEditError::Store(StoreOpError::SecretKeyUnusable(
+                agent_secret::UnusableKeyReason::TooShort
+            )))
+        ));
+    }
+    assert_eq!(store.secret_desktop_list(|| 1_000).unwrap(), before);
+
+    let usable = encoded(&new_material());
+    edit.material_b64url = Some(&usable);
+    let review = question(&store, &edit);
+    assert_eq!(review.added(), &[api(json!({"host":"api.test"}))]);
+    let done = store
+        .commit_secret_edit(&edit, CALLER, &review, &admit)
+        .unwrap();
+    assert_eq!(done.incarnation, incarnation);
+    let after = store.secret_desktop_list(|| 1_000).unwrap();
+    assert!(after.get("program_secrets").is_none());
+    assert_eq!(after["secrets"][0]["location"], HOUSE);
+    assert_eq!(after["secrets"][0]["this_computer_only"], true);
+}
+
+#[test]
+fn refusing_the_last_website_keeps_the_row_and_its_existing_permission() {
+    let (_root, store) = rig("edit-last-api-website", 38);
+    let scope = api(json!({"host":"api.test", "path_prefix":"/repos"}));
+    let incarnation = put(&store, &scope, &new_material(), true);
+    grant_recorded_review(&store, &incarnation, &scope);
+    assert_eq!(
+        use_reviewed_api(&store, "api.test", 443, "/repos/a")["status"],
+        "released"
+    );
+    let before = store.secret_desktop_list(|| 1_000).unwrap();
+    let fields = json!({"rules":[]});
+    let edit = SecretEdit {
+        edit_id: FIRST,
+        name: NAME,
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&fields),
+        material_b64url: None,
+        items: None,
+    };
+    assert!(matches!(
+        store.review_secret_edit(&edit, CALLER, &admit),
+        Err(SecretEditError::LastWebsite)
+    ));
+    let with_location = json!({"host":"api.test", "location":"header:X-Other"});
+    assert!(matches!(
+        store.review_secret_edit(
+            &SecretEdit {
+                scope: Some(&with_location),
+                ..edit
+            },
+            CALLER,
+            &admit
+        ),
+        Err(SecretEditError::InvalidParams)
+    ));
+    assert_eq!(store.secret_desktop_list(|| 1_000).unwrap(), before);
+    assert_eq!(
+        use_reviewed_api(&store, "api.test", 443, "/repos/a")["status"],
+        "released"
+    );
+}
+
+#[test]
 fn replacement_reseals_and_spends_forwarded_release_receipts_in_the_sync_write() {
     let (_root, store) = rig("edit-receipts", 38);
     let scope = api(json!({"host":"api.test"}));

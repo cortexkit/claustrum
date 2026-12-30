@@ -6481,7 +6481,7 @@ compared, so a request can be sent again after a lost reply; the row and its
 `manage.secret_edit` accepts only a paired `fed-phone:` route whose authenticated bind
 carries `peer_build: "production"`. A `fed-app:` route receives `not_found`. Send the
 whole new website list in `scope`, not just the changed websites. The body does not take
-`material_b64url`.
+`material_b64url`. To add a first website, put `location` inside `scope`, not at the top level.
 After phone admission and body decoding, the edit checks, their order, and the replies
 are those of `admin.secret_edit`. The check uses the `items` reviewed for this row,
 regardless of their order in the request. A changed scope asks Verify it's you once on
@@ -6578,6 +6578,7 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 | `invalid_params` | `permanent` | malformed body, missing field, bearer, `items` where refused |
 | `manage_home_elsewhere` | `permanent` | the row is a copy; `error.detail` is `{"home_computer":"fed-computer:<32 hex>"}` |
 | `row_changed` | `permanent` | the row's `incarnation` differs from the request |
+| `last_website` | `permanent` | `manage.secret_edit` would remove every website |
 | reviewed-set codes | as Desktop | a stale or conflicting set: `not_found`, `statement_outdated`, `sync_conflict_unresolved`; `sync_update_needed` |
 | `this_computer_only_not_applicable` | `permanent` | a this-computer-only operation on a row that sync never shares: a sign-in made in the browser, a signing key, or a local-program secret that belongs to another computer |
 | `approval_declined` | `permanent` | the person declined; `error.reason`, optional `error.retry_after_ms` |
@@ -7152,10 +7153,17 @@ both are absent on a secret that isn't synced or is marked this computer only. A
 without the capability `manage-desktop/v1` leaves them out on a `fed-app:` route, and also
 `programs_elsewhere`. The device sends `sync.items` back as the
 reviewed set of [`manage.secret_set_this_computer_only`](#phone-changes-manage).
+`program_secrets`, when present, lists the API keys saved for programs without a website.
+They have no website fields or `location`. Adding a first website moves the key to `secrets`
+and keeps its program places and confirmations on the computer that made the edit.
+Adding the first website ends the key's places and open program requests on other computers;
+programs there must be allowed again. Computers that were too old to receive the programs-only
+key can receive it as a new website key if they support its website scope.
+
 `waiting_computers` is a sorted, nonempty array of member
 ids (`fed-computer:<32 hex>`): computers that are paired and share their secrets with this
 one at the moment, but don't have this secret yet, because their vault is too old to read
-its port or IP address. It is absent when there are none. `unusable_reason` stands only
+its port, IP address, or programs-only scope. It is absent when there are none. `unusable_reason` stands only
 beside `state: "corrupt"`. Its values so far are `address_refused`, for a row that was stored
 under earlier rules and whose address isn't allowed any more, and `other_computer`, for a
 secret for a local program that came here with the vault of
@@ -9531,9 +9539,8 @@ multi-host creation checks don't apply.
   the deposit plaintext use their existing v1 forms. A list has top-level
   `program_keys: true` on every serving route exactly while the vault would take such
   a deposit; otherwise it is absent, never `false`. A phone only offers it when present.
-- The editor refuses a website scope edit of a program-only key with `invalid_params`.
-  The website edit form requires a nonempty scope; it cannot turn a website key into
-  a program-only key. `program-input/v1` doesn't declare support for either conversion.
+- An [edit](#adminsecret_edit-edit-a-saved-secret) can add the first website; the key keeps
+  its places on this computer. It cannot take the last website away (`last_website`).
 - Sync holds the item back for peers without `program-input/v1`, as with port rules.
   The row's `waiting_computers` names these peers while they wait. A peer with the
   capability can list the key after sync, but receives no places with it.
@@ -14021,9 +14028,12 @@ A vault advertising `secret-edit/v1` accepts this operation at `v: 1`. Send the 
 `revision` from `secret.list`, a new ULID as `edit_id`, and at least one of
 `scope` or `material_b64url`. The revision starts at 1. The rules object is the
 whole new list: `host` with optional `path_prefix` and `port`, or `rules`, for
-an API key; `origin` or `origins` for a login. There are no other members in
-`scope`. The kind and placement do not change. A local-program password here
-can take a new value only; signing keys and other computers' local-program
+an API key; `origin` or `origins` for a login. A programs-only API key may get its
+first website; `scope.location` is required then and follows the same rules as
+`admin.secret_put`. The wire format provides no default for `scope.location`.
+`location` is refused for all other edits, and `scope` has no other members.
+The kind and this-computer-only mark do not change. A local-program password
+here can take a new value only; signing keys and other computers' local-program
 passwords are not editable. Use the same material encoding and scope limits
 as for `admin.secret_put`. Include `items` for a synced name as for
 `admin.secret_delete`; the edit does not choose between conflicting values.
@@ -14038,13 +14048,16 @@ otherwise indicated.
 | 2 | Read and open the live row, and compare the incarnation and revision. | `not_found` for a missing, corrupt or unopenable row; `row_changed` for another incarnation or revision. |
 | 3 | Is the row waiting for a replacement? | `sync_replacement_pending/transient`; `error.computer` is the same object as `awaits` in `secret.list`. |
 | 4 | Compare the reviewed sync item set as for deletion. | In order: `sync_update_needed` for an unreadable candidate, `statement_outdated` for a needed but missing set, `not_found` for a stale set, then `sync_conflict_unresolved` for different live values. |
-| 5 | Run the creation gates that apply to this edit. | `secret_home_elsewhere` or `secret_remote_setup_incomplete` for the home role; `secret_multi_host_disabled`, `secret_basic_auth_disabled`, `secret_port_unsupported` for an added rule that needs the setting or reader support; `secret_key_unusable` for a refused replacement key. An unreadable home role or other store failure is `store_error/transient`. |
-| 6 | Only `scope` was sent and is canonically unchanged. | `edited` with the present numbers. Only the edit id is recorded; no question, audit row or new revision. |
+| 5 | May this vault change secrets? | `secret_home_elsewhere` or `secret_remote_setup_incomplete` for the home role. |
+| 6 | Read the new website list and the new value. | `last_website` when a key or login with websites would keep none (empty `rules` or `origins`): a computer with an older vault couldn't read such a key and would go on using the old one. Otherwise `invalid_params` or `limit_exceeded`, also for a missing `location` with a first website and for an empty list on a key without a website. |
+| 7 | Run the creation gates that apply to this edit. | `secret_multi_host_disabled`, `secret_basic_auth_disabled`, `secret_port_unsupported` for an added rule that needs the setting or reader support; `secret_key_unusable` for a refused replacement key. An unreadable home role or other store failure is `store_error/transient`. |
+| 8 | Only `scope` was sent and is canonically unchanged. | `edited` with the present numbers. Only the edit id is recorded; no question, audit row or new revision. |
 
 The home role applies to every edit. The multi-host and Basic sign-in settings
 apply only if a rule is added and the new list needs them; reader support for a
-port or IP address applies only to added rules that name one. Only a new value
-is checked for service-key usability. The local-program setting never gates an
+port or IP address applies only to added rules that name one. A new value
+is checked for service-key usability, and so is the present one when a key gets its
+first website. The local-program setting never gates an
 edit. The caller is the authenticated phone route identity, this computer's
 desktop app, or the terminal, not the current connection. The stored receipt
 binds all the request members besides the id to that caller with a vault-keyed
@@ -14110,6 +14123,9 @@ IPv6 in brackets and no prefix meaning all paths. A removal must exactly name
 one listed rule; otherwise nothing changes and the command prints the current
 rules. The command reads the list and revision itself, takes the new value as
 `secret put` does (never as an argument), and prints the new list, never a value.
+
+Changing only the websites leaves open and approved [program requests](#program-input) on
+this computer in place. Changing the value ends those requests.
 
 For `admin.op`, an edit refusal is the typed result body (`{"error":{…}}`),
 including `error.row` or `error.computer` when applicable. A failed terminal

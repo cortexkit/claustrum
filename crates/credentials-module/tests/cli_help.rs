@@ -348,12 +348,18 @@ fn check_refusal(output: Output, args: &[&str], token: &str, help: &str) {
     assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
     assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
     let reason = stderr.lines().next().expect("refusal has a reason");
-    assert!(reason.contains(token), "{args:?}: {stderr}");
+    if args.starts_with(&["secret", "edit"]) {
+        // Even a flag-shaped token can be a key pasted in the wrong place.
+        assert!(!stderr.contains(token), "{args:?}: {stderr}");
+        assert!(reason.contains("unexpected argument"), "{args:?}: {stderr}");
+    } else {
+        assert!(reason.contains(token), "{args:?}: {stderr}");
+    }
     assert!(reason.contains(help), "{args:?}: {stderr}");
 }
 
 #[test]
-fn every_command_path_handles_json_or_names_it_in_the_refusal() {
+fn every_command_path_handles_json_or_refuses_it() {
     let home = Home::new();
     for path in paths(&home) {
         let mut args: Vec<_> = path.split_whitespace().collect();
@@ -551,7 +557,7 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
 }
 
 #[test]
-fn invalid_arguments_name_the_token_and_point_to_the_right_help() {
+fn invalid_arguments_name_or_redact_the_token_and_point_to_the_right_help() {
     let home = Home::new();
     for path in paths(&home) {
         let mut args: Vec<_> = path.split_whitespace().collect();

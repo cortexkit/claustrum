@@ -1296,8 +1296,10 @@ use `ck auth secret put --programs-only` (optionally with `--this-computer-only`
 website flags. The value must be one line of UTF-8, between 1 and 1,024 bytes with no control
 characters. A website key can have program places too, but its value must meet that same rule
 to add a place or use it for a run. Removing or confirming a place doesn't change any website
-permission. The editor can't turn a website key into a program-only key, or add a website
-to a program-only key. Make a new key instead.
+permission. An edit can add
+the first website to a program-only key (`ck auth secret edit <name> --add-host <host>`); its
+places here stay, and on your other computers programs have to be allowed again. An edit can't
+take the last website away. Save a new key instead.
 
 On the computer that has the program, use:
 

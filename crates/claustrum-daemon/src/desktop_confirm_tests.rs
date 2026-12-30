@@ -1122,6 +1122,43 @@ mod secret_edits {
     }
 
     #[tokio::test]
+    async fn desktop_secret_edit_asks_for_the_first_website_and_keeps_the_last_login_origin() {
+        let (rig, stand) = setup(true, false, confirmed()).await;
+        rig.store.set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet)).unwrap();
+        assert_eq!(operator(&rig, json!({
+            "op":"admin.secret_put", "v":4, "kind":"agent_api_key", "name":NAME,
+            "programs_only":true, "material_b64url":material(b"initial-fixture-key"),
+        })).await["status"], "stored");
+        let list = result(&route(&rig, "secret.list", json!({})).await);
+        let mut first = request(&list["program_secrets"][0], ID);
+        first["scope"] = json!({"host":api_host(),"path_prefix":"/reports/full","location":"authorization_bearer"});
+
+        let login = SecretMaterial::SiteLogin {
+            username: "fixture-user".to_owned().into(),
+            password: "fixture-password".to_owned().into(),
+            otpauth: None,
+        };
+        let saved = operator(&rig, json!({
+            "op":"admin.secret_put", "v":2, "kind":"site_login", "name":"fixture-login",
+            "origin":format!("https://{}", api_host()),
+            "material_b64url":sc_b64(agent_secret::deposit_plaintext(&login).expose()),
+        })).await;
+        assert_eq!(saved["status"], "stored");
+        let before = snapshot(&rig);
+        let refused = operator(&rig, json!({
+            "op":"admin.secret_edit", "v":1, "edit_id":NEXT_ID, "name":"fixture-login",
+            "incarnation":saved["incarnation"], "revision":1, "scope":{"origins":[]},
+        })).await;
+        assert_eq!(refused["error"]["code"], "last_website");
+        assert_eq!(refused["error"]["class"], "permanent");
+        assert_eq!(snapshot(&rig), before);
+        no_prompt(&stand);
+
+        assert_eq!(operator(&rig, first).await["status"], "edited");
+        assert_eq!(one_summary(&stand), format!("Edit {NAME}: add {}/reports/full.", api_host()));
+    }
+
+    #[tokio::test]
     async fn desktop_secret_edit_rechecks_features_after_the_question() {
         let rig = unasked_rig(true, false).await;
         let (stand, mut prompts) = StandIn::hold(&rig.admin);

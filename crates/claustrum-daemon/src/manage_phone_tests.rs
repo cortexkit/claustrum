@@ -1509,6 +1509,61 @@ mod phone_website_edits {
     }
 
     #[tokio::test]
+    async fn phone_secret_edit_adds_the_first_website_only_with_location_inside_scope() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
+
+        let rig = rig(185);
+        rig.store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        let material = SecretMaterial::ApiKey(KEY_CANARY.to_vec().into());
+        apply_op(
+            &rig.store,
+            json!({"op":"admin.secret_put","v":4,"kind":"agent_api_key",
+            "name":SECRET,"programs_only":true,
+            "material_b64url":URL_SAFE_NO_PAD.encode(deposit_plaintext(&material).expose())}),
+        );
+        let listed = rig.store.secret_desktop_list(|| 1_000).unwrap();
+        let incarnation = listed["program_secrets"][0]["incarnation"]
+            .as_str()
+            .unwrap();
+        let mut request = body(incarnation);
+        let before = audit_len(&rig.store);
+        assert_eq!(
+            code(&call(&rig, SECRET_EDIT, request.clone()).await),
+            "invalid_params"
+        );
+        request["location"] = json!("header:X-Deploy");
+        assert_eq!(
+            code(&call(&rig, SECRET_EDIT, request.clone()).await),
+            "invalid_params"
+        );
+        assert!(requests(&rig).is_empty());
+        assert_eq!(audit_len(&rig.store), before);
+
+        request.as_object_mut().unwrap().remove("location");
+        request["scope"]["location"] = json!("header:X-Deploy");
+        assert_eq!(
+            call(&rig, SECRET_EDIT, request).await,
+            json!({"status":"edited","incarnation":incarnation,"revision":2})
+        );
+        let prompts = requests(&rig);
+        assert_eq!(prompts.len(), 1);
+        assert_one_phone_request(&prompts[0], SECRET_EDIT);
+        assert_eq!(
+            prompts[0]["summary"],
+            "Edit deploy-key: add x.test/reports."
+        );
+        let listed = rig.store.secret_desktop_list(|| 1_000).unwrap();
+        assert!(listed.get("program_secrets").is_none());
+        assert_eq!(listed["secrets"][0]["location"], "header:X-Deploy");
+    }
+
+    #[tokio::test]
     async fn requires_a_paired_production_phone_and_checks_edits_before_asking() {
         assert!(is_op(SECRET_EDIT));
         let rig = rig(189);
@@ -1561,6 +1616,11 @@ mod phone_website_edits {
         assert_eq!(reply["error"]["class"], "permanent");
         assert_eq!(reply["error"]["row"]["incarnation"], incarnation);
         assert_eq!(reply["error"]["row"]["revision"], 1);
+        let mut empty = body.clone();
+        empty["scope"] = json!({"rules":[]});
+        let reply = call(&rig, SECRET_EDIT, empty).await;
+        assert_eq!(reply["error"]["code"], "last_website");
+        assert_eq!(reply["error"]["class"], "permanent");
         let mut gated = body;
         gated["scope"] =
             json!({"rules":[{"host":"x.test"},{"host":"x.test","path_prefix":"/reports"}]});

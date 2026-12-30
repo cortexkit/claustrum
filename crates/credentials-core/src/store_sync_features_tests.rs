@@ -442,6 +442,161 @@ fn program_only_keys_wait_for_program_input_without_syncing_places() {
 }
 
 #[test]
+fn first_website_syncs_to_old_readers_and_requires_new_places_on_other_computers() {
+    use crate::store::{
+        secret_program_places::SecretProgramPlaceError, SecretEdit, SecretEditOutcome,
+        SyncInventory,
+    };
+
+    let (_root, sender, key) = setup("sync-first-website-sender");
+    let (_old_root, older, _) = setup("sync-first-website-older");
+    let (modern_root, modern, _) = setup("sync-first-website-modern");
+    for store in [&sender, &modern] {
+        store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+    }
+    let created = save_program_only(&sender, "backup", None);
+    save(&sender, "website", json!({"host":"x.test"}));
+    let receive_write = |receiver: &EncryptedStore, write: &SyncWrite| {
+        assert_eq!(
+            receiver
+                .apply_verified_sync_list(
+                    &SyncReadContext {
+                        fingerprint: OWN,
+                        stream_key: STREAM,
+                        writer_box: OWN,
+                        own_box: PEER,
+                        generation: write.generation().get().try_into().unwrap(),
+                    },
+                    write.plaintext(),
+                )
+                .unwrap(),
+            SyncApplyOutcome::Applied
+        );
+    };
+
+    let old_list = prepare(&sender, &key).unwrap();
+    assert_eq!(names(&old_list), ["website"]);
+    receive_write(&older, &old_list);
+    deliver(&sender, &key, &old_list);
+
+    let modern_features = [
+        "program-input/v1",
+        super::super::edit_backfill::SECRET_EDIT_CAPABILITY,
+    ];
+    declare(&sender, &modern_features);
+    let program_list = prepare(&sender, &key).unwrap();
+    assert_eq!(names(&program_list), ["backup", "website"]);
+    receive_write(&modern, &program_list);
+    deliver(&sender, &key, &program_list);
+    let modern_page = modern.secret_desktop_list(|| 1_000).unwrap();
+    let old_owner = SecretProgramPlaceOwner {
+        incarnation: modern_page["program_secrets"][0]["incarnation"]
+            .as_str()
+            .unwrap(),
+        name: "backup",
+        machine_id: Some(PEER),
+    };
+    let path = modern_root.join("backup-tool");
+    let path = path.to_str().unwrap();
+    let file = SecretProgramFile {
+        file: path.into(),
+        size: 37,
+        sha256: "1a".repeat(32),
+    };
+    let old_place = modern
+        .add_secret_program_place(old_owner, path, &file, 1)
+        .unwrap()
+        .place;
+
+    let page = sender.secret_desktop_list(|| 1_000).unwrap();
+    let inventory: SyncInventory =
+        serde_json::from_value(page["program_secrets"][0]["sync"].clone()).unwrap();
+    let items = inventory.reviewed_items();
+    let scope = json!({"host":"x.test", "path_prefix":"/backup", "location":BEARER});
+    let edit = SecretEdit {
+        edit_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        name: "backup",
+        incarnation: created["incarnation"].as_str().unwrap(),
+        revision: 1,
+        scope: Some(&scope),
+        material_b64url: None,
+        items: Some(&items),
+    };
+    let admit = |_: &Connection| Ok(());
+    let SecretEditOutcome::Confirm(review) =
+        sender.review_secret_edit(&edit, "fixture", &admit).unwrap()
+    else {
+        panic!("a first website needs confirmation")
+    };
+    sender
+        .commit_secret_edit(&edit, "fixture", &review, &admit)
+        .unwrap();
+
+    let edited = prepare(&sender, &key).unwrap();
+    let backup_value = |write: &SyncWrite| {
+        let payload: Value = serde_json::from_slice(write.plaintext()).unwrap();
+        payload["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"]["id"] == "backup")
+            .unwrap()["value"]
+            .clone()
+    };
+    assert!(backup_value(&edited)["lineage"].is_string());
+    assert!(backup_value(&edited)["rule_ids"][0].is_string());
+    receive_write(&modern, &edited);
+    let modern_rows = rows(&modern);
+    let new_owner = SecretProgramPlaceOwner {
+        incarnation: modern_rows[0]["incarnation"].as_str().unwrap(),
+        ..old_owner
+    };
+    assert_eq!(modern_rows[0]["name"], "backup");
+    assert_ne!(new_owner.incarnation, old_owner.incarnation);
+    assert_eq!(
+        modern.list_secret_program_places(old_owner),
+        Err(SecretProgramPlaceError::RowChanged)
+    );
+    assert!(modern
+        .list_secret_program_places(new_owner)
+        .unwrap()
+        .is_empty());
+    let new_place = modern
+        .add_secret_program_place(new_owner, path, &file, 2)
+        .unwrap()
+        .place;
+    assert_ne!(new_place.place_id, old_place.place_id);
+    assert_eq!(
+        modern.list_secret_program_places(new_owner).unwrap(),
+        [new_place]
+    );
+
+    declare(&sender, &[]);
+    let legacy = prepare(&sender, &key).unwrap();
+    assert_eq!(names(&legacy), ["backup", "website"]);
+    let value = backup_value(&legacy);
+    // Older readers allow only these members in a website secret's sync value.
+    assert_eq!(
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["kind", "material", "scope"])
+    );
+    receive_write(&older, &legacy);
+    let older_rows = rows(&older);
+    assert_eq!(older_rows[0]["name"], "backup");
+    assert_eq!(older_rows[0]["path_prefix"], "/backup");
+}
+
+#[test]
 fn an_empty_rules_login_is_not_installed_or_held_back_as_a_program_key() {
     let (_root, store, key) = setup("sync-empty-rules-login");
     let mut login = item(&"a".repeat(32), "fixture-login", json!({"rules": []}));

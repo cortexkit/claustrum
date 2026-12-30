@@ -374,6 +374,15 @@ impl FleetRecordTransaction<'_, '_> {
         rows.collect()
     }
 
+    pub(crate) fn stored_computer_keys(&self, computer: &str) -> rusqlite::Result<Vec<[u8; 32]>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT public_key FROM fleet_own_key_history WHERE machine_id = ?1
+             UNION SELECT public_key FROM fleet_peer_key_versions WHERE box_id = ?1",
+        )?;
+        let keys = stmt.query_map([computer], |row| row.get(0))?;
+        keys.collect()
+    }
+
     /// Replace the set of listed peer key versions after a successful read,
     /// retaining when each version was first seen.
     pub fn reconcile_peer_keys(&self, versions: &[PeerKey]) -> rusqlite::Result<()> {

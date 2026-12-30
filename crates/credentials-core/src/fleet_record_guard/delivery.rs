@@ -347,9 +347,11 @@ pub(super) fn settle_held(
                 .header
                 .deliver_until_ms
                 .is_some_and(|end| env.now > end);
-            let result = records::verify(
+            let result = env.verify_container(
+                tx,
+                &record,
                 &container.bytes,
-                &records::Context {
+                records::Context {
                     expected_kinds: &[Kind::Grant, Kind::Revoke],
                     fleet_id: env.fleet,
                     machine_id: env.machine,
@@ -357,12 +359,7 @@ pub(super) fn settle_held(
                     keys,
                     first_apply: record.header.kind == Kind::Grant && !past_deadline,
                 },
-            );
-            let result = if env.waiting_bounds && record.bad_list_digest {
-                Err(Refusal::SignatureInvalid)
-            } else {
-                env.signature_result(record.signer.as_ref(), result)
-            };
+            )?;
             match result {
                 Ok(verified) => {
                     if env.waiting_bounds {

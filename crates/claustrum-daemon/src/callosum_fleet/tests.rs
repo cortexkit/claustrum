@@ -593,6 +593,62 @@ async fn deliver(surface: &Arc<ReadSurface>, params: &Value) {
     );
 }
 
+#[tokio::test]
+async fn signed_returns_only_give_a_transient_wire_refusal_while_unverified() {
+    let (surface, _, store, db, _root) = scoped_rig_with_db(236);
+    let surface = ready_surface(surface);
+    store.fleet_name_current(FLEET).unwrap();
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let id = "1c".repeat(16);
+    let grant_id = "2e".repeat(16);
+    let phone = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+    let (raw, bytes) =
+        fixtures::device_revoke_for_computer(id.clone(), FLEET, grant_id.clone(), 2, PEER, &phone);
+    conn.execute(
+        "INSERT INTO fleet_local_revoke_intents
+            (fleet_id, machine_id, record_id, record_digest, record, grant_id, issued_at_ms,
+             state, computers, refused) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 2, 'refused', json_array(?2), 1)",
+        rusqlite::params![FLEET, PEER, id, fingerprint(&raw), raw, grant_id],
+    ).unwrap();
+    let device = phone.verifying_key().to_encoded_point(false);
+    let fingerprint = fingerprint(device.as_bytes());
+    let mut bad: Value = serde_json::from_slice(&bytes).unwrap();
+    bad["signature"] = json!(URL_SAFE_NO_PAD.encode([0; 64]));
+    let bad = serde_json::to_vec(&bad).unwrap();
+    let mut book = json!({"box_id": MACHINE, "fleet_id": FLEET, "hold": "hold",
+                          "membership": "members", "devices": [], "computers": []});
+    surface.fleet_carrier.set_test_book(&surface, &book);
+    assert_eq!(
+        GuardOp::Deliver
+            .run(&surface, None, &params(&bytes))
+            .await
+            .unwrap(),
+        Some(json!({"error":{"code":"record_unsettled","class":"transient"}}))
+    );
+
+    book["devices"] = json!([{"fingerprint": fingerprint, "registered_at_ms": 1,
+                              "public_key_b64url": URL_SAFE_NO_PAD.encode(device.as_bytes())}]);
+    surface.fleet_carrier.set_test_book(&surface, &book);
+    deliver(&surface, &params(&bad)).await;
+    assert!(store
+        .with_fleet_record_transaction(|tx| Ok(tx.unresolved_own_removal_count(FLEET)? == 1))
+        .unwrap());
+    deliver(&surface, &params(&bytes)).await;
+    assert_eq!(
+        store
+            .with_fleet_record_transaction(|tx| tx.unresolved_own_removal_count(FLEET))
+            .unwrap(),
+        0
+    );
+    book["hold"] = Value::Null;
+    surface.fleet_carrier.set_test_book(&surface, &book);
+    deliver(&surface, &params(&bytes)).await;
+    assert_eq!(
+        GuardOp::Held.run(&surface, None, &json!({})).await.unwrap(),
+        Some(json!({"containers_b64url":[]}))
+    );
+}
+
 fn open_carrier(seed: u8, path: &Path) -> Arc<ReadSurface> {
     use crate::limiter::{Caps, FetchLimiter};
     use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};

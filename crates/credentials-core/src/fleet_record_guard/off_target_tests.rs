@@ -50,6 +50,411 @@ async fn off_target(
     assert!(reports.sent().is_empty());
 }
 
+fn copied_own_removal(store: &EncryptedStore, n: u8, off_target: bool) -> Record {
+    let removed = id(n - 1);
+    let record = remote_revoke(n, FLEET, &[OTHER], vec![cancel(n - 1)]);
+    let key = record_key(&record);
+    let raw = record.canonical_bytes().unwrap();
+    store
+        .with_fleet_record_transaction(|tx| {
+            if off_target {
+                tx.test_execute(
+                    "INSERT INTO fleet_secret_off_target_removal_intents
+                         (fleet_id, target_computer_id, record_id, record_digest, record, grant_id,
+                          refused, latest_offer_result, open_request)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, 'accepted', ?3)",
+                    params![FLEET, OTHER, key.id, key.digest, raw, removed],
+                )
+            } else {
+                tx.test_execute(
+                    "INSERT INTO fleet_local_revoke_intents
+                         (fleet_id, machine_id, record_id, record_digest, record, grant_id,
+                          issued_at_ms, state, computers, refused, latest_offer_result)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 2, 'refused', json_array(?2), 1, 'refused')",
+                    params![FLEET, OTHER, key.id, key.digest, raw, removed],
+                )
+            }
+        })
+        .unwrap();
+    record
+}
+
+fn unresolved(store: &EncryptedStore) -> usize {
+    store
+        .with_fleet_record_read(|tx| tx.unresolved_own_removal_count(FLEET))
+        .unwrap()
+}
+
+fn signed_returns(store: &EncryptedStore) -> Vec<Vec<u8>> {
+    store
+        .with_raw_conn(|conn| {
+            let mut query = conn.prepare(
+                "SELECT container FROM fleet_retained_signed_returns ORDER BY retention_order",
+            )?;
+            let rows = query.query_map([], |row| row.get(0))?;
+            rows.collect()
+        })
+        .unwrap()
+}
+
+fn set_return_hold(store: &EncryptedStore, hold: Option<&str>) {
+    submit_test_book(
+        store,
+        json!({"fleet_id": FLEET, "hold": hold, "membership": "members"}),
+    );
+}
+
+#[tokio::test]
+async fn signed_returns_during_hold_resolve_both_intent_tables_and_survive_release_and_restart() {
+    let (dir, descriptor, store) = secret_rig();
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let local = copied_own_removal(&store, 13, false);
+    let other = copied_own_removal(&store, 9, true);
+    seed_secret(&store);
+    crate::test_support::secret_page::local_secret_grant(
+        &store,
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "sample",
+        SECRET_INC,
+        "session",
+        Some(AGENT),
+        None,
+        100,
+        None,
+    );
+    set_return_hold(&store, Some("hold"));
+    let local_before = store.secret_permissions_list(None, 3).unwrap();
+    assert_eq!(local_before["grants"].as_array().unwrap().len(), 1);
+    let mark_path = dir.join("fleet-guard.mark");
+    let mark_before = std::fs::read(&mark_path).unwrap();
+
+    let mut containers = Vec::new();
+    for (record, count) in [(&local, 2), (&other, 1)] {
+        assert_eq!(unresolved(&store), count);
+        let bytes = signed(record, None, &device(&signer), &signer);
+        assert_eq!(
+            deliver(&guard, &store, &bytes, 3, &book, &reports).await,
+            applied()
+        );
+        assert_no_effect(&store, record);
+        assert_eq!(unresolved(&store), count - 1);
+        containers.push(bytes);
+        assert_eq!(signed_returns(&store), containers);
+    }
+    assert_eq!(
+        store.secret_permissions_list(None, 3).unwrap(),
+        local_before
+    );
+    assert_ne!(std::fs::read(&mark_path).unwrap(), mark_before);
+    assert!(store
+        .fleet_held_container_page(0, 3, 64)
+        .unwrap()
+        .is_empty());
+    store
+        .with_fleet_record_read(|tx| {
+            assert!(tx.test_query(
+                "SELECT state = 'refused' AND refused = 1 AND signed_container_hash IS NOT NULL
+                 FROM fleet_local_revoke_intents",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?);
+            assert!(tx.test_query(
+                "SELECT refused = 1 AND open_request IS NULL AND completed_at_ms = 3
+                        AND signed_container_hash IS NOT NULL AND latest_offer_result = 'accepted'
+                 FROM fleet_secret_off_target_removal_intents",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?);
+            Ok(())
+        })
+        .unwrap();
+
+    let store = restart(store, &descriptor);
+    set_return_hold(&store, None);
+    let mark_after = std::fs::read(&mark_path).unwrap();
+    for bytes in &containers {
+        assert_eq!(
+            guard
+                .deliver(&store, bytes, || 4, unexpected_keybook(), &reports)
+                .await
+                .unwrap(),
+            applied(),
+        );
+    }
+    assert_eq!(unresolved(&store), 0);
+    assert_eq!(signed_returns(&store), containers);
+    assert_eq!(std::fs::read(&mark_path).unwrap(), mark_after);
+}
+
+#[tokio::test]
+async fn signed_returns_wait_for_a_readable_book_and_discard_only_a_bad_container() {
+    use crate::store::fleet_records::PeerKey;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let (_dir, _, store) = secret_rig();
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[52; 32]).unwrap();
+    let stale = Ed25519KeyPair::from_seed_unchecked(&[53; 32]).unwrap();
+    let impostor = Ed25519KeyPair::from_seed_unchecked(&[54; 32]).unwrap();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let own = copied_own_removal(&store, 9, false);
+    // Same ID but a different digest cannot resolve the own removal.
+    let unrelated = remote_revoke(9, FLEET, &[OTHER], vec![cancel(10)]);
+    let sign = |record, pair: &Ed25519KeyPair| {
+        let signer = Signer::Computer {
+            box_id: OTHER.into(),
+        };
+        let signature = pair.sign(&records::signing_input(record, &signer));
+        records::encode_container(record, &signer, signature.as_ref(), None).unwrap()
+    };
+    let unrelated_bytes = sign(&unrelated, &signer);
+    let genuine = sign(&own, &signer);
+    let invalid = sign(&own, &impostor);
+    let watch = |pair: &Ed25519KeyPair| {
+        let fields = json!({"fleet_id": FLEET, "hold": "hold", "membership": "members", "devices": [],
+            "computers": [{"box_id": OTHER, "paired": true,
+                "public_keys_b64url": [URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())]}]});
+        submit_test_book(&store, fields.clone());
+        WatchedKeyRows::decode(&fields, MACHINE).unwrap()
+    };
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.reconcile_peer_keys(&[PeerKey {
+                box_id: OTHER.into(),
+                public_key: signer.public_key().as_ref().try_into().unwrap(),
+                first_seen_at_ms: 1,
+            }])
+        })
+        .unwrap();
+    set_return_hold(&store, Some("hold"));
+    for (bytes, watched, outcome) in [
+        (&genuine, None, answer("record_unsettled")),
+        (&invalid, None, answer("record_unsettled")),
+        (&unrelated_bytes, None, answer("wrong_computer")),
+    ] {
+        assert_eq!(
+            guard
+                .deliver_watched(&store, bytes, || 3, watched, &reports)
+                .await
+                .unwrap(),
+            outcome
+        );
+    }
+    assert_eq!(pending(&store, FLEET).len(), 3);
+    assert_eq!(unresolved(&store), 1);
+    assert!(signed_returns(&store).is_empty());
+    assert!(store
+        .with_fleet_record_read(|tx| tx.off_target_revokes(FLEET))
+        .unwrap()
+        .is_empty());
+
+    let book = watch(&stale);
+    let watched = Some((store.fleet_guard_book_epoch().unwrap(), &book));
+    assert_eq!(
+        guard
+            .deliver_watched(&store, &invalid, || 4, watched, &reports)
+            .await
+            .unwrap(),
+        answer("wrong_computer")
+    );
+    assert_eq!(
+        guard
+            .deliver_watched(&store, &genuine, || 4, watched, &reports)
+            .await
+            .unwrap(),
+        answer("record_unsettled")
+    );
+    guard
+        .recheck_watched(&store, || 4, Recheck::Startup, watched, &reports)
+        .await
+        .unwrap();
+    assert_eq!(pending(&store, FLEET).len(), 2);
+    assert_eq!(unresolved(&store), 1);
+    assert!(signed_returns(&store).is_empty());
+    let book = watch(&signer);
+    let watched = Some((store.fleet_guard_book_epoch().unwrap(), &book));
+    guard
+        .recheck_watched(&store, || 5, Recheck::Startup, watched, &reports)
+        .await
+        .unwrap();
+    assert!(pending(&store, FLEET).is_empty());
+    assert_eq!(unresolved(&store), 0);
+    assert_eq!(signed_returns(&store), [genuine]);
+    assert!(store
+        .with_fleet_record_read(|tx| tx.off_target_revokes(FLEET))
+        .unwrap()
+        .contains(&unrelated.canonical_bytes().unwrap()));
+    assert!(reports.sent().is_empty());
+}
+
+#[tokio::test]
+async fn signed_returns_settled_after_release_keep_only_the_display_record() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let calls = Cell::new(0);
+    let book = || Book {
+        keys: vec![public(&signer, None)],
+        calls: &calls,
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let waiting = copied_own_removal(&store, 9, true);
+    let waiting_bytes = signed(&waiting, None, &device(&signer), &signer);
+    let fresh = copied_own_removal(&store, 13, false);
+    let fresh_bytes = signed(&fresh, None, &device(&signer), &signer);
+    set_return_hold(&store, Some("hold"));
+    assert_eq!(
+        guard
+            .deliver_watched(&store, &waiting_bytes, || 3, None, &reports)
+            .await
+            .unwrap(),
+        answer("record_unsettled")
+    );
+    assert_eq!(pending(&store, FLEET).len(), 1);
+
+    // The release commits before the writer that verifies and settles the waiting return.
+    set_return_hold(&store, None);
+    recheck(&guard, &store, 4, vec![public(&signer, None)]).await;
+    off_target(&guard, &store, &fresh_bytes, 4, &book()).await;
+    assert!(pending(&store, FLEET).is_empty());
+    assert!(signed_returns(&store).is_empty());
+    assert_eq!(unresolved(&store), 2);
+    store
+        .with_fleet_record_read(|tx| {
+            assert_eq!(tx.off_target_revokes(FLEET)?.len(), 2);
+            assert_eq!(
+                tx.test_query(
+                    "SELECT completed_at_ms FROM fleet_secret_off_target_removal_intents",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )?,
+                4
+            );
+            Ok(())
+        })
+        .unwrap();
+
+    set_return_hold(&store, Some("next-hold"));
+    assert_eq!(unresolved(&store), 2);
+    assert_eq!(
+        deliver(&guard, &store, &waiting_bytes, 5, &book(), &reports).await,
+        applied()
+    );
+    assert_eq!(signed_returns(&store), [waiting_bytes]);
+    assert_eq!(unresolved(&store), 1);
+}
+
+#[tokio::test]
+async fn signed_returns_roll_back_the_container_and_completion_on_write_failure() {
+    let (_dir, descriptor, store) = secret_rig();
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let record = copied_own_removal(&store, 9, true);
+    let bytes = signed(&record, None, &device(&signer), &signer);
+    set_return_hold(&store, Some("hold"));
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "CREATE TRIGGER reject_return_completion
+         BEFORE UPDATE OF completed_at_ms ON fleet_secret_off_target_removal_intents
+         BEGIN SELECT RAISE(ABORT, 'return completion failed'); END",
+                [],
+            )
+        })
+        .unwrap();
+    let keys = ready(Some(Book {
+        keys: book.keys.clone(),
+        calls: book.calls,
+    }));
+    assert!(
+        matches!(guard.deliver(&store, &bytes, || 3, keys, &reports).await,
+        Err(StoreOpError::Store(message)) if message.contains("return completion failed"))
+    );
+
+    let store = restart(store, &descriptor);
+    assert_eq!(unresolved(&store), 1);
+    assert!(signed_returns(&store).is_empty());
+    assert!(store
+        .with_fleet_record_read(|tx| tx.off_target_revokes(FLEET))
+        .unwrap()
+        .is_empty());
+    store.with_fleet_record_transaction(|tx| {
+        assert!(tx.test_query(
+            "SELECT completed_at_ms IS NULL AND open_request IS NOT NULL AND signed_container_hash IS NULL
+             FROM fleet_secret_off_target_removal_intents", [], |row| row.get::<_, bool>(0),
+        )?);
+        tx.test_execute("DROP TRIGGER reject_return_completion", [])
+    }).unwrap();
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 4, &book, &reports).await,
+        applied()
+    );
+    assert_eq!(signed_returns(&store), [bytes]);
+    assert_eq!(unresolved(&store), 0);
+}
+
+#[tokio::test]
+async fn signed_returns_addressed_to_this_computer_or_the_fleet_use_ordinary_delivery() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    set_return_hold(&store, Some("hold"));
+    let mut containers = Vec::new();
+    for (n, computers) in [
+        (9, Computers::Fleet),
+        (13, Computers::Listed(vec![MACHINE.into()])),
+    ] {
+        // The record's scope selects ordinary delivery even though both intents
+        // are stored as removals of another computer's grants.
+        let Record::Revoke(revoke) = copied_own_removal(&store, n, true) else {
+            unreachable!()
+        };
+        let record = Record::Revoke(Revoke {
+            computers,
+            ..revoke
+        });
+        let key = record_key(&record);
+        store.with_fleet_record_transaction(|tx| tx.test_execute(
+            "UPDATE fleet_secret_off_target_removal_intents SET record_digest = ?2, record = ?3 WHERE record_id = ?1",
+            params![key.id, key.digest, record.canonical_bytes().unwrap()],
+        )).unwrap();
+        assert_eq!(unresolved(&store), 1);
+        let bytes = signed(&record, None, &device(&signer), &signer);
+        assert_eq!(
+            deliver(&guard, &store, &bytes, 3, &book, &reports).await,
+            applied()
+        );
+        assert_eq!(unresolved(&store), 0);
+        containers.push(bytes);
+    }
+    assert!(signed_returns(&store).is_empty());
+    assert_eq!(
+        store
+            .fleet_held_container_page(0, 3, 64)
+            .unwrap()
+            .into_iter()
+            .map(|(_, bytes)| bytes)
+            .collect::<Vec<_>>(),
+        containers
+    );
+}
+
 #[tokio::test]
 async fn late_off_target_copies_bypass_local_replay_and_list_both_digests_in_either_order() {
     let signer = key(52);

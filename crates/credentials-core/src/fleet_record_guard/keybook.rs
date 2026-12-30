@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use cortexkit_fleet_records::{DeviceKey, KeyBook, Signer};
+use cortexkit_fleet_records::{self as records, DeviceKey, KeyBook, Refusal, Signer};
 use serde_json::Value;
 
 use super::FleetRecordGuard;
@@ -96,29 +96,60 @@ impl WatchedKeyRows {
         store.with_fleet_record_transaction(|tx| tx.set_left_out(&self.left_out))
     }
 
-    pub fn verification_keys(
-        &self,
-        store: &EncryptedStore,
-        machine: &str,
-    ) -> Result<FleetKeyBook, StoreOpError> {
-        store.with_fleet_record_read(|tx| self.keys_in(tx, machine))
+    pub fn verification_keys(&self, store: &EncryptedStore) -> Result<FleetKeyBook, StoreOpError> {
+        store.with_fleet_record_read(|tx| self.keys_in(tx))
     }
 
     pub(super) fn keys_in(
         &self,
         tx: &FleetRecordTransaction<'_, '_>,
-        machine: &str,
     ) -> rusqlite::Result<FleetKeyBook> {
         let mut devices = self.keys.devices.clone();
         tx.narrow_watched_device_keys(&mut devices)?;
-        let mut computers = self.keys.computers.clone();
-        if !self.left_out.computers.contains(&Some(machine.to_owned())) {
-            let own = computers.entry(machine.into()).or_default();
-            own.extend(tx.own_key_history(machine)?);
-            own.sort_unstable();
-            own.dedup();
+        Ok(FleetKeyBook {
+            devices,
+            computers: self.keys.computers.clone(),
+        })
+    }
+
+    /// A historical key can show why a signature is waiting for a key absent from the book.
+    /// Only a key that the current book lists can verify a record.
+    pub(super) fn verify(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        signer: Option<&Signer>,
+        bytes: &[u8],
+        context: records::Context<'_>,
+    ) -> rusqlite::Result<Result<records::Verified, Refusal>> {
+        let result = records::verify(bytes, &context);
+        let (Err(Refusal::SignatureInvalid), Some(Signer::Computer { box_id })) = (&result, signer)
+        else {
+            return Ok(result);
+        };
+        if self.keys.computers.get(box_id).is_none_or(Vec::is_empty) {
+            return Ok(result);
         }
-        Ok(FleetKeyBook { devices, computers })
+        let stored = tx.stored_computer_keys(box_id)?;
+        if stored.is_empty() {
+            return Ok(result);
+        }
+        let history = FleetKeyBook {
+            devices: BTreeMap::new(),
+            computers: BTreeMap::from([(box_id.clone(), stored)]),
+        };
+        let signed_with_stored_key = records::verify(
+            bytes,
+            &records::Context {
+                keys: &history,
+                ..context
+            },
+        )
+        .is_ok();
+        Ok(if signed_with_stored_key {
+            Err(Refusal::SignerUnknown)
+        } else {
+            result
+        })
     }
 
     pub(super) fn names(&self, signer: &Signer) -> bool {

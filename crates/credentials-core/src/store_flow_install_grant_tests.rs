@@ -235,6 +235,81 @@ fn a_name_item_needs_the_feature_and_a_repeat_returns_the_same_preparation() {
 }
 
 #[test]
+fn a_named_key_install_refuses_a_wildcard_destination() {
+    let (_root, store) = fleet_setup("fleet-flow-wildcard-destination");
+    let mut call = call("openai", "/v1");
+    let scope = SecretScope::from_input(
+        "agent_api_key",
+        &json!({"rules": [{"host": "*.x.test"}]}),
+        Some("header:X-Api-Key"),
+    )
+    .unwrap();
+    put_scope(&store, &call.name, &scope);
+    let UseTarget::ApiKey { host, .. } = &mut call.target else {
+        unreachable!()
+    };
+    *host = "*.x.test".into();
+    // Older clients must also be told the destination is invalid, not asked to
+    // declare a feature that cannot make a wildcard review valid.
+    for declared in [true, false] {
+        assert_eq!(
+            ask_name(&store, Some(MACHINE), &call, declared, NOW),
+            Err(SecretError::InvalidParams.body())
+        );
+    }
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM secret_prepared_records"),
+        0
+    );
+
+    let UseTarget::ApiKey { host, .. } = &mut call.target else {
+        unreachable!()
+    };
+    *host = "a.x.test".into();
+    assert!(ask_name(&store, Some(MACHINE), &call, true, NOW).is_ok());
+}
+
+#[test]
+fn a_named_key_install_refuses_a_query_destination() {
+    let (_root, store) = fleet_setup("fleet-flow-query-destination");
+    let mut call = call("openai", "/v1");
+    put_agent_secret(&store, &call);
+    let UseTarget::ApiKey { query, .. } = &mut call.target else {
+        unreachable!()
+    };
+    *query = Some("view=latest".to_owned().into());
+    assert_eq!(
+        ask_name(&store, Some(MACHINE), &call, true, NOW),
+        Err(SecretError::InvalidParams.body())
+    );
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM secret_prepared_records"),
+        0
+    );
+}
+
+#[test]
+fn a_bad_install_destination_is_refused_before_checking_client_features() {
+    let (_root, store) = fleet_setup("fleet-flow-invalid-before-feature-check");
+    let mut call = call("openai", "/v1");
+    put_agent_secret(&store, &call);
+    assert_eq!(
+        ask_name(&store, Some(MACHINE), &call, false, NOW),
+        Err(feature_required())
+    );
+
+    let UseTarget::ApiKey { path, .. } = &mut call.target else {
+        unreachable!()
+    };
+    // A concrete URL can end in a slash, but an install review needs a path prefix.
+    path.push('/');
+    assert_eq!(
+        ask_name(&store, Some(MACHINE), &call, false, NOW),
+        Err(SecretError::InvalidParams.body())
+    );
+}
+
+#[test]
 fn a_forwarded_vault_answers_a_name_item_with_todays_path() {
     let (_root, store) = setup("forwarded-flow-name-item");
     let call = call("openai", "/v1");

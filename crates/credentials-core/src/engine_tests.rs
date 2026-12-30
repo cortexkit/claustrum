@@ -3806,6 +3806,56 @@ async fn new_tokens_refused_by_the_store_are_saved_again_for_up_to_ten_seconds()
 }
 
 #[tokio::test(start_paused = true)]
+async fn renewed_login_is_saved_again_after_sqlite_reports_damage() {
+    let (_root, descriptor) = tmp_descriptor();
+    let (engine, calls) = engine(open_store(&descriptor, 62), StubAdapter::new("stub"));
+    let store = engine.store();
+    let id = "oauth:x";
+    store.create(id, &stale_oauth_record()).unwrap();
+    let saves = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::clone(&saves);
+    store
+        .with_raw_conn(|conn| {
+            conn.create_scalar_function(
+                "check_token_save",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| {
+                    // Fail the first write, then let SQLite run the next one normally.
+                    if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Err(rusqlite::Error::SqliteFailure(
+                            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                            None,
+                        ));
+                    }
+                    Ok(0_i64)
+                },
+            )?;
+            conn.execute_batch(
+                "CREATE TEMP TRIGGER check_token_save BEFORE UPDATE OF envelope ON credentials \
+                 BEGIN SELECT check_token_save(); END;",
+            )
+        })
+        .unwrap();
+
+    let renewed = engine
+        .get(id, None, false)
+        .await
+        .expect("retry the damaged save");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "don't renew at the provider twice"
+    );
+    assert_eq!(saves.load(Ordering::SeqCst), 2);
+    assert!(renewed.oauth.unwrap().refresh_token.expose() == "rotated-refresh");
+    let stored = store.get(id).unwrap();
+    assert_eq!(stored.record_version, 2);
+    assert!(stored.oauth.unwrap().refresh_token.expose() == "rotated-refresh");
+    assert!(store.read_intent(id).unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn finishing_renewals_waits_for_the_limit_and_refuses_new_ones() {
     for (answer_ms, left) in [(999, 0), (1_001, 1)] {
         let (_root, descriptor) = tmp_descriptor();

@@ -25,7 +25,10 @@ use subc_protocol::{
 use subc_transport::{read_frame, write_frame};
 use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};
 
-use crate::{account_finish::Place, Egress, ModuleConfig, ModuleError, ModuleHelloAckBody};
+use crate::{
+    account_finish::Place, federation::outbound::RegistrationClaims, startup_frames, Egress,
+    ModuleConfig, ModuleError, ModuleHelloAckBody,
+};
 
 const PASSWORD: &str = "correct horse battery";
 const SENTENCE: &str = "Locked. Enter the vault's password with `ck auth unlock`.";
@@ -181,6 +184,20 @@ impl LockedVault {
         health
     }
 
+    async fn wait_for_health_status(&mut self, status: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let health = self.health().await;
+                if health["status"] == status {
+                    return health;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the vault never reported {status} health"))
+    }
+
     fn files(&self) -> Vec<String> {
         let mut names: Vec<_> = std::fs::read_dir(&self.dir)
             .unwrap()
@@ -285,6 +302,75 @@ fn surface() -> RouteTarget {
     RouteTarget::ManagementSurface {
         module_id: credentials_core::MODULE_ID.into(),
     }
+}
+
+#[tokio::test]
+async fn a_damaged_vault_answers_a_route_bound_and_used_during_startup() {
+    let (connection, mut ingress) = mpsc::channel(1);
+    let (control, mut control_replies) = mpsc::channel(1);
+    let (route, mut route_replies) = mpsc::channel(1);
+    let claims = RegistrationClaims::new(control.clone());
+    let egress = Egress { control, route };
+    let bind = ModuleControlRequest::RouteBind {
+        route_channel: 5,
+        epoch: 1,
+        target: surface(),
+        identity: BindIdentity::new("terminal", "test"),
+        principal: Some(Principal::Direct),
+        consumer_capabilities: None,
+        role_versions: None,
+        admission_facts: None,
+        scope: None,
+        call_mode: None,
+    };
+    let flags = Flags::new(false, Priority::Interactive, false);
+    let deferred = [
+        Frame::build(
+            FrameType::Request,
+            flags,
+            0,
+            0,
+            7,
+            serde_json::to_vec(&bind).unwrap(),
+        ),
+        Frame::build(
+            FrameType::Request,
+            flags,
+            5,
+            1,
+            8,
+            serde_json::to_vec(&json!({"method": "login.start", "params": {}})).unwrap(),
+        ),
+    ]
+    .into_iter()
+    .map(|frame| Ok(frame.unwrap()))
+    .collect();
+    drop(connection);
+
+    startup_frames::serve_damaged(&mut ingress, &claims, &egress, deferred)
+        .await
+        .unwrap();
+
+    let ack = control_replies
+        .try_recv()
+        .expect("the queued bind was not answered");
+    assert_eq!((ack.header.ty, ack.header.corr), (FrameType::Response, 7));
+    assert_eq!(decode(&ack)["op"], "route.bind");
+    let refusal = route_replies
+        .try_recv()
+        .expect("the queued request was not answered");
+    let header = refusal.header;
+    assert_eq!(
+        (header.ty, header.channel, header.epoch, header.corr),
+        (FrameType::Response, 5, 1, 8)
+    );
+    assert_eq!(
+        decode(&refusal)["result"]["error"],
+        json!({
+            "code": "vault_locked", "class": "transient",
+            "message": credentials_core::store::STORE_DAMAGE_ADVICE,
+        })
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -676,8 +762,7 @@ async fn a_vault_without_its_key_says_what_to_do_and_opens_when_the_key_is_back(
     let path = vault.dir.join("store.db");
     let good = std::fs::read(&path).unwrap();
     std::fs::write(&path, [b'x'; 4096]).unwrap();
-    tokio::time::sleep(Duration::from_secs(60)).await;
-    let damaged = vault.health().await;
+    let damaged = vault.wait_for_health_status("failing").await;
     let advice = credentials_core::store::STORE_DAMAGE_ADVICE;
     assert_eq!(damaged["status"], "failing");
     assert_eq!(damaged["summary"], advice);
@@ -693,8 +778,10 @@ async fn a_vault_without_its_key_says_what_to_do_and_opens_when_the_key_is_back(
     );
 
     std::fs::write(&path, good).unwrap();
-    tokio::time::sleep(Duration::from_secs(60)).await;
-    assert_eq!(vault.health().await, closed_health);
+    assert_eq!(
+        vault.wait_for_health_status("degraded").await,
+        closed_health
+    );
     let (_, refused) = vault
         .ask(5, 1, 14, json!({"method": "operator.op", "params": {}}))
         .await;

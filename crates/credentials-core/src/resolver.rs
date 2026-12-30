@@ -79,6 +79,8 @@ pub use closed::{
     look_before_start, store_in_use, vault_has_recovery_key, ClosedState, ClosedVault, StartLook,
 };
 pub use copied::{check_copied_vault, CopiedVault, CopiedVaultError};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use custody::prepare_separate_vault;
 pub(crate) use custody::require_legacy_recovery_source;
 pub use custody::{
     encode_key_source_v2, read_custody, read_custody_for_diagnostics, require_unscoped_custody,
@@ -1335,14 +1337,22 @@ fn map_create_new_err(path: &Path, e: std::io::Error) -> MasterKeyError {
 
 #[cfg(unix)]
 fn write_key_file(path: &Path, bytes: &[u8]) -> Result<(), MasterKeyError> {
-    use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
+    let f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(path)
         .map_err(|e| map_create_new_err(path, e))?;
+    write_and_sync_key_file(f, bytes).map(drop)
+}
+
+#[cfg(unix)]
+fn write_and_sync_key_file(
+    mut f: std::fs::File,
+    bytes: &[u8],
+) -> Result<std::fs::File, MasterKeyError> {
+    use std::io::Write;
     f.write_all(bytes)
         .map_err(|e| MasterKeyError::KeyStoreUnwritable(e.to_string()))?;
     // sync_all (fsync), not flush: `File` has no userspace buffer, so `flush` is a no-op
@@ -1350,7 +1360,7 @@ fn write_key_file(path: &Path, bytes: &[u8]) -> Result<(), MasterKeyError> {
     // key store is the authority for which key opens the vault, so a staged/promoted slot
     // must be durable before the rename that publishes it.
     f.sync_all().map_err(MasterKeyError::Io)?;
-    Ok(())
+    Ok(f)
 }
 
 #[cfg(windows)]

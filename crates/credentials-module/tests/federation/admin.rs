@@ -1875,6 +1875,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "callosum_fleet/shown.rs",
         "callosum_fleet/shown_tests.rs",
         "callosum_fleet/tests.rs",
+        "callosum_fleet/watch_key_book_tests.rs",
         "module_secret.rs",
         "module_secret_tests.rs",
         "recovery_route.rs",

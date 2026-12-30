@@ -132,6 +132,11 @@ fn parses(mut args: Vec<String>) -> Result<(), String> {
     }
     // A few argument guards also check value syntax. Supply examples only for placeholders.
     for i in 1..args.len() {
+        // A placeholder inside the value: the number stands for the copy to put back.
+        if args[0] == "module-secret" && args[i] == "identity.before-<n>" {
+            args[i] = "identity.before-1".into();
+            continue;
+        }
         if !args[i].starts_with(['<', '$', '{'])
             && !matches!(args[i].as_str(), "…" | "..." | "[user@]host[:port]")
         {

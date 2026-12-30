@@ -500,7 +500,7 @@ async fn previous_vault_refuses_a_migrated_store_with_a_standing_hold_on_both_st
     };
     let envs = [("CK_MASTER_KEY_PATH", key_path.as_os_str())];
     let start = |capture_stderr: bool| {
-        let mut command = std::process::Command::new(&binary);
+        let mut command = dev_command(ckdev_binary(&binary));
         command.current_dir(&*root);
         if capture_stderr {
             command.stderr(Stdio::piped());

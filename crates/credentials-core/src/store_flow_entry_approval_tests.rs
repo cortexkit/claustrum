@@ -2201,6 +2201,52 @@ fn flow_entry_approval_overwrites_end_requests_but_carry_grants_and_bindings() {
     );
 }
 
+#[tokio::test]
+async fn replacing_a_key_with_old_bytes_does_not_revive_a_stale_automation_grant() {
+    let (_root, store) = setup("flow-entry-stale-pin");
+    let key = "openai";
+    let id = row(key).default_id;
+    let old = record(CredentialKind::ApiKey, b"fixture-previous");
+    let current = record(CredentialKind::ApiKey, b"fixture-current");
+    store.create(id, &current).unwrap();
+    let approval = call(key, "/apps");
+    approve(&store, &request(&store, &approval, &provider(key, None)));
+    let use_call = release_call(&approval, key, "/apps");
+    assert!(store
+        .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+        .await
+        .is_ok());
+
+    // Model an old grant whose fingerprint no longer matches but was never marked replaced.
+    let stale = audit::payload_fingerprint(&store.audit_key, old.payload.expose());
+    assert_eq!(
+        store
+            .fenced_write(|tx| tx.execute(
+                "UPDATE flow_entry_grants SET fingerprint = ?1",
+                [stale.as_slice()]
+            ))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(EntryFlowError::CredentialReplaced)
+    );
+
+    store
+        .overwrite_unconditional_audited(id, &old, AuditCtx::admin(AuditOp::Overwrite))
+        .unwrap();
+    assert_eq!(
+        store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await,
+        Err(EntryFlowError::CredentialReplaced),
+        "returning to the previous bytes must not let an automation use its stale grant"
+    );
+}
+
 #[test]
 fn flow_pin_carry_audit_failure_rolls_back_cas_replacement_and_pins() {
     use crate::admin_approval::ApprovalGuard;

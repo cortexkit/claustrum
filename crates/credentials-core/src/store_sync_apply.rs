@@ -2040,6 +2040,49 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn sync_resolve_of_a_different_key_kind_publishes_a_new_history() {
+        use crate::store::sync_local::tests::{item_meta, item_value};
+
+        let (_root, store) = rig("sync-resolve-key-kind", 73);
+        let current = credential(X, A, ID, 1, b"api fixture");
+        let mut opaque = credential(Y, B, ID, 1, b"opaque fixture");
+        opaque["value"]["kind"] = json!(CredentialKind::Opaque);
+        assert_eq!(
+            receive(&store, A, 1, &list(1, &[current], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(
+            receive(&store, B, 1, &list(1, &[opaque], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(store.get(ID).unwrap().kind, CredentialKind::ApiKey);
+
+        store
+            .resolve_sync_candidate(
+                &SyncResolve {
+                    id: format!("credential:{ID}"),
+                    keep: Y.into(),
+                    candidates: None,
+                },
+                "test",
+            )
+            .unwrap();
+        assert_eq!(store.get(ID).unwrap().kind, CredentialKind::Opaque);
+        let name = SyncName::Credential(ID);
+        assert!(
+            item_value(&store, name).get("lineage").is_none(),
+            "sync peers must see the new kind as a fresh history, not a continuation of an earlier item"
+        );
+        let (owned, _) = item_meta(&store, name).unwrap();
+        assert_eq!(
+            store
+                .with_raw_conn(|conn| credential_backing(conn, ID))
+                .unwrap(),
+            Some((owned.clone(), owned))
+        );
+    }
+
     fn resolve_candidates(items: &[(&str, u64)]) -> Vec<SyncResolveCandidate> {
         let mut candidates: Vec<_> = items
             .iter()
@@ -2506,9 +2549,10 @@ mod tests {
     }
 
     #[test]
-    fn whole_list_rejections_preserve_state_and_report_versions() {
+    fn whole_list_rejections_preserve_versions_and_refuse_rewritten_key_history() {
         let (_root, store) = rig("sync-list-rejections", 61);
-        let item = credential(X, A, ID, 2, b"original");
+        let mut item = credential(X, A, ID, 2, b"original");
+        item["value"]["lineage"] = json!("44444444444444444444444444444444");
         let omitted = credential(Y, A, OTHER, 4, b"second");
         assert_eq!(
             receive(
@@ -2568,6 +2612,13 @@ mod tests {
                 ])
             );
         }
+        let mut rewritten_history = item;
+        rewritten_history["value"]["lineage"] = json!("55555555555555555555555555555555");
+        assert_eq!(
+            receive(&store, A, 6, &list(6, &[rewritten_history], &[])),
+            SyncApplyOutcome::Rejected(SyncRejection::HistoryRegressed),
+            "a peer must not silently change a retained key's history at the same version"
+        );
         assert_eq!(
             receive(&store, A, 2, &list(2, &[], &[])),
             SyncApplyOutcome::Replay

@@ -25,6 +25,8 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 
 #[path = "../../../credentials-module/tests/fixtures/fleet_deny_sign_producer.rs"]
 mod deny_producer;
+#[path = "inventory_tests.rs"]
+mod inventory_tests;
 #[path = "../../../credentials-module/tests/fixtures/fleet_revoke_producer.rs"]
 mod producer;
 #[path = "../../../credentials-module/tests/fixtures/permissions_secret_fleet_producer.rs"]
@@ -3489,16 +3491,32 @@ impl ResyncRig {
     async fn new(fleet: Option<&str>) -> Self {
         let (surface, admin, store, db, root) = scoped_rig_with_db(246);
         let surface = ready_surface(surface);
-        surface.refresh_health();
         if let Some(fleet) = fleet {
             store.fleet_name_current(fleet).unwrap();
         }
+        Self::start(surface, admin, db, root).await
+    }
+
+    async fn start(
+        surface: Arc<ReadSurface>,
+        admin: Arc<crate::admin_surface::AdminSurface>,
+        db: std::path::PathBuf,
+        root: credentials_core::test_support::TestTempDir,
+    ) -> Self {
+        surface.refresh_health();
         let (observed, calls) = mpsc::unbounded_channel();
         let stub: lifecycle::Stub =
             Arc::new(move |call| match call.request["method"].as_str().unwrap() {
                 keybook::DEVICES => Box::pin(ready(Ok(json!({"devices":[]})))),
                 keybook::PEERS => Box::pin(ready(Ok(json!({"peers":[]})))),
                 REPORT => Box::pin(ready(Ok(json!({"queued":true})))),
+                lifecycle::REVOKE_SIGN => {
+                    let (reply, result) = tokio::sync::oneshot::channel();
+                    observed.send((call.request, reply)).unwrap();
+                    Box::pin(
+                        async move { result.await.unwrap_or_else(|_| Err(callosum_unavailable())) },
+                    )
+                }
                 lifecycle::RESYNC => {
                     let (reply, result) = tokio::sync::oneshot::channel();
                     observed.send((call.request, reply)).unwrap();

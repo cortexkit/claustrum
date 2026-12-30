@@ -50,6 +50,16 @@ fn fleet_guard_manifest_declares_grant_and_revoke() {
 }
 
 #[test]
+fn recovery_inventory_capability_is_not_declared() {
+    assert!(!manifest("claustrum", None)
+        .capabilities
+        .unwrap()
+        .provides
+        .iter()
+        .any(|name| name == "record-hold/v1"));
+}
+
+#[test]
 fn fleet_guard_manifest_declares_shown_operation_and_advertises_the_capability() {
     let m = manifest("claustrum", None);
     let operations: Vec<_> = m

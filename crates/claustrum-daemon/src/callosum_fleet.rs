@@ -4,6 +4,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     federation::is_lower_hex_16_bytes,
     fleet_record_guard::{sign_record, Recheck, MAX_CONTAINER_B64URL},
+    store::fleet_recovery_inventory::{RecoveryInventoryContinuation, RecoveryInventoryError},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -13,7 +14,9 @@ use tokio::sync::mpsc;
 use crate::{
     blocking_task,
     federation::{OutboundClient, RouteCaller},
-    invalid_params, send_route_result, uniform_not_found, wrap_result, ModuleError, ReadSurface,
+    invalid_params, route_error_frame, route_result_frame, send_route_result, uniform_not_found,
+    wrap_result, InventoryBinds, ModuleError, ReadSurface, RouteEpochs, RouteRequest,
+    SecretCarrier,
 };
 
 mod keybook;
@@ -38,6 +41,48 @@ pub(crate) const SHOWN: &str = "fleet.record_shown";
 pub(crate) const SHOWN_CAPABILITY: &str = "fleet-guard-shown/v1";
 pub(crate) const HELD: &str = "fleet.records_held";
 pub(crate) const CAUGHT_UP: &str = "fleet.records_caught_up";
+const RECOVERY_INVENTORY: &str = "fleet.recovery_inventory";
+
+impl RouteEpochs {
+    pub(super) fn inventory_binds(&self) -> std::sync::MutexGuard<'_, InventoryBinds> {
+        let Self(.., registrations, _, _, _) = self;
+        registrations.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn replace_inventory_bind(&self, channel: u16, epoch: u32, nonce: Option<u128>) {
+        let mut binds = self.inventory_binds();
+        if let Some(nonce) = nonce {
+            binds.insert(channel, (epoch, nonce));
+        } else {
+            binds.remove(&channel);
+        }
+    }
+
+    fn inventory_registration(&self, header: EnvelopeHeader) -> Option<u128> {
+        let (epoch, nonce) = *self.inventory_binds().get(&header.channel)?;
+        (epoch == header.epoch).then_some(nonce)
+    }
+}
+
+pub(crate) fn inventory_bind_nonce(
+    principal: &Principal,
+    harness: &str,
+    scope: Option<&subc_protocol::scope::ScopeStamp>,
+) -> Result<Option<u128>, ModuleError> {
+    use crate::federation::ingress::{is_callosum, CALLOSUM_SELF_HARNESS};
+    use ring::rand::{SecureRandom, SystemRandom};
+    if !is_callosum(principal)
+        || harness != CALLOSUM_SELF_HARNESS
+        || scope.is_some_and(|stamp| stamp.kind == subc_protocol::scope::ScopeKind::Federated)
+    {
+        return Ok(None);
+    }
+    let mut nonce = [0; 16];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| {
+        ModuleError::Message("inventory registration randomness unavailable".into())
+    })?;
+    Ok(Some(u128::from_be_bytes(nonce)))
+}
 
 pub(crate) enum DesktopKeyOp {
     Register,
@@ -161,6 +206,68 @@ pub(crate) fn ordered(caller: &RouteCaller, method: &str) -> bool {
     matches!(admission(caller, method), Some(Admission::Guard(_)))
 }
 
+pub(super) fn capture(
+    request: &mut RouteRequest,
+    caller: &RouteCaller,
+    surface: &ReadSurface,
+    routes: &RouteEpochs,
+) {
+    if let Ok(body) = &request.body {
+        if body.method == RECOVERY_INVENTORY {
+            request.inventory_registration = routes.inventory_registration(request.header);
+        } else if ordered(caller, &body.method) {
+            request.fleet_ticket = Some(surface.fleet_carrier.ticket());
+        }
+    }
+}
+
+pub(super) async fn dispatch(
+    decoded: &mut RouteRequest,
+    writer: &mpsc::Sender<Frame>,
+    surface: &Arc<ReadSurface>,
+    client: Option<&OutboundClient>,
+    caller: &RouteCaller,
+    secret_carrier: &SecretCarrier,
+    routes: &RouteEpochs,
+) -> Option<Result<(), ModuleError>> {
+    let request = decoded.body.as_ref().ok()?;
+    let header = decoded.header;
+    let params = &request.params;
+    if request.method == RECOVERY_INVENTORY {
+        let registration = decoded.inventory_registration.filter(|nonce| {
+            caller
+                .principal()
+                .as_ref()
+                .is_some_and(crate::federation::ingress::is_callosum)
+                && routes.inventory_registration(header) == Some(*nonce)
+        });
+        return Some(match registration {
+            Some(nonce) => serve_inventory(writer, header, surface, routes, nonce, params).await,
+            None => send_route_result(writer, header, uniform_not_found()).await,
+        });
+    }
+    if let Some(op) = DesktopKeyOp::parse(&request.method) {
+        return Some(if matches!(secret_carrier, SecretCarrier::Desktop(_)) {
+            op.serve(writer, header, surface, client, params).await
+        } else {
+            send_route_result(writer, header, uniform_not_found()).await
+        });
+    }
+    let admission = admission(caller, &request.method)?;
+    Some(
+        admission
+            .serve(
+                writer,
+                header,
+                surface,
+                params,
+                client,
+                decoded.fleet_ticket.take(),
+            )
+            .await,
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SignParams {
@@ -191,15 +298,110 @@ fn decode_cursor<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, 
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct InventoryParams {
+    hold: String,
+    fleet_id: String,
+    #[serde(default, deserialize_with = "present_string")]
+    snapshot: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    cursor: Option<String>,
+}
+
+impl InventoryParams {
+    fn parse(value: &Value) -> Option<Self> {
+        let params = Self::deserialize(value).ok()?;
+        (value.is_object() && params.snapshot.is_some() == params.cursor.is_some())
+            .then_some(params)
+    }
+
+    fn continuation(&self) -> Option<RecoveryInventoryContinuation<'_>> {
+        let (snapshot, cursor) = self.snapshot.as_deref().zip(self.cursor.as_deref())?;
+        Some(RecoveryInventoryContinuation { snapshot, cursor })
+    }
+}
+
+async fn serve_inventory(
+    writer: &mpsc::Sender<Frame>,
+    header: EnvelopeHeader,
+    surface: &Arc<ReadSurface>,
+    routes: &RouteEpochs,
+    registration: u128,
+    params: &Value,
+) -> Result<(), ModuleError> {
+    let frame = if let Some(params) = InventoryParams::parse(params) {
+        let surface = Arc::clone(surface);
+        let reply = blocking_task(move || inventory_reply(&surface, &params, registration)).await?;
+        route_result_frame(header, reply)?
+    } else {
+        route_error_frame(
+            header.ver,
+            header.channel,
+            header.epoch,
+            header.corr,
+            "invalid_params",
+            "params not decodable: invalid fleet parameters",
+        )?
+    };
+    send_inventory_frame(writer, header, routes, registration, frame).await
+}
+
+async fn send_inventory_frame(
+    writer: &mpsc::Sender<Frame>,
+    header: EnvelopeHeader,
+    routes: &RouteEpochs,
+    registration: u128,
+    frame: Frame,
+) -> Result<(), ModuleError> {
+    let permit = writer
+        .reserve()
+        .await
+        .map_err(|_| ModuleError::Message("egress channel closed".into()))?;
+    // Queue backpressure can span a rebind. Keep the registration check and
+    // enqueue together so the page cannot reach the replacement route.
+    let binds = routes.inventory_binds();
+    if binds.get(&header.channel) == Some(&(header.epoch, registration)) {
+        permit.send(frame);
+    }
+    Ok(())
+}
+
+fn inventory_reply(surface: &ReadSurface, params: &InventoryParams, registration: u128) -> Value {
+    use RecoveryInventoryError::*;
+    let page = surface
+        .fleet_record_guard()
+        .ok_or(StoreError)
+        .and_then(|guard| {
+            surface.store().fleet_recovery_inventory(
+                guard.machine_id(),
+                &params.fleet_id,
+                &params.hold,
+                params.continuation(),
+                registration,
+                now_ms(),
+            )
+        });
+    match page {
+        Ok(page) => wrap_result(page),
+        Err(HoldUnknown) => wrap_result(lifecycle::transient("hold_unknown")),
+        Err(CursorInvalid) => {
+            wrap_result(json!({"error":{"code":"cursor_invalid","class":"final"}}))
+        }
+        Err(SnapshotChanged) => wrap_result(lifecycle::transient("snapshot_changed")),
+        Err(StoreError) => wrap_result(lifecycle::transient("store_error")),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CutParams {
     through: u64,
     #[serde(default, deserialize_with = "decode_cut_fleet")]
     fleet_id: Option<String>,
-    #[serde(default, deserialize_with = "decode_cut_request")]
+    #[serde(default, deserialize_with = "present_string")]
     request: Option<String>,
 }
 
-fn decode_cut_request<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
 }
 

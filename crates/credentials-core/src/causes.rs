@@ -78,7 +78,7 @@ mod tests {
         assert!(is_published("recovery_key_differs_from_fleet"));
         for other in [
             "",
-            "recovery_key",
+            "recovery_key_",
             "ecovery_key_absent",
             "recovery_key_absent\"",
             "input",

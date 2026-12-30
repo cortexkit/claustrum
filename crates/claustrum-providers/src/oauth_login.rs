@@ -507,6 +507,7 @@ pub async fn exchange_authorization_code_form(
         expected_state,
         verifier,
         extra_body,
+        &[],
     )
     .await?;
     Ok(LoginTokens {
@@ -523,6 +524,7 @@ pub async fn exchange_authorization_code_form(
 pub(crate) enum FormClientAuth<'a> {
     Public(&'a str),
     Basic(&'a str),
+    Post(&'a str, &'a str),
 }
 
 pub(crate) fn basic_client_auth(
@@ -556,6 +558,9 @@ impl<'a> FormClientAuth<'a> {
         match self {
             Self::Public(client_id) => fields.push(("client_id", client_id)),
             Self::Basic(header) => headers.push(("Authorization", header)),
+            Self::Post(client_id, secret) => {
+                fields.extend([("client_id", client_id), ("client_secret", secret)])
+            }
         }
     }
 }
@@ -570,6 +575,7 @@ pub(crate) async fn exchange_form_response<T: serde::de::DeserializeOwned>(
     expected_state: &str,
     verifier: &str,
     extra_body: &[(&str, &str)],
+    extra_headers: &[(&str, &str)],
 ) -> Result<T, LoginError> {
     if !states_equal(&callback.state, expected_state) {
         return Err(LoginError::StateMismatch);
@@ -580,7 +586,7 @@ pub(crate) async fn exchange_form_response<T: serde::de::DeserializeOwned>(
         ("code", callback.code.as_str()),
         ("redirect_uri", redirect_uri),
     ];
-    let mut headers = Vec::new();
+    let mut headers = extra_headers.to_vec();
     client_auth.apply(&mut fields, &mut headers);
     fields.push(("code_verifier", verifier));
     fields.extend_from_slice(extra_body);

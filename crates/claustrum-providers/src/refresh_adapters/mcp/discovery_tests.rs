@@ -102,6 +102,14 @@ async fn discover_metadata(value: Value) -> Result<Discovery, DiscoveryError> {
     .await
 }
 
+fn compatibility_cases() -> Value {
+    serde_json::from_slice(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/generic-mcp-discovery/compatibility-cases.json"
+    )))
+    .unwrap()
+}
+
 #[test]
 fn mcp_address_refuses_non_web_schemes() {
     assert!(matches!(
@@ -201,6 +209,56 @@ async fn mcp_discovery_rejects_mismatched_issuer() {
 }
 
 #[tokio::test]
+async fn mcp_discovery_keeps_the_metadata_issuer_with_only_one_slash_of_tolerance() {
+    let cases = compatibility_cases();
+    let case = &cases["profound"];
+    let issuer = case["issuer"].as_str().unwrap();
+    for (returned, accepted) in [
+        (issuer, true),
+        ("https://auth.tryprofound.com//", true),
+        ("https://auth.tryprofound.com///", false),
+        ("https://auth.tryprofound.com:443/", false),
+        ("https://AUTH.tryprofound.com/", false),
+        ("https://auth.tryprofound.com/?p=1", false),
+    ] {
+        let mut document = metadata(returned);
+        document["authorization_response_iss_parameter_supported"] = json!(true);
+        let result = Replay::new(vec![
+            (MCP, true, Ok(reply(401, b""))),
+            (
+                PRM_PATH,
+                false,
+                Ok(json_reply(case["protected_resource"].clone())),
+            ),
+            (
+                "https://auth.tryprofound.com/.well-known/oauth-authorization-server",
+                false,
+                Ok(json_reply(document)),
+            ),
+        ])
+        .run(MCP)
+        .await;
+        if accepted {
+            assert_eq!(result.unwrap().0.issuer.url, returned);
+        } else {
+            assert_eq!(
+                result.err(),
+                Some(DiscoveryError::InvalidMetadata),
+                "{returned}"
+            );
+        }
+    }
+    assert!(same_issuer(
+        "https://host.test/p?tenant=1",
+        "https://host.test/p/?tenant=1"
+    ));
+    assert!(!same_issuer(
+        "https://host.test/p?tenant=1",
+        "https://host.test/p?tenant=1/"
+    ));
+}
+
+#[tokio::test]
 async fn mcp_discovery_refuses_when_no_client_is_advertised() {
     let mut doc = metadata(ISSUER);
     doc.as_object_mut().unwrap().remove("registration_endpoint");
@@ -215,9 +273,16 @@ async fn mcp_discovery_prefers_document_and_uses_dcr_only_when_not_supported() {
     let mut doc = metadata(ISSUER);
     doc["client_id_metadata_document_supported"] = json!(false);
     let (_, client) = discover_metadata(doc.clone()).await.unwrap();
+    let registration = DynamicRegistration {
+        url: doc["registration_endpoint"].as_str().unwrap().into(),
+        auth: Some(ClientAuth::Public),
+    };
     assert_eq!(
         client,
-        ClientSelection::Dynamic(doc["registration_endpoint"].as_str().unwrap().into())
+        ClientSelection::Dynamic(DynamicRegistration {
+            url: registration.url.clone(),
+            auth: registration.auth
+        })
     );
 
     doc["client_id_metadata_document_supported"] = json!(true);
@@ -225,7 +290,7 @@ async fn mcp_discovery_prefers_document_and_uses_dcr_only_when_not_supported() {
     assert_eq!(
         client,
         ClientSelection::Document {
-            register: Some(doc["registration_endpoint"].as_str().unwrap().into())
+            register: Some(registration)
         },
         "document wins when both are offered"
     );
@@ -353,6 +418,94 @@ async fn mcp_discovery_uses_origin_without_a_resource_document() {
     .await
     .unwrap();
     assert!(result.0.scope.is_none());
+}
+
+#[tokio::test]
+async fn mcp_discovery_tries_openid_only_after_rfc8414_and_in_path_order() {
+    const OIDC_PREFIX: &str = "https://identity.example.test/.well-known/openid-configuration/team";
+    const OIDC_SUFFIX: &str = "https://identity.example.test/team/.well-known/openid-configuration";
+    let start = || {
+        vec![
+            (MCP, true, Ok(reply(401, b""))),
+            (PRM_PATH, false, Ok(protected(MCP))),
+            (AS_PATH, false, Ok(reply(404, b""))),
+        ]
+    };
+    for (response, expected) in [
+        (reply(404, b""), None),
+        (reply(200, b"{}"), Some(DiscoveryError::InvalidMetadata)),
+    ] {
+        let mut requests = start();
+        requests.push((AS_ROOT, false, Ok(response)));
+        if expected.is_none() {
+            requests.extend([
+                (OIDC_PREFIX, false, Ok(reply(404, b""))),
+                (OIDC_SUFFIX, false, Ok(json_reply(metadata(ISSUER)))),
+            ]);
+        }
+        assert_eq!(Replay::new(requests).run(MCP).await.err(), expected);
+    }
+    let mut requests = start();
+    let mut oidc = metadata(ISSUER);
+    oidc["code_challenge_methods_supported"] = json!(["plain"]);
+    requests.extend([
+        (AS_ROOT, false, Ok(reply(404, b""))),
+        (OIDC_PREFIX, false, Ok(json_reply(oidc))),
+    ]);
+    assert_eq!(
+        Replay::new(requests).run(MCP).await.err(),
+        Some(DiscoveryError::PkceUnsupported)
+    );
+
+    let result = Replay::new(vec![
+        (MCP, true, Ok(reply(401, b""))),
+        (PRM_PATH, false, Ok(claims(MCP, "https://aa-mcp.adobe.io"))),
+        (
+            "https://aa-mcp.adobe.io/.well-known/oauth-authorization-server",
+            false,
+            Ok(reply(404, b"")),
+        ),
+        (
+            "https://aa-mcp.adobe.io/.well-known/openid-configuration",
+            false,
+            Ok(json_reply(compatibility_cases()["adobe"].clone())),
+        ),
+    ])
+    .run(MCP)
+    .await
+    .unwrap();
+    assert_eq!(result.0.issuer.url, "https://aa-mcp.adobe.io");
+}
+
+#[tokio::test]
+async fn mcp_discovery_ignores_unusable_hints_but_not_bad_documents_at_valid_hints() {
+    const HINT: &str = "https://server.example.test/hint.json";
+    let cases = compatibility_cases();
+    for (authenticate, hint) in [
+        (cases["you"]["challenge"].as_str().unwrap(), None),
+        (cases["confidence"]["challenge"].as_str().unwrap(), None),
+        (
+            "Bearer resource_metadata=\"https://server.example.test/hint.json\", scope=read write",
+            Some((HINT, false, Ok(protected(MCP)))),
+        ),
+    ] {
+        let mut probe = reply(401, b"");
+        probe.authenticate = vec![authenticate.as_bytes().to_vec()];
+        let mut requests = vec![
+            (MCP, true, Ok(probe)),
+            hint.unwrap_or((PRM_PATH, false, Ok(protected(MCP)))),
+        ];
+        requests.push((AS_PATH, false, Ok(json_reply(metadata(ISSUER)))));
+        let (endpoints, _) = Replay::new(requests).run(MCP).await.unwrap();
+        assert_eq!(endpoints.scope.as_deref(), Some("one two"));
+    }
+    let result = Replay::new(vec![
+        (MCP, true, Ok(challenge_naming(HINT))),
+        (HINT, false, Ok(protected("https://other.example.test/mcp"))),
+    ])
+    .run(MCP)
+    .await;
+    assert_eq!(result.err(), Some(DiscoveryError::InvalidMetadata));
 }
 
 #[tokio::test]
@@ -495,6 +648,46 @@ async fn mcp_discovery_refuses_a_sign_in_page_or_token_address_of_another_servic
     }
 }
 
+#[tokio::test]
+async fn mcp_discovery_requires_all_three_delegated_endpoints_at_the_same_origin() {
+    let doc = compatibility_cases()["delegated"].clone();
+    let (_, client) = discover_metadata(doc.clone()).await.unwrap();
+    assert_eq!(
+        client,
+        ClientSelection::Dynamic(DynamicRegistration {
+            url: "https://honest.test/register".into(),
+            auth: Some(ClientAuth::Public),
+        })
+    );
+
+    for (field, wrong) in [
+        ("token_endpoint", "https://identity.example.test/token"),
+        ("token_endpoint", "https://honest.test:8443/token"),
+        (
+            "registration_endpoint",
+            "https://identity.example.test/register",
+        ),
+        ("registration_endpoint", "https://api.honest.test/register"),
+    ] {
+        let mut bad = doc.clone();
+        bad[field] = json!(wrong);
+        assert_eq!(
+            discover_metadata(bad).await.err(),
+            Some(DiscoveryError::OtherService),
+            "{field}: {wrong}"
+        );
+    }
+    let mut document_only = doc;
+    document_only
+        .as_object_mut()
+        .unwrap()
+        .remove("registration_endpoint");
+    assert_eq!(
+        discover_metadata(document_only).await.err(),
+        Some(DiscoveryError::OtherService)
+    );
+}
+
 /// Read the metadata that real servers published, and connect to each of them.
 #[tokio::test]
 async fn mcp_discovery_accepts_the_recorded_metadata_of_well_known_servers() {
@@ -545,6 +738,21 @@ async fn mcp_discovery_accepts_the_recorded_metadata_of_well_known_servers() {
             .unwrap_or_else(|error| panic!("{name} was refused: {error}"));
         let recorded: Value = serde_json::from_slice(metadata).unwrap();
         assert_eq!(recorded["token_endpoint"], endpoints.token, "{name}");
+    }
+
+    for name in ["adobe", "fathom"] {
+        let doc = compatibility_cases()[name].clone();
+        let bytes = doc.to_string();
+        let (endpoints, _) = connect(bytes.as_bytes()).await.unwrap();
+        assert_eq!(doc["authorization_endpoint"], endpoints.authorize);
+        assert_eq!(doc["token_endpoint"], endpoints.token);
+
+        let mut imitation = doc;
+        imitation["issuer"] = json!("https://evil.test");
+        assert_eq!(
+            connect(imitation.to_string().as_bytes()).await.err(),
+            Some(DiscoveryError::OtherService)
+        );
     }
 
     // The other host that Dropbox may use belongs to Dropbox's own address alone.
@@ -617,7 +825,7 @@ async fn mcp_discovery_accepts_the_origin_as_the_name_of_airtable_and_stripe() {
 }
 
 #[test]
-fn a_server_name_is_the_same_address_the_whole_server_or_refused() {
+fn a_server_name_is_the_same_address_a_covering_address_or_refused() {
     let claim = |address: &str, name: &str| Resource::parse(address.into()).unwrap().claim(name);
     for (address, name) in [
         ("https://host.test", "https://host.test/"),
@@ -638,10 +846,13 @@ fn a_server_name_is_the_same_address_the_whole_server_or_refused() {
         ("https://host.test/mcp", "https://host.test"),
         ("https://host.test/a/b?c=1", "https://host.test/"),
         ("https://host.test/?tenant=1", "https://host.test"),
+        ("https://host.test/a/b", "https://host.test/a"),
+        ("https://host.test/a/b", "https://host.test/a/"),
+        ("https://host.test/mcp?a=1", "https://host.test/mcp"),
     ] {
         assert_eq!(
             claim(address, name),
-            Ok(Claim::WholeServer),
+            Ok(Claim::CoversAddress),
             "{address} {name}"
         );
     }
@@ -655,12 +866,12 @@ fn a_server_name_is_the_same_address_the_whole_server_or_refused() {
         ("https://localhost/mcp", "http://localhost/mcp"),
         ("https://localhost/mcp", "http://localhost"),
         ("https://host.test/mcp", "https://host.test/mcp-other"),
-        ("https://host.test/a/b", "https://host.test/a"),
+        ("https://host.test/mcp", "https://host.test/mc"),
         ("https://host.test/a", "https://host.test/a/b"),
         ("https://host.test", "https://host.test/mcp"),
         ("https://host.test/mcp", "https://host.test/mcp//"),
         ("https://host.test/mcp?a=1", "https://host.test/mcp?a=2"),
-        ("https://host.test/mcp?a=1", "https://host.test/mcp"),
+        ("https://host.test/mcp?a=1", "https://host.test/mcp/"),
         ("https://host.test/mcp", "https://host.test/mcp?a=1"),
         ("https://host.test/mcp", "https://host.test/?a=1"),
         ("https://host.test/mcp", "https://name@host.test/mcp"),
@@ -760,6 +971,64 @@ async fn mcp_discovery_refuses_the_whole_server_from_a_place_a_tenant_controls()
     .run(MCP)
     .await;
     assert_eq!(service_name(result), Err(DiscoveryError::InvalidMetadata));
+}
+
+#[tokio::test]
+async fn mcp_discovery_requires_origin_confirmation_of_the_same_covering_name() {
+    let cases = compatibility_cases();
+    for service in ["aws", "raindrop", "confidence"] {
+        let case = &cases[service];
+        let address: &'static str = case["address"].as_str().unwrap().to_owned().leak();
+        let resource = Resource::parse(address.into()).unwrap();
+        let root: &'static str = resource.origin_document().to_string().leak();
+        let path: &'static str = format!("{root}{}", resource.url.path()).leak();
+        let name = case["protected_resource"]["resource"].as_str().unwrap();
+        let probe = || {
+            let mut probe = reply(401, b"");
+            if let Some(challenge) = case["challenge"].as_str() {
+                probe.authenticate.push(challenge.as_bytes().to_vec());
+            }
+            probe
+        };
+        let first = || {
+            vec![
+                (address, true, Ok(probe())),
+                (
+                    path,
+                    false,
+                    Ok(json_reply(case["protected_resource"].clone())),
+                ),
+            ]
+        };
+        let mut requests = first();
+        requests.extend([
+            (
+                root,
+                false,
+                Ok(claims(name, "https://identity.example.test/team/")),
+            ),
+            (AS_PATH, false, Ok(json_reply(metadata(ISSUER)))),
+        ]);
+        assert_eq!(
+            service_name(Replay::new(requests).run(address).await),
+            Ok(Some(name.into())),
+            "{service}"
+        );
+
+        for body in [
+            reply(404, b""),
+            claims(resource.url.origin().ascii_serialization().as_str(), ISSUER),
+            claims(name, "https://identity.example.test/team//"),
+        ] {
+            let mut requests = first();
+            requests.push((root, false, Ok(body)));
+            assert_eq!(
+                service_name(Replay::new(requests).run(address).await),
+                Err(DiscoveryError::InvalidMetadata),
+                "{service}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -14197,14 +14197,23 @@ including on private networks. HTTP is allowed only at `127.0.0.1`, `[::1]`, or
 userinfo or a fragment. Discovery refuses a redirect to a different host and
 uses the vault HTTP client's response size and request time limits.
 
-The vault probes the server with an unauthenticated POST. It checks a 401 Bearer
+The vault probes the server with an unauthenticated POST and sends
+`User-Agent: CortexKit` on MCP OAuth requests. It checks a usable 401 Bearer
 challenge's `resource_metadata` URL first, then the path-aware and root RFC 9728
-well-known URLs. If a document is found, its `resource` must name this server (see
-below) and the first `authorization_servers` entry supplies the issuer. The vault checks
-path-aware then root RFC 8414 metadata and requires exact issuer equality. If no
-protected-resource document exists, it uses root RFC 8414 metadata on the
-server's origin. A challenge `scope` takes precedence over space-joined protected-
-resource `scopes_supported`; when neither is available, no scope is sent.
+well-known URLs. An unreadable challenge or a hint that violates the address rules
+doesn't prevent the well-known checks. A document returned by an allowed hint must
+still be valid. If a document is found, its `resource` must name this server (see
+below) and the first `authorization_servers` entry supplies the issuer. If no
+protected-resource document exists, the issuer is the server's origin.
+
+If the path-aware and root RFC 8414 documents are absent, the vault tries OpenID
+metadata. For an issuer with a path, it tries `/.well-known/openid-configuration`
+followed by the issuer path, then appends `/.well-known/openid-configuration` to
+the issuer path. For an issuer without a path, it tries the root address only.
+The issuer must match except for one trailing slash in its path. The vault keeps
+the spelling from the authorization server's own metadata. A readable challenge
+`scope` takes precedence over space-joined protected-resource `scopes_supported`;
+when neither is available, no scope is sent.
 
 <a id="names-an-mcp-server-may-give-itself"></a>
 **Names an MCP server may give itself.** The `resource` in a server's document follows
@@ -14213,19 +14222,20 @@ accepts two names:
 
 - The same address: scheme, host, port, path and query are equal. One slash at the end of
   the path doesn't count, so `https://host` equals `https://host/`.
-- The whole server: the server URL's origin, with an empty path or `/` and no query. For
-  example, `https://mcp.example.com/mcp` may name itself `https://mcp.example.com`. The
-  document must come from `/.well-known/oauth-protected-resource` at that origin, after
-  redirects. If a document from another place names the origin, the vault fetches the
-  origin's own document. That one must also name the origin, with the same first
-  `authorization_servers` entry, and the vault then uses it instead of the other one.
+- A name that covers the address: same origin and no query, at the same path or an
+  enclosing path at a `/` boundary. For example, `https://mcp.example.com/rest/mcp`
+  may name itself `https://mcp.example.com/rest`. The document must come from
+  `/.well-known/oauth-protected-resource` at that origin, after redirects. If a
+  document from another place makes this claim, the vault fetches the origin's own
+  document. It must give the same name and the same first `authorization_servers`
+  entry (allowing one trailing path slash); the vault uses the origin's document.
 
 The condition protects servers that host several tenants under different paths. A tenant
-can point the 401 challenge at a document of its own that names the whole server, and a
+can point the 401 challenge at a document of its own that names an enclosing path, and a
 token for that name would open the other tenants' data. Only the server itself controls
 the well-known place at its origin. Every other name is refused as `discovery_failed`
-(permanent): another host, scheme or port, a sibling or longer path, a parent path that
-isn't the origin, another query, userinfo or a fragment.
+(permanent): another host, scheme or port, a sibling or longer path, another query,
+userinfo or a fragment.
 
 The vault only sends a code to the server that issued it (RFC 9207). If the callback
 carries `iss`, it must equal the issuer exactly. If the metadata says
@@ -14236,9 +14246,14 @@ A server that doesn't announce `iss` is checked before the browser opens: its
 authorization and token endpoints must belong to the same site as its issuer. The same
 site is the same host, or two hosts under one name that a customer can register,
 according to the pinned [Public Suffix List](#public-suffix-list-and-crate-capabilities).
-The one exception is Dropbox: the issuer `https://www.dropbox.com` may use the token host
-`api.dropboxapi.com`. Another site is refused as `discovery_failed` (permanent), before
-a client is registered.
+There are three reviewed exceptions: `https://www.dropbox.com` may use the token
+host `api.dropboxapi.com`; `https://aa-mcp.adobe.io` may use `ims-na1.adobelogin.com`
+for both endpoints; `https://api.fathom.ai` may use `fathom.video` for authorization.
+A different host may also run the entire flow when authorization, token and
+registration endpoints all have the same origin. The vault then uses dynamic
+registration even if client document support is advertised. This keeps the code,
+client ID and token with the service that shows the sign-in page. Other endpoint
+combinations are refused as `discovery_failed` (permanent) before registration.
 
 These checks can't detect a hostile server that sends the browser on from its own
 sign-in page to another service, if that other service never sends `iss`.
@@ -14248,7 +14263,7 @@ On each start, including a replacement, the vault uses
 without registration if the authorization server advertises
 `client_id_metadata_document_supported: true`. Before using the document, the
 vault fetches it without redirects and checks its exact bytes against a pinned
-digest. Otherwise, the vault registers a public client if `registration_endpoint`
+digest. Otherwise, or when a different host must run the entire flow, the vault registers a client if `registration_endpoint`
 is advertised, or refuses with `registration_unsupported` if neither is offered.
 
 Some servers that offer both ways compare the callback address literally and refuse the
@@ -14256,7 +14271,7 @@ document, because its loopback callback names no port (RFC 8252 section 7.3 tell
 ignore the port). If a server offers both, the vault therefore asks its authorization
 address once before the browser opens, with a state and challenge that it doesn't use
 again, no cookies and no redirect followed. After a 4xx answer other than 408 and 429 it
-registers a public client with this sign-in's exact callback; if that fails, too, it goes
+registers a client with this sign-in's exact callback; if that fails, too, it goes
 on with the document. Any other answer, or none, keeps the document. A refusal in the
 browser or at token exchange does not trigger a retry with dynamic registration. Existing
 records keep their client until replaced.
@@ -14268,9 +14283,13 @@ answers 400, 401, 403 or 422, `login.start` refuses with `registration_refused`
 providers. Any other failed registration is `login_start_failed` (`transient`).
 `ck auth login` prints the same message, followed by the HTTP status.
 
-Both paths use an authorization code and PKCE S256. Dynamic registration uses
-`token_endpoint_auth_method: "none"` and the same loopback redirect as the token
-exchange. Authorize, token exchange and every refresh carry one OAuth `resource`: the
+Both paths use an authorization code and PKCE S256. Dynamic registration uses the
+same loopback redirect as the token exchange. It requests `none` if
+`token_endpoint_auth_methods_supported` is absent or lists it. Otherwise it requests
+`client_secret_basic`, then `client_secret_post`, in that order of preference. It
+will use either secret method explicitly returned by the registration endpoint if
+the reply includes a non-empty `client_secret`. Unsupported methods and missing
+required secrets are refused. Authorize, token exchange and every refresh carry one OAuth `resource`: the
 name that the server's document gives, in the server's own spelling, because the
 authorization server compares it with the name it knows. Without a document, it is the
 exact server URL from `login.start`. The record's visible `resource`, in every listing and
@@ -14281,8 +14300,10 @@ providers send their pinned `resource`.
 The `oauth` record uses provider `mcp`, `auth_method: "oauth"` and the `connector`
 and `mcp-native` groups. The sealed record keeps the server URL, the server's own name if it is spelled
 differently, the issuer, token endpoint and client id, plus
-any secret returned by registration. The public client does not send such a
-secret. Refresh uses that recorded endpoint and name without rediscovery.
+any secret returned by registration and the confidential client's method. Only the
+token endpoint receives the secret, in the Basic header or the form body according
+to that method. Public clients and older generic MCP records without a method do
+not send such a secret. Refresh uses that recorded endpoint and name without rediscovery.
 `invalid_grant`, `invalid_client` and `unauthorized_client` latch `needs_reauth`: the
 client was registered for this login alone, so a server that has forgotten it won't
 accept it again. The same applies to the hosted MCP providers. Other refusals and

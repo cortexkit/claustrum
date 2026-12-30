@@ -23,3 +23,16 @@ The authorization-server metadata below was read on 2026-12-23 (UTC) from the Li
 | `ramp-issuer.json` | https://mcp.ramp.com/.well-known/oauth-authorization-server | `cf18a1b27bacfd41b4a9fb41179d019643692418d67de5e68b999cdb4e8af1bf` |
 | `semrush-issuer.json` | https://oauth.semrush.com/.well-known/oauth-authorization-server | `1a8d2984573e2a008b3cbafe5943cc47c0df411d900b785b287d0128e6c155bc` |
 | `sentry-issuer.json` | https://mcp.sentry.dev/.well-known/oauth-authorization-server | `3ba2ee6aa5612bddc02365a11b825830585f092efa1a38dfab9d975fa7a52d68` |
+
+## Reduced compatibility cases
+
+`compatibility-cases.json` carries reduced replays of the discovery observations
+for AWS, Raindrop, Confidence, You.com, Profound, Adobe, Fathom and the delegated
+authorization used by VideoGen and Aleph. It preserves the reported host, path,
+query and challenge differences; unreported values are stand-ins, not live
+endpoint addresses or verbatim captures.
+
+`dynamic-registration-cases.json` retains the reported Pulumi change from `none`
+to `client_secret_post` and the Coda secret-expiry field. The expiring example
+uses `client_secret_post` to exercise expiry for that method. All client values
+and the absolute expiry timestamp are inert stand-ins.

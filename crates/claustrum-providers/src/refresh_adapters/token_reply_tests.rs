@@ -34,6 +34,7 @@ async fn renew(adapter: &dyn RefreshAdapter, reply: &Value) -> RefreshedTokens {
         token_url: "https://mcp.notion.com/token".into(),
         client_id: Some("client".into()),
         client_secret: Some("secret".to_owned().into()),
+        mcp_token_auth: None,
         service_resource: None,
         scopes: Vec::new(),
     };

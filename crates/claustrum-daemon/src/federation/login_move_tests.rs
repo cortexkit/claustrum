@@ -677,6 +677,7 @@ pub(crate) fn login(refresh: &str, expires_at_ms: i64) -> VaultRecord {
             token_url: "https://t.test/token".into(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec![],
         },

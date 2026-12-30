@@ -360,6 +360,7 @@ fn excluded_ids_win_over_state_and_nonportable_content_never_becomes_a_key() {
         token_url: String::new(),
         client_id: None,
         client_secret: None,
+        mcp_token_auth: None,
         service_resource: None,
         scopes: Vec::new(),
     });

@@ -1155,6 +1155,7 @@ async fn signing_out_a_shared_login_applies_on_all_your_computers() {
         token_url: String::new(),
         client_id: None,
         client_secret: None,
+        mcp_token_auth: None,
         service_resource: None,
         scopes: Vec::new(),
     };

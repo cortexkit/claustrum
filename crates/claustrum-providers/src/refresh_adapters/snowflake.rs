@@ -226,6 +226,7 @@ mod tests {
             token_url: token_url("acme").unwrap(),
             client_id: Some(CLIENT_ID.into()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec![],
         }

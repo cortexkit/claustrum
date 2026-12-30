@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::granted_scopes::{parse_grant, MoreAccess, ReportedScope};
-use crate::oauth::OAuthCredential;
+use crate::oauth::{McpTokenAuth, OAuthCredential};
 use crate::oauth_login::{
     build_authorize_url, exchange_form_response, generate_pkce, generate_state, login_id_is_valid,
     relative_expiry_ms, states_equal, Callback, FormClientAuth, LoginError, LoginTokens,
@@ -20,6 +20,9 @@ pub const ADAPTER_NAME: &str = "hosted-mcp";
 pub const GENERIC_ADAPTER_NAME: &str = "mcp";
 pub const GENERIC_DEFAULT_ID: &str = "oauth:mcp";
 pub const LOOPBACK_REDIRECT: &str = "http://127.0.0.1:0/callback";
+pub(crate) const MCP_USER_AGENT: (&str, &str) = ("User-Agent", "CortexKit");
+pub(crate) const MCP_JSON_HEADERS: &[(&str, &str)] =
+    &[("Accept", "application/json"), MCP_USER_AGENT];
 
 const CLIENT_DOCUMENT_URL: &str = "https://account.cortexkit.io/oauth/mcp-client-v1.json";
 const CLIENT_DOCUMENT_SHA256: &str =
@@ -50,6 +53,7 @@ struct Endpoints {
 enum ClientAuth {
     Public,
     Basic,
+    Post,
 }
 
 impl ClientAuth {
@@ -57,6 +61,16 @@ impl ClientAuth {
         match self {
             Self::Public => "none",
             Self::Basic => "client_secret_basic",
+            Self::Post => "client_secret_post",
+        }
+    }
+
+    fn preferred(advertised: Option<&[String]>) -> Option<Self> {
+        match advertised {
+            None => Some(Self::Public),
+            Some(methods) => [Self::Public, Self::Basic, Self::Post]
+                .into_iter()
+                .find(|auth| methods.iter().any(|method| method == auth.method())),
         }
     }
 }
@@ -217,20 +231,24 @@ impl Profile {
 }
 
 impl ClientAuth {
-    fn token_auth(
+    fn token_auth<'a>(
         self,
         client_id: &str,
-        client_secret: Option<&SecretString>,
-    ) -> Result<TokenAuth, MissingClientSecret> {
+        client_secret: Option<&'a SecretString>,
+    ) -> Result<TokenAuth<'a>, MissingClientSecret> {
         match self {
             ClientAuth::Public => Ok(TokenAuth::Public),
-            ClientAuth::Basic => {
+            ClientAuth::Basic | ClientAuth::Post => {
                 let secret = client_secret
                     .filter(|secret| !secret.expose().trim().is_empty())
                     .ok_or(MissingClientSecret)?;
-                Ok(TokenAuth::Basic(crate::oauth_login::basic_client_auth(
-                    client_id, secret,
-                )))
+                if self == ClientAuth::Basic {
+                    Ok(TokenAuth::Basic(crate::oauth_login::basic_client_auth(
+                        client_id, secret,
+                    )))
+                } else {
+                    Ok(TokenAuth::Post(secret))
+                }
             }
         }
     }
@@ -238,16 +256,18 @@ impl ClientAuth {
 
 struct MissingClientSecret;
 
-enum TokenAuth {
+enum TokenAuth<'a> {
     Public,
     Basic(SecretString),
+    Post(&'a SecretString),
 }
 
-impl TokenAuth {
+impl TokenAuth<'_> {
     fn form<'a>(&'a self, client_id: &'a str) -> FormClientAuth<'a> {
         match self {
             Self::Public => FormClientAuth::Public(client_id),
             Self::Basic(header) => FormClientAuth::Basic(header.expose()),
+            Self::Post(secret) => FormClientAuth::Post(client_id, secret.expose()),
         }
     }
 }
@@ -294,6 +314,14 @@ impl Registration {
 
     pub fn client_secret(&self) -> Option<&SecretString> {
         self.client_secret.as_ref()
+    }
+
+    pub fn token_auth_method(&self) -> Option<McpTokenAuth> {
+        match self.client_auth {
+            ClientAuth::Public => None,
+            ClientAuth::Basic => Some(McpTokenAuth::ClientSecretBasic),
+            ClientAuth::Post => Some(McpTokenAuth::ClientSecretPost),
+        }
     }
 
     /// The server's address as the person gave it. Other programs find the login by it.
@@ -364,8 +392,15 @@ impl Registration {
             state,
             verifier,
             &[("resource", self.resource())],
+            &[MCP_USER_AGENT],
         )
-        .await?;
+        .await
+        .map_err(|error| match error {
+            LoginError::Transport(_) => {
+                LoginError::Transport("MCP token endpoint request failed".into())
+            }
+            _ => error,
+        })?;
         Ok(LoginTokens {
             access_token: reply.access_token,
             refresh_token: reply
@@ -388,7 +423,7 @@ pub async fn register(
     http: &dyn HttpTransport,
 ) -> Result<Registration, LoginError> {
     let response = http
-        .get(profile.metadata_url, &[("Accept", "application/json")])
+        .get(profile.metadata_url, MCP_JSON_HEADERS)
         .await
         .map_err(|_| LoginError::Transport("MCP authorization metadata request failed".into()))?;
     if response.status != 200 {
@@ -504,17 +539,9 @@ pub async fn prepare_generic(
             if let Some(register) = register {
                 if sign_in_page_refuses(&document, http).await {
                     let address = document.address.clone();
-                    let public = ClientAuth::Public;
-                    if let Ok(registered) = register_client(
-                        endpoints,
-                        &register,
-                        address,
-                        public,
-                        true,
-                        redirect_uri,
-                        http,
-                    )
-                    .await
+                    if let Ok(registered) =
+                        register_discovered_client(endpoints, register, address, redirect_uri, http)
+                            .await
                     {
                         return Ok(registered);
                     }
@@ -522,17 +549,11 @@ pub async fn prepare_generic(
             }
             Ok(document)
         }
-        discovery::ClientSelection::Dynamic(register) => register_client(
-            endpoints,
-            &register,
-            address,
-            ClientAuth::Public,
-            true,
-            redirect_uri,
-            http,
-        )
-        .await
-        .map_err(GenericLoginError::Registration),
+        discovery::ClientSelection::Dynamic(register) => {
+            register_discovered_client(endpoints, register, address, redirect_uri, http)
+                .await
+                .map_err(GenericLoginError::Registration)
+        }
     }
 }
 
@@ -561,7 +582,11 @@ async fn sign_in_page_refuses(document: &Registration, http: &dyn HttpTransport)
     };
     // Naming a header keeps the transport from reading the page itself.
     match http
-        .probe_get(&url, &[("Accept", "text/html")], Some("location"))
+        .probe_get(
+            &url,
+            &[("Accept", "text/html"), MCP_USER_AGENT],
+            Some("location"),
+        )
         .await
     {
         // 408 and 429 speak about this moment, not about the client.
@@ -574,7 +599,7 @@ async fn verify_client_document(http: &dyn HttpTransport) -> Result<(), GenericL
     let response = http
         .get_bounded(
             CLIENT_DOCUMENT_URL,
-            &[("Accept", "application/json")],
+            MCP_JSON_HEADERS,
             MAX_CLIENT_DOCUMENT_BYTES,
         )
         .await
@@ -592,12 +617,37 @@ async fn verify_client_document(http: &dyn HttpTransport) -> Result<(), GenericL
     Ok(())
 }
 
+async fn register_discovered_client(
+    endpoints: discovery::AuthorizationEndpoints,
+    register: discovery::DynamicRegistration,
+    address: String,
+    redirect_uri: String,
+    http: &dyn HttpTransport,
+) -> Result<Registration, LoginError> {
+    let auth = register.auth.ok_or_else(|| {
+        LoginError::Decode(
+            "MCP authorization server does not advertise a supported client authentication method"
+                .into(),
+        )
+    })?;
+    register_client(
+        endpoints,
+        &register.url,
+        address,
+        auth,
+        true,
+        redirect_uri,
+        http,
+    )
+    .await
+}
+
 async fn register_client(
     endpoints: discovery::AuthorizationEndpoints,
     registration_endpoint: &str,
     address: String,
     client_auth: ClientAuth,
-    keep_public_secret: bool,
+    discovered: bool,
     redirect_uri: String,
     http: &dyn HttpTransport,
 ) -> Result<Registration, LoginError> {
@@ -615,7 +665,7 @@ async fn register_client(
     let response = http
         .post(
             registration_endpoint,
-            &[("Accept", "application/json")],
+            MCP_JSON_HEADERS,
             "application/json",
             body.to_string().into_bytes(),
         )
@@ -633,24 +683,28 @@ async fn register_client(
     }
     let registration: RegistrationReply = serde_json::from_slice(&response.body)
         .map_err(|_| LoginError::Decode("invalid MCP client registration".into()))?;
-    if registration.client_id.trim().is_empty()
-        || registration
-            .token_endpoint_auth_method
-            .as_deref()
-            .is_some_and(|returned| returned != method)
-    {
+    let returned_auth = match registration.token_endpoint_auth_method.as_deref() {
+        None => Some(client_auth),
+        Some(returned) if returned == method => Some(client_auth),
+        Some("client_secret_basic") if discovered => Some(ClientAuth::Basic),
+        Some("client_secret_post") if discovered => Some(ClientAuth::Post),
+        Some(_) => None,
+    };
+    let Some(client_auth) = returned_auth.filter(|_| !registration.client_id.trim().is_empty())
+    else {
         let message = match client_auth {
             ClientAuth::Public => "MCP server did not register a public client",
-            ClientAuth::Basic => {
-                "MCP server did not register the pinned client authentication method"
+            _ if discovered => {
+                "MCP server did not register a supported client authentication method"
             }
+            _ => "MCP server did not register the pinned client authentication method",
         };
         return Err(LoginError::Decode(message.into()));
-    }
+    };
     let client_secret = match client_auth {
-        ClientAuth::Public if keep_public_secret => registration.client_secret,
+        ClientAuth::Public if discovered => registration.client_secret,
         ClientAuth::Public => None,
-        ClientAuth::Basic => Some(
+        ClientAuth::Basic | ClientAuth::Post => Some(
             registration
                 .client_secret
                 .filter(|secret| !secret.expose().trim().is_empty())
@@ -740,7 +794,7 @@ async fn refresh_exchange(
     let auth = client_auth
         .token_auth(client_id, cred.client_secret.as_ref())
         .map_err(|_| RefreshError::InvalidGrant("MCP client registration missing secret".into()))?;
-    let mut headers = vec![("Accept", "application/json")];
+    let mut headers = MCP_JSON_HEADERS.to_vec();
     let mut fields = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", cred.refresh_token.expose()),
@@ -878,7 +932,12 @@ impl RefreshAdapter for GenericMcpAdapter {
         // Records without the server's own name were signed in with the address itself.
         let name = cred.service_resource.as_deref();
         let name = name.unwrap_or_else(|| resource.as_str());
-        refresh_exchange(ClientAuth::Public, name, cred, http)
+        let client_auth = match cred.mcp_token_auth {
+            None => ClientAuth::Public,
+            Some(McpTokenAuth::ClientSecretBasic) => ClientAuth::Basic,
+            Some(McpTokenAuth::ClientSecretPost) => ClientAuth::Post,
+        };
+        refresh_exchange(client_auth, name, cred, http)
             .await
             .map(|tokens| (tokens, None))
     }
@@ -977,9 +1036,11 @@ mod tests {
         async fn probe_get(
             &self,
             url: &str,
-            _headers: &[(&str, &str)],
+            headers: &[(&str, &str)],
             _response_header: Option<&str>,
         ) -> Result<crate::refresh_adapters::HttpProbeResponse, RefreshError> {
+            assert!(headers.contains(&("User-Agent", "CortexKit")));
+            assert!(headers.contains(&("Accept", "text/html")));
             self.asked.lock().unwrap().push(url.into());
             match self.page {
                 Ok(status) => Ok(crate::refresh_adapters::HttpProbeResponse {
@@ -1050,6 +1111,11 @@ mod tests {
         assert_eq!(chosen.token_url, "https://mcp.literal.test/oauth/token");
         assert_eq!(chosen.scope(), Some("files offline_access"));
         let sent = http.replies.requests();
+        assert!(sent
+            .iter()
+            .all(|request| request.headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("user-agent") && value == "CortexKit"
+            })));
         assert_eq!(sent[3].url, CLIENT_DOCUMENT_URL);
         let registered = sent.get(4).map(|request| {
             assert_eq!(request.url, "https://mcp.literal.test/oauth/register");
@@ -1140,6 +1206,7 @@ mod tests {
                 token_url,
                 client_id: Some("public-test-client".into()),
                 client_secret: Some("unexpected-inert-secret".to_owned().into()),
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             };
@@ -1185,6 +1252,7 @@ mod tests {
                 token_url: token_url.into(),
                 client_id: Some("public-test-client".into()),
                 client_secret: None,
+                mcp_token_auth: None,
                 service_resource: None,
                 scopes: Vec::new(),
             };
@@ -1209,6 +1277,7 @@ mod tests {
             token_url: "https://mcp.notion.com/token".into(),
             client_id: Some("public-test-client".into()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };
@@ -1233,7 +1302,7 @@ mod tests {
         let mut cred: OAuthCredential = serde_json::from_value(json!({
             "access_token": "inert-access", "refresh_token": "inert-refresh",
             "expires_at_ms": null, "token_url": "https://server.example.test/token",
-            "client_id": "public-test-client", "scopes": [],
+            "client_id": "public-test-client", "client_secret": "inert-unused-secret", "scopes": [],
         }))
         .unwrap();
         for (name, sent) in [(None, ADDRESS), (Some(NAME), NAME)] {
@@ -1243,10 +1312,16 @@ mod tests {
                 .refresh_for_record_with_metadata("oauth:mcp", &cred, Some(ADDRESS), &http)
                 .await
                 .unwrap();
-            let body = &http.requests()[0].body;
+            let request = &http.requests()[0];
             let fields: std::collections::BTreeMap<_, _> =
-                url::form_urlencoded::parse(body).collect();
+                url::form_urlencoded::parse(&request.body).collect();
             assert_eq!(fields["resource"], sent);
+            assert_eq!(fields["client_id"], "public-test-client");
+            assert!(!fields.contains_key("client_secret"));
+            assert!(!request
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
         }
     }
 
@@ -1294,6 +1369,7 @@ mod tests {
             token_url: "https://mcp.notion.com/token".into(),
             client_id: Some("public-test-client".into()),
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: Vec::new(),
         };
@@ -1320,6 +1396,220 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn confidential_server(advertised: Option<Value>, registration: Value) -> FixtureTransport {
+        let reply = |status, body: Value| {
+            Ok(HttpResponse {
+                status,
+                body: body.to_string().into_bytes(),
+            })
+        };
+        let mut metadata = json!({
+            "issuer": "https://server.example.test/",
+            "authorization_endpoint": "https://server.example.test/authorize",
+            "token_endpoint": "https://server.example.test/token",
+            "registration_endpoint": "https://server.example.test/register",
+            "authorization_response_iss_parameter_supported": true,
+            "code_challenge_methods_supported": ["S256"],
+        });
+        if let Some(methods) = advertised {
+            metadata["token_endpoint_auth_methods_supported"] = methods;
+        }
+        FixtureTransport::new(vec![
+            reply(401, Value::Null),
+            reply(
+                200,
+                json!({
+                    "resource": "https://server.example.test/mcp",
+                    "authorization_servers": ["https://server.example.test"],
+                }),
+            ),
+            reply(200, metadata),
+            reply(201, registration),
+        ])
+    }
+
+    #[tokio::test]
+    async fn generic_mcp_negotiates_registration_auth_and_checks_the_reply() {
+        let resource = Resource::parse("https://server.example.test/mcp".into()).unwrap();
+        let cases: Value = serde_json::from_slice(include_bytes!(
+            "../../tests/fixtures/generic-mcp-discovery/dynamic-registration-cases.json"
+        ))
+        .unwrap();
+        for (offered, expected_request, reply, expected_auth) in [
+            (
+                None,
+                "none",
+                json!({"client_id":"new-client"}),
+                Some(ClientAuth::Public),
+            ),
+            (
+                Some(json!(["client_secret_post", "none"])),
+                "none",
+                json!({"client_id":"new-client"}),
+                Some(ClientAuth::Public),
+            ),
+            (
+                Some(json!(["client_secret_post", "client_secret_basic"])),
+                "client_secret_basic",
+                json!({"client_id":"new-client", "client_secret":"inert-secret"}),
+                Some(ClientAuth::Basic),
+            ),
+            (
+                Some(json!(["client_secret_post"])),
+                "client_secret_post",
+                json!({"client_id":"new-client", "client_secret":"inert-secret"}),
+                Some(ClientAuth::Post),
+            ),
+            (
+                Some(cases["pulumi"]["token_endpoint_auth_methods_supported"].clone()),
+                "none",
+                cases["pulumi"]["reply"].clone(),
+                Some(ClientAuth::Post),
+            ),
+            (
+                None,
+                "none",
+                json!({"client_id":"new-client", "client_secret":"inert-secret", "token_endpoint_auth_method":"client_secret_basic"}),
+                Some(ClientAuth::Basic),
+            ),
+            (
+                None,
+                "none",
+                json!({"client_id":"new-client", "client_secret":"inert-secret", "token_endpoint_auth_method":"private_key_jwt"}),
+                None,
+            ),
+            (
+                None,
+                "none",
+                json!({"client_id":"new-client", "token_endpoint_auth_method":"client_secret_basic"}),
+                None,
+            ),
+            (
+                None,
+                "none",
+                json!({"client_id":"new-client", "client_secret":"  ", "token_endpoint_auth_method":"client_secret_post"}),
+                None,
+            ),
+            (
+                Some(json!(["client_secret_post"])),
+                "client_secret_post",
+                json!({"client_id":"new-client", "token_endpoint_auth_method":"none"}),
+                None,
+            ),
+        ] {
+            let http = confidential_server(offered, reply);
+            let result = prepare_generic(
+                &resource,
+                None,
+                "http://127.0.0.1:54545/callback".into(),
+                &http,
+            )
+            .await;
+            let requests = http.requests();
+            assert_eq!(requests.len(), 4);
+            let body: Value = serde_json::from_slice(&requests[3].body).unwrap();
+            assert_eq!(body["token_endpoint_auth_method"], expected_request);
+            assert!(body.get("client_secret").is_none());
+            if let Some(expected_auth) = expected_auth {
+                assert_eq!(result.unwrap().client_auth, expected_auth);
+            } else {
+                let error = result.err().unwrap();
+                assert!(matches!(
+                    error,
+                    GenericLoginError::Registration(LoginError::Decode(_))
+                ));
+                assert!(!format!("{error} {error:?}").contains("inert-secret"));
+            }
+        }
+        let http = confidential_server(Some(json!(["private_key_jwt"])), Value::Null);
+        assert!(matches!(
+            prepare_generic(&resource, None, String::new(), &http).await,
+            Err(GenericLoginError::Registration(LoginError::Decode(_)))
+        ));
+        assert_eq!(
+            http.requests().len(),
+            3,
+            "unsupported methods must not register"
+        );
+    }
+
+    #[tokio::test]
+    async fn generic_mcp_confidential_exchange_checks_callback_and_hides_provider_diagnostics() {
+        const SECRET: &str = "fixture-basic-+/secret";
+        let resource = Resource::parse("https://server.example.test/mcp".into()).unwrap();
+        let dcr = confidential_server(
+            None,
+            json!({
+                "client_id": "new-client",
+                "client_secret": SECRET,
+                "token_endpoint_auth_method": "client_secret_basic",
+            }),
+        );
+        let registration = prepare_generic(
+            &resource,
+            None,
+            "http://127.0.0.1:54545/callback".into(),
+            &dcr,
+        )
+        .await
+        .unwrap();
+        let token = FixtureTransport::ok(
+            400,
+            json!({"error": SECRET, "error_description": SECRET}).to_string(),
+        );
+        let callback = |iss: &str| Callback {
+            code: "fixture-code".into(),
+            state: "fixture-state".into(),
+            iss: Some(iss.into()),
+        };
+        assert!(matches!(
+            registration
+                .exchange_code(
+                    &token,
+                    &callback("https://server.example.test"),
+                    "fixture-state",
+                    "verifier",
+                    0
+                )
+                .await,
+            Err(LoginError::OtherService)
+        ));
+        assert!(token.requests().is_empty());
+
+        let error = registration
+            .exchange_code(
+                &token,
+                &callback("https://server.example.test/"),
+                "fixture-state",
+                "verifier",
+                0,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(error, LoginError::Status(400, _)));
+        assert!(!format!("{error} {error:?}").contains(SECRET));
+        let requests = token.requests();
+        let [request] = requests.as_slice() else {
+            panic!("expected one token request")
+        };
+        assert_eq!(request.url, "https://server.example.test/token");
+        assert!(!url::form_urlencoded::parse(&request.body)
+            .any(|(name, _)| name == "client_secret" || name == "client_id"));
+        let (_, auth) = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .unwrap();
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        assert_eq!(
+            STANDARD
+                .decode(auth.strip_prefix("Basic ").unwrap())
+                .unwrap(),
+            b"new-client:fixture-basic-%2B%2Fsecret"
+        );
     }
 
     fn metadata() -> Value {

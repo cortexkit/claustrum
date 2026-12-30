@@ -14,6 +14,7 @@
 use std::{
     io::{BufRead, Write},
     sync::atomic::{AtomicBool, Ordering},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -39,6 +40,7 @@ struct Transport {
     inner: ReqwestTransport,
     dry: bool,
     held_back: AtomicBool,
+    refusal_reason: Mutex<Option<String>>,
 }
 
 #[async_trait::async_trait]
@@ -55,7 +57,11 @@ impl HttpTransport for Transport {
             self.held_back.store(true, Ordering::Relaxed);
             return Err(RefreshError::Transport("dry run".into()));
         }
-        self.inner.post(url, headers, content_type, body).await
+        let response = self.inner.post(url, headers, content_type, body).await?;
+        if matches!(response.status, 400 | 401 | 403 | 422) {
+            *self.refusal_reason.lock().unwrap() = refusal_reason(&response.body);
+        }
+        Ok(response)
     }
 
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
@@ -101,6 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         inner: ReqwestTransport::new()?,
         dry,
         held_back: AtomicBool::new(false),
+        refusal_reason: Mutex::new(None),
     };
     for line in std::io::stdin().lock().lines() {
         let address = line?.trim().to_owned();
@@ -108,17 +115,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
         http.held_back.store(false, Ordering::Relaxed);
+        *http.refusal_reason.lock().unwrap() = None;
         let mut row = tokio::time::timeout(SERVER_TIME, first_step(&address, &http))
             .await
             .unwrap_or_else(|_| json!({"refused": "too_slow"}));
         if http.held_back.load(Ordering::Relaxed) {
             row = json!({"step": "registration", "client": "would_register"});
         }
+        if let Some(reason) = http.refusal_reason.lock().unwrap().take() {
+            row["reason"] = reason.into();
+        }
         row["address"] = address.into();
         println!("{row}");
         std::io::stdout().flush()?;
     }
     Ok(())
+}
+
+/// Only this probe exposes provider diagnostics; the vault keeps its fixed refusal text.
+fn refusal_reason(body: &[u8]) -> Option<String> {
+    let reply: Value = serde_json::from_slice(body).ok()?;
+    let mut reason = ["error", "error_description"]
+        .into_iter()
+        .filter_map(|field| reply[field].as_str())
+        .collect::<Vec<_>>()
+        .join(": ");
+    if let Some(secret) = reply["client_secret"].as_str().filter(|s| !s.is_empty()) {
+        reason = reason.replace(secret, "[redacted]");
+    }
+    let reason: String = reason
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    (!reason.is_empty()).then_some(reason)
 }
 
 async fn first_step(address: &str, http: &Transport) -> Value {
@@ -178,7 +208,11 @@ async fn first_step(address: &str, http: &Transport) -> Value {
         return row;
     };
     match http
-        .probe_get(&url, &[("Accept", "text/html")], Some("location"))
+        .probe_get(
+            &url,
+            &[("Accept", "text/html"), ("User-Agent", "CortexKit")],
+            Some("location"),
+        )
         .await
     {
         Ok(reply) => {
@@ -201,4 +235,23 @@ async fn first_step(address: &str, http: &Transport) -> Value {
         Err(error) => row["refused"] = format!("unreachable: {error}").into(),
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_reason_keeps_only_bounded_printable_diagnostics() {
+        let reply = json!({
+            "error": "invalid\n_client",
+            "error_description": format!("fixture-secret\u{7} {}", "é".repeat(200)),
+            "client_secret": "fixture-secret",
+            "unrelated": "not a diagnostic",
+        });
+        let reason = refusal_reason(reply.to_string().as_bytes()).unwrap();
+        assert!(reason.starts_with("invalid_client: [redacted] é"));
+        assert_eq!(reason.chars().count(), 200);
+        assert_eq!(refusal_reason(b"<html>refused</html>"), None);
+    }
 }

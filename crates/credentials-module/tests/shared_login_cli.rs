@@ -484,6 +484,7 @@ fn status_names_a_login_that_one_of_the_same_name_hides() {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            mcp_token_auth: None,
             service_resource: None,
             scopes: vec![],
         },

@@ -225,6 +225,7 @@ fn oauth_record(adapter: &str, refresh: &str) -> VaultRecord {
             token_url: workspace::TOKEN_URL.into(),
             client_id: Some("fixture-client".into()),
             client_secret: Some("fixture-secret".to_owned().into()),
+            mcp_token_auth: None,
             scopes: vec!["openid".into(), "email".into()],
             service_resource: None,
         },

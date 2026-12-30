@@ -58,7 +58,7 @@ use subc_protocol::Principal;
 
 use crate::desktop_confirm::{confirm_account_approval, confirm_admin, AdminConfirmRefusal};
 use crate::federation::login_move::LoginMoveStop;
-use crate::operator_admission::{OperatorBind, RouteEpochMap};
+use crate::operator_admission::{refusal, OperatorBind, RouteEpochMap};
 use crate::read_surface::confirmed_account_token::Pending;
 
 #[path = "login_move_admin.rs"]
@@ -1612,6 +1612,18 @@ impl AdminSurface {
         // Operator permissions calls use the same authenticated transcript as admin writes.
         // The provider's public parameters remain unchanged for Cingulate.
         if let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(op_body) {
+            if body["op"] == secret_edit_admin::OP {
+                // A decode error can quote supplied data. The edit body can contain a value.
+                let Ok(AdminOpBody::SecretEdit(edit)) = serde_json::from_slice(op_body) else {
+                    return AdminOutcome::Ok(refusal("invalid_params", "permanent"));
+                };
+                if edit.v != 1 {
+                    return AdminOutcome::Ok(refusal("invalid_params", "permanent"));
+                }
+                return self
+                    .edit_secret_from_terminal(edit, channel, epoch, pending_confirmation)
+                    .await;
+            }
             if body["op"]
                 .as_str()
                 .is_some_and(AdminSecretProgramOp::recognizes)
@@ -3546,6 +3558,128 @@ mod tests {
         let body = op.to_bytes().unwrap();
         let (tag, _) = challenge_and_sign(rig, 5, std::str::from_utf8(&body).unwrap());
         rig.admin.execute(5, &body, &tag).await
+    }
+
+    async fn terminal_edit_fixture(rig: &Rig) -> credentials_core::admin_ops::SecretEditArgs {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
+        let material = |text: &[u8]| {
+            URL_SAFE_NO_PAD
+                .encode(deposit_plaintext(&SecretMaterial::ApiKey(text.to_vec().into())).expose())
+        };
+        rig.admin.record_bind(5, Principal::Direct);
+        let put = serde_json::from_value(serde_json::json!({
+            "op":"admin.secret_put", "v":2, "kind":"agent_api_key", "name":"edit-fixture",
+            "host":"x.test", "location":"authorization_bearer", "material_b64url":material(b"initial-fixture-key"),
+        })).unwrap();
+        let AdminOutcome::Ok(created) = execute_direct(rig, &put).await else {
+            panic!("failed to save the test secret");
+        };
+        credentials_core::admin_ops::SecretEditArgs {
+            v: 1,
+            edit_id: "01HF7YAT000000000000000001".into(),
+            name: "edit-fixture".into(),
+            incarnation: created["incarnation"].as_str().unwrap().into(),
+            revision: 1,
+            scope: None,
+            material_b64url: Some(material(b"replacement-fixture-key")),
+            items: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_secret_edit_asks_before_writing_and_replays_without_asking() {
+        use crate::operator_confirmation::StandIn;
+        for ask_for_widening in [false, true] {
+            let rig = rig(203);
+            let edit = terminal_edit_fixture(&rig).await;
+            if ask_for_widening {
+                raise_terminal_approval(&rig.store);
+            }
+            let (stand, mut prompts) = StandIn::hold(&rig.admin);
+            let before = rig.store.audit_tip().unwrap();
+            let op = AdminOpBody::SecretEdit(edit);
+            let call = execute_direct(&rig, &op);
+            tokio::pin!(call);
+            let answer = tokio::select! {
+                answer = prompts.recv() => answer.unwrap(),
+                _ = &mut call => panic!("terminal edit ended before the question"),
+            };
+            assert_eq!(rig.store.audit_tip().unwrap(), before);
+            {
+                let requests = stand.requests.lock().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0].summary, "Edit edit-fixture: replace the value.");
+                let request = serde_json::json!(requests[0]);
+                assert_eq!(request["route_channel"], 5);
+                assert_eq!(request["route_epoch"], 0);
+            }
+            answer.send(()).unwrap();
+            let AdminOutcome::Ok(done) = call.await else {
+                panic!("edit refused")
+            };
+            assert_eq!(done["status"], "edited");
+            assert_eq!(done["revision"], 2);
+            let after = rig.store.audit_tip().unwrap();
+            assert_ne!(after, before);
+            let repeat = execute_direct(&rig, &op);
+            let repeat = tokio::select! {
+                _ = prompts.recv() => panic!("a completed edit asked again"),
+                outcome = repeat => outcome,
+            };
+            let AdminOutcome::Ok(repeat) = repeat else {
+                panic!("repeat refused")
+            };
+            assert_eq!(repeat["status"], "already_edited");
+            assert_eq!(repeat["incarnation"], done["incarnation"]);
+            assert_eq!(repeat["revision"], done["revision"]);
+            assert_eq!(rig.store.audit_tip().unwrap(), after);
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_secret_edit_returns_typed_stale_rows_but_plain_confirmation_refusals() {
+        let rig = rig(204);
+        let edit = terminal_edit_fixture(&rig).await;
+        let mut stale = edit.clone();
+        stale.revision += 1;
+        let before = rig.store.audit_tip().unwrap();
+        let AdminOutcome::Ok(refusal) = execute_direct(&rig, &AdminOpBody::SecretEdit(stale)).await
+        else {
+            panic!("row refusal was not typed")
+        };
+        assert_eq!(refusal["error"]["code"], "row_changed");
+        assert_eq!(refusal["error"]["class"], "permanent");
+        assert_eq!(refusal["error"]["row"]["name"], edit.name);
+        assert_eq!(refusal["error"]["row"]["revision"], edit.revision);
+        assert_eq!(
+            approval_refusal(execute_direct(&rig, &AdminOpBody::SecretEdit(edit)).await),
+            "approval_unavailable/transient: reason=unsupported_platform"
+        );
+        assert_eq!(rig.store.audit_tip().unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn terminal_secret_edit_does_not_write_after_a_rebind() {
+        use crate::operator_confirmation::StandIn;
+        let rig = rig(205);
+        let edit = terminal_edit_fixture(&rig).await;
+        let before = rig.store.audit_tip().unwrap();
+        let (_, mut prompts) = StandIn::hold(&rig.admin);
+        let op = AdminOpBody::SecretEdit(edit);
+        let call = execute_direct(&rig, &op);
+        tokio::pin!(call);
+        let answer = tokio::select! {
+            answer = prompts.recv() => answer.unwrap(),
+            _ = &mut call => panic!("terminal edit ended before the question"),
+        };
+        rig.admin.record_bind_at(5, 1, Principal::Direct, "admin");
+        answer.send(()).unwrap();
+        assert_eq!(
+            approval_refusal(call.await),
+            "approval_unavailable/transient: reason=route_closed"
+        );
+        assert_eq!(rig.store.audit_tip().unwrap(), before);
     }
 
     #[test]

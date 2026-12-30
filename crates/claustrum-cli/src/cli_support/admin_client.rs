@@ -350,11 +350,12 @@ impl PreparedOp {
             }),
             _ => op.approval_preview(),
         };
-        let timeout = if recovery_wait || preview.is_some() {
-            APPROVAL_RPC_MAX_WAIT
-        } else {
-            route_client::RPC_TIMEOUT
-        };
+        let timeout =
+            if recovery_wait || preview.is_some() || matches!(op, AdminOpBody::SecretEdit(_)) {
+                APPROVAL_RPC_MAX_WAIT
+            } else {
+                route_client::RPC_TIMEOUT
+            };
         let preview = preview.and_then(|op| op.to_bytes().ok()).map(Secret::new);
         Ok(Self {
             bytes,

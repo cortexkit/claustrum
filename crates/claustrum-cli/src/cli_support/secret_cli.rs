@@ -21,10 +21,14 @@ use credentials_core::admin_ops::{
     AdminOpBody, SecretHomeTarget, SecretPutBody, SecretRevokeGrantRequest, ADMIN_OP_SCHEMA_V1,
     ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
-use credentials_core::agent_secret::{self, SecretPut, UnusableKeyReason, ValidationError};
+use credentials_core::agent_secret::{
+    self, SecretPut, SecretRule, UnusableKeyReason, ValidationError,
+};
 
 #[path = "secret_copies_cli.rs"]
 mod copies;
+#[path = "secret_edit_cli.rs"]
+mod edit;
 #[path = "secret_permissions.rs"]
 mod permissions;
 #[path = "secret_program_cli.rs"]
@@ -46,6 +50,7 @@ pub fn cmd_secret(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         "local-programs" => local_programs(global, rest),
         "desktop-confirm" => super::desktop_confirm_cli::setting(global, rest),
         "put" => put(global, rest),
+        "edit" => edit::run(global, rest),
         "program" => program::run(global, rest),
         "list" => list(global, rest),
         "copies-check" | "copies" => copies::run(global, verb, rest),
@@ -95,6 +100,7 @@ const THIS_COMPUTER_ONLY_FLAGS: &[&str] = &["--name"];
 pub(crate) fn bool_flags(verb: &str) -> &'static [&'static str] {
     match verb {
         "put" => &["--programs-only", "--this-computer-only"],
+        "edit" => &["--new-value"],
         "copies-check" | "copies" => &["--json"],
         "this-computer-only" => &["--off"],
         _ => &[],
@@ -109,6 +115,7 @@ pub(crate) fn flag_spec(verb: &str) -> Option<(&'static [&'static str], bool)> {
         "delete" => (DELETE_FLAGS, true),
         "this-computer-only" => (THIS_COMPUTER_ONLY_FLAGS, false),
         "put" => (put_flags(), true),
+        "edit" => (edit::VALUE_FLAGS, false),
         "revoke" => (REVOKE_FLAGS, false),
         "list" | "grants" => (&[], false),
         "copies-check" => (&["--fingerprint"], false),
@@ -142,6 +149,13 @@ pub fn guard_args(args: &[String]) -> Result<(), CliError> {
     // a flag: `put --name ops-key ...` names the secret with the flag instead.
     let mut i = usize::from(positional && rest.first().is_some_and(|arg| !arg.starts_with("--")));
     while let Some(arg) = args_or(rest, i) {
+        if verb == "edit" {
+            let annotation = edit::copied_annotation_words(&rest[i..]);
+            if annotation != 0 {
+                i += annotation;
+                continue;
+            }
+        }
         if bool_flags(verb).contains(&arg.as_str()) {
             i += 1;
             continue;
@@ -164,7 +178,7 @@ pub fn guard_args(args: &[String]) -> Result<(), CliError> {
         // operator typed on purpose. Anything else may be a secret that reached the command
         // line by mistake, and repeating it would put it in the terminal, the scrollback
         // and any captured transcript: the same leak as reading it from argv.
-        let description = if arg.starts_with("--") {
+        let description = if verb != "edit" && arg.starts_with("--") {
             format!("unexpected argument '{arg}'")
         } else {
             format!("unexpected argument at position {}", i + 1)
@@ -201,6 +215,9 @@ pub fn help_text() -> &'static str {
       \x20                             is authorization_bearer\n\
       \x20 --origin <https://host>      site login: repeat for each origin\n\
       \x20 --material-file <path>       read the material from a 0600 file\n\
+      \x20 --add-host / --remove-host   edit: add or remove a whole website rule\n\
+      \x20 --add-origin / --remove-origin  edit: add or remove a login origin\n\
+      \x20 --new-value                  edit: prompt for a replacement value\n\
       \x20 --program <sudo>             local program that receives the value\n\
       \x20 --use <use>                  optional; must match --program\n\
       \x20 --target <user>              repeat for each approved local user\n\
@@ -215,7 +232,8 @@ pub fn help_text() -> &'static str {
       \x20                             again\n\
       \n\
       VERBS\n\
-      put creates a secret. list shows secrets, scopes and permissions. grants shows\n\
+      put creates a secret. edit changes websites or replaces a value.\n\
+      list shows secrets, scopes and permissions. grants shows\n\
       who has each permission. delete removes a secret with its grants and pending\n\
       requests. revoke ends one grant. home set <member-id>|self names the\n\
       vault that holds Fonso secrets, home unset clears it, and home show prints it.\n\
@@ -549,37 +567,11 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
                         "--rule cannot be combined with --host or --path-prefix".into(),
                     ));
                 }
-                let entries: Vec<serde_json::Value> = rule_values
+                let entries: Vec<SecretRule> = rule_values
                     .iter()
-                    .map(|value| {
-                        let (address, prefix) = value
-                            .find('/')
-                            .map_or((*value, None), |at| (&value[..at], Some(&value[at..])));
-                        let (host, port) = split_address("--rule", address)?;
-                        let mut rule = serde_json::json!({"host": host});
-                        if let Some(prefix) = prefix {
-                            rule["path_prefix"] = prefix.into();
-                        }
-                        if let Some(port) = port {
-                            rule["port"] = port.into();
-                        }
-                        Ok(rule)
-                    })
+                    .map(|value| parse_rule_arg("--rule", value))
                     .collect::<Result<_, CliError>>()?;
-                // A lone exact rule has the original wire shape. Grammar and public
-                // suffix list decisions belong to the shared scope parser, not this split.
-                // With a port it stays a list of one: a vault that doesn't know ports
-                // refuses that, where it would ignore a port beside `host`.
-                let fields = if entries.len() == 1
-                    && entries[0].get("port").is_none()
-                    && !entries[0]["host"]
-                        .as_str()
-                        .is_some_and(|host| host.contains('*'))
-                {
-                    entries[0].clone()
-                } else {
-                    serde_json::json!({"rules": entries})
-                };
+                let fields = rule_input(entries);
                 agent_secret::SecretScope::from_input("agent_api_key", &fields, Some(BEARER))
                     .map_err(|error| put_field_error(
                         "--rule", error,
@@ -772,6 +764,36 @@ fn put_field_error(flag: &str, error: ValidationError, rule: &str, limit: &str) 
 }
 
 const REFUSED_ADDRESSES: &str = "this computer, link-local and multicast addresses are not allowed, and neither are names made only of numbers";
+
+fn parse_rule_arg(flag: &str, value: &str) -> Result<SecretRule, CliError> {
+    let (address, path_prefix) = value.find('/').map_or((value, None), |at| {
+        (&value[..at], Some(value[at..].to_owned()))
+    });
+    let (host, port) = split_address(flag, address)?;
+    Ok(SecretRule {
+        host: host.into(),
+        path_prefix,
+        port,
+    })
+}
+
+fn rule_input(rules: Vec<SecretRule>) -> serde_json::Value {
+    match rules.as_slice() {
+        // A lone exact rule uses the flat form. Keep a port in a list of one so an
+        // older vault refuses the rule rather than ignoring a port beside `host`.
+        [rule] if rule.port.is_none() && !rule.host.contains('*') => serde_json::json!(rule),
+        _ => serde_json::json!({"rules": rules}),
+    }
+}
+
+fn listed_rule(rule: &SecretRule) -> String {
+    let suffix = if rule.path_prefix.as_deref().is_none_or(str::is_empty) {
+        " (every path)"
+    } else {
+        ""
+    };
+    format!("rule={}{suffix}", rule.shown())
+}
 
 /// Split an address as a person writes it, `host`, `host:port` or `[IPv6]:port`, into the
 /// host as data carries it and the port. The shared scope parser decides on the host.
@@ -1087,36 +1109,22 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
             origin,
             scope_json,
         );
-        let flat = stored
-            .as_ref()
-            .is_ok_and(agent_secret::SecretScope::is_flat);
         let scope = match stored {
             Ok(agent_secret::SecretScope::ApiKey {
                 host,
                 path_prefix,
                 location,
             }) => format!(
-                "host={} prefix={} location={}",
-                agent_secret::shown_address(&host, None, None),
-                path_prefix.as_deref().unwrap_or(""),
-                location
+                "{} location={location}",
+                listed_rule(&SecretRule {
+                    host,
+                    path_prefix,
+                    port: None
+                })
             ),
             Ok(agent_secret::SecretScope::SiteLogin { origin }) => format!("origin={origin}"),
             Ok(agent_secret::SecretScope::ApiKeyRules { rules, location }) => {
-                let mut tokens: Vec<String> = rules
-                    .iter()
-                    .map(|rule| {
-                        if flat {
-                            format!(
-                                "host={} prefix={}",
-                                agent_secret::shown_address(&rule.host, rule.port, None),
-                                rule.path_prefix.as_deref().unwrap_or("")
-                            )
-                        } else {
-                            format!("rule={}", rule.shown())
-                        }
-                    })
-                    .collect();
+                let mut tokens: Vec<String> = rules.iter().map(listed_rule).collect();
                 tokens.push(format!("location={location}"));
                 tokens.join(" ")
             }

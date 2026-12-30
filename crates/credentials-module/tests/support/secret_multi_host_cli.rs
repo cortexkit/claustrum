@@ -159,11 +159,11 @@ fn secret_multi_host_put_maps_legacy_and_extended_and_surfaces_disabled() {
     }
     let text = stdout_ok(vault.run(&["secret", "list"]));
     for expected in [
-        "legacy-rule agent_api_key active host=x.test prefix=/repos/a location=authorization_bearer",
-        "legacy-literal-prefix agent_api_key active host=x.test prefix=/v1/* location=authorization_bearer",
+        "legacy-rule agent_api_key active rule=x.test/repos/a location=authorization_bearer",
+        "legacy-literal-prefix agent_api_key active rule=x.test/v1/* location=authorization_bearer",
         "legacy-origin site_login active origin=https://x.test:443",
-        "wildcard agent_api_key active rule=*.x.test location=authorization_bearer",
-        "many-rules agent_api_key active rule=a.test rule=z.test/v1 location=authorization_bearer",
+        "wildcard agent_api_key active rule=*.x.test (every path) location=authorization_bearer",
+        "many-rules agent_api_key active rule=a.test (every path) rule=z.test/v1 location=authorization_bearer",
         "many-origins site_login active origin=https://a.test origin=https://z.test",
     ] {
         assert!(text.lines().any(|line| line == expected), "missing {expected}: {text}");
@@ -432,7 +432,7 @@ fn secret_multi_host_list_reads_step_34_and_mixed_migrated_scopes_without_lease(
     sqlite.with_conn(|conn| conn.execute_batch(
         "INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms) VALUES ('legacy-key','agent_api_key','00000000000000000000000000000001','active','x.test','/v1','authorization_bearer',NULL,1,'key',x'00',10),('legacy-login','site_login','00000000000000000000000000000002','corrupt',NULL,NULL,NULL,'https://x.test',1,'key',x'00',10);"
     )).unwrap();
-    let legacy = "legacy-key agent_api_key active host=x.test prefix=/v1 location=authorization_bearer\nlegacy-login site_login corrupt origin=https://x.test\n";
+    let legacy = "legacy-key agent_api_key active rule=x.test/v1 location=authorization_bearer\nlegacy-login site_login corrupt origin=https://x.test\n";
     assert_eq!(stdout_ok(vault.run(&["secret", "list"])), legacy);
     credentials_core::store::migrate_through_for_test(&sqlite, 35).unwrap();
     sqlite.with_conn(|conn| conn.execute_batch(
@@ -440,7 +440,7 @@ fn secret_multi_host_list_reads_step_34_and_mixed_migrated_scopes_without_lease(
          INSERT INTO agent_secrets (name,kind,incarnation,state,record_version,key_id,envelope,created_at_ms,scope_json) VALUES ('extended-login','site_login','00000000000000000000000000000004','active',1,'key',x'00',10,'[\"https://a.test\",\"https://z.test:443\"]');"
     )).unwrap();
     assert_eq!(stdout_ok(vault.run(&["secret", "list"])), format!(
-        "extended-key agent_api_key active rule=*.github.io location=authorization_bearer\nextended-login site_login active origin=https://a.test origin=https://z.test:443\n{legacy}"
+        "extended-key agent_api_key active rule=*.github.io (every path) location=authorization_bearer\nextended-login site_login active origin=https://a.test origin=https://z.test:443\n{legacy}"
     ));
     assert!(!vault.key_path.exists());
 }
@@ -482,6 +482,14 @@ fn secret_multi_host_operator_list_vectors_use_the_real_renderer() {
         ).unwrap();
         drop(conn);
         let expected = case["expect"]["line"].as_str().unwrap();
+        // The published transcript predates the human-only annotation. The exact
+        // current line still contains every rule from the recorded transcript.
+        let expected = if label == "operator-list-agent_api_key" {
+            assert!(expected.contains("rule=a.x.test rule="));
+            expected.replace("rule=a.x.test rule=", "rule=a.x.test (every path) rule=")
+        } else {
+            expected.to_owned()
+        };
         assert_eq!(
             stdout_ok(vault.run(&["secret", "list"])),
             format!("{expected}\n"),

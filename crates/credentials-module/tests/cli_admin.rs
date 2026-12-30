@@ -10241,9 +10241,53 @@ fn secret_put_scope_validation_names_invalid_fields_without_storing() {
     let text = String::from_utf8_lossy(&list.stdout);
     assert!(text.contains("ops-key agent_api_key active"), "{text}");
     assert!(
-        text.contains("prefix=/v1/watch location=authorization_bearer"),
+        text.contains("rule=x.test/v1/watch location=authorization_bearer"),
         "{text}"
     );
+}
+
+#[test]
+fn secret_edit_offline_never_prompts_or_changes_the_row() {
+    let vault = GrantCliVault::new("secret-edit-offline");
+    vault.bootstrap();
+    let file = material_file(&vault.root, 0o600, "test-only-initial-key");
+    let put = vault.run(&[
+        "secret",
+        "put",
+        "--name",
+        "ops-key",
+        "--kind",
+        "api-key",
+        "--host",
+        "x.test",
+        "--material-file",
+        file.to_str().unwrap(),
+    ]);
+    assert!(
+        put.status.success(),
+        "{}",
+        String::from_utf8_lossy(&put.stderr)
+    );
+    let row = || {
+        let out = vault.run(&["secret", "list"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let before = row();
+    let refused = vault.run(&["secret", "edit", "--name", "ops-key", "--new-value"]);
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("start the vault module before editing a saved secret"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("API key:"), "{stderr}");
+    assert_eq!(row(), before);
 }
 
 #[test]
@@ -11013,7 +11057,7 @@ fn local_use_listing_cli_orders_secret_ssh_and_phone_rows_without_a_key() {
         String::from_utf8_lossy(&list.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&list.stdout), format!(
-        "ops-key agent_api_key active host=localhost prefix= location=authorization_bearer\n  grant legacy-grant owner/head:H scope permanent\nsudo local_program active program=sudo use=sudo_password target=admin target=root\n  grant sudo-grant owner/head:H scope once until 1970-01-01T00:00:02Z{sudo_suffix}\nssh-key signing:a SHA256:signing:a\n  grant a-grant owner/head:H scope session until 1970-01-01T00:00:02Z{ssh_suffix}\n  grant b-grant owner/head:H scope once until 1970-01-01T00:00:02Z{ssh_suffix}\nssh-key signing:z SHA256:signing:z\n  grant z-grant owner/head:H scope hour until 1970-01-01T00:00:02Z{ssh_suffix}\nphone phone-fp pairing pair-A unobserved\n"
+        "ops-key agent_api_key active rule=localhost (every path) location=authorization_bearer\n  grant legacy-grant owner/head:H scope permanent\nsudo local_program active program=sudo use=sudo_password target=admin target=root\n  grant sudo-grant owner/head:H scope once until 1970-01-01T00:00:02Z{sudo_suffix}\nssh-key signing:a SHA256:signing:a\n  grant a-grant owner/head:H scope session until 1970-01-01T00:00:02Z{ssh_suffix}\n  grant b-grant owner/head:H scope once until 1970-01-01T00:00:02Z{ssh_suffix}\nssh-key signing:z SHA256:signing:z\n  grant z-grant owner/head:H scope hour until 1970-01-01T00:00:02Z{ssh_suffix}\nphone phone-fp pairing pair-A unobserved\n"
     ));
     let grants = vault.run(&["secret", "grants"]);
     assert!(

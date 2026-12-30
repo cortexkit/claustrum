@@ -183,15 +183,49 @@ class MultiHostVectors(unittest.TestCase):
                 self.assertEqual(json.loads(raw), row["statement"])
                 self.assertEqual(hashlib.sha256(raw).hexdigest(), row["statement_sha256"])
                 statement = row["statement"]
-                self.assertEqual(statement["v"], "ck-secret-flow-statement/v3" if "flow" in statement
-                                 else "ck-secret-use-statement/v3")
                 if row["expect"] == {"status": "approval_required"}:
                     self.assertEqual(statement.get("asking_member_id", ""), row["setup"]["pending_asking_member_id"])
+                if "flow" in statement and statement["secret"]["kind"] == "agent_api_key":
+                    continue
+                self.assertEqual(statement["v"], "ck-secret-flow-statement/v3" if "flow" in statement
+                                 else "ck-secret-use-statement/v3")
                 use = statement["use"]
                 self.assertFalse({"host", "path_prefix", "origin"} & set(use))
                 for rule in use.get("rules", []):
                     self.assertEqual(set(rule), {"host", "path_prefix"})
         self.assertEqual(statements, 22)
+
+    def test_api_flow_statements_pin_only_the_requested_destination_and_methods(self):
+        cases = self.documents["secret-flow-approval-v3.json"]["cases"]
+        examples = {
+            "eight-rules": ("api7.x.test", "/v1/reports", "/v1/reports", ["GET", "POST"]),
+            "lone-wildcard-no-prefix": ("a.x.test", "/", "", ["GET"]),
+        }
+        checked = set()
+        for row in cases:
+            if "statement" not in row or row["setup"]["kind"] != "agent_api_key":
+                continue
+            case = row["case"]
+            checked.add(case)
+            with self.subTest(case=case):
+                forwarded = bool(row["setup"]["pending_asking_member_id"])
+                self.assertEqual(row["statement"]["v"],
+                                 "ck-secret-flow-statement/v2" if forwarded else "ck-secret-flow-statement/v1")
+                if case.startswith("asker-"):
+                    label = "lone-wildcard-no-prefix"
+                    request = row["setup"]["pending_request"]
+                else:
+                    _, label = case.split("-", 1)
+                    request = row["params"]
+                host, path, prefix, methods = examples[label]
+                self.assertEqual(request["target"],
+                                 {"scheme": "https", "host": host, "port": 443, "path": path})
+                self.assertEqual(sorted(request["methods"]), methods)
+                self.assertEqual(row["statement"]["use"],
+                                 {"host": host, "path_prefix": prefix, "location": "header:X-Api-Key",
+                                  "methods": methods})
+        self.assertEqual(checked, {f"{route}-{label}" for route in ["local", "forwarded"] for label in examples}
+                         | {"asker-added", "asker-missing", "asker-different"})
 
 
 if __name__ == "__main__":

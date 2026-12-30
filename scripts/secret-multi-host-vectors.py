@@ -233,7 +233,16 @@ def statement_sample(statement):
             "statement_sha256": hashlib.sha256(encoded).hexdigest()}
 
 
-def statement_object(kind, scope, forwarded=False, flow=False):
+def flow_identity(flow_id="daily-fetch"):
+    return {"flow_id": flow_id, "version": 7, "code_hash": "0123456789abcdef" * 4,
+            "install_id": "install-A"}
+
+
+def flow_request(target, methods, flow_id="daily-fetch"):
+    return {"name": "key", "flow": flow_identity(flow_id), "target": target, "methods": methods}
+
+
+def statement_object(kind, scope, forwarded=False, flow=False, request=None):
     statement = {
         "v": FLOW_V3 if flow else USE_V3, "request_id": REQUEST, "member_id": MEMBER,
         "secret": {"name": "key" if kind == API else "login", "kind": kind,
@@ -243,11 +252,15 @@ def statement_object(kind, scope, forwarded=False, flow=False):
     if forwarded:
         statement["asking_member_id"] = ASKER
     if flow:
-        statement["flow"] = {"flow_id": "daily-fetch", "version": 7,
-                             "code_hash": "0123456789abcdef" * 4, "install_id": "install-A"}
+        statement["flow"] = request["flow"] if request is not None else flow_identity()
         statement["durations"] = ["version"]
         if kind == API:
-            statement["use"]["methods"] = ["GET", "POST"]
+            assert request is not None
+            target = request["target"]
+            statement["v"] = f"ck-secret-flow-statement/v{2 if forwarded else 1}"
+            statement["use"] = {"host": target["host"],
+                                "path_prefix": "" if target["path"] == "/" else target["path"],
+                                "location": scope["location"], "methods": sorted(request["methods"])}
     else:
         statement.update({"agent_id": "agent-A", "coverage": "scope",
                           "scope": {"owner": "reserved:prefrontal-core", "kind": "head", "ref": "H", "epoch": 7},
@@ -261,9 +274,14 @@ def statement_corpus(flow=False):
               ("lone-wildcard-no-prefix", API, {"rules": [{"host": "*.x.test"}], "location": LOCATION}),
               ("two-origins", LOGIN, {"origins": ["https://x.test", "https://y.test:443"]}),
               ("four-origins", LOGIN, {"origins": FOUR_ORIGINS})]
+    requests = {
+        "eight-rules": flow_request(api_target("api7.x.test", "/v1/reports"), ["POST", "GET"]),
+        "lone-wildcard-no-prefix": flow_request(api_target(), ["GET"]),
+    }
     for label, kind, scope in scopes:
+        request = requests.get(label) if flow else None
         for forwarded in [False, True]:
-            statement = statement_object(kind, scope, forwarded, flow)
+            statement = statement_object(kind, scope, forwarded, flow, request)
             operation = "secret.request_flow_approval" if flow else "secret.use"
             if forwarded:
                 operation = "federation.secret_request_flow_approval" if flow else "federation.secret_use"
@@ -273,12 +291,14 @@ def statement_corpus(flow=False):
                 "setup": {"stored_scope": emitted(scope), "kind": kind,
                           "pending_asking_member_id": ASKER if forwarded else "",
                           "live_grant": False},
+                **({"params": request} if request else {}),
                 "expect": {"status": "approval_required"},
                 **statement_sample(statement),
             })
     for forwarded, mutation in [(False, "added"), (True, "missing"), (True, "different")]:
         scope = {"rules": [{"host": "*.x.test"}], "location": LOCATION}
-        statement = statement_object(API, scope, forwarded, flow)
+        request = requests["lone-wildcard-no-prefix"] if flow else None
+        statement = statement_object(API, scope, forwarded, flow, request)
         if mutation == "missing":
             del statement["asking_member_id"]
         else:
@@ -286,6 +306,7 @@ def statement_corpus(flow=False):
         cases.append({"case": "asker-" + mutation, "operation": "secret.approve",
                       "setup": {"kind": API, "stored_scope": emitted(scope),
                                 "pending_asking_member_id": ASKER if forwarded else "",
+                                **({"pending_request": request} if request else {}),
                                 "envelope_signature_valid": True, "envelope_digest_matches_statement": True},
                       "expect": {"code": "approval_invalid"}, **statement_sample(statement)})
     if flow:
@@ -295,9 +316,7 @@ def statement_corpus(flow=False):
                               "operation": "federation.secret_request_flow_approval" if forwarded else "secret.request_flow_approval",
                               "setup": {"kind": API, "stored_scope": emitted(scopes[1][2]),
                                         "asking_member_id": ASKER if forwarded else ""},
-                              "params": {"name": "key", "flow": {
-                                  "flow_id": tag, "version": 7, "code_hash": "0123456789abcdef" * 4,
-                                  "install_id": "install-A"}, "target": api_target(), "methods": ["GET"]},
+                              "params": flow_request(api_target(), ["GET"], tag),
                               "expect": {"code": "invalid_params"}})
     return {"v": "ck-secret-flow-approval/v3" if flow else "ck-secret-approval/v3", "cases": cases}
 

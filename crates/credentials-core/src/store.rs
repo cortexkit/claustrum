@@ -1735,6 +1735,7 @@ pub struct EncryptedStore {
     fleet_guard_gate: fleet_guard_state::FleetGuardGate,
     fleet_guard_mark: fleet_guard_mark::Publication,
     local_fleet_revoke_ready: tokio::sync::Notify,
+    warned_fleet_revoke_intents: std::sync::Mutex<std::collections::HashSet<(bool, i64)>>,
     /// Set while a transaction queues a fleet revoke; its commit turns it into the wake above.
     fleet_revoke_queued: AtomicBool,
     /// When this process last finished deleting long closed approval cards.
@@ -2485,6 +2486,7 @@ impl EncryptedStore {
             fleet_guard_gate: fleet_guard_state::FleetGuardGate::default(),
             fleet_guard_mark: fleet_guard_mark::Publication::default(),
             local_fleet_revoke_ready: tokio::sync::Notify::new(),
+            warned_fleet_revoke_intents: Default::default(),
             fleet_revoke_queued: AtomicBool::new(false),
             closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64::new(
                 store_agent_secrets::fleet_agent_cards::NEVER_CLEANED,

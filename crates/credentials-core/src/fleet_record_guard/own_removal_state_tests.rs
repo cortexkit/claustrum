@@ -33,6 +33,86 @@ fn local_offer_result(
         .unwrap()
 }
 
+#[tokio::test]
+async fn hold_readdresses_a_completed_off_target_removal_once_until_the_signed_return() {
+    use crate::store::fleet_guard_state::GuardBook;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let (_dir, descriptor, store) = secret_rig();
+    store.ensure_fleet_keys(1).unwrap();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let grant = id(40);
+    let old = listed_revoke(91, 3, on(&[OTHER]), vec![whole(&grant)]);
+    let old_key = record_key(&old);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.queue_off_target_removal(FLEET, OTHER, &grant, None, &old_key.id, 3)?;
+            tx.test_execute(
+                "UPDATE fleet_secret_off_target_removal_intents
+             SET record_digest = ?1, record = ?2, completed_at_ms = 9, open_request = NULL",
+                params![old_key.digest, old.canonical_bytes().unwrap()],
+            )
+        })
+        .unwrap();
+    let hold = "held";
+    let book = GuardBook::decode(&json!({"box_id": MACHINE, "fleet_id": FLEET, "devices": [], "computers": [], "hold": hold}), MACHINE).unwrap();
+    store.start_fleet_guard().unwrap();
+    store
+        .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
+        .unwrap();
+    assert_eq!(unresolved(&store), 1);
+    store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    let offer = |store: &EncryptedStore| {
+        store
+            .next_revoke_offer(MACHINE, "", Some((FLEET, Some(hold))), |_, _| true)
+            .unwrap()
+            .expect("the completed removal has no retained signature")
+    };
+    let first = offer(&store);
+    assert_ne!(first.record_id, old_key.id);
+    let revoke = revoke_record(&first);
+    assert_eq!(revoke.computers, Computers::Fleet);
+    assert_eq!(revoke.issued_at_ms, 3);
+
+    let store = restart(store, &descriptor);
+    store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    let current = offer(&store);
+    assert_eq!(current.record, first.record);
+    let completed = store
+        .with_fleet_record_read(|tx| {
+            tx.test_query(
+                "SELECT completed_at_ms FROM fleet_secret_off_target_removal_intents",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(completed, 9);
+    let signed = sign_record(
+        &store,
+        Some(&guard),
+        &URL_SAFE_NO_PAD.encode(&current.record),
+        10,
+    )
+    .unwrap();
+    let container = records::encode_container(
+        &Record::Revoke(revoke),
+        &signed.signer,
+        &URL_SAFE_NO_PAD.decode(signed.signature_b64url).unwrap(),
+        None,
+    )
+    .unwrap();
+    let keys = FleetBook {
+        device: public(&key(52), None),
+        computers: vec![(MACHINE.to_owned(), vault_key(&store))],
+    };
+    assert_eq!(
+        deliver_to(&guard, &store, &container, 10, keys).await,
+        applied()
+    );
+    assert_eq!(unresolved(&store), 0);
+}
+
 #[test]
 fn own_revoke_keeps_refusal_history_after_a_later_acceptance() {
     let (_dir, _, store) = secret_rig();

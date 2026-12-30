@@ -49,6 +49,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> (Self, Calls) {
+        Self::with_revoke_offers(None)
+    }
+
+    fn with_revoke_offers(offers: Option<mpsc::UnboundedSender<(Value, Reply)>>) -> (Self, Calls) {
         let (surface, _, _, db, root) = scoped_rig_with_db(246);
         let surface = ready_surface(surface);
         let frames = surface.fleet_carrier.test_watch();
@@ -58,6 +62,17 @@ impl Rig {
             RESYNC => {
                 let (reply, result) = oneshot::channel();
                 send.send((call.request, reply)).unwrap();
+                Box::pin(
+                    async move { result.await.unwrap_or_else(|_| Err(callosum_unavailable())) },
+                )
+            }
+            REVOKE_SIGN => {
+                let (reply, result) = oneshot::channel();
+                offers
+                    .as_ref()
+                    .unwrap()
+                    .send((call.request["params"]["record"].clone(), reply))
+                    .unwrap();
                 Box::pin(
                     async move { result.await.unwrap_or_else(|_| Err(callosum_unavailable())) },
                 )
@@ -115,6 +130,464 @@ impl Rig {
 
 fn book(hold: Option<&str>) -> Value {
     resync_book(Some(json!(FLEET)), "M", hold)
+}
+
+const OFFER_FLEET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const OFFER_OTHER_COMPUTER: &str = "0000000000000000000000000000000b";
+
+struct OfferRig {
+    rig: Rig,
+    calls: mpsc::UnboundedReceiver<(Value, Reply)>,
+    offers: RevokeOffers,
+}
+
+impl OfferRig {
+    fn new() -> Self {
+        let (send, calls) = mpsc::unbounded_channel();
+        let (rig, _) = Rig::with_revoke_offers(Some(send));
+        Self {
+            rig,
+            calls,
+            offers: RevokeOffers::default(),
+        }
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(&self.rig.db).unwrap()
+    }
+
+    fn machine(&self) -> &str {
+        self.rig.surface.fleet_record_guard().unwrap().machine_id()
+    }
+
+    fn queue(&self, fleet: &str, index: u8, state: &str, copied: bool) -> String {
+        let id = format!("{index:032x}");
+        let grant = format!("{index:02x}").repeat(16);
+        let machine = if copied {
+            OFFER_OTHER_COMPUTER
+        } else {
+            self.machine()
+        };
+        let computers = json!([machine]);
+        let bytes = serde_json::to_vec(&json!({"cancels":[{"grant_id":grant}], "computers":computers,
+            "fleet_id":fleet, "id":id, "issued_at_ms":100, "issuer":"claustrum", "kind":"fleet-revoke/v1"})).unwrap();
+        self.db().execute(
+            "INSERT INTO fleet_local_revoke_intents (fleet_id, record_id, grant_id, machine_id, issued_at_ms,
+                computers, record, record_digest, state, refused)
+             VALUES (?1, ?2, ?3, ?4, 100, ?5, ?6, ?7, ?8, ?8 = 'refused')",
+            rusqlite::params![fleet, id, grant, machine, computers.to_string(), &bytes,
+                super::super::tests::fingerprint(&bytes), state],
+        ).unwrap();
+        id
+    }
+
+    fn refused_off_target(&self, fleet: &str, index: u8) -> String {
+        let id = format!("{index:032x}");
+        let grant = format!("{index:02x}").repeat(16);
+        let bytes = serde_json::to_vec(&json!({"cancels":[{"grant_id":grant}], "computers":"fleet",
+            "fleet_id":fleet, "id":id, "issued_at_ms":100, "issuer":"claustrum", "kind":"fleet-revoke/v1"})).unwrap();
+        self.db()
+            .execute(
+                "INSERT INTO fleet_secret_off_target_removal_intents
+             (fleet_id, record_id, grant_id, target_computer_id, record, record_digest, refused)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+                rusqlite::params![
+                    fleet,
+                    id,
+                    grant,
+                    OFFER_OTHER_COMPUTER,
+                    &bytes,
+                    super::super::tests::fingerprint(&bytes)
+                ],
+            )
+            .unwrap();
+        id
+    }
+
+    fn reopen_request(&self, id: &str) {
+        self.db()
+            .execute(
+                "UPDATE fleet_secret_off_target_removal_intents
+            SET open_request = 'operator-request' WHERE record_id = ?1",
+                [id],
+            )
+            .unwrap();
+    }
+
+    fn request_result(&self, id: &str) -> (bool, Option<String>) {
+        self.db()
+            .query_row(
+                "SELECT open_request IS NOT NULL, latest_offer_result
+            FROM fleet_secret_off_target_removal_intents WHERE record_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    async fn pass(&mut self) -> Option<Instant> {
+        let surface = &self.rig.surface;
+        surface
+            .fleet_carrier
+            .send_revokes(
+                surface.store(),
+                surface.fleet_record_guard().unwrap().machine_id(),
+                &self.rig.callosum(),
+                &mut self.offers,
+                RETRY_INTERVAL,
+            )
+            .await
+            .unwrap()
+    }
+
+    fn next(&mut self, id: &str) -> (Value, Reply) {
+        let (record, reply) = self.calls.try_recv().expect("expected a removal offer");
+        assert_eq!(record["id"], id);
+        (record, reply)
+    }
+
+    fn quiet(&mut self) {
+        assert!(self.calls.try_recv().is_err(), "unexpected removal offer");
+    }
+
+    async fn finish(&mut self) {
+        let (offer, result) = poll_fn(|cx| match self.offers.poll_reply(cx) {
+            Poll::Ready(value) => Poll::Ready(value),
+            Poll::Pending => panic!("the reply should be ready"),
+        })
+        .await;
+        self.rig
+            .surface
+            .fleet_carrier
+            .finish_revoke_offer(
+                self.rig.surface.store(),
+                &mut self.offers,
+                offer,
+                result,
+                RETRY_INTERVAL,
+            )
+            .await;
+    }
+
+    async fn book(&self, fleet: Option<Value>, hold: Option<&str>) {
+        let callosum = self.rig.callosum();
+        self.rig
+            .surface
+            .fleet_carrier
+            .observe_book(
+                &self.rig.surface,
+                &callosum,
+                &resync_book(fleet, "M", hold),
+                RETRY_INTERVAL,
+            )
+            .await;
+    }
+
+    fn result(&self, id: &str) -> (bool, Option<String>) {
+        self.db().query_row("SELECT refused, latest_offer_result FROM fleet_local_revoke_intents WHERE record_id = ?1",
+            [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+    }
+}
+
+fn accepted_offer(id: &str) -> Result<Value, OutboundError> {
+    Ok(json!({"queued": true, "record_id": id}))
+}
+
+fn refused_offer() -> Result<Value, OutboundError> {
+    Err(OutboundError::ModuleRefused {
+        code: "fed_bad_request".into(),
+        message: "".into(),
+        refusal: None,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoke_offer_rounds_repeat_only_unanswered_removals_and_include_new_lower_ids() {
+    let mut t = OfferRig::new();
+    t.rig.surface.store().fleet_name_current(FLEET).unwrap();
+    t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+    let accepted = t.queue(FLEET, 10, "accepted", false);
+    let refused = t.queue(FLEET, 20, "refused", true);
+    t.book(None, Some("held")).await;
+    let reopen = t.refused_off_target(FLEET, 30);
+    t.reopen_request(&reopen);
+    t.pass().await;
+    t.quiet();
+
+    t.book(Some(json!(FLEET)), Some("held")).await;
+    t.pass().await;
+    let (_, first) = t.next(&accepted);
+    let (copied, second) = t.next(&refused);
+    let (_, reopen_reply) = t.next(&reopen);
+    assert_eq!(copied["computers"], json!([OFFER_OTHER_COMPUTER]));
+    first.send(accepted_offer(&accepted)).unwrap();
+    t.finish().await;
+    second.send(refused_offer()).unwrap();
+    t.finish().await;
+    reopen_reply.send(refused_offer()).unwrap();
+    t.finish().await;
+    assert_eq!(t.request_result(&reopen), (false, Some("refused".into())));
+
+    let lower = t.queue(FLEET, 3, "unsent", false);
+    t.pass().await;
+    let (_, unanswered) = t.next(&lower);
+    t.quiet();
+    unanswered.send(Err(callosum_unavailable())).unwrap();
+    t.finish().await;
+    t.pass().await;
+    t.quiet();
+    advance(RETRY_INTERVAL).await;
+    t.pass().await;
+    let (_, lower_reply) = t.next(&lower);
+    lower_reply.send(accepted_offer(&lower)).unwrap();
+    t.finish().await;
+    advance(RETRY_INTERVAL * 100).await;
+    t.pass().await;
+    t.quiet();
+
+    t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+    t.pass().await;
+    t.quiet();
+    t.book(Some(json!(FLEET)), Some("held")).await;
+    t.pass().await;
+    let (_, low) = t.next(&lower);
+    let (_, later_acceptance) = t.next(&accepted);
+    let (_, later_refusal) = t.next(&refused);
+    low.send(accepted_offer(&lower)).unwrap();
+    t.finish().await;
+    t.next(&reopen).1.send(refused_offer()).unwrap();
+    t.finish().await;
+    t.quiet();
+
+    t.book(Some(json!(FLEET)), Some("next")).await;
+    t.pass().await;
+    t.next(&lower).1.send(accepted_offer(&lower)).unwrap();
+    let (_, new_attempt) = t.next(&accepted);
+    t.next(&refused).1.send(refused_offer()).unwrap();
+    t.next(&reopen).1.send(refused_offer()).unwrap();
+    later_refusal.send(refused_offer()).unwrap();
+    later_acceptance.send(accepted_offer(&accepted)).unwrap();
+    new_attempt.send(Err(callosum_unavailable())).unwrap();
+    for _ in 0..6 {
+        t.finish().await;
+    }
+    advance(RETRY_INTERVAL).await;
+    t.pass().await;
+    let _ = t.next(&accepted);
+    t.quiet();
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoke_offer_rounds_suspend_on_null_resume_and_follow_adoption_on_the_same_opening() {
+    let mut t = OfferRig::new();
+    t.rig.surface.store().fleet_name_current(FLEET).unwrap();
+    t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+    let a = t.queue(FLEET, 10, "accepted", false);
+    let unanswered = t.queue(FLEET, 11, "refused", false);
+    let b = t.queue(OFFER_FLEET_B, 20, "refused", false);
+    t.book(Some(json!(FLEET)), Some("held")).await;
+    t.pass().await;
+    t.next(&a).1.send(accepted_offer(&a)).unwrap();
+    t.next(&unanswered)
+        .1
+        .send(Err(callosum_unavailable()))
+        .unwrap();
+    t.finish().await;
+    t.finish().await;
+
+    t.book(Some(Value::Null), Some("held")).await;
+    advance(RETRY_INTERVAL * 10).await;
+    t.pass().await;
+    t.quiet();
+    t.book(Some(json!(FLEET)), Some("held")).await;
+    let reopen = t.refused_off_target(FLEET, 13);
+    t.reopen_request(&reopen);
+    t.pass().await;
+    let (_, old_a) = t.next(&unanswered);
+    let (_, stale_refusal) = t.next(&reopen);
+    t.quiet();
+
+    t.book(Some(json!(OFFER_FLEET_B)), Some("held")).await;
+    t.pass().await;
+    t.quiet();
+    let myself = format!("fed-computer:{}", t.machine());
+    t.db().execute("INSERT INTO settings (name, value, updated_at_ms)
+        VALUES ('federation.self_member', ?1, 0) ON CONFLICT(name) DO UPDATE SET value = excluded.value", [&myself]).unwrap();
+    t.db().execute("INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, state, created_at_ms)
+        VALUES (?1, 1, x'00', ?2, json_array(?2), 'current', 1)", [OFFER_FLEET_B, &myself]).unwrap();
+    assert!(
+        t.rig
+            .surface
+            .store()
+            .fleet_adopt(OFFER_FLEET_B)
+            .unwrap()
+            .adopted
+    );
+    old_a.send(accepted_offer(&unanswered)).unwrap();
+    stale_refusal.send(refused_offer()).unwrap();
+    t.finish().await;
+    t.finish().await;
+    assert_eq!(t.result(&unanswered), (true, Some("accepted".into())));
+    assert_eq!(t.request_result(&reopen), (true, None));
+    t.pass().await;
+    let (_, offer) = t.next(&b);
+    t.quiet();
+    t.book(Some(json!(OFFER_FLEET_B)), None).await;
+    offer.send(Err(callosum_unavailable())).unwrap();
+    t.finish().await;
+    advance(RETRY_INTERVAL * 10).await;
+    t.pass().await;
+    t.quiet();
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoke_offer_rounds_keep_a_reopened_request_open_after_an_automatic_refusal() {
+    for (held, old_first) in [(true, true), (true, false), (false, false)] {
+        let mut t = OfferRig::new();
+        t.rig.surface.store().fleet_name_current(FLEET).unwrap();
+        t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+        let hold = held.then_some("held");
+        t.book(Some(json!(FLEET)), hold).await;
+        let id = t.refused_off_target(FLEET, 10);
+        t.pass().await;
+        let old = if held {
+            Some(t.next(&id).1)
+        } else {
+            t.quiet();
+            None
+        };
+
+        t.reopen_request(&id);
+        t.pass().await;
+        let (_, new) = t.next(&id);
+        if old_first {
+            old.unwrap().send(refused_offer()).unwrap();
+            t.finish().await;
+            assert!(t.request_result(&id).0);
+            new.send(accepted_offer(&id)).unwrap();
+            t.finish().await;
+        } else {
+            new.send(accepted_offer(&id)).unwrap();
+            t.finish().await;
+            if let Some(old) = old {
+                old.send(refused_offer()).unwrap();
+                t.finish().await;
+            }
+        }
+        assert!(t.request_result(&id).0);
+        advance(RETRY_INTERVAL * 2).await;
+        t.pass().await;
+        t.quiet();
+
+        t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+        t.book(Some(json!(FLEET)), hold).await;
+        t.pass().await;
+        t.next(&id).1.send(refused_offer()).unwrap();
+        t.finish().await;
+        assert_eq!(t.request_result(&id), (false, Some("refused".into())));
+        t.pass().await;
+        t.quiet();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoke_offer_rounds_do_not_store_refusals_from_a_closed_opening_or_replaced_hold() {
+    for replace_hold in [false, true] {
+        let mut t = OfferRig::new();
+        t.rig.surface.store().fleet_name_current(FLEET).unwrap();
+        t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+        t.book(Some(json!(FLEET)), Some("held")).await;
+        let id = t.refused_off_target(FLEET, 20);
+        t.reopen_request(&id);
+        t.pass().await;
+        let (_, old) = t.next(&id);
+
+        if replace_hold {
+            t.book(Some(json!(FLEET)), Some("new-hold")).await;
+        } else {
+            t.rig.surface.fleet_carrier.revoke_watch().end();
+            t.pass().await;
+            t.quiet();
+            t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+            t.book(Some(json!(FLEET)), Some("held")).await;
+        }
+        t.pass().await;
+        let (_, new) = t.next(&id);
+        old.send(refused_offer()).unwrap();
+        t.finish().await;
+        assert_eq!(t.request_result(&id), (true, None));
+        new.send(refused_offer()).unwrap();
+        t.finish().await;
+        assert_eq!(t.request_result(&id), (false, Some("refused".into())));
+        t.pass().await;
+        t.quiet();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoke_offer_rounds_keep_stale_acceptances_as_history_without_overwriting_newer_results() {
+    for old_first in [true, false] {
+        let mut t = OfferRig::new();
+        t.rig.surface.store().fleet_name_current(FLEET).unwrap();
+        t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+        t.book(Some(json!(FLEET)), Some("held")).await;
+        let id = t.queue(FLEET, 10, "unsent", false);
+        t.pass().await;
+        let (_, old) = t.next(&id);
+        t.book(Some(json!(FLEET)), Some("new-hold")).await;
+        t.pass().await;
+        let (_, new) = t.next(&id);
+
+        if old_first {
+            old.send(accepted_offer(&id)).unwrap();
+            t.finish().await;
+            let state: String = t
+                .db()
+                .query_row(
+                    "SELECT state FROM fleet_local_revoke_intents
+                WHERE record_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(state, "unsent");
+            assert_eq!(t.result(&id), (false, Some("accepted".into())));
+            new.send(refused_offer()).unwrap();
+            t.finish().await;
+        } else {
+            new.send(refused_offer()).unwrap();
+            t.finish().await;
+            old.send(accepted_offer(&id)).unwrap();
+            t.finish().await;
+        }
+        assert_eq!(t.result(&id), (true, Some("refused".into())));
+        t.pass().await;
+        t.quiet();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoke_offer_rounds_free_a_slot_after_an_unanswered_call_times_out() {
+    let mut t = OfferRig::new();
+    t.rig.surface.store().fleet_name_current(FLEET).unwrap();
+    t.rig.surface.fleet_carrier.revoke_watch_opened().await;
+    t.book(Some(json!(FLEET)), Some("held")).await;
+    let ids: Vec<_> = (1..=REVOKE_IN_FLIGHT + 1)
+        .map(|i| t.queue(FLEET, i as u8, "accepted", false))
+        .collect();
+    t.pass().await;
+    let mut outstanding = Vec::new();
+    for id in &ids[..REVOKE_IN_FLIGHT] {
+        outstanding.push(t.next(id).1);
+    }
+    t.quiet();
+    advance(CALL_BUDGET).await;
+    t.finish().await;
+    t.pass().await;
+    let ninth = t.next(&ids[REVOKE_IN_FLIGHT]);
+    assert!(outstanding[0].is_closed());
+    assert!(!ninth.1.is_closed());
+    t.quiet();
 }
 
 #[tokio::test(start_paused = true)]

@@ -193,6 +193,10 @@ fn recovery_transfer_local_health_reports_only_a_different_verified_key() {
     ] {
         fleet.set_status_for_test(peer, conflict, known);
         assert_eq!(health(), (unchanged, line));
+        // The service asks for this answer all the time, with the codes that apps translate.
+        let answer = crate::health_check::probe_report(&rig.surface);
+        let causes = answer.causes().map(|causes| causes.as_slice()).unwrap_or_default();
+        assert_eq!(causes.iter().any(|cause| cause.code == "recovery_key_differs_from_fleet"), line);
     }
     fleet.set_status_for_test(Some(&other), false, true);
     damage_confirmed_row(rig.dir());

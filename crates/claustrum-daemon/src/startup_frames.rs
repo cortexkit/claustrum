@@ -539,7 +539,7 @@ fn damaged_health() -> HealthAnswer {
             metrics: Some(json!({ "damaged": "store_damaged" })),
             summary: Some(STORE_DAMAGE_ADVICE.into()),
         },
-        ["store_damaged"],
+        [crate::causes::code!("store_damaged")],
     )
 }
 

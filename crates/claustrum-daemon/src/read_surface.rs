@@ -66,6 +66,7 @@ use credentials_core::store::{
 use credentials_core::StoredGatewaySettings;
 use subc_protocol::Principal;
 
+use crate::causes::{code, Code};
 use crate::federation::sync_status::{self, HealthNotice};
 use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
 
@@ -3385,7 +3386,7 @@ impl ReadSurface {
 
     pub(crate) fn recovery_health_details(
         &self,
-    ) -> impl Iterator<Item = (&'static str, Cow<'static, str>)> {
+    ) -> impl Iterator<Item = (Code, Cow<'static, str>)> {
         let (heal_error, no_key) = *self
             .recovery_health_details
             .lock()
@@ -3401,11 +3402,11 @@ impl ReadSurface {
         });
         let no_key = no_key.then(|| match fleet_id {
             Some(id) => (
-                "recovery_key_elsewhere",
+                code!("recovery_key_elsewhere"),
                 Cow::Owned(credentials_core::recovery::use_fleet_key(&id)),
             ),
             None => (
-                "recovery_key_absent",
+                code!("recovery_key_absent"),
                 Cow::Borrowed(crate::recovery_create_route::NO_KEY_DETAIL),
             ),
         });
@@ -3417,16 +3418,16 @@ impl ReadSurface {
         [
             heal_error.map(|error| {
                 let code = match error {
-                    RecoveryHealError::UnopenablePending => "recovery_change_unfinished",
-                    RecoveryHealError::UnopenableConfirmed => "recovery_key_unreadable",
-                    RecoveryHealError::Io => "recovery_write_failed",
+                    RecoveryHealError::UnopenablePending => code!("recovery_change_unfinished"),
+                    RecoveryHealError::UnopenableConfirmed => code!("recovery_key_unreadable"),
+                    RecoveryHealError::Io => code!("recovery_write_failed"),
                 };
                 (code, Cow::Borrowed(error.health_detail()))
             }),
             no_key,
-            earlier.map(|text| ("earlier_recovery_key", Cow::Owned(text))),
+            earlier.map(|text| (code!("earlier_recovery_key"), Cow::Owned(text))),
             different_key.then_some((
-                "recovery_key_differs_from_fleet",
+                code!("recovery_key_differs_from_fleet"),
                 Cow::Borrowed(
                     "your other computers keep a different recovery key: see ck auth status",
                 ),

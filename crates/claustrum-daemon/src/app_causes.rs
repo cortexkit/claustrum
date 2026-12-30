@@ -1,4 +1,4 @@
-use crate::causes::fact;
+use crate::causes::{code, fact};
 use cortexkit_causes::{Cause, Started};
 use credentials_core::store::AccountDifference;
 use serde_json::{Map, Value};
@@ -26,15 +26,15 @@ pub(super) fn with_refusal_cause(mut reply: Value) -> Value {
 fn refusal_cause(error: &Map<String, Value>) -> Option<Cause> {
     let reason = error.get("reason").and_then(Value::as_str);
     let code = match (error.get("code")?.as_str()?, reason) {
-        ("secret_key_unusable", Some("too_short")) => "secret_key_too_short",
-        ("secret_key_unusable", Some("placeholder_text")) => "secret_key_placeholder",
-        ("secret_key_unusable", Some("unsendable_character")) => "secret_key_unsendable",
-        ("recovery_input_invalid", _) => "recovery_input_invalid",
-        ("recovery_file_invalid", _) => "recovery_file_invalid",
-        ("recovery_busy", _) => "recovery_busy",
-        ("sync_update_needed", _) => "sync_update_needed",
-        ("approval_declined", Some("person")) => "approval_declined",
-        ("approval_unavailable", _) => "approval_unavailable",
+        ("secret_key_unusable", Some("too_short")) => code!("secret_key_too_short"),
+        ("secret_key_unusable", Some("placeholder_text")) => code!("secret_key_placeholder"),
+        ("secret_key_unusable", Some("unsendable_character")) => code!("secret_key_unsendable"),
+        ("recovery_input_invalid", _) => code!("recovery_input_invalid"),
+        ("recovery_file_invalid", _) => code!("recovery_file_invalid"),
+        ("recovery_busy", _) => code!("recovery_busy"),
+        ("sync_update_needed", _) => code!("sync_update_needed"),
+        ("approval_declined", Some("person")) => code!("approval_declined"),
+        ("approval_unavailable", _) => code!("approval_unavailable"),
         _ => return None,
     };
     Some(fact(code).with_started(Started::NO))
@@ -42,11 +42,11 @@ fn refusal_cause(error: &Map<String, Value>) -> Option<Cause> {
 
 pub(super) fn account_changed(difference: AccountDifference) -> Value {
     let code = match difference {
-        AccountDifference::SavedUnknown => "saved_account_unknown",
+        AccountDifference::SavedUnknown => code!("saved_account_unknown"),
         AccountDifference::Account
         | AccountDifference::Organization
         | AccountDifference::Workspace
-        | AccountDifference::Person => "account_changed",
+        | AccountDifference::Person => code!("account_changed"),
     };
     single_cause(&fact(code).with_started(Started::YES))
 }
@@ -57,7 +57,7 @@ pub(super) fn login_sync_update_needed(provider_sign_in_started: bool) -> Value 
     } else {
         Started::NO
     };
-    single_cause(&fact("sync_update_needed").with_started(started))
+    single_cause(&fact(code!("sync_update_needed")).with_started(started))
 }
 
 fn single_cause(cause: &Cause) -> Value {

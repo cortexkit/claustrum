@@ -1,6 +1,7 @@
 //! On-disk diagnostics without a daemon or a writable store handle. The only question about
 //! the master key is whether the vault could start with it.
 
+use crate::causes::{code, fact, Code};
 use cortexkit_doctor::module::{self, CheckError, FixOutcome, FixRefusal, PreflightError};
 use cortexkit_doctor::store::{Store, READ_PRAGMAS};
 use cortexkit_doctor::{
@@ -100,7 +101,7 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         && !custody.source_is_readable()
     {
         findings.push(finding(
-            "key_source.unreadable", "key_source_unreadable", Severity::Error,
+            "key_source.unreadable", code!("key_source_unreadable"), Severity::Error,
             "The Credential Vault can't read its record of where the master key is kept, so it won't start. Send a doctor report so it can be repaired.",
             vec![],
         )
@@ -156,7 +157,7 @@ fn key_name_finding(custody: &Custody) -> Option<Finding> {
             };
             Some(finding(
                 "key_name.not_current",
-                "key_name_not_current",
+                code!("key_name_not_current"),
                 Severity::Warning,
                 format!(
                     "The protection of the Credential Vault key's name is not up to date. {step}"
@@ -172,7 +173,7 @@ fn key_name_finding(custody: &Custody) -> Option<Finding> {
             };
             let finding = finding(
                 "key_name.unreadable",
-                "key_name_unreadable",
+                code!("key_name_unreadable"),
                 severity,
                 format!("The Credential Vault can't check its key-name record: {cause}."),
                 vec![],
@@ -202,7 +203,7 @@ fn key_source_not_this_computer(state: StoreKeyState) -> Finding {
     };
     finding(
         "key_source.not_this_computer",
-        "key_source_not_this_computer",
+        code!("key_source_not_this_computer"),
         Severity::Error,
         format!("The Credential Vault's key record doesn't belong to this computer. {step}"),
         vec![],
@@ -274,7 +275,7 @@ fn is_link(meta: &Metadata) -> bool {
 
 fn finding(
     id: &str,
-    cause: &'static str,
+    cause: Code,
     severity: Severity,
     summary: impl Into<String>,
     evidence: Vec<Evidence>,
@@ -287,7 +288,7 @@ fn finding(
         Fix::none(false),
     )
     .expect("bounded finding summary and evidence")
-    .with_causes(vec![crate::causes::fact(cause)])
+    .with_causes(vec![fact(cause)])
     .expect("checked cause with no values")
 }
 
@@ -350,7 +351,7 @@ fn permissions(vault: &Path, deadline: Instant) -> Result<Option<Finding>, Local
     let summary = "Other accounts on this computer can open the Credential Vault's data folder or files. In the Properties of what is shown, under Security and Advanced, turn off inheritance and keep only your access.";
     Ok(Some(finding(
         "data.permissions",
-        "store_not_private",
+        code!("store_not_private"),
         Severity::Warning,
         summary,
         evidence,
@@ -440,7 +441,7 @@ fn inspect_store(
         Ok(opened) => opened,
         Err(_) if mode == Mode::Full => {
             return Ok((
-                vec![quick_check_failed("store_unreadable")],
+                vec![quick_check_failed(code!("store_unreadable"))],
                 StoreKeyState::Unverified,
             ));
         }
@@ -456,9 +457,9 @@ fn inspect_store(
         if result.as_deref() != Ok("ok") {
             // A read failure alone does not establish that any data is damaged.
             let cause = if result.is_err() {
-                "store_unreadable"
+                code!("store_unreadable")
             } else {
-                "store_damaged"
+                code!("store_damaged")
             };
             findings.push(quick_check_failed(cause));
             return Ok((findings, StoreKeyState::Unverified));
@@ -473,7 +474,7 @@ fn inspect_store(
     Ok((findings, key_state))
 }
 
-fn quick_check_failed(cause: &'static str) -> Finding {
+fn quick_check_failed(cause: Code) -> Finding {
     finding("store.corrupt", cause, Severity::Error,
         "The Credential Vault's store failed its integrity check. Send a doctor report before changing anything, so no key is lost.", vec![])
         .with_detail("Stop the vault before you put back a good copy from a backup of your disk. If this computer no longer has the master key for that copy, use your recovery key with ck auth recover after restoring it. A recovery key restores access to a backup; it does not repair damaged data.")
@@ -499,7 +500,7 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
             |row| row.get(0),
         )?;
         if let Some(version) = version.filter(|&version| version > i64::from(supported)) {
-            findings.push(finding("store.newer_than_program", "store_newer", Severity::Error,
+            findings.push(finding("store.newer_than_program", code!("store_newer"), Severity::Error,
                 "The Credential Vault's store was upgraded by a newer build, so this build won't start on it. Run `ck upgrade` to install the newest release.",
                 vec![count("store_version", version as u64), count("supported_version", u64::from(supported))]));
             // Newer migrations may have changed the tables queried below.
@@ -510,27 +511,27 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
         if let Some(evidence) = row_evidence(conn, Rows::NeedsSignIn)? {
             findings.push(sign_in_finding(
                 "login.needs_reauth",
-                "needs_sign_in",
+                code!("needs_sign_in"),
                 "Some sign-ins need signing in again. Run the command shown for each.",
                 evidence,
             ));
         }
         if let Some(evidence) = row_evidence(conn, Rows::Corrupt)? {
-            findings.push(finding("store.corrupt_rows", "saved_item_unreadable", Severity::Warning,
+            findings.push(finding("store.corrupt_rows", code!("saved_item_unreadable"), Severity::Warning,
                 "Some saved keys or sign-ins can't be read. Sign in again, replace a signing key with `ck auth mint-signing-key --replace`, or replace an API key with `ck auth put --replace`.", evidence));
         }
     }
     if has_table(conn, "hub_login_homes")? && has_table(conn, "settings")? {
         let unread = credentials_core::store::unread_shared_logins_read_only(conn)?;
         if !unread.is_empty() {
-            findings.push(finding("login.shared_unread", "shared_login_update_needed", Severity::Warning,
+            findings.push(finding("login.shared_unread", code!("shared_login_update_needed"), Severity::Warning,
                 "This version of the vault can't read some logins that your other computers share. They are missing here, or what is shown of them is out of date. Run `ck upgrade`: the vault then reads them by itself.",
                 login_names(unread)));
         }
     }
     if has_table(conn, "refresh_intent")? {
         if let Some(evidence) = row_evidence(conn, Rows::InterruptedRenewal)? {
-            findings.push(sign_in_finding("refresh.intent_left", "renewal_interrupted",
+            findings.push(sign_in_finding("refresh.intent_left", code!("renewal_interrupted"),
                 "A sign-in was being renewed when the vault stopped, so it will need signing in again. Run the command shown.", evidence));
         }
     }
@@ -539,12 +540,7 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
 
 /// A finding whose evidence has a command for each login, or only the id of a login whose id
 /// doesn't tell which provider it is from.
-fn sign_in_finding(
-    id: &str,
-    cause: &'static str,
-    summary: &str,
-    evidence: Vec<Evidence>,
-) -> Finding {
+fn sign_in_finding(id: &str, cause: Code, summary: &str, evidence: Vec<Evidence>) -> Finding {
     let without_command = evidence.iter().any(|e| e.name().starts_with("login_"));
     let found = finding(id, cause, Severity::Warning, summary, evidence);
     if without_command {

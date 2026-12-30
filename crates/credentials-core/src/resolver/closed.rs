@@ -17,6 +17,7 @@ use super::{
     ResolverConfig, LOCKED_SENTENCE,
 };
 use crate::recovery::{has_recovery_key, wrap_file_key_id, RecoveryRowError};
+use crate::{cause_code, causes::Code};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 
@@ -86,13 +87,15 @@ impl ClosedVault {
 
     /// The reason and the English diagnostic come from one decision. Without a path the
     /// sentence fits the 200 characters of the health summary and a `ck doctor` finding.
-    pub fn advice(&self, with_path: bool) -> (&'static str, String) {
+    pub fn advice(&self, with_path: bool) -> (Code, String) {
         const MISSING: &str = "The vault's key can't be found on this computer";
         match self.state {
-            ClosedState::PasswordNeeded => return ("password_needed", LOCKED_SENTENCE.into()),
+            ClosedState::PasswordNeeded => {
+                return (cause_code!("password_needed"), LOCKED_SENTENCE.into())
+            }
             ClosedState::KeyStoreUnavailable => {
                 return (
-                    "key_store_unavailable",
+                    cause_code!("key_store_unavailable"),
                     "This computer's password store is locked or doesn't answer. Unlock it, \
                         then the vault opens by itself."
                         .into(),
@@ -115,9 +118,9 @@ impl ClosedVault {
                 ""
             };
             let code = if self.has_recovery_key == Some(true) {
-                "key_file_recoverable"
+                cause_code!("key_file_recoverable")
             } else {
-                "key_file_missing"
+                cause_code!("key_file_missing")
             };
             return (
                 code,
@@ -131,7 +134,7 @@ impl ClosedVault {
         let can_replace = !self.scoped && self.source != KeySource::CredentialManager;
         if self.never_used && can_replace && !suggest_recovery {
             return (
-                "empty_vault_key_missing",
+                cause_code!("empty_vault_key_missing"),
                 format!(
                     "{MISSING}. Nothing is saved in this vault yet: run `ck auth bootstrap \
                  --replace-empty`."
@@ -140,9 +143,9 @@ impl ClosedVault {
         }
         if let MadeFor::Elsewhere(from) = &self.made_for {
             let code = if self.has_recovery_key == Some(true) {
-                "vault_folder_moved_recoverable"
+                cause_code!("vault_folder_moved_recoverable")
             } else {
-                "vault_folder_moved"
+                cause_code!("vault_folder_moved")
             };
             return (
                 code,
@@ -156,9 +159,9 @@ impl ClosedVault {
                 _ => "",
             };
             let code = if self.has_recovery_key.is_some() {
-                "key_missing_recoverable"
+                cause_code!("key_missing_recoverable")
             } else {
-                "vault_locked"
+                cause_code!("vault_locked")
             };
             return (
                 code,
@@ -176,7 +179,7 @@ impl ClosedVault {
             _ => " If a backup of this computer has the key, restore it.",
         };
         (
-            "key_missing_without_recovery",
+            cause_code!("key_missing_without_recovery"),
             format!(
             "{MISSING}, and this vault has no recovery key.{rest} Without the key, nothing in it \
              can be opened."

@@ -168,6 +168,11 @@
       "about": "The recovery key on this computer changed while the request was open. Check the vault’s status to see which key is kept."
     },
     {
+      "code": "recovery_key_differs_from_fleet",
+      "group": "settings",
+      "about": "Your other computers keep a different recovery key. Use the same recovery key on all of them."
+    },
+    {
       "code": "recovery_key_elsewhere",
       "group": "settings",
       "about": "Another computer has a recovery key this vault doesn’t use yet. Use the same recovery key here."

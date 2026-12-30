@@ -9,16 +9,14 @@ use credentials_core::health::VaultHealth;
 use serde_json::json;
 use subc_protocol::session::{HealthAnswer, HealthReport, HealthStatus, ModuleControlResponse};
 
+use crate::causes::{code, Code};
 use crate::federation::sync_status::HealthNotice;
 use crate::hub_nats;
 use crate::read_surface::{HealthSnapshot, ReadSurface};
 
 /// Only fixed catalog codes go on the translated path. Keep names, paths and other
 /// operator diagnostics in the original report, which older readers still use.
-pub(crate) fn answer(
-    report: HealthReport,
-    codes: impl IntoIterator<Item = &'static str>,
-) -> HealthAnswer {
+pub(crate) fn answer(report: HealthReport, codes: impl IntoIterator<Item = Code>) -> HealthAnswer {
     let rows: Vec<_> = codes
         .into_iter()
         .take(MAX_CAUSES)
@@ -28,33 +26,33 @@ pub(crate) fn answer(
     HealthAnswer::new(report).with_causes(causes)
 }
 
-fn vault_problems(health: &VaultHealth, codes: &mut Vec<&'static str>) {
+fn vault_problems(health: &VaultHealth, codes: &mut Vec<Code>) {
     // A stalled snapshot may describe old problems that have already cleared.
     if health.refresher_stalled {
-        codes.push("vault_stalled");
+        codes.push(code!("vault_stalled"));
     } else if health.fenced_out {
-        codes.push("writer_changed");
+        codes.push(code!("writer_changed"));
     } else if !health.store_readable {
-        codes.push("store_unreadable");
+        codes.push(code!("store_unreadable"));
     } else {
         if health.corrupt > 0 {
-            codes.push("saved_item_unreadable");
+            codes.push(code!("saved_item_unreadable"));
         }
         if health.needs_reauth > 0 {
-            codes.push("needs_sign_in");
+            codes.push(code!("needs_sign_in"));
         }
         if let Some(end) = health.earliest_token_end {
             codes.push(if end.ended {
-                "claude_ended"
+                code!("claude_ended")
             } else {
-                "claude_ending"
+                code!("claude_ending")
             });
         }
         if health.failing_renewals > 0 {
-            codes.push("renewal_failing");
+            codes.push(code!("renewal_failing"));
         }
         if health.overdue_intents > 0 {
-            codes.push("renewal_delayed");
+            codes.push(code!("renewal_delayed"));
         }
     }
 }
@@ -246,10 +244,7 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
         .into()
 }
 
-fn report_for(
-    surface: &ReadSurface,
-    snapshot: &HealthSnapshot,
-) -> (HealthReport, Vec<&'static str>) {
+fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> (HealthReport, Vec<Code>) {
     use hub_nats::HubHealthStatus;
 
     let hub = snapshot.hub;
@@ -294,10 +289,10 @@ fn report_for(
         }
         vault_problems(&snapshot.vault, &mut codes);
         if hub_detail.is_some() {
-            codes.push("bus_unreachable");
+            codes.push(code!("bus_unreachable"));
         }
         if removals.is_some() {
-            codes.push("grant_revocations_pending");
+            codes.push(code!("grant_revocations_pending"));
         }
         // A sync failure can become the summary. Recovery details by themselves
         // never change the status, so they come after it.
@@ -306,7 +301,7 @@ fn report_for(
         }
         if *status != HealthStatus::Failing && surface.store().connected_devices_update_needed() {
             *status = HealthStatus::Degraded;
-            codes.push("connected_devices_update_needed");
+            codes.push(code!("connected_devices_update_needed"));
             let advice = credentials_core::contract::CONNECTED_DEVICES_UPDATE_ADVICE;
             match detail {
                 Some(detail) => {
@@ -432,6 +427,7 @@ pub(crate) fn spawn_health_refresher(
 
 #[cfg(test)]
 mod tests {
+    use crate::causes::{code, Code};
     use std::time::Duration;
 
     use credentials_core::audit::{AuditCtx, AuditOp};
@@ -494,7 +490,7 @@ mod tests {
             ended: false,
             ends_at_ms: 10,
         });
-        fn problems(health: &VaultHealth) -> Vec<&'static str> {
+        fn problems(health: &VaultHealth) -> Vec<Code> {
             let mut codes = Vec::new();
             super::vault_problems(health, &mut codes);
             codes
@@ -513,12 +509,16 @@ mod tests {
         let mut codes = problems(&h);
         assert_eq!(codes[2], "claude_ended");
         codes.extend([
-            "bus_unreachable",
-            "sync_failed",
-            "recovery_write_failed",
-            "earlier_recovery_key",
+            code!("bus_unreachable"),
+            code!("sync_failed"),
+            code!("recovery_write_failed"),
+            code!("earlier_recovery_key"),
         ]);
-        let expected = codes[..cortexkit_causes::MAX_CAUSES].to_vec();
+        let expected: Vec<_> = codes
+            .iter()
+            .map(|code| code.as_str())
+            .take(cortexkit_causes::MAX_CAUSES)
+            .collect();
         let wire = serde_json::to_vec(&super::answer(HealthReport::ok(), codes)).unwrap();
         let answer: HealthAnswer = serde_json::from_slice(&wire).unwrap();
         let causes = answer.causes().unwrap();

@@ -534,6 +534,15 @@ impl EncryptedStore {
         page: FleetPageInputs<'_>,
     ) -> rusqlite::Result<Value> {
         sweep(tx, &self.audit_key, now)?;
+        self.secret_list_rows_tx(tx, now, page)
+    }
+
+    fn secret_list_rows_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        now: i64,
+        page: FleetPageInputs<'_>,
+    ) -> rusqlite::Result<Value> {
         let SecretRows {
             secrets,
             program_secrets,
@@ -560,6 +569,31 @@ impl EncryptedStore {
             }
         }
         Ok(reply)
+    }
+
+    /// Project the current row on a refused edit without running the list's sweep or
+    /// refreshing the saved grant references. A refusal must not change the vault.
+    pub fn secret_edit_listed_row(
+        &self,
+        name: &str,
+        machine: Option<&str>,
+    ) -> Result<Option<Value>, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let page = FleetPageInputs {
+                machine,
+                ..FleetPageInputs::default()
+            };
+            let mut list = self.secret_list_rows_tx(&tx, now_ms(), page)?;
+            self.attach_secret_sync(&tx, page, &mut list)?;
+            Ok(["secrets", "program_secrets"].into_iter().find_map(|rows| {
+                list.get_mut(rows)?
+                    .as_array_mut()?
+                    .iter_mut()
+                    .find(|row| row["name"] == name)
+                    .map(Value::take)
+            }))
+        })?)
     }
 
     /// Add `sync`, and `sync_conflict` while the values differ, to each listed secret that
@@ -1343,9 +1377,9 @@ fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<SecretRows> {
             moved.insert(row.incarnation);
         }
     }
-    let mut stmt = tx.prepare("SELECT name,kind,incarnation,state,host,path_prefix,location,origin,scope_json FROM agent_secrets ORDER BY name")?;
+    let mut stmt = tx.prepare("SELECT name,kind,incarnation,state,host,path_prefix,location,origin,scope_json,revision FROM agent_secrets ORDER BY name")?;
     let rows = stmt.query_map([], |r| {
-        let mut value = json!({"name":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"incarnation":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?});
+        let mut value = json!({"name":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"incarnation":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"revision":super::get_sql_uint::<u64>(r, 9)?});
         let kind: String = r.get(1)?;
         let [host, path_prefix, location, origin, scope_json] =
             [4, 5, 6, 7, 8].map(|index| r.get::<_, Option<String>>(index));

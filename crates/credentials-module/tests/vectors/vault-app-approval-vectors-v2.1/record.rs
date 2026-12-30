@@ -194,10 +194,23 @@ impl Item {
                             .then_some((fixed, statement))
                     })
                     .unwrap();
-                let name = seed_secret_statement(&f.rig.db(), fixed, NOW);
+                let db = f.rig.db();
+                let name = seed_secret_statement(&db, fixed, NOW);
                 let host = statement["use"]["host"].as_str().unwrap();
-                let path = statement["use"]["path_prefix"].as_str().unwrap_or("/");
-                (name, host.into(), path.into())
+                let prefix = statement["use"]["path_prefix"].as_str();
+                let rule = agent_secret::SecretRule {
+                    host: host.into(),
+                    path_prefix: prefix.map(str::to_owned),
+                    port: None,
+                };
+                // This fixture inserts a sealed row directly. Give its website a
+                // local id so the newly filed request can review it and be reused.
+                db.execute(
+                    "INSERT INTO agent_secret_rules (incarnation, local_id, rule) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![statement["secret"]["incarnation"].as_str().unwrap(),
+                        "00000000000000000000000000000001", serde_json::to_string(&rule).unwrap()],
+                ).unwrap();
+                (name, host.into(), prefix.unwrap_or("/").into())
             }
         };
         params["name"] = json!(name);
@@ -318,9 +331,9 @@ async fn record_case(approver: Approver, name: &str, items: &[Item]) -> Value {
     );
 
     let params = json!({});
-    let body = if matches!(items.last(), Some(Item::Ordinary)) {
+    let mut body = if matches!(items.last(), Some(Item::Ordinary)) {
         // The ordinary grant is listed on the wire. Fix its random id in the
-        // store first so the recording can include the unmodified read reply.
+        // store first so the legacy projection keeps exact grant fields.
         let id = "01HF7YAT000000000000000009";
         assert_eq!(
             f.rig
@@ -340,6 +353,7 @@ async fn record_case(approver: Approver, name: &str, items: &[Item]) -> Value {
         assert_eq!(body, json!({"result":{"secrets":[]}}));
         body
     };
+    crate::test_support::project_legacy_secret_list(&mut body["result"]);
     json!({"name":name,"approver":approver.name(),"route":approver.route(),
         "flow_requests":requests,"approvals":approvals,
         "follow_up":{"method":LIST,"params":params,"frame":"response","body":body}})

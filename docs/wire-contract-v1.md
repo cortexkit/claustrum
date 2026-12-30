@@ -13032,6 +13032,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.enroll_deny` | 2 | `request_id` |
 | `admin.enroll_revoke` | 2 | `name` |
 | `admin.secret_put` | 2, 3 | `kind`, `name`, `material_b64url`, and the same scope fields as `ck auth secret put`; v3 adds `this_computer_only?` |
+| `admin.secret_edit` | 1 | `edit_id`, `name`, `incarnation`, `revision`, `scope?`, `material_b64url?`, `items?` |
 | `admin.secret_revoke_grant` | 2 | `grant_id` or `shown: {grant_id, computer, record_digest}` (not both) |
 | `admin.set_this_computer_only` | 2 | `credential_id`, `this_computer_only`, `incarnation?`, `items?`; v1 is refused with `operator_op_not_allowed` |
 | `admin.secret_set_this_computer_only` | 1 | `name`, `this_computer_only`, `incarnation?`, `items?` |
@@ -13061,6 +13062,33 @@ settings, but before `name_exists`. `operator.op` returns the same
 still returns `invalid_credential_id`. The authenticated `admin.op` carrier keeps
 its `admin_refused` Error frame, with `secret_key_unusable/permanent: reason=<reason>`
 in `message` and a ` min_length=16` suffix only for `too_short`.
+
+**`admin.secret_edit`: edit a saved secret.** Send the row's `incarnation` and
+`revision` from `secret.list`, a new ULID as `edit_id`, and at least one of
+`scope` or `material_b64url`. The revision starts at 1. The rules object is the
+whole new list: `host` with optional `path_prefix` and `port`, or `rules`, for
+an API key; `origin` or `origins` for a login. There are no other members in
+`scope`. The kind and placement do not change. A local-program password here
+can take a new value only; signing keys and other computers' local-program
+passwords are not editable. Use the same material encoding and scope limits
+as for `admin.secret_put`. Include `items` for a synced name as for
+`admin.secret_delete`; the edit does not choose between conflicting values.
+
+A change always asks Verify it's you on the same desktop route and checks the
+edit again after the answer. The summary shows every added website in full.
+If the summary cannot fit in 200 characters, `limit_exceeded` is returned
+without asking. The settings for several websites, Basic sign-in, and reader
+support for ports or addresses gate additions that need them, not removals or
+value-only edits. The local-program setting does not gate an edit.
+
+Success is `{"status":"edited","incarnation":…, "revision":…}`. With only a
+canonically unchanged scope, the revision stays the same and there is no
+question. Repeating a completed edit on this desktop returns `already_edited`
+with the recorded numbers and no question, even if the row no longer exists.
+Reusing its id with different members is `invalid_params`. A missing or corrupt
+row is `not_found` before a question. `row_changed` is permanent and includes
+the current `secret.list` row in `error.row`; the member is absent if the row
+disappeared or became corrupt while the question was open.
 
 <a id="adminsecret_revoke_grant-shown-form"></a>**`admin.secret_revoke_grant`: shown form.**
 

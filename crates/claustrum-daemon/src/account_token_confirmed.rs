@@ -56,11 +56,12 @@ impl Requests {
                     body.method.as_str(),
                     crate::approver_key::SIGN | crate::OP_ADMIN_OP
                 )
+                || (body.method == crate::OP_OPERATOR_OP
+                    && body.params["op"] == "admin.secret_edit")
         }) {
             return true;
         }
-        // The admin body stays opaque until authenticated. Only account-device approval
-        // signing uses this cancellation while prompting.
+        // The terminal admin body stays opaque until authenticated.
         request.pending_confirmation = self.register(request.header);
         request.pending_confirmation.is_some()
     }
@@ -106,6 +107,10 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    pub(crate) fn cancellation(&self) -> watch::Receiver<bool> {
+        self.cancelled.clone()
+    }
+
     /// Resolves once the caller has cancelled the request or closed its route.
     pub(crate) async fn cancelled(&mut self) {
         // `wait_for` returns a lock guard, which must not be held any longer.

@@ -32,6 +32,17 @@ pub mod manifest_identity {
 }
 pub mod operator_admission {
     pub use crate::operator_admission::*;
+
+    pub async fn execute_operator_op(
+        admin: &crate::admin_surface::AdminSurface,
+        bind: Option<&OperatorBind>,
+        epochs: &std::sync::Arc<RouteEpochMap>,
+        header: subc_protocol::EnvelopeHeader,
+        params: serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::operator_admission::execute_operator_op(admin, bind, epochs, header, params, None)
+            .await
+    }
 }
 pub mod operator_confirmation {
     pub use crate::operator_confirmation::*;

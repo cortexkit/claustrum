@@ -68,6 +68,8 @@ pub(crate) mod login_move;
 mod github_app_admin;
 #[path = "github_app_approval.rs"]
 mod github_app_approval;
+#[path = "secret_edit_admin.rs"]
+mod secret_edit_admin;
 #[path = "secret_switch_admin.rs"]
 pub(crate) mod secret_switch_admin;
 
@@ -153,6 +155,7 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
                 AdminOpBody::StoreWithCategories { .. } => "credential write accepts v1 and v2; this_computer_only requires v2",
                 AdminOpBody::SetThisComputerOnly { .. } => "SetThisComputerOnly accepts v1 and v2; items require v2",
                 AdminOpBody::SecretPut(_) => "admin.secret_put accepts v2 to v4; this_computer_only requires v3 or v4",
+                AdminOpBody::SecretEdit(_) => "admin.secret_edit accepts v1",
                 AdminOpBody::SecretSetThisComputerOnly { .. } => "admin.secret_set_this_computer_only accepts v1",
                 AdminOpBody::StoreWithMediaChoice { .. } | AdminOpBody::GatewayCreate { .. } => "credential write accepts v2 and v3; this_computer_only requires v3",
                 _ => "module accepts v1 and v2 for their declared variants; ProviderSet accepts v2 and v3",

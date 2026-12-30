@@ -289,9 +289,15 @@ async fn recovery_transfer_reader_check_uses_capabilities_and_eligible_app_kinds
         wait_for_signal(check_readers(&client, &phone_roster(), Some(desktop()))).await,
         Ok(json!({"phone":true,"local_desktop":true}))
     );
+    let mut requests = f.requests(FEATURES);
+    requests.sort_by_key(|params| params["local_desktop"].as_bool().unwrap());
     assert_eq!(
-        f.requests(FEATURES),
-        std::slice::from_ref(&recorded["request"]["params"])
+        requests,
+        [
+            json!({"features":["vault-recovery-transfer","served-time"],"local_desktop":false,
+            "devices":[phone_row()["fingerprint"].clone()]}),
+            json!({"features":["vault-recovery-transfer","served-time","vault-recovery-transfer-local"],"local_desktop":true}),
+        ]
     );
 
     f.answer(
@@ -313,7 +319,7 @@ async fn recovery_transfer_reader_check_uses_capabilities_and_eligible_app_kinds
     );
     assert_eq!(
         f.requests(FEATURES).last().unwrap(),
-        &json!({"features":["vault-recovery-transfer","served-time"],"local_desktop":true})
+        &json!({"features":["vault-recovery-transfer","served-time","vault-recovery-transfer-local"],"local_desktop":true})
     );
 
     f.answer(
@@ -344,6 +350,63 @@ async fn recovery_transfer_reader_check_uses_capabilities_and_eligible_app_kinds
         wait_for_signal(check_readers(&client, &phone_roster(), None)).await,
         Err(RefusalCode::TransferApprovalsUnavailable)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_transfer_reader_check_rejects_an_old_desktop_even_with_a_key() {
+    let f = Fixture::new().await;
+    setup(&f);
+    f.answer(
+        FEATURES,
+        apps(&[("desktop", &["vault-recovery-transfer-local"])]),
+    );
+    assert_eq!(
+        wait_for_signal(check_readers(
+            &f.client(),
+            &json!({"devices":[]}),
+            Some(desktop())
+        ))
+        .await,
+        Err(RefusalCode::TransferNoReader)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_transfer_reader_questions_run_in_parallel_and_fail_independently() {
+    for (unreadable_desktop, other_ready) in
+        [(true, true), (false, true), (true, false), (false, false)]
+    {
+        let f = Fixture::new().await;
+        setup(&f);
+        let both_started = Arc::new(tokio::sync::Barrier::new(2));
+        f.answer(
+            FEATURES,
+            Reply::Handler(Responder(Arc::new(move |params| {
+                let both_started = both_started.clone();
+                Box::pin(async move {
+                    both_started.wait().await;
+                    let desktop = params["local_desktop"].as_bool().unwrap();
+                    if desktop == unreadable_desktop {
+                        Reply::Ok(json!({"apps":"unreadable"}))
+                    } else if other_ready {
+                        apps(&[(if desktop { "desktop" } else { "phone" }, &[])])
+                    } else {
+                        apps(&[])
+                    }
+                })
+            }))),
+        );
+        let result =
+            wait_for_signal(check_readers(&f.client(), &phone_roster(), Some(desktop()))).await;
+        assert_eq!(
+            result,
+            if other_ready {
+                Ok(json!({"phone":unreadable_desktop,"local_desktop":!unreadable_desktop}))
+            } else {
+                Err(RefusalCode::TransferApprovalsUnavailable)
+            }
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

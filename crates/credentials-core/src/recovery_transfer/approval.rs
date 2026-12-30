@@ -1,5 +1,7 @@
 use super::*;
 use cingulate_statements::{Body, Device, RecoveryTransfer, RecoveryTransferAnswer};
+use p256::ecdsa::{signature::Signer, DerSignature, SigningKey};
+use zeroize::Zeroizing;
 
 pub use cingulate_statements::{EnvelopeError, Statement, StatementError};
 
@@ -102,6 +104,70 @@ pub fn decode_approval_envelope(
     statement: &Statement,
 ) -> Result<RecoveryTransferAnswer, EnvelopeError> {
     RecoveryTransferAnswer::decode_b64url(encoded, statement)
+}
+
+/// A P-256 key for one giving process. There is no storage or registration form.
+/// `SigningKey` zeroizes its scalar on drop.
+pub struct DesktopTransferKey(SigningKey);
+
+impl DesktopTransferKey {
+    pub fn generate() -> Option<Self> {
+        loop {
+            let mut scalar = Zeroizing::new([0; 32]);
+            getrandom::getrandom(scalar.as_mut_slice()).ok()?;
+            if let Ok(key) = SigningKey::from_slice(scalar.as_slice()) {
+                return Some(Self(key));
+            }
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_scalar_for_test(scalar: &[u8; 32]) -> Self {
+        Self(SigningKey::from_slice(scalar).unwrap())
+    }
+
+    pub fn public_key(&self) -> Vec<u8> {
+        self.0
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec()
+    }
+
+    /// Return the original canonical envelope and a DER signature, both in unpadded base64url.
+    pub fn sign_allow(
+        &self,
+        statement: &Statement,
+        issued_at_ms: u64,
+    ) -> Result<(String, String), ContractError> {
+        let fingerprint = sha256(&self.public_key());
+        let envelope = build_desktop_allow_envelope(statement, &fingerprint, issued_at_ms)?;
+        let signature: DerSignature = self.0.sign(&envelope);
+        Ok((
+            URL_SAFE_NO_PAD.encode(envelope),
+            URL_SAFE_NO_PAD.encode(signature.as_bytes()),
+        ))
+    }
+}
+
+fn build_desktop_allow_envelope(
+    statement: &Statement,
+    fingerprint: &str,
+    issued_at_ms: u64,
+) -> Result<Vec<u8>, ContractError> {
+    let card = transfer_card(statement).ok_or(ContractError::Invalid)?;
+    require(
+        wire_time(issued_at_ms) && (card.issued_at_ms..card.expires_at_ms).contains(&issued_at_ms),
+    )?;
+    serde_jcs::to_vec(&serde_json::json!({
+        "v": "ck-vault-recovery-transfer-envelope/v1",
+        "decision": "allow",
+        "device_fingerprint": fingerprint,
+        "issued_at_ms": issued_at_ms,
+        "request_id": card.request_id,
+        "statement_sha256": statement.sha256(),
+    }))
+    .map_err(|_| ContractError::Invalid)
 }
 
 /// Authenticated route and current key supplied by the giver's own eligibility

@@ -374,7 +374,7 @@
     {
       "code": "transfer_no_reader",
       "group": "permission",
-      "about": "Nobody can approve this on the other computer right now. Open Alfonso there, update it if you can, and try again."
+      "about": "Nobody can allow this on the other computer right now. Open Alfonso there and sign in if it asks, or use a phone paired with that computer. Alfonso may need an update."
     },
     {
       "code": "transfer_process_changed",

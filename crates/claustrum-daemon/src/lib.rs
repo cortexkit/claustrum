@@ -2245,6 +2245,7 @@ impl RouteRequest {
             .as_ref()
             .is_ok_and(|r| {
                 r.method == OP_BUS_HUB_TLS_ROTATE
+                    || r.method == approver_key::TRANSFER_ALLOW
                     || transfer_peer::is_op(&r.method)
                     || transfer_local::is_op(&r.method)
             })
@@ -2293,6 +2294,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_status_route::DISCARD
                 | federation::sync_resolve::OP
                 | approver_key::SIGN
+                | approver_key::TRANSFER_ALLOW
                 | approver_key::TAP_SIGN
         ) || login_daemon::Method::parse(&self.method).is_some()
             || transfer_local::is_op(&self.method)
@@ -4646,6 +4648,7 @@ mod tests {
                 "fleet-deny-sign/v1",
                 "approver-sign-lift/v1",
                 "approver-tap-key/v1",
+                "vault-recovery-transfer-local/v1",
                 "recovery-key-transfer/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
@@ -4666,6 +4669,19 @@ mod tests {
                 "secret-edit/v1",
                 "module-secret-set-aside/v1",
             ]
+        );
+    }
+
+    #[test]
+    fn recovery_transfer_allow_manifest_declares_a_mutation() {
+        let operations = test_access::management_operations();
+        let operation = operations
+            .iter()
+            .find(|op| op.name == "approver.transfer_allow")
+            .unwrap();
+        assert_eq!(
+            operation.kind,
+            subc_protocol::manifest::ManagementOperationKind::Mutate
         );
     }
 
@@ -4973,6 +4989,7 @@ mod tests {
             ("approver.key_status", "Show this computer's approval key"),
             ("approver.key_create", "Make this computer's approval key"),
             ("approver.sign", "Sign an approval after Verify it's you"),
+            ("approver.transfer_allow", "Allow a recovery key transfer"),
             ("approver.key_delete", "Delete this computer's approval key"),
             (
                 "approver.tap_key_status",

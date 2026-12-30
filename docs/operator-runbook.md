@@ -3414,8 +3414,10 @@ for the resend rules.
 
 **Import from a connected computer.** Leave the destination vault running and run
 `ck auth recovery-key import --from-other-computer`. Verify it's you when asked here.
-Once the request is filed, answer on a device the giving computer trusts. The command
-names the giving computer as the place to answer if only its desktop can answer.
+Once the request is filed, open Alfonso on the giving computer or answer on a phone
+paired with it. When you allow the card in Alfonso on that computer, its vault asks
+"Verify it's you" there. The command names the giving computer as the place to
+answer if only its desktop can answer.
 It doesn't wait for that answer; check `ck auth status` for the outcome. Leaving the
 command does not cancel the request. If your computers keep different keys, use
 `--expect-id <32 hex>` to select one; the IDs do not tell you which key is newer.
@@ -3429,6 +3431,13 @@ Studio (aaaaaaaa) to Home (cccccccc). Answer on Studio (aaaaaaaa) or on a phone
 connected to it by 30 December, 14:05 UTC+01:00.” The time is shown in this
 computer's time zone. After answering, run `ck auth status` to see whether the
 key was stored.
+
+If nobody can allow the request (`recovery_no_approver`), open Alfonso on the
+giving computer and sign in if it asks, or use a phone paired with that computer.
+Alfonso may need an update. If an older app answers while the card is open, the
+vault may report `transfer_approval_invalid`. It has not given away the key and
+the person has not declined. Update Alfonso or use a paired phone, then start
+again.
 
 During setup, ask whether to import from another computer. Only if the person chooses
 that option, call this command once with `--json`.

@@ -482,14 +482,9 @@ impl Peer<'_> {
         if receipt.state != ReceiptState::Approved {
             return Ok(ReplyKind::Receipt(receipt));
         }
-        let Some(signers) = approval_pass::live_signer_evidence(
-            self.peers,
-            self.store,
-            self.outbound,
-            &current,
-            self.deadline,
-        )
-        .await
+        let Some(signers) =
+            approval_pass::live_signer_evidence(self.peers, self.outbound, &current, self.deadline)
+                .await
         else {
             return Err(Error::Unavailable);
         };
@@ -515,9 +510,6 @@ impl Peer<'_> {
                 if let Err(code) = state
                     .check_live_binding(&key.id, &fence.current)
                     .map_err(|error| error.code)
-                    .and_then(|_| {
-                        signers.check_desktop(&fence.store, &fence.current, &approval.allow.route)
-                    })
                     .and_then(|_| signers.check_phone(&approval.allow.route))
                     .and_then(|_| approval.recheck(&signers.signers, checked_at))
                 {
@@ -539,7 +531,7 @@ impl Peer<'_> {
                         return Err(error);
                     }
                 };
-                // Recheck local registration and the observed roster after the work
+                // Recheck the frozen signer and the observed roster after the work
                 // of sealing and signing, under the same lock that orders cancellation.
                 let final_check = || {
                     #[cfg(test)]
@@ -548,7 +540,6 @@ impl Peer<'_> {
                         &signers.signers,
                         fence.giving.sample().map_err(|error| error.code)?,
                     )?;
-                    signers.check_desktop(&fence.store, &fence.current, &approval.allow.route)?;
                     if Instant::now() >= fence.deadline {
                         return Err(RefusalCode::TransferExpired);
                     }

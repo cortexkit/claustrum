@@ -7,7 +7,7 @@ use super::*;
 const DIR: &str = "tests/fixtures/approver-key-v1";
 const LIFT_DIR: &str = "tests/fixtures/approver-sign-lift-v1";
 const TAP_DIR: &str = "tests/fixtures/approver-tap-key-v1.1";
-const TRANSFER_DIR: &str = "tests/fixtures/recovery-transfer-v1";
+const TRANSFER_DIR: &str = "tests/fixtures/recovery-transfer-allow-v1";
 
 #[derive(Default)]
 struct Recorder(Vec<Value>);
@@ -51,36 +51,121 @@ impl Recorder {
 }
 
 #[tokio::test]
-async fn recovery_transfer_approver_sign_pins_producer_samples() {
+async fn recovery_transfer_allow_pins_producer_samples() {
+    use crate::recovery_transfer::approval_replay::check_readers;
+
     let mut record = Recorder::default();
     let mut f = TransferRig::new().await;
-    let params = params(&f.text);
-    let mut retired = Rig::new(148);
-    retired.create().await;
-    record
-        .call(&mut retired, "no-live-request", SIGN, params.clone())
+    let params = f.allow_params();
+    let other = texts::recovery_transfer(&fingerprint(&f.public_key), "Another receiver");
+    let other = json!({"statement_b64url": URL_SAFE_NO_PAD.encode(&other.statements[0])});
+    let refused = record
+        .call(&mut f.rig, "another-statement", TRANSFER_ALLOW, other)
         .await;
-    let mut extra = params.clone();
-    extra["tap_statement_b64url"] = json!("dGFw");
-    record
-        .call(&mut f.rig, "extra-signing-part", SIGN, extra)
+    assert_eq!(refused["result"], not_signable(Value::Null));
+    let mut padded = params.clone();
+    padded["statement_b64url"] =
+        json!(format!("{}=", params["statement_b64url"].as_str().unwrap()));
+    let refused = record
+        .call(&mut f.rig, "noncanonical-base64url", TRANSFER_ALLOW, padded)
         .await;
-    f.answer(Reply::RouteRefusal("elicitation_not_found".into()));
-    record
-        .call(&mut f.rig, "card-missing", SIGN, params.clone())
+    assert_eq!(refused["result"], not_signable(Value::Null));
+    f.rig
+        .answer_with(no_answer(error_codes::OPERATOR_DECLINED, "person"));
+    let refused = record
+        .call(&mut f.rig, "declined", TRANSFER_ALLOW, params.clone())
         .await;
+    assert_eq!(refused["result"], error("operator_declined", "permanent"));
+    f.rig.answer_with(no_answer(
+        error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
+        "person",
+    ));
+    let refused = record
+        .call(
+            &mut f.rig,
+            "presence-unavailable",
+            TRANSFER_ALLOW,
+            params.clone(),
+        )
+        .await;
+    assert_eq!(
+        refused["result"],
+        error("operator_presence_unavailable", "transient")
+    );
+    f.rig.answer_with(yes_here());
     f.answer(Reply::RouteRefusal("elicitation_not_owner".into()));
-    record
-        .call(&mut f.rig, "approvals-unavailable", SIGN, params.clone())
+    let refused = record
+        .call(
+            &mut f.rig,
+            "approvals-unavailable",
+            TRANSFER_ALLOW,
+            params.clone(),
+        )
         .await;
+    assert_eq!(
+        refused["result"],
+        error("transfer_approvals_unavailable", "transient")
+    );
+    let mut ended = f.pending.clone();
+    ended["state"] = json!("withdrawn");
+    f.answer(Reply::Ok(ended));
+    let refused = record
+        .call(&mut f.rig, "ended-card", TRANSFER_ALLOW, params.clone())
+        .await;
+    assert_eq!(refused["result"], not_signable(Value::Null));
     f.answer(Reply::Ok(f.pending.clone()));
-    let signed = record.call(&mut f.rig, "signed", SIGN, params).await;
-    verified(&signed["result"], &f.text.input, &f.public_key);
+    let signed = record
+        .call(&mut f.rig, "allowed", TRANSFER_ALLOW, params)
+        .await;
+    f.verified_allow(&signed["result"], NOW as u64);
+
+    let desktop = f
+        .rig
+        .surface
+        .recovery_transfer_peers
+        .set_test_transfer_key(&TRANSFER_SCALAR);
+    let roster = json!({"devices":[{"fingerprint":"34".repeat(16),"class":"phone",
+        "approval_key_source":"self","direct_pairing":true,"pairing_id":"synthetic-pairing",
+        "attested_by":"app_attest","approval_public_key_b64url":URL_SAFE_NO_PAD.encode(&f.public_key),
+        "approval_key_fingerprint":desktop.fingerprint} ]});
+    f.stand
+        .set_catalog_modules(vec![json!({"module_id":"cingulate", "state":"running",
+        "capabilities":{"provides":["vault-recovery-transfer/v1","served-time/v1"]}})]);
+    f.stand.answer(
+        support::TARGET_MODULE,
+        "consent.app_features",
+        Reply::Ok(json!({"apps":[{"kind":"phone","lacks":[]},{"kind":"desktop","lacks":[]}]})),
+    );
+    let outbound = f.rig.admin.home().outbound().unwrap();
+    assert_eq!(
+        wait_for_signal(check_readers(outbound, &roster, Some(desktop))).await,
+        Ok(json!({"phone":true,"local_desktop":true}))
+    );
+    let mut feature_questions: Vec<_> = f
+        .stand
+        .ledger()
+        .into_iter()
+        .filter_map(|row| match row {
+            support::Ledger::Request {
+                target,
+                method,
+                params,
+            } if method == "consent.app_features" => {
+                assert_eq!(target, "cingulate");
+                Some(json!({"method": method, "params": params}))
+            }
+            _ => None,
+        })
+        .collect();
+    feature_questions
+        .sort_by_key(|question| question["params"]["local_desktop"].as_bool().unwrap());
+    assert_eq!(feature_questions.len(), 2);
     let cases = json!({
-        "format": "recovery-transfer-approver-sign-v1",
+        "format": "recovery-transfer-allow-v1",
         "public_key_b64url": URL_SAFE_NO_PAD.encode(&f.public_key),
         "key_fingerprint": fingerprint(&f.public_key),
         "cases": record.0,
+        "feature_questions": feature_questions,
     });
     let dir = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -88,11 +173,8 @@ async fn recovery_transfer_approver_sign_pins_producer_samples() {
     ))
     .join(TRANSFER_DIR);
     let bytes = format!("{}\n", serde_json::to_string_pretty(&cases).unwrap());
-    let sums = format!("{}  approver-sign.json\n", fingerprint(bytes.as_bytes()));
-    for (name, bytes) in [
-        ("approver-sign.json", bytes),
-        ("approver-sign.sha256", sums),
-    ] {
+    let sums = format!("{}  cases.json\n", fingerprint(bytes.as_bytes()));
+    for (name, bytes) in [("cases.json", bytes), ("SHA256SUMS", sums)] {
         if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
             fs::write(dir.join(name), bytes).unwrap();
         } else {

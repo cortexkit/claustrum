@@ -10,7 +10,7 @@ use credentials_core::{
         decode_card_statement, offer_display_ids, transfer_card, verify_approval, AnswerAt,
         ApprovalSigner, Endpoint, RefusalCode, Statement, MAX_TRANSFER_CARD_ID_BYTES,
     },
-    store::{approver_key::HeldApproverKey, RecoveryTransferWithdrawal},
+    store::RecoveryTransferWithdrawal,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,6 +28,7 @@ pub(super) fn sha256(bytes: &[u8]) -> String {
 
 pub(super) const KIND: &str = "vault_recovery_transfer";
 pub(super) const FEATURES: [&str; 2] = ["vault-recovery-transfer", "served-time"];
+const LOCAL_FEATURE: &str = "vault-recovery-transfer-local";
 pub(super) const CARD_CAPABILITIES: [&str; 2] = ["vault-recovery-transfer/v1", "served-time/v1"];
 pub(super) const GET_BY_KEY_CAPABILITY: &str = "consent-get-by-key/v1";
 
@@ -84,7 +85,13 @@ struct Phone {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Signers {
     phones: PhoneProofs,
-    desktop: Option<HeldApproverKey>,
+    desktop: Option<DesktopSigner>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DesktopSigner {
+    pub(super) public_key: Vec<u8>,
+    pub(super) fingerprint: String,
 }
 
 fn decode_phone(row: &Value) -> Option<Phone> {
@@ -156,19 +163,16 @@ impl PhoneProofs {
 }
 
 impl Signers {
-    pub(super) fn desktop_fingerprint(&self) -> Option<&str> {
-        self.desktop.as_ref().map(|key| key.fingerprint.as_str())
+    pub(super) fn is_desktop_signer(&self, fingerprint: &str) -> bool {
+        self.desktop
+            .as_ref()
+            .is_some_and(|key| key.fingerprint == fingerprint)
     }
 
-    pub(super) fn from_roster(body: &Value, desktop: Option<HeldApproverKey>) -> Option<Self> {
+    pub(super) fn from_roster(body: &Value, desktop: Option<DesktopSigner>) -> Option<Self> {
         Some(Self {
             phones: PhoneProofs::read(body)?,
-            desktop: desktop.filter(|key| {
-                key.registered
-                    && key.public_key.len() == P256_APPROVAL_PUBLIC_KEY_BYTES
-                    && validate_approval_key(&key.public_key).is_ok()
-                    && key.fingerprint == sha256(&key.public_key)
-            }),
+            desktop,
         })
     }
 
@@ -189,48 +193,33 @@ impl Signers {
         }
     }
 
-    pub(super) fn feature_question(&self) -> Result<Value, RefusalCode> {
-        if (self.phones.0.is_empty() && self.desktop.is_none())
-            || self.phones.0.len() > MAX_TRANSFER_PHONE_DEVICES
-        {
+    pub(super) fn phone_feature_question(&self) -> Result<Value, RefusalCode> {
+        if self.phones.0.is_empty() || self.phones.0.len() > MAX_TRANSFER_PHONE_DEVICES {
             return Err(RefusalCode::TransferNoReader);
         }
-        let mut params = json!({"features": FEATURES, "local_desktop": self.desktop.is_some()});
-        if !self.phones.0.is_empty() {
-            params["devices"] = json!(self.phones.0.keys().collect::<Vec<_>>());
-        }
-        Ok(params)
+        Ok(json!({"features": FEATURES, "local_desktop": false,
+            "devices": self.phones.0.keys().collect::<Vec<_>>() }))
     }
 
-    pub(super) fn answer_at(&self, body: &Value) -> Result<AnswerAt, RefusalCode> {
-        let apps = body
-            .get("apps")
-            .and_then(Value::as_array)
-            .ok_or(RefusalCode::TransferApprovalsUnavailable)?;
-        let mut at = AnswerAt {
-            phone: false,
-            local_desktop: false,
-        };
-        for app in apps {
-            let lacks = app
-                .get("lacks")
-                .and_then(Value::as_array)
-                .ok_or(RefusalCode::TransferApprovalsUnavailable)?;
-            if lacks.iter().any(|entry| !entry.is_string()) {
-                return Err(RefusalCode::TransferApprovalsUnavailable);
-            }
-            if lacks.is_empty() {
-                match app.get("kind").and_then(Value::as_str) {
-                    Some("phone") if !self.phones.0.is_empty() => at.phone = true,
-                    Some("desktop") if self.desktop.is_some() => at.local_desktop = true,
-                    _ => {}
-                }
-            }
+    pub(super) fn desktop_feature_question(&self) -> Option<Value> {
+        self.desktop.as_ref().map(|_| {
+            json!({
+                "features": [FEATURES[0], FEATURES[1], LOCAL_FEATURE],
+                "local_desktop": true,
+            })
+        })
+    }
+
+    pub(super) fn for_filing(mut self, at: &AnswerAt) -> Self {
+        // An eligible phone can open the card later. But Approvals cannot file
+        // a phone list over its limit, even when the desktop can answer.
+        if self.phones.0.len() > MAX_TRANSFER_PHONE_DEVICES {
+            self.phones = PhoneProofs::default();
         }
-        if !(at.phone || at.local_desktop) {
-            return Err(RefusalCode::TransferNoReader);
+        if !at.local_desktop {
+            self.desktop = None;
         }
-        Ok(at)
+        self
     }
 
     pub(super) fn filing(&self, statement: &Statement) -> Payload {
@@ -262,6 +251,21 @@ impl Signers {
             _ => Err(invalid),
         }
     }
+}
+
+pub(super) fn has_reader(body: &Value, kind: &str) -> Option<bool> {
+    if body.get("error").is_some() || body.get("code").is_some() {
+        return None;
+    }
+    let mut found = false;
+    for app in body.get("apps")?.as_array()? {
+        let lacks = app.get("lacks")?.as_array()?;
+        if lacks.iter().any(|entry| !entry.is_string()) {
+            return None;
+        }
+        found |= app.get("kind")?.as_str()? == kind && lacks.is_empty();
+    }
+    Some(found)
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
@@ -550,7 +554,7 @@ mod tests {
     fn a_phone_needs_all_proofs_on_one_current_row_at_admission_and_release() {
         let (row, statement, allow) = phone_approval();
         let frozen = Signers::from_roster(&json!({"devices":[row.clone()]}), None).unwrap();
-        assert!(frozen.feature_question().is_ok());
+        assert!(frozen.phone_feature_question().is_ok());
         let filed = frozen.filing(&statement);
         assert!(allow
             .recheck(&statement, &filed, &frozen, None, NOW as u64)
@@ -620,7 +624,7 @@ mod tests {
         for (label, roster) in refusals {
             let current = Signers::from_roster(&roster, None).unwrap_or_default();
             assert_eq!(
-                current.feature_question(),
+                current.phone_feature_question(),
                 Err(RefusalCode::TransferNoReader),
                 "{label}"
             );
@@ -639,7 +643,7 @@ mod tests {
         // A newly eligible signer was not among those frozen at admission.
         assert!(Signers::default()
             .intersect(&frozen)
-            .feature_question()
+            .phone_feature_question()
             .is_err());
     }
 
@@ -660,6 +664,34 @@ mod tests {
     }
 
     #[test]
+    fn recovery_transfer_desktop_filing_keeps_eligible_phones_unless_over_the_limit() {
+        let (row, statement, _) = phone_approval();
+        let desktop = super::super::desktop_sign::TransferKey::fixed(&[21; 32]);
+        let at = AnswerAt {
+            phone: false,
+            local_desktop: true,
+        };
+        for count in [32, 33] {
+            let devices: Vec<_> = (0..count)
+                .map(|id| {
+                    let mut row = row.clone();
+                    row["fingerprint"] = json!(format!("{id:032x}"));
+                    row
+                })
+                .collect();
+            let signers =
+                Signers::from_roster(&json!({"devices": devices}), Some(desktop.signer.clone()))
+                    .unwrap();
+            let payload = signers.for_filing(&at).filing(&statement);
+            assert!(payload.local_desktop);
+            assert_eq!(
+                payload.eligible_devices.len(),
+                if count == 32 { 32 } else { 0 }
+            );
+        }
+    }
+
+    #[test]
     fn recheck_requires_the_vaults_exact_desktop_signing_proof() {
         let signer = SigningKey::from_slice(&[11; 32]).unwrap();
         let point = signer.verifying_key().to_encoded_point(false);
@@ -668,10 +700,9 @@ mod tests {
             signed_allow(&signer, AnsweredRoute::LocalDesktop {}, &fingerprint);
         let current = Signers::from_roster(
             &json!({"devices":[]}),
-            Some(HeldApproverKey {
+            Some(DesktopSigner {
                 public_key: point.as_bytes().to_vec(),
                 fingerprint: fingerprint.clone(),
-                registered: true,
             }),
         )
         .unwrap();
@@ -687,6 +718,40 @@ mod tests {
         other_envelope.envelope_b64url.push('A');
         assert_eq!(
             recheck(Some(&other_envelope)),
+            Err(RefusalCode::TransferApprovalInvalid)
+        );
+    }
+
+    #[test]
+    fn recovery_transfer_answer_from_an_old_process_is_invalid_even_with_its_proof() {
+        let old = super::super::desktop_sign::TransferKey::fixed(&[11; 32]);
+        let restarted = super::super::desktop_sign::TransferKey::fixed(&[12; 32]);
+        let signer = SigningKey::from_slice(&[11; 32]).unwrap();
+        let (statement, allow) = signed_allow(
+            &signer,
+            AnsweredRoute::LocalDesktop {},
+            &old.signer.fingerprint,
+        );
+        let frozen =
+            Signers::from_roster(&json!({"devices":[]}), Some(old.signer.clone())).unwrap();
+        let current = Signers::from_roster(&json!({"devices":[]}), Some(restarted.signer)).unwrap();
+        let filed = frozen.filing(&statement);
+        let proof = DesktopProof {
+            envelope_b64url: allow.envelope_b64url.clone(),
+            fingerprint: allow.fingerprint.clone(),
+        };
+        assert_eq!(
+            allow.recheck(&statement, &filed, &frozen, Some(&proof), NOW as u64),
+            Ok(())
+        );
+        assert_eq!(
+            allow.recheck(
+                &statement,
+                &filed,
+                &frozen.intersect(&current),
+                Some(&proof),
+                NOW as u64
+            ),
             Err(RefusalCode::TransferApprovalInvalid)
         );
     }

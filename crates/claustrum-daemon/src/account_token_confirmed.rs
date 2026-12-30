@@ -55,6 +55,7 @@ impl Requests {
                 || matches!(
                     body.method.as_str(),
                     crate::approver_key::SIGN
+                        | crate::approver_key::TRANSFER_ALLOW
                         | crate::OP_ADMIN_OP
                         | crate::module_secret::SET_ASIDE
                 )

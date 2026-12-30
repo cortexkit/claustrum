@@ -78,6 +78,11 @@ pub(in crate::recovery_transfer) struct Rig {
 impl Rig {
     pub(in crate::recovery_transfer) async fn new() -> Self {
         let (surface, admin, store, db, root) = scoped_rig_with_db(140);
+        let surface = Arc::new(
+            Arc::into_inner(surface)
+                .unwrap()
+                .with_fleet_record_machine(Some(OWN_BOX)),
+        );
         let admin = Arc::new(
             Arc::into_inner(admin)
                 .unwrap()
@@ -1775,10 +1780,7 @@ async fn recovery_peer_ingress_never_collects_or_retries_a_failed_or_uncertain_a
     }
 }
 
-async fn approve_with_desktop(rig: &Rig, fingerprint: &str) -> RequestBody {
-    use crate::recovery_transfer::desktop_sign::Check;
-    use credentials_core::store::approver_key::TransferText;
-
+async fn file_desktop_card(rig: &Rig) -> (RequestBody, PrivateKey, Value) {
     let mut roster = rig.paired.clone();
     roster["devices"].as_array_mut().unwrap().pop();
     rig.answer_devices("callosum.paired_devices_read", roster);
@@ -1787,50 +1789,207 @@ async fn approve_with_desktop(rig: &Rig, fingerprint: &str) -> RequestBody {
         json!({"apps":[{"kind":"desktop","lacks":[]}]}),
     );
 
-    let (start, _) = start_with_receiving_key(rig, rig.offer().await, 1);
+    let (start, private) = start_with_receiving_key(rig, rig.offer().await, 1);
     let pending = rig.file_card(&start, true).await;
+    let filed = rig
+        .stand
+        .ledger()
+        .into_iter()
+        .find_map(|row| match row {
+            crate::tests::federation_fixture_support::Ledger::Request {
+                method, params, ..
+            } if method == "consent.request" => Some(params),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        filed["vault_recovery_transfer"],
+        pending["vault_recovery_transfer"]
+    );
+    (start, private, pending)
+}
+
+async fn allow_on_desktop(rig: &Rig, pending: &Value) -> Value {
+    use crate::desktop_confirm::{ConfirmFailure, OperatorConfirmation};
+    use subc_protocol::session::{OperatorConfirmReply, OperatorConfirmRequest};
+
+    struct Here;
+    #[async_trait::async_trait]
+    impl OperatorConfirmation for Here {
+        async fn confirm(
+            &self,
+            _: OperatorConfirmRequest,
+        ) -> Result<OperatorConfirmReply, ConfirmFailure> {
+            panic!("the recovery transfer question must be asked at this computer")
+        }
+
+        async fn confirm_here(&self, request: Value) -> Result<Value, ConfirmFailure> {
+            assert_eq!(request["answer_at"], "this_computer");
+            assert_eq!(request["summary"], "Give the recovery key to Studio (222222222222222222222222f1130b7d) from 72cd6e8422c407fb6d098690f1130b7d?");
+            Ok(
+                json!({"op":"operator.confirm", "outcome":"confirmed", "answered_at":"this_computer", "interactive":true}),
+            )
+        }
+    }
+
+    const DESKTOP: u16 = 21;
+    let routes = Arc::new(crate::RouteEpochs::default());
+    routes.install(DESKTOP, 1);
+    rig.admin.record_connector_bind(
+        DESKTOP,
+        1,
+        Principal::Direct,
+        "",
+        Some("alfonso-desktop".into()),
+        None,
+        None,
+        None,
+    );
+    rig.admin.attach_desktop_confirmation(Arc::new(Here));
     rig.answer_devices("consent.get", pending.clone());
-    let envelope = allow_envelope(&pending, fingerprint, TEST_WALL);
-    let text = TransferText::read(
-        URL_SAFE_NO_PAD.decode(&envelope).unwrap(),
-        decode_card_statement(
-            pending["vault_recovery_transfer"]["statement_b64url"]
-                .as_str()
-                .unwrap(),
-        )
+    let (route, mut replies) = mpsc::channel(1);
+    let (control, _) = mpsc::channel(1);
+    let frame = Frame::build_with_version(
+        crate::PROTOCOL_VERSION,
+        FrameType::Request,
+        crate::control_flags(),
+        DESKTOP,
+        1,
+        1,
+        serde_json::to_vec(&json!({
+            "method":crate::approver_key::TRANSFER_ALLOW,
+            "params":{"statement_b64url":pending["vault_recovery_transfer"]["statement_b64url"]},
+        }))
         .unwrap(),
     )
     .unwrap();
-    let check = wait_for_signal(Check::begin(
-        rig.surface.recovery_transfer_peers.clone(),
-        rig.admin.home().outbound().cloned(),
-        rig.store.clone(),
-        OWN_BOX.into(),
-        text,
-    ))
+    crate::handle_frame(
+        frame,
+        &crate::Egress { route, control },
+        &rig.surface,
+        &rig.admin,
+        &routes,
+    )
     .await
     .unwrap();
-    assert_eq!(check.question(), "Give the recovery key to Studio (222222222222222222222222f1130b7d) from 72cd6e8422c407fb6d098690f1130b7d?");
-    // Complete the test's local confirmation through the same fresh pending
-    // card read, registered signer and exact proof used by approver.sign.
-    let signature = wait_for_signal(check.sign(|| true)).await.unwrap();
-    let answer = settled(
-        pending,
-        json!({"kind":"local_desktop"}),
-        &envelope,
-        &signature,
+    let reply = wait_for_signal(replies.recv()).await.unwrap();
+    assert_eq!(reply.header.ty, FrameType::Response);
+    serde_json::from_slice::<Value>(&reply.body).unwrap()["result"].clone()
+}
+
+async fn submit_desktop_answer(rig: &Rig, pending: Value, signed: Value, features: &[&str]) {
+    let record = Arc::new(std::sync::Mutex::new(pending));
+    rig.stand.answer(
+        TARGET_MODULE,
+        "consent.answer",
+        Reply::Handler(Responder(Arc::new(move |params| {
+            let mut record = record.lock().unwrap();
+            assert_eq!(params["elicitationId"], record["elicitation_id"]);
+            assert_eq!(params["choiceId"], "allow");
+            assert_eq!(record["state"], "pending");
+            let statement = decode_card_statement(
+                record["vault_recovery_transfer"]["statement_b64url"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            let envelope = params["envelope_b64url"].as_str().unwrap();
+            credentials_core::recovery_transfer::decode_approval_envelope(envelope, &statement)
+                .unwrap();
+            let signature = URL_SAFE_NO_PAD
+                .decode(params["signature_b64url"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(
+                p256::ecdsa::Signature::from_der(&signature)
+                    .unwrap()
+                    .to_der()
+                    .as_bytes(),
+                signature
+            );
+            *record = settled(
+                record.clone(),
+                json!({"kind":"local_desktop"}),
+                envelope,
+                &signature,
+            );
+            Box::pin(std::future::ready(Reply::Ok(record.clone())))
+        }))),
     );
+    let app = OutboundClient::for_daemon(
+        rig.stand.connection_file(),
+        "alfonso-desktop",
+        Some("desktop-answer"),
+    );
+    let answer = wait_for_signal(crate::access_cingulate::Cingulate::new(&app).transfer_call(
+        "consent.answer", json!({"elicitationId": BOUND_CARD, "choiceId":"allow", "clientFeatures":features,
+            "envelope_b64url": signed["envelope_b64url"], "signature_b64url": signed["signature_b64url"]}),
+        Instant::now() + HOME_OP_DEADLINE,
+    )).await.unwrap();
+    assert_eq!(answer["envelope_b64url"], signed["envelope_b64url"]);
+    assert_eq!(answer["signature_b64url"], signed["signature_b64url"]);
     observe_answer(rig, answer, true).await;
-    assert_eq!(rig.giving_state(), "approved");
-    start
 }
 
 #[tokio::test]
-async fn recovery_peer_ingress_desktop_envelope_proof_and_audit_use_the_uncompressed_point() {
+async fn recovery_peer_ingress_desktop_transfer_allow_through_approvals_releases_once() {
     const FINGERPRINT: &str = "698bea63dc44a344663ff1429aea10842df27b6b991ef25866b2c6c02cdcc5be";
     let rig = Rig::new().await;
-    assert_eq!(rig.register_desktop_key(1), FINGERPRINT);
-    let start = approve_with_desktop(&rig, FINGERPRINT).await;
+    let mut scalar = [0; 32];
+    scalar[31] = 1;
+    assert_eq!(
+        rig.surface
+            .recovery_transfer_peers
+            .set_test_transfer_key(&scalar)
+            .fingerprint,
+        FINGERPRINT
+    );
+    assert!(rig.store.approver_key(OWN_BOX).unwrap().is_none());
+    let (start, private, pending) = file_desktop_card(&rig).await;
+    let signed = allow_on_desktop(&rig, &pending).await;
+    submit_desktop_answer(
+        &rig,
+        pending,
+        signed,
+        &[
+            "vault-recovery-transfer",
+            "served-time",
+            "vault-recovery-transfer-local",
+        ],
+    )
+    .await;
+    assert_eq!(rig.giving_state(), "approved");
+    let reply = rig.collect(&start).await;
+    let PeerReply::Kind(reply) = PeerReply::decode(&serde_json::to_vec(&reply).unwrap()).unwrap()
+    else {
+        panic!("expected a sealed reply");
+    };
+    let ReplyKind::Sealed(sealed) = *reply else {
+        panic!("expected a sealed reply");
+    };
+    let plaintext = sync_seal::open(
+        &private,
+        &URL_SAFE_NO_PAD
+            .decode(&sealed.encapsulation_b64url)
+            .unwrap(),
+        &URL_SAFE_NO_PAD.decode(&sealed.ciphertext_b64url).unwrap(),
+        &sealed.context.aad().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        plaintext.as_ref() == [9; 32],
+        "did not release the requested fixture key"
+    );
+    let ack = rig
+        .call(
+            CALLER,
+            OP_RECOVERY_KEY_REQUEST,
+            rig.sign(&control(&start, MutationAction::Ack)),
+        )
+        .await;
+    assert_eq!(ack["state"], "delivered");
+    let repeated = rig.collect(&start).await;
+    assert_ne!(repeated["kind"], "sealed");
+    assert!(repeated.get("context").is_none());
     let rows = rig.transfer_rows();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].credential_id.as_deref(), Some(format!(
@@ -1841,19 +2000,31 @@ async fn recovery_peer_ingress_desktop_envelope_proof_and_audit_use_the_uncompre
 }
 
 #[tokio::test]
-async fn recovery_peer_ingress_rejects_a_replaced_registered_desktop_key_at_release() {
+async fn recovery_peer_ingress_rejects_an_old_app_answer_as_invalid_not_declined() {
+    use p256::ecdsa::signature::Signer as _;
     let rig = Rig::new().await;
     let original = rig.register_desktop_key(1);
-    let start = approve_with_desktop(&rig, &original).await;
-    let refused = rig
-        .at_fence(FencePoint::Release, rig.collect(&start), || {
-            rig.store.delete_approver_key(TEST_WALL).unwrap();
-            assert_ne!(rig.register_desktop_key(2), original);
-        })
-        .await;
-    assert_eq!(code(&refused), "transfer_approval_invalid");
+    let (start, _, pending) = file_desktop_card(&rig).await;
+    let envelope = allow_envelope(&pending, &original, TEST_WALL);
+    let mut scalar = [0; 32];
+    scalar[31] = 1;
+    let key = p256::ecdsa::SigningKey::from_slice(&scalar).unwrap();
+    let signature: p256::ecdsa::DerSignature =
+        key.sign(&URL_SAFE_NO_PAD.decode(&envelope).unwrap());
+    submit_desktop_answer(
+        &rig,
+        pending,
+        json!({"envelope_b64url":envelope,
+        "signature_b64url":URL_SAFE_NO_PAD.encode(signature.as_bytes())}),
+        &["vault-recovery-transfer", "served-time"],
+    )
+    .await;
+    assert_eq!(rig.giving_state(), "failed");
+    let refused = rig.collect(&start).await;
+    assert_eq!(refused["state"], "failed");
+    assert_eq!(refused["reason"], "transfer_approval_invalid");
     assert!(refused.get("context").is_none());
-    assert_eq!(rig.transfer_rows().len(), 1);
+    assert!(rig.transfer_rows().is_empty());
 }
 
 #[tokio::test]

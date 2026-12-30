@@ -526,6 +526,7 @@ fn recovery_transfer_status_explains_failed_interrupted_and_declined_requests() 
     let vault = Vault::with_source("transfer-status-next", true);
     for (state, code, sentence, ask_again) in [
         ("failed", "store_error", "The vault couldn't read or save the data it needed. Run `ck doctor` before trying again. (store_error)", false),
+        ("failed", "transfer_approval_invalid", "The vault on the other computer couldn't verify the approval. Check that the device you're using to approve is still connected there and try again. (transfer_approval_invalid)", false),
         ("interrupted", "recovery_transfer_interrupted", "The vault restarted before the request finished.", true),
         ("declined", "recovery_transfer_declined", "The request was declined. Nothing changed on this computer.", true),
     ] {

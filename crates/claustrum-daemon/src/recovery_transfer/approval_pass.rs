@@ -17,8 +17,8 @@ use crate::{
 
 use super::{
     approvals::{
-        card_id, giving_question, AnsweredRoute, Record, Signers, State, CARD_CAPABILITIES,
-        GET_BY_KEY_CAPABILITY, KIND,
+        card_id, giving_question, has_reader, AnsweredRoute, Record, Signers, State,
+        CARD_CAPABILITIES, GET_BY_KEY_CAPABILITY, KIND,
     },
     clock::TimeSample,
     giving::{
@@ -209,7 +209,13 @@ impl Pass {
         else {
             return;
         };
-        if job.prepared.signers.intersect(&after_features.signers) != signers {
+        if job
+            .prepared
+            .signers
+            .intersect(&after_features.signers)
+            .for_filing(&at)
+            != signers.for_filing(&at)
+        {
             self.fail(&job, RefusalCode::TransferNoReader).await;
             return;
         }
@@ -396,7 +402,6 @@ impl Pass {
                 .peers
                 .check_current(&self.store, &self.outbound, Side::Giver, frozen)
                 .map_err(evidence_refusal)
-                .and_then(|_| signers.check_desktop(&self.store, frozen, &claim.route))
                 .and_then(|_| check(state)),
             Ok(Err(code)) => Err(code),
             Err(_) => Err(RefusalCode::StoreError),
@@ -448,7 +453,7 @@ impl Pass {
                 return None;
             }
         }
-        live_signer_evidence(&self.peers, &self.store, &self.outbound, frozen, deadline).await
+        live_signer_evidence(&self.peers, &self.outbound, frozen, deadline).await
     }
 
     fn is_orphan(&self, id: &str) -> Option<bool> {
@@ -588,9 +593,10 @@ pub(super) async fn admission(
     frozen: Candidate,
     deadline: Instant,
 ) -> Result<Admission, RefusalCode> {
-    let signers = live_signers(peers, store, outbound, &frozen, deadline)
+    let signers = live_signer_evidence(peers, outbound, &frozen, deadline)
         .await
-        .ok_or(RefusalCode::TransferApprovalsUnavailable)?;
+        .ok_or(RefusalCode::TransferApprovalsUnavailable)?
+        .signers;
     readers(outbound, &signers, deadline).await?;
     let (checked_peers, checked_store, checked_client, checked_candidate) = (
         Arc::clone(peers),
@@ -683,13 +689,33 @@ pub(super) async fn readers(
     signers: &Signers,
     deadline: Instant,
 ) -> Result<AnswerAt, RefusalCode> {
-    let params = signers.feature_question()?;
+    let phone = signers.phone_feature_question().ok();
+    let desktop = signers.desktop_feature_question();
+    if phone.is_none() && desktop.is_none() {
+        return Err(RefusalCode::TransferNoReader);
+    }
     require_capabilities(outbound, deadline, &CARD_CAPABILITIES).await?;
-    let reply = Cingulate::new(outbound)
-        .transfer_call("consent.app_features", params, deadline)
-        .await
-        .map_err(|_| RefusalCode::TransferApprovalsUnavailable)?;
-    signers.answer_at(&reply)
+    let read = async |params: Option<Value>, kind: &str| {
+        let Some(params) = params else {
+            return Some(false);
+        };
+        let reply = Cingulate::new(outbound)
+            .transfer_call("consent.app_features", params, deadline)
+            .await
+            .ok()?;
+        has_reader(&reply, kind)
+    };
+    let (phone, desktop) = tokio::join!(read(phone, "phone"), read(desktop, "desktop"));
+    if phone == Some(true) || desktop == Some(true) {
+        Ok(AnswerAt {
+            phone: phone == Some(true),
+            local_desktop: desktop == Some(true),
+        })
+    } else if phone.is_none() || desktop.is_none() {
+        Err(RefusalCode::TransferApprovalsUnavailable)
+    } else {
+        Err(RefusalCode::TransferNoReader)
+    }
 }
 
 pub(super) struct SignerEvidence {
@@ -715,79 +741,31 @@ impl SignerEvidence {
             .then_some(())
             .ok_or(unavailable)
     }
-
-    pub(super) fn check_desktop(
-        &self,
-        store: &EncryptedStore,
-        candidate: &Candidate,
-        route: &AnsweredRoute,
-    ) -> Result<(), RefusalCode> {
-        if matches!(route, AnsweredRoute::Phone { .. }) {
-            return Ok(());
-        }
-        let current = store
-            .approver_key(&candidate.own().machine_id)
-            .map_err(|_| RefusalCode::StoreError)?;
-        if current.as_ref().is_some_and(|key| {
-            key.registered && Some(key.fingerprint.as_str()) == self.signers.desktop_fingerprint()
-        }) {
-            Ok(())
-        } else {
-            Err(RefusalCode::TransferApprovalInvalid)
-        }
-    }
-}
-
-pub(super) async fn live_signers(
-    peers: &PeerEvidence,
-    store: &Arc<EncryptedStore>,
-    outbound: &OutboundClient,
-    candidate: &Candidate,
-    deadline: Instant,
-) -> Option<Signers> {
-    live_signer_evidence(peers, store, outbound, candidate, deadline)
-        .await
-        .map(|evidence| evidence.signers)
 }
 
 pub(super) async fn live_signer_evidence(
     peers: &PeerEvidence,
-    store: &Arc<EncryptedStore>,
     outbound: &OutboundClient,
     candidate: &Candidate,
     deadline: Instant,
 ) -> Option<SignerEvidence> {
     let opening = outbound.route_opening("callosum")?;
     let (observed, revision) = peers.phone_proof_fence();
-    let roster = async {
-        let body = callosum_lookup(Some(outbound), "callosum.paired_devices_read", deadline)
-            .await
-            .ok();
-        let same_opening = outbound.route_opening("callosum").as_ref() == Some(&opening);
-        // Consume pairing evidence when the read arrives, not after the separate key read.
-        let checked = peers.check_pairing_read_at(
-            if same_opening { body.clone() } else { None },
-            Some(&revision),
-        )??;
-        Some((body?, checked))
-    };
-    let checked = Arc::clone(store);
-    let machine = candidate.own().machine_id.clone();
-    let local = async move {
-        tokio::time::timeout_at(
-            deadline,
-            tokio::task::spawn_blocking(move || checked.approver_key(&machine)),
-        )
+    let roster = callosum_lookup(Some(outbound), "callosum.paired_devices_read", deadline)
         .await
-        .ok()?
-        .ok()?
-        .ok()
+        .ok();
+    let same_opening = outbound.route_opening("callosum").as_ref() == Some(&opening);
+    let checked = peers.check_pairing_read_at(
+        if same_opening { roster.clone() } else { None },
+        Some(&revision),
+    )??;
+    let local = if giving_question(candidate.own(), candidate.peer()).is_some() {
+        Some(peers.transfer_key()?.signer.clone())
+    } else {
+        None
     };
-    let (roster, local) = tokio::join!(roster, local);
-    let (roster, checked) = roster?;
-    let local = local?.filter(|_| giving_question(candidate.own(), candidate.peer()).is_some());
     Some(SignerEvidence {
-        signers: Signers::from_roster(&roster, local)?,
+        signers: Signers::from_roster(&roster?, local)?,
         observed: Some((observed, checked)),
     })
 }

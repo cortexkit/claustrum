@@ -30,7 +30,6 @@ use crate::{
     federation::{valid_member_id, MEMBER_ID_PREFIX, SELF_MEMBER_SETTING},
     fleet_record_guard::SECRET_ACTIONS,
     recovery::passkey_phone,
-    recovery_transfer::{decode_approval_envelope, transfer_card, Statement},
     store::{
         access_approval::parse_desktop_access_envelope,
         access_request::AccessStatement,
@@ -103,52 +102,6 @@ pub struct ApprovalText {
     pub tap_statement: Option<Vec<u8>>,
     /// For a `fleet-deny-lift/v1` record only: what it names by id and digest, in its order.
     pub denies: Option<Vec<LiftedDocuments>>,
-}
-
-/// A recovery transfer envelope is never a tap, batch or general approval text.
-/// Reading one proves only the shape and the statement binding; the giver still
-/// has to check that it owns the open request and that the local signer is eligible.
-pub struct TransferText {
-    input: Vec<u8>,
-    statement: Statement,
-    fingerprint: String,
-    issued_at_ms: u64,
-}
-
-impl TransferText {
-    /// Read the original envelope against its one original statement.
-    pub fn read(input: Vec<u8>, statement: Statement) -> Option<Self> {
-        use cingulate_statements::Device;
-
-        transfer_card(&statement)?;
-        let answer =
-            decode_approval_envelope(&BASE64_URL_SAFE_NO_PAD.encode(&input), &statement).ok()?;
-        let Device::ApprovalKey(fingerprint) = answer.device() else {
-            return None;
-        };
-        Some(Self {
-            input,
-            statement,
-            fingerprint: fingerprint.to_owned(),
-            issued_at_ms: answer.issued_at_ms,
-        })
-    }
-
-    pub fn bytes(&self) -> &[u8] {
-        &self.input
-    }
-
-    pub fn statement(&self) -> &Statement {
-        &self.statement
-    }
-
-    pub fn fingerprint(&self) -> &str {
-        &self.fingerprint
-    }
-
-    pub fn issued_at_ms(&self) -> u64 {
-        self.issued_at_ms
-    }
 }
 
 /// A `fleet-deny/v1` record that a lift ends, and the payload that says what it forbids.

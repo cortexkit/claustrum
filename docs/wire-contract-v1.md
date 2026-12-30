@@ -4667,8 +4667,37 @@ and end against the signed request's span and end, not the receiver's wall
 clock. The card's issue time is in the giver's clock. Device approval signatures
 are separate from all signatures above: strictly decode the Cingulate statement
 and envelope, and verify P-256 DER over the original envelope bytes against the
-eligible signer's current key. Neither a valid signature nor a receipt alone
+eligible signer's current key: the attested approval key of a directly paired
+phone, or the giving vault's process-only transfer key. Neither a valid signature nor a receipt alone
 proves that a request is live or approval is authorized.
+
+The giver asks Approvals `consent.app_features` separately, in parallel within
+one deadline. For phones it sends `features:["vault-recovery-transfer","served-time"]`,
+`local_desktop:false` and `devices` listing eligible paired phones, if any. For
+Alfonso on the giving computer it adds `"vault-recovery-transfer-local"` to
+those features, sets `local_desktop:true` and omits `devices`. A reader counts
+only for its own route with an empty `lacks` list. One unreadable reply does not
+hide a reader found in the other. When neither route has a reader, an unreadable
+reply gives `transfer_approvals_unavailable`; otherwise the giver reports
+`transfer_no_reader` (`recovery_no_approver` in the terminal). Open Alfonso on
+the giving computer, sign in if asked, or use a phone paired with that computer.
+Alfonso may need an update. The desktop does not need a registered approval key.
+An eligible paired phone stays named on the card even if it is not ready yet.
+If the phone list exceeds the limit of 32 devices, the giver can file for a
+ready desktop alone.
+
+A desktop allow must be made with [`approver.transfer_allow`](#allowing-a-recovery-key-transfer-here)
+and must match the signing proof retained by this giving process. Approvals can
+settle the card first with an older app's answer, but the vault refuses that
+signature with `transfer_approval_invalid`, not a decline, and releases nothing.
+Start a new request to try again. The same receipt, pairing and generation
+checks apply until delivery is acknowledged. The approval audit row names the
+transfer signer's fingerprint for a desktop answer.
+
+Giving requests and signing proofs do not survive restart. The receiver's next
+call for the old process is refused with `transfer_process_changed`, and the
+reopened giver uses its saved cleanup obligations to find and withdraw pending
+orphan cards. A restart does not undo a key already kept by the receiver.
 
 See `crates/credentials-module/tests/fixtures/recovery-transfer-v1/` for written
 peer message and time samples. They do not establish that recovery transfer is
@@ -12085,7 +12114,6 @@ once after the answer. It accepts:
 | `fleet-signature/v1`: the signing input of one `fleet-deny-lift/v1` record, with the same signer | the lift's canonical bytes | absent; [`denies`](#taking-back-a-lasting-dont-allow) stands beside it | absent |
 | `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
 | `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
-| `ck-vault-recovery-transfer-envelope/v1` | the one original transfer statement | absent | absent |
 | `ck-tap-key/v1`: the statement about [the key for everyday permissions](#the-key-for-everyday-permissions) | the same bytes as `input` | absent | absent |
 
 To sign a [v3 delete](#deleting-a-password-saved-on-another-computer), supply the
@@ -12095,21 +12123,6 @@ approved with a tap. The vault validates the exact bytes before looking up the
 target's display name, renders [the delete question](#confirming-a-delete-on-another-computer),
 and signs those same bytes. This doesn't change which fingerprint the key can
 sign for or which fingerprint a paired route accepts.
-
-**Giving a recovery key.** Supply the exact canonical transfer envelope as
-`input_b64url`, not a digest or prefixed signing input, and only its original
-statement in `statements_b64url`. All optional members must be absent. The
-envelope names the SHA-256 fingerprint of the vault-held key's raw uncompressed
-65-byte public point. The vault asks at the giving computer only for a matching
-pending request in this process. The question uses the receiving computer's
-name and ID, with both full IDs if their suffixes collide. After confirmation,
-the vault itself reads the bound card by ID. The exact card must still be
-pending and the read must be less than 1,500 ms old when signing. A missing,
-settled or replaced card, an ineligible signer, a request that has ended or any
-extra signing part gives permanent `text_not_signable`. A failed or late read
-other than `elicitation_not_found` gives transient
-`transfer_approvals_unavailable`. Success replies only with `signature_b64url`
-and does not authorize or send a recovery key.
 
 **One card, one check.** For a card with several signed things the person answers
 once and the vault signs once, over the [list text](#one-signature-for-a-whole-card)
@@ -12186,6 +12199,50 @@ row; a signature's row holds the SHA-256 of `input`.
 
 Producer samples:
 [`approver-key-v1`](../crates/credentials-module/tests/fixtures/approver-key-v1/).
+
+#### Allowing a recovery key transfer here
+
+The `vault-recovery-transfer-local/v1` capability advertises the mutation
+`approver.transfer_allow`. It uses the same direct, unscoped, stamped Alfonso
+route as `approver.sign`; every other route gets uniform `not_found` before
+the parameters are read. It takes exactly `{statement_b64url}`, the original
+canonical, unpadded base64url transfer statement. Missing, mistyped, duplicate
+or unknown parameter fields give `invalid_params`. A transfer statement is not
+signable with `approver.sign`, even on a computer where the vault holds the
+desktop approval key.
+
+For a matching pending request in this process, the vault uses the same local
+"Verify it's you" confirmation described above. The transfer question uses
+the receiving computer's name and ID, with both full IDs if their suffixes
+collide. After the answer, the vault reads the exact bound card by ID from
+Approvals. The card must still be pending and the read must be less than
+1,500 ms old when signing. The request, pairing and vault generation must
+still match.
+
+The vault builds a canonical `ck-vault-recovery-transfer-envelope/v1` with
+`decision:"allow"`, the exact request and statement binding, and `issued_at_ms`
+from its own clock after the answer. `device_fingerprint` is the lower-case
+64-hex SHA-256 of the process key's uncompressed 65-byte P-256 public point.
+The vault makes the key as needed. Its private half exists only in memory,
+is zeroized on drop and is never registered or logged. A successful reply
+is `{envelope_b64url,signature_b64url}`, with unpadded base64url of the original
+envelope and its minimal DER ECDSA signature. Alfonso sends both unchanged to
+`consent.answer`. The signing call itself does not release a recovery key.
+
+| Code | Class | When |
+|---|---|---|
+| `text_not_signable` | permanent | The statement is not the exact pending request for this route, the card is missing, replaced or settled, or the request has ended or changed |
+| `operator_declined` | permanent | The person said no |
+| `account_password_missing` | permanent | This computer has no account password for "Verify it's you" |
+| `operator_presence_unavailable` | transient | No usable answer from a person here |
+| `transfer_approvals_unavailable` | transient | A failed or late Approvals read, other than `elicitation_not_found` |
+| `store_error` | transient | The vault could not read or check its store |
+
+The operation does not use a held approver key, so `approver_key_missing`
+does not apply. See the
+[producer recordings](../crates/credentials-module/tests/fixtures/recovery-transfer-allow-v1/).
+The `approver-sign.json` example in `recovery-transfer-v1` records the former
+desktop path; it is not an example of a current transfer approval.
 
 #### Taking back a lasting "Don't allow"
 
@@ -13804,8 +13861,9 @@ and does not clear an unreadable retained list.
 Use the daemon-stamped, unscoped `operator_app:alfonso-desktop` route. These
 methods are also authenticated direct `admin.op` operations with `v:2`: sign
 the exact operation body with `op` and `v` beside the method's parameters.
-None of the methods has an offline form or changes `recovery.status`. The
-capability also covers the transfer text accepted by `approver.sign`.
+None of the methods has an offline form or changes `recovery.status`. To handle
+the card on the giving computer, Alfonso uses the separate
+[`vault-recovery-transfer-local/v1`](#allowing-a-recovery-key-transfer-here) capability.
 
 **Status.** Send `{}` to read `{boot_id,offers,offers_reason,known,conflict,transfer,giving,progress}`.
 Each offer is `{sender,receiver,recovery_key_id}` and offers are ordered by the
@@ -13922,7 +13980,7 @@ explanation apply only to start.
 | `transfer_expired` | `permanent` | start | sender | no | The peer found that the transfer deadline had passed. |
 | `transfer_key_unavailable` | `permanent` | start | sender | no | The peer cannot provide the requested recovery key. |
 | `transfer_name_unusable` | `permanent` | start | sender | no | The offered name cannot be used to form the local confirmation question. |
-| `transfer_no_reader` | `permanent` | start | sender | no | The peer has no eligible way for a person to answer its approval question. |
+| `transfer_no_reader` | `permanent` | start | sender | no | No supported Alfonso is open on the giving computer and no eligible paired phone can answer. |
 | `transfer_process_changed` | `permanent` | start | sender | no | The peer does not recognize the selected vault process. |
 | `transfer_receiver_busy` | `transient` | start | sender | no | The sender already has a live reservation for this receiver and supplies an earliest retry time. |
 | `transfer_reply_invalid` | `permanent` | start | sender | no | The sender's reply could not be decoded or did not match the selected offer. |

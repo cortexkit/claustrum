@@ -6,7 +6,9 @@ use std::sync::{
 };
 
 use credentials_core::{
-    recovery_transfer::{decode_card_statement, transfer_card, Endpoint, RefusalCode, RequestBody},
+    recovery_transfer::{
+        decode_card_statement, transfer_card, AnswerAt, Endpoint, RefusalCode, RequestBody,
+    },
     store::{approver_key::HeldApproverKey, EncryptedStore, RecoveryTransferWithdrawal},
 };
 use serde_json::{json, Value};
@@ -20,7 +22,8 @@ use crate::{
     federation::OutboundClient,
     recovery_transfer::{
         approval_pass::{readers, Pass},
-        approvals::{DesktopProof, Signers},
+        approvals::{DesktopProof, DesktopSigner, Signers},
+        desktop_sign::TransferKey,
     },
 };
 
@@ -45,6 +48,17 @@ impl GivingService {
 }
 
 impl crate::recovery_transfer::PeerEvidence {
+    pub(crate) fn set_test_transfer_key(&self, scalar: &[u8; 32]) -> HeldApproverKey {
+        let key = TransferKey::fixed(scalar);
+        let public = HeldApproverKey {
+            public_key: key.signer.public_key.clone(),
+            fingerprint: key.signer.fingerprint.clone(),
+            registered: true,
+        };
+        *self.transfer_key.lock().unwrap() = Some(Arc::new(key));
+        public
+    }
+
     pub(crate) fn use_test_wall(&self, wall_ms: u64) {
         let giving = Arc::new(GivingService {
             state: Mutex::new(Giving::new("42".repeat(16))),
@@ -160,7 +174,7 @@ impl Replay {
             issued_at_ms: times.issued_at_ms,
             expires_at_ms: times.expires_at_ms,
         };
-        let signers = Signers::from_roster(roster, desktop).unwrap();
+        let signers = Signers::from_roster(roster, replay_desktop(desktop)).unwrap();
         let current = Arc::new(Mutex::new(signers.clone()));
         let service = Arc::new(GivingService {
             state: Mutex::new(giving),
@@ -196,7 +210,8 @@ impl Replay {
     }
 
     pub(crate) fn set_current(&self, roster: &Value, desktop: Option<HeldApproverKey>) {
-        *self.current.lock().unwrap() = Signers::from_roster(roster, desktop).unwrap();
+        *self.current.lock().unwrap() =
+            Signers::from_roster(roster, replay_desktop(desktop)).unwrap();
     }
 
     pub(crate) fn clock(&self, wall_ms: u64) {
@@ -294,7 +309,11 @@ impl Replay {
             .with_giving(|giving, now| {
                 let job = giving.approval_jobs(now).pop().unwrap();
                 let signers = &job.prepared.signers;
-                let at = signers.answer_at(&json!({"apps":[{"kind":"phone","lacks":[]},{"kind":"desktop","lacks":[]}]})).unwrap();
+                let payload = &expected["vault_recovery_transfer"];
+                let at = AnswerAt {
+                    phone: !payload["eligible_devices"].as_array().unwrap().is_empty(),
+                    local_desktop: payload["local_desktop"].as_bool().unwrap(),
+                };
                 let sent = giving.record_filing(store, &job, signers, at, now)?;
                 let Step::Recover(filed) = sent.step else {
                     panic!("expected a single filing")
@@ -321,10 +340,19 @@ impl Replay {
     }
 }
 
+fn replay_desktop(desktop: Option<HeldApproverKey>) -> Option<DesktopSigner> {
+    desktop
+        .filter(|key| key.registered)
+        .map(|key| DesktopSigner {
+            public_key: key.public_key,
+            fingerprint: key.fingerprint,
+        })
+}
+
 pub(crate) fn feature_question(roster: &Value) -> Result<Value, RefusalCode> {
     Signers::from_roster(roster, None)
         .ok_or(RefusalCode::TransferNoReader)?
-        .feature_question()
+        .phone_feature_question()
 }
 
 pub(crate) async fn check_readers(
@@ -332,7 +360,8 @@ pub(crate) async fn check_readers(
     roster: &Value,
     desktop: Option<HeldApproverKey>,
 ) -> Result<Value, RefusalCode> {
-    let signers = Signers::from_roster(roster, desktop).ok_or(RefusalCode::TransferNoReader)?;
+    let signers = Signers::from_roster(roster, replay_desktop(desktop))
+        .ok_or(RefusalCode::TransferNoReader)?;
     readers(
         outbound,
         &signers,

@@ -1107,7 +1107,7 @@ fn check_mark(
         return Ok(Err(not_found()));
     }
     let marked = if secret {
-        store.check_secret_this_computer_only_target(name, Some(incarnation), keep)
+        store.check_secret_this_computer_only_target(name, None, keep)
     } else {
         store.check_this_computer_only_target(name, None)
     };

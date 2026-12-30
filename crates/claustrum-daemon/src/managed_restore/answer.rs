@@ -9,7 +9,7 @@ use credentials_core::{
 };
 
 use super::refusal::Refusal;
-use crate::causes::fact;
+use crate::causes::{code, fact};
 
 #[cfg(test)]
 #[path = "answer_tests.rs"]
@@ -65,10 +65,10 @@ fn placed_from_totals(totals: RestoreTotals) -> Result<Answer, Refusal> {
     };
     let mut answer = credentials_answer(result, restored, sentence);
     for (code, count) in [
-        ("restore_sign_in_again", totals.sign_in_again),
-        ("restore_chat_key_conflict", totals.chat_key_conflict),
-        ("restore_unreadable", totals.unreadable),
-        ("restore_not_accepted", totals.not_accepted),
+        (code!("restore_sign_in_again"), totals.sign_in_again),
+        (code!("restore_chat_key_conflict"), totals.chat_key_conflict),
+        (code!("restore_unreadable"), totals.unreadable),
+        (code!("restore_not_accepted"), totals.not_accepted),
     ] {
         if count != 0 {
             let cause = fact(code).with_value("count", Value::count(count));

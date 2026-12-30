@@ -896,7 +896,7 @@ async fn serve_roaming_refusal(
             metrics: Some(json!({ "storeReadable": false })),
             summary: Some(summary.clone()),
         },
-        ["vault_in_roaming_folder"],
+        [causes::code!("vault_in_roaming_folder")],
     ))
     .map_err(ModuleError::Json)?;
     let mut error = ErrorBody::new("vault_in_roaming_folder", summary);

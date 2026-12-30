@@ -11,7 +11,7 @@ use credentials_core::{
     store::{RestoreError, RestoreSourceError},
 };
 
-use crate::causes::fact;
+use crate::causes::{code, fact};
 
 /// A refused operation that retains neither its inputs nor its underlying errors.
 #[derive(Debug)]
@@ -143,13 +143,14 @@ impl Refusal {
         let answer = Answer::refused(code, sentence);
         // The service knows the shared codes and supplies the module name. Only
         // vault-specific codes need a cause from the vault's translation catalog.
-        match self.0 {
-            Kind::MissingRecoveryKey | Kind::WrongRecoveryKey | Kind::WorkingCopyFailed => {
-                let causes = Causes::new(vec![fact(code)]).expect("fixed vault restore cause");
-                answer.with_causes(&causes)
-            }
-            _ => answer,
-        }
+        let cause = match self.0 {
+            Kind::MissingRecoveryKey => code!("needs_recovery_key"),
+            Kind::WrongRecoveryKey => code!("recovery_key_wrong"),
+            Kind::WorkingCopyFailed => code!("recovery_write_failed"),
+            _ => return answer,
+        };
+        let causes = Causes::new(vec![fact(cause)]).expect("fixed vault restore cause");
+        answer.with_causes(&causes)
     }
 }
 

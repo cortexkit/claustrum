@@ -7,14 +7,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::causes::{code, Code};
 use credentials_core::store::{EncryptedStore, SyncOff};
 
 #[derive(Clone, Copy)]
 pub(crate) enum HealthNotice {
-    Degraded {
-        code: &'static str,
-        advice: &'static str,
-    },
+    Degraded { code: Code, advice: &'static str },
     WaitingForKey,
 }
 
@@ -27,16 +25,16 @@ pub(crate) fn health_notice(store: &EncryptedStore) -> Option<HealthNotice> {
         return Some(HealthNotice::WaitingForKey);
     }
     let (code, advice) = if active.contains("own_item_unreadable") {
-        ("sync_item_unreadable", "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`.")
+        (code!("sync_item_unreadable"), "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`.")
     } else if active.contains("update_needed") {
-        ("sync_update_needed", "Some saved keys were changed by a newer CortexKit on another of your computers. Update CortexKit here.")
+        (code!("sync_update_needed"), "Some saved keys were changed by a newer CortexKit on another of your computers. Update CortexKit here.")
     } else if active.contains("list_too_large") {
-        ("sync_too_many_keys", "This computer has too many saved keys to sync them to your others. Remove some that you no longer use.")
+        (code!("sync_too_many_keys"), "This computer has too many saved keys to sync them to your others. Remove some that you no longer use.")
     } else if active.contains("key_unverified") {
-        ("sync_key_unverified", "Saved keys aren't syncing with one of your computers, because its sync key can't be checked. Update CortexKit on both computers.")
+        (code!("sync_key_unverified"), "Saved keys aren't syncing with one of your computers, because its sync key can't be checked. Update CortexKit on both computers.")
     } else {
         (
-            "sync_failed",
+            code!("sync_failed"),
             "Saved keys aren't syncing with one of your computers. `ck auth sync status` says why.",
         )
     };

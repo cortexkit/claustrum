@@ -10,6 +10,7 @@ use super::{ReadSurface, DAEMON_PRINCIPAL};
 use crate::account_token_mint::{
     candidate_of, canonical_id, AccountTokenResult, CandidateError, Machine,
 };
+use crate::causes::{code, Code};
 use credentials_core::{
     http::{ReqwestTransport, MAX_RESPONSE_BODY_BYTES},
     refresh_adapters::{BoundedHttpResponse, HttpTransport},
@@ -85,31 +86,29 @@ pub(crate) struct OpenRequests([usize; 4]);
 
 impl OpenRequests {
     /// One warning per kind, with the most important first. The summary has room for one.
-    pub(crate) fn warnings(
-        &self,
-    ) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + '_ {
+    pub(crate) fn warnings(&self) -> impl Iterator<Item = (Code, &'static str, &'static str)> + '_ {
         const STOP: &str = "`ck account devices list`";
         [Kind::Deletion, Kind::Link, Kind::Join, Kind::Removal]
             .into_iter()
             .filter(|kind| self.0[*kind as usize] > 0)
             .map(|kind| match kind {
                 Kind::Deletion => (
-                    "account_deletion_requested",
+                    code!("account_deletion_requested"),
                     "Somebody asked to delete your account",
                     "`ck account delete --cancel`",
                 ),
                 Kind::Link => (
-                    "account_link_requested",
+                    code!("account_link_requested"),
                     "Somebody asked to link another account to yours",
                     STOP,
                 ),
                 Kind::Join => (
-                    "account_device_requested",
+                    code!("account_device_requested"),
                     "A new device wants to join your account",
                     STOP,
                 ),
                 Kind::Removal => (
-                    "account_removal_requested",
+                    code!("account_removal_requested"),
                     "Somebody asked to remove a device from your account",
                     STOP,
                 ),

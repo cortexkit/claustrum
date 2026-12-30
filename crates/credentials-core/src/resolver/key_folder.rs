@@ -78,9 +78,19 @@ impl KeyFolder {
 
     /// Replace a file as a whole: written beside it, saved to disk, then renamed over it.
     /// A stop at any point leaves the old file or the new one, never a part of either.
+    #[cfg(test)]
     pub(super) fn replace(&self, name: &str, bytes: &[u8]) -> Result<(), MasterKeyError> {
+        self.replace_checked(name, bytes, || Ok(()))
+    }
+
+    pub(super) fn replace_checked(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        check: impl Fn() -> Result<(), MasterKeyError>,
+    ) -> Result<(), MasterKeyError> {
         let here = [self.vault.as_os_str().as_bytes(), b"\n"].concat();
-        self.replace_made_for(name, bytes, Some(&here))
+        self.replace_made_for(name, bytes, Some(&here), check)
     }
 
     /// Keep a copy of the file `from` of `other` as `name`. The key in it still opens only
@@ -92,8 +102,20 @@ impl KeyFolder {
         name: &str,
         bytes: &[u8],
     ) -> Result<(), MasterKeyError> {
+        self.copy_from_checked(other, from, name, bytes, || Ok(()))
+    }
+
+    pub(super) fn copy_from_checked(
+        &self,
+        other: &Self,
+        from: &str,
+        name: &str,
+        bytes: &[u8],
+        check: impl Fn() -> Result<(), MasterKeyError>,
+    ) -> Result<(), MasterKeyError> {
+        check()?;
         let made_for = other.read_folder_note(from)?;
-        self.replace_made_for(name, bytes, made_for.as_deref())
+        self.replace_made_for(name, bytes, made_for.as_deref(), check)
     }
 
     /// The note comes first. If a stop separates the two, the old key beside a new note is
@@ -103,14 +125,16 @@ impl KeyFolder {
         name: &str,
         bytes: &[u8],
         folder: Option<&[u8]>,
+        check: impl Fn() -> Result<(), MasterKeyError>,
     ) -> Result<(), MasterKeyError> {
+        check()?;
         self.create()?;
         let note = folder_note(name);
         match folder {
-            Some(folder) => self.write(&note, folder)?,
+            Some(folder) => self.write(&note, folder, &check)?,
             None => remove_if_present(&self.path.join(&note))?,
         }
-        self.write(name, bytes)
+        self.write(name, bytes, &check)
     }
 
     fn read_folder_note(&self, name: &str) -> Result<Option<Vec<u8>>, MasterKeyError> {
@@ -136,13 +160,20 @@ impl KeyFolder {
         }
     }
 
-    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), MasterKeyError> {
+    fn write(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        check: impl Fn() -> Result<(), MasterKeyError>,
+    ) -> Result<(), MasterKeyError> {
         let path = self.path.join(name);
         // One fixed name: the vault's writer lease or this folder's lock allows one writer,
         // and a file that a stopped write left behind is replaced here instead of piling up.
         let temp = self.path.join(format!(".{name}.tmp"));
+        check()?;
         remove_if_present(&temp)?;
         let written = write_key_file(&temp, bytes).and_then(|()| {
+            check()?;
             cortexkit_lease::durable_replace(&temp, &path).map_err(MasterKeyError::Io)
         });
         if written.is_err() {

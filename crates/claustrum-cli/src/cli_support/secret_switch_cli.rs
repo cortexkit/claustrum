@@ -160,6 +160,7 @@ fn running_vault_readiness(global: &GlobalArgs) -> LiveReadiness {
     live_readiness(admin_client::commit(
         &global.data_dir,
         &resolver_config(global),
+        &global.custody,
         connection,
         &op,
         None,

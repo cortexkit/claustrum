@@ -25,6 +25,9 @@ mod isolated_cli;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ck-claustrum");
 const CRASH_FIXTURE_DIR: &str = "CLAUSTRUM_DOCTOR_CRASH_FIXTURE_DIR";
+const MACHINE: &str = "0123456789abcdef0123456789abcdef";
+const OTHER_MACHINE: &str = "fedcba9876543210fedcba9876543210";
+const CUSTODY_SCOPE: resolver::KeyScope = resolver::KeyScope::from_bytes([0x12; 16]);
 
 struct Vault {
     root: TestTempDir,
@@ -107,6 +110,45 @@ impl Vault {
         )
         .unwrap()
     }
+
+    fn custody_file(&self, name: &str) -> PathBuf {
+        self.dir().parent().unwrap().join(name)
+    }
+
+    fn source(&self, bytes: &[u8]) {
+        write_private(&self.dir().join("key-source"), bytes);
+    }
+
+    fn machine(&self, bytes: &[u8]) {
+        write_private(&self.custody_file("machine-id"), bytes);
+    }
+
+    fn key_name(&self, bytes: &[u8]) {
+        write_private(&self.custody_file("vault-key-name"), bytes);
+    }
+
+    fn matching_name(&self) {
+        self.machine(MACHINE.as_bytes());
+        self.key_name(&key_name_bytes(MACHINE));
+    }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap();
+    cortexkit_lease::protect_file(path).unwrap();
+}
+
+fn key_name_bytes(machine: &str) -> Vec<u8> {
+    let id = machine.parse().unwrap();
+    resolver::KeyNameRecord {
+        machine_id: id,
+        scope: CUSTODY_SCOPE,
+    }
+    .encode()
+}
+
+fn scoped_source() -> Vec<u8> {
+    resolver::encode_key_source_v2(CUSTODY_SCOPE, Some(&KeySource::Password)).unwrap()
 }
 
 fn descriptor(dir: &Path) -> StorageDescriptor {
@@ -194,6 +236,20 @@ fn get<'a>(output: &'a CheckOutput, id: &str, severity: Severity) -> &'a Finding
     assert_eq!(found.fix().class(), FixClass::None);
     assert!(!found.fix().needs_stop());
     found
+}
+
+fn assert_custody_findings(output: &CheckOutput, expected: &[(&str, Severity)]) {
+    let mut actual: Vec<_> = output
+        .findings()
+        .iter()
+        .filter_map(|finding| {
+            let id = finding.id().as_str();
+            (id.starts_with("key_name.") || id.starts_with("key_source."))
+                .then_some((id, finding.severity()))
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(id, _)| *id);
+    assert_eq!(actual, expected);
 }
 
 #[cfg(unix)]
@@ -320,6 +376,263 @@ fn key_source_unreadable_only_reports_records_that_startup_refuses() {
         "key_source.unreadable",
         Severity::Error,
     );
+}
+
+#[test]
+fn doctor_reads_pending_and_selected_v2_without_looking_for_a_key() {
+    let vault = Vault::new();
+    drop(vault.seed());
+    let path = vault.dir().join("key-source");
+    for source in [None, Some(&KeySource::Password)] {
+        let good = resolver::encode_key_source_v2(CUSTODY_SCOPE, source).unwrap();
+        fs::write(&path, &good).unwrap();
+        cortexkit_lease::protect_file(&path).unwrap();
+        vault.matching_name();
+        assert!(vault.check(Mode::Quick).findings().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), good);
+
+        fs::remove_file(vault.custody_file("vault-key-name")).unwrap();
+        fs::write(&path, &good[..good.len() - 1]).unwrap();
+        get(
+            &vault.check(Mode::Quick),
+            "key_source.unreadable",
+            Severity::Error,
+        );
+    }
+}
+
+#[test]
+fn doctor_custody_not_current_advice_depends_on_machine_id() {
+    let vault = Vault::new();
+    drop(vault.seed());
+    vault.source(&scoped_source());
+    vault.matching_name();
+    let _lease = acquire_store_lease(&descriptor(&vault.dir())).unwrap();
+    assert_custody_findings(&vault.check(Mode::Quick), &[]);
+    fs::remove_file(vault.custody_file("vault-key-name")).unwrap();
+
+    let check = |step: &str| {
+        let output = vault.check(Mode::Quick);
+        assert_custody_findings(&output, &[("key_name.not_current", Severity::Warning)]);
+        let finding = get(&output, "key_name.not_current", Severity::Warning);
+        assert_eq!(
+            finding.summary(),
+            format!("The protection of the Credential Vault key's name is not up to date. {step}")
+        );
+        assert!(!vault.custody_file("vault-key-name").exists());
+    };
+    check("Restart the vault.");
+    let restart_service =
+        "Restart the CortexKit service. If this finding stays, send a doctor report.";
+    fs::remove_file(vault.custody_file("machine-id")).unwrap();
+    check(restart_service);
+    vault.machine(b"unknown ID\n");
+    check(restart_service);
+}
+
+#[test]
+fn doctor_custody_unsafe_name_severity_depends_on_selected_source() {
+    let vault = Vault::new();
+    drop(vault.seed());
+    let selected = scoped_source();
+    vault.source(&selected);
+    vault.matching_name();
+    let lease = acquire_store_lease(&descriptor(&vault.dir())).unwrap();
+    assert_custody_findings(&vault.check(Mode::Quick), &[]);
+
+    vault.key_name(b"malformed name fixture");
+    let check = |severity| {
+        let output = vault.check(Mode::Quick);
+        assert_custody_findings(&output, &[("key_name.unreadable", severity)]);
+        let finding = get(&output, "key_name.unreadable", severity);
+        assert!(finding.summary().contains("vault-key-name is malformed"));
+        assert!(finding
+            .summary()
+            .contains("send a doctor report and do not delete vault-key-name"));
+        assert!(!finding.summary().contains("malformed name fixture"));
+    };
+    check(Severity::Warning);
+
+    vault.source(&resolver::encode_key_source_v2(CUSTODY_SCOPE, None).unwrap());
+    check(Severity::Error);
+    vault.source(b"version:1\nkeychain\n");
+    check(Severity::Error);
+    fs::remove_file(vault.dir().join("key-source")).unwrap();
+    check(Severity::Error);
+
+    vault.source(&selected[..selected.len() - 1]);
+    assert_custody_findings(
+        &vault.check(Mode::Quick),
+        &[
+            ("key_name.unreadable", Severity::Error),
+            ("key_source.unreadable", Severity::Error),
+        ],
+    );
+
+    drop(lease);
+    vault.source(&selected);
+    write_private(&vault.dir().join("store.db"), b"not SQLite");
+    check(Severity::Warning);
+}
+
+#[test]
+fn doctor_custody_unsafe_name_is_reported_without_the_vault_folder() {
+    let vault = Vault::new();
+    fs::create_dir_all(vault.dir().parent().unwrap()).unwrap();
+    vault.matching_name();
+    assert_custody_findings(&vault.check(Mode::Quick), &[]);
+
+    fs::remove_file(vault.custody_file("machine-id")).unwrap();
+    let output = vault.check(Mode::Quick);
+    assert_custody_findings(&output, &[("key_name.unreadable", Severity::Error)]);
+    let finding = get(&output, "key_name.unreadable", Severity::Error);
+    assert!(finding
+        .summary()
+        .contains("vault-key-name cannot be checked because machine-id is absent"));
+    assert!(finding
+        .summary()
+        .contains("start the CortexKit service, which makes it"));
+    assert!(!vault.dir().exists());
+}
+
+fn assert_mismatch(output: &CheckOutput, step: &str, command: &str) {
+    assert_custody_findings(output, &[("key_source.not_this_computer", Severity::Error)]);
+    let finding = get(output, "key_source.not_this_computer", Severity::Error);
+    assert_eq!(
+        finding.summary(),
+        format!("The Credential Vault's key record doesn't belong to this computer. {step}")
+    );
+    assert_eq!(finding.commands(), [command]);
+}
+
+fn assert_uncertain_mismatch(output: &CheckOutput) {
+    assert_mismatch(
+        output,
+        "Run `ck auth key status` to see the next step. Do not remove the record.",
+        "ck auth key status",
+    );
+}
+
+#[test]
+fn doctor_custody_mismatch_replaces_unreadable_except_for_unknown_version() {
+    let vault = Vault::new();
+    drop(vault.seed());
+    vault.matching_name();
+    vault.source(&scoped_source());
+    let _lease = acquire_store_lease(&descriptor(&vault.dir())).unwrap();
+    assert_custody_findings(&vault.check(Mode::Quick), &[]);
+
+    let other_scope = resolver::KeyScope::from_bytes([0x34; 16]);
+    let other = resolver::encode_key_source_v2(other_scope, Some(&KeySource::Password)).unwrap();
+    for wrong_source in [
+        b"version:1\nkeychain\n".as_slice(),
+        b"version:1\nmade-up-way\n",
+        b"",
+        b"version:2\nscope:bad\npending\n",
+        &other,
+    ] {
+        vault.source(wrong_source);
+        assert_uncertain_mismatch(&vault.check(Mode::Quick));
+        assert_eq!(
+            fs::read(vault.dir().join("key-source")).unwrap(),
+            wrong_source
+        );
+    }
+
+    vault.source(b"version:3\nunknown\n");
+    let generic = [("key_source.unreadable", Severity::Error)];
+    assert_custody_findings(&vault.check(Mode::Quick), &generic);
+    let source_path = vault.dir().join("key-source");
+    fs::remove_file(&source_path).unwrap();
+    fs::create_dir(&source_path).unwrap();
+    assert_custody_findings(&vault.check(Mode::Quick), &generic);
+    fs::remove_dir(&source_path).unwrap();
+    vault.source(b"version:3\nunknown\n");
+    fs::remove_file(vault.dir().join("store.db")).unwrap();
+    assert_custody_findings(&vault.check(Mode::Quick), &generic);
+}
+
+#[test]
+fn doctor_custody_mismatch_advice_only_uses_proven_store_state() {
+    let vault = Vault::new();
+    vault.seed_encrypted();
+    vault.matching_name();
+    vault.source(&scoped_source());
+    assert_custody_findings(&vault.check(Mode::Quick), &[]);
+    vault.source(b"version:1\nkeychain\n");
+    let db = vault.dir().join("store.db");
+
+    let lease = acquire_store_lease(&descriptor(&vault.dir())).unwrap();
+    let output = vault.check(Mode::Quick);
+    get(&output, "store.in_use", Severity::Info);
+    assert_uncertain_mismatch(&output);
+    drop(lease);
+    assert_mismatch(
+        &vault.check(Mode::Quick),
+        "Run `ck auth recover` to repair it.",
+        "ck auth recover",
+    );
+
+    fs::remove_file(&db).unwrap();
+    let never_keyed = || {
+        assert_mismatch(
+            &vault.check(Mode::Quick),
+            "Move `key-source` out of the vault folder and run `ck auth bootstrap`.",
+            "ck auth bootstrap",
+        );
+    };
+    let lease = acquire_store_lease(&descriptor(&vault.dir())).unwrap();
+    assert_uncertain_mismatch(&vault.check(Mode::Quick));
+    drop(lease);
+    never_keyed();
+
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch("PRAGMA user_version = 1").unwrap();
+    drop(conn);
+    cortexkit_lease::protect_file(&db).unwrap();
+    never_keyed();
+
+    write_private(&db, b"this is not SQLite");
+    assert_uncertain_mismatch(&vault.check(Mode::Quick));
+    assert_uncertain_mismatch(&vault.check(Mode::Full));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_custody_not_current_ends_after_successful_publication() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let vault = Vault::new();
+    vault.seed_encrypted();
+    vault.source(&scoped_source());
+    vault.matching_name();
+    let opened = writer(&vault.dir());
+    assert!(resolver::store_in_use(&vault.dir()));
+    assert_custody_findings(&vault.check(Mode::Quick), &[]);
+
+    vault.machine(OTHER_MACHINE.as_bytes());
+    let outdated = [("key_name.not_current", Severity::Warning)];
+    assert_custody_findings(&vault.check(Mode::Quick), &outdated);
+    let custody = resolver::Custody::read(&vault.dir(), &vault.data);
+    let dir = vault.dir();
+    let fleet = dir.parent().unwrap();
+    fs::set_permissions(fleet, fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = fs::write(fleet.join("write-probe"), b"");
+    opened.refresh_key_name_record(&custody);
+    fs::set_permissions(fleet, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(probe.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        fs::read(vault.custody_file("vault-key-name")).unwrap(),
+        key_name_bytes(MACHINE)
+    );
+    assert_custody_findings(&vault.check(Mode::Quick), &outdated);
+
+    opened.refresh_key_name_record(&custody);
+    assert_eq!(
+        fs::read(vault.custody_file("vault-key-name")).unwrap(),
+        key_name_bytes(OTHER_MACHINE)
+    );
+    assert_custody_findings(&vault.check(Mode::Quick), &[]);
 }
 
 #[test]

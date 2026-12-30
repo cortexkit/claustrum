@@ -382,6 +382,7 @@ pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         admin_client::commit(
             &global.data_dir,
             &crate::resolver_config(global),
+            &global.custody,
             path,
             &op,
             None,
@@ -425,7 +426,9 @@ pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
                             &op,
                             None,
                             &mut resolved_key,
-                            |key_id| admin_client::resolve_signing_key(&config, key_id),
+                            |key_id| {
+                                admin_client::resolve_signing_key(&config, &global.custody, key_id)
+                            },
                         ),
                     )
                     .await

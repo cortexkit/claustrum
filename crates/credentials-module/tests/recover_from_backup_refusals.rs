@@ -1560,6 +1560,47 @@ mod on_a_computer_that_is_set_up {
     }
 
     #[test]
+    fn a_scoped_vault_neither_moves_nor_offers_to_move_at_the_terminal() {
+        for used in [false, true] {
+            let fixture = set_up();
+            if used {
+                put_something(&fixture);
+            }
+            assert_eq!(
+                credentials_core::store::vault_never_held_anything(&fixture.data),
+                !used
+            );
+            let marker = fixture.data.join("key-source");
+            let pending = credentials_core::resolver::encode_key_source_v2(
+                credentials_core::resolver::KeyScope::from_bytes([0x42; 16]),
+                None,
+            )
+            .unwrap();
+            fs::write(&marker, &pending).unwrap();
+            let db = fixture.data.join("store.db");
+            let before = fs::read(&db).unwrap();
+            let output = paste(&fixture, &recover_line(&fixture), vec![], None, &[]);
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(32), "{stderr}");
+            assert!(output.stdout.is_empty());
+            assert!(stderr.contains("refused: backup_vault_exists"), "{stderr}");
+            assert!(stderr.contains("another empty folder"), "{stderr}");
+            for impossible in ["Move this vault aside", "--set-aside", "--replace-empty"] {
+                assert!(!stderr.contains(impossible), "{stderr}");
+            }
+            assert_eq!(fs::read(marker).unwrap(), pending);
+            assert!(fs::read(db).unwrap() == before);
+            assert!(fs::read_dir(&fixture.home).unwrap().all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".aside-")
+            }));
+        }
+    }
+
+    #[test]
     fn a_vault_that_holds_something_stays_and_both_named_ways_work() {
         let fixture = set_up();
         put_something(&fixture);

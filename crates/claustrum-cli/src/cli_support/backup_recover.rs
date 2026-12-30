@@ -41,7 +41,7 @@ pub(crate) mod flow {
         },
         discover_subc_connection_file,
         engram_catalog::ENGRAM_CATALOG_JSON,
-        recovery_cli, resolve_data_dir,
+        recovery_cli,
         route_client::{self, BoxedRouteStream, ManagementCallError, ManagementRoute},
         verify_refusal_sentence, ApprovalRefusal,
     };
@@ -140,9 +140,13 @@ pub(crate) mod flow {
         recovery_cli::guard_input_flags(options)?;
         let account_file = options.required("--account-file")?;
 
-        let data_dir = std::path::absolute(resolve_data_dir(globals)?.0)
-            .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
         let key_path = globals.optional("--key-path").map(PathBuf::from);
+        let (data_dir, _) = recovery_cli::recovery_destination(
+            globals,
+            key_path.as_deref(),
+            options.has_flag("--set-aside"),
+            true,
+        )?;
         if let Some(path) = key_path.as_deref() {
             recovery_cli::check_key_path(&data_dir, path)?;
         }

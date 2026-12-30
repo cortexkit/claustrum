@@ -1789,6 +1789,7 @@ mod login_regressions {
 
         let root = TestTempDir::new("login-picker-states");
         let global = GlobalArgs {
+            custody: crate::custody_for(&root.join("vault")),
             data_dir: root.join("vault"),
             key_source: KeySource::OperatorPath {
                 path: root.join("master.key"),

@@ -2482,6 +2482,12 @@ impl EncryptedStore {
         Ok(encrypted)
     }
 
+    /// Refresh the name record using the custody that opened this writer. This is
+    /// best effort: the selected key-source already lets the vault serve.
+    pub fn refresh_key_name_record(&self, custody: &crate::resolver::Custody) {
+        let _ = custody.republish_key_name(&self.store);
+    }
+
     /// Validate an offline recovery-key command's store before reading the configured key source.
     pub fn recovery_store_key_id(store: &SqliteStore) -> Result<KeyId, StoreOpError> {
         let schema = store.with_conn(read_schema_version)?;
@@ -2890,9 +2896,29 @@ impl EncryptedStore {
         on_heal_error: impl FnOnce(RecoveryHealError),
         after_stage: impl FnOnce() -> std::io::Result<()>,
     ) -> Result<RecoveryRotationReport, RecoveryRotationError> {
+        self.rotate_master_key_with_custody(config, None, new_key, on_heal_error, after_stage)
+    }
+
+    /// Rotate using the same custody snapshot that opened the store.
+    pub fn rotate_master_key_with_custody(
+        &mut self,
+        config: &ResolverConfig,
+        custody: Option<&crate::resolver::Custody>,
+        new_key: MasterKey,
+        on_heal_error: impl FnOnce(RecoveryHealError),
+        after_stage: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<RecoveryRotationReport, RecoveryRotationError> {
+        if let Some(custody) = custody {
+            custody
+                .backend(&config.source)
+                .map_err(RecoveryRotationError::Custody)?;
+        } else {
+            crate::resolver::read_key_source(&config.data_dir)
+                .map_err(RecoveryRotationError::Custody)?;
+        }
         let recovery_key =
             recovery::prepare_rotation(&config.data_dir, self, &self.key, on_heal_error)?;
-        recovery::rotate_prepared(config, self, new_key, recovery_key, after_stage)
+        recovery::rotate_prepared(config, custody, self, new_key, recovery_key, after_stage)
     }
 
     /// Commit the database portion of rotation and report new quarantines separately from

@@ -27,7 +27,7 @@ pub fn check_deposit(id: &str, oauth: &OAuthCredential) -> Result<(), CliError> 
 pub fn cmd_verify(global: &GlobalArgs) -> Result<(), CliError> {
     use credentials_core::envelope::{open as envelope_open, RecordBinding};
     use credentials_core::record::VaultRecord;
-    use credentials_core::{resolver, usable};
+    use credentials_core::usable;
 
     let db = crate::store_path(global);
     if !db.exists() {
@@ -42,11 +42,10 @@ pub fn cmd_verify(global: &GlobalArgs) -> Result<(), CliError> {
         .transaction()
         .map_err(|e| CliError::Io(e.to_string()))?;
     let cfg = crate::resolver_config(global);
-    let key = match usable::read_db_key_id_read_only(&conn) {
-        Some(id) => resolver::resolve_for_db(&cfg, id),
-        None => resolver::resolve(&cfg, None),
-    }
-    .map_err(CliError::MasterKey)?;
+    let key = global
+        .custody
+        .resolve(&cfg, usable::read_db_key_id_read_only(&conn))
+        .map_err(CliError::MasterKey)?;
     let has_credentials: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='credentials')",

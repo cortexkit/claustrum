@@ -445,7 +445,7 @@ fn a_real_locked_password_file_needs_a_password_but_a_missing_one_does_not() {
     ));
     let new = NewPassword::derive(&entered).unwrap();
     let lease = acquire_store_lease(&descriptor(&copy.dir)).unwrap();
-    install_recovered(&copy.dir, &new, &MasterKey::from_bytes([OWN; 32])).unwrap();
+    install_recovered(&copy.dir, &new, &MasterKey::from_bytes([OWN; 32]), None).unwrap();
     drop(lease);
     assert_eq!(
         copy.check("linux", &KeySource::backend),

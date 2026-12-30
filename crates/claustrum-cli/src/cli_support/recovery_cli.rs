@@ -21,7 +21,7 @@ use credentials_core::{
             WrongRecoveryKey,
         },
     },
-    resolver::{RecoveryCustody, RecoveryCustodyError},
+    resolver::{Custody, RecoveryCustody, RecoveryCustodyError},
     secret::Secret,
     usable::open_store_read_only,
 };
@@ -408,17 +408,23 @@ enum PhoneOutcome {
 
 fn cmd_phone_passkey_file(globals: &ParsedOptions) -> Result<(), CliError> {
     let (data_dir, explicit) = resolve_data_dir(globals)?;
+    let key_path = globals.optional("--key-path").map(PathBuf::from);
+    let custody = crate::custody_for(&data_dir);
+    custody
+        .validate_for_load(key_path.as_deref())
+        .map_err(CliError::MasterKey)?;
     let conn = resolve_subc_connection(globals, explicit)
         .ok_or_else(|| CliError::PhoneRequest(VAULT_NOT_RUNNING.into()))?;
-    let key_path = globals.optional("--key-path").map(PathBuf::from);
     tokio_block_on(async {
         let resolve = |key_id| {
             let config = ResolverConfig {
-                source: resolver::key_source_without_store(&data_dir, key_path.as_deref())
+                source: custody
+                    .select_source_without_store(key_path.as_deref())
                     .map_err(admin_client::signing_key_failure)?,
                 data_dir: data_dir.clone(),
             };
-            resolver::resolve_for_db_read_only(&config, key_id)
+            custody
+                .resolve_read_only(&config, Some(key_id))
                 .map_err(admin_client::signing_key_failure)
         };
         let mut key = None;
@@ -564,13 +570,22 @@ pub(super) fn cmd_recover(
         globals,
         options,
         prompt_recovery_input,
-        |data_dir, key_path, key_id| {
+        |data_dir, key_path, key_id, records| {
             if own_vault && key_path.is_none() {
-                if let Some(custody) = resolver::recorded_custody(data_dir, key_id) {
+                if let Some(custody) = records
+                    .recorded_custody(key_id)
+                    .map_err(|_| RecoveryCustodyError::CustodyChanged)?
+                {
                     return Ok(custody);
                 }
             }
-            custody_with_room(data_dir, key_path, key_id, options.has_flag("--set-aside"))
+            custody_with_room(
+                data_dir,
+                key_path,
+                key_id,
+                options.has_flag("--set-aside"),
+                records,
+            )
         },
     )?;
     complete_recover(
@@ -586,12 +601,16 @@ pub(super) fn recover_with_held_key(
     key_path: Option<&Path>,
     held_key: RecoveryKey,
 ) -> Result<(), CliError> {
+    let records = recovery_records(data_dir, key_path, false, true)?;
     let (verified, custody) = preflight_recover_at(
         data_dir,
         key_path,
+        records,
         Entered::Words,
         move || Ok(held_key),
-        |data_dir, key_path, key_id| custody_with_room(data_dir, key_path, key_id, false),
+        |data_dir, key_path, key_id, records| {
+            custody_with_room(data_dir, key_path, key_id, false, records)
+        },
         // The key store was looked at before the download, so this key is a new one.
         || RecoveryRefusal::KeyStoreOccupied.into(),
     )?;
@@ -610,13 +629,19 @@ fn custody_with_room(
     key_path: Option<&Path>,
     key_id: credentials_core::KeyId,
     set_aside: bool,
+    records: &Custody,
 ) -> Result<RecoveryCustody, RecoveryCustodyError> {
+    crate::guard_custody(data_dir, key_path, resolver::CustodyOperation::Recovery)
+        .map_err(|_| RecoveryCustodyError::Unavailable)?;
     let look = || resolver::preflight_recovery_custody(data_dir, key_path, key_id);
     let first = look();
     if key_path.is_some() || !matches!(first, Err(RecoveryCustodyError::Occupied)) {
         return first;
     }
-    let _ = resolver::finish_setting_aside(data_dir);
+    let _ = records.finish_setting_aside();
+    records
+        .recheck(data_dir)
+        .map_err(|_| RecoveryCustodyError::CustodyChanged)?;
     match look() {
         Err(RecoveryCustodyError::Occupied) if set_aside => {
             Room::Key
@@ -717,14 +742,24 @@ fn complete_recover(
         Ok(())
     };
     if custody.current_matches && verified.confirmed_matches && !verified.pending_exists {
+        if custody.is_scoped() {
+            verified
+                .verify_scoped_current(&custody)
+                .map_err(|error| custody_error(error, &custody))?;
+        }
         custody
             .replace_source_record()
             .map_err(CliError::MasterKey)?;
         drop(verified);
         if custody.config.source == super::KeySource::Password {
             // The computer keeps an opened key until it restarts, also when the vault stops.
+            let unchanged = if custody.is_scoped() {
+                "."
+            } else {
+                ", so nothing was changed."
+            };
             eprintln!(
-                "This vault is open, so nothing was changed. If you forgot its password, \
+                "This vault is open{unchanged} If you forgot its password, \
                  restart this computer, then run this command again."
             );
         }
@@ -741,8 +776,7 @@ fn complete_recover(
             );
         }
     }
-    install_current(&custody, &master_key)
-        .map_err(|_| make_room::key_store_unavailable(recovery_key_path(&custody)))?;
+    install_current(&custody, &master_key).map_err(|error| custody_error(error, &custody))?;
     custody
         .replace_source_record()
         .map_err(CliError::MasterKey)?;
@@ -758,12 +792,17 @@ fn preflight_recover(
         &Path,
         Option<&Path>,
         credentials_core::KeyId,
+        &Custody,
     ) -> Result<RecoveryCustody, RecoveryCustodyError>,
 ) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
     let named_dir = globals.optional("--data-dir").map(PathBuf::from);
-    let data_dir = std::path::absolute(resolve_data_dir(globals)?.0)
-        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
+    let (data_dir, records) = recovery_destination(
+        globals,
+        key_path.as_deref(),
+        options.has_flag("--set-aside"),
+        false,
+    )?;
     if let Some(path) = key_path.as_deref() {
         check_key_path(&data_dir, path)?;
     }
@@ -778,6 +817,7 @@ fn preflight_recover(
     preflight_recover_at(
         &data_dir,
         key_path.as_deref(),
+        records,
         entered,
         || {
             if words_stdin {
@@ -802,6 +842,67 @@ fn preflight_recover(
         CliError::DaemonRunning { .. } => CliError::RecoverWhileRunning(named_dir),
         error => error,
     })
+}
+
+pub(super) fn recovery_destination(
+    globals: &ParsedOptions,
+    key_path: Option<&Path>,
+    move_aside: bool,
+    from_backup: bool,
+) -> Result<(PathBuf, Custody), CliError> {
+    let (requested, explicit) = crate::requested_data_dir(globals);
+    let data_dir =
+        std::path::absolute(&requested).map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    // On Windows, check for a vault left in Roaming only after custody refusals.
+    let records = recovery_records(&data_dir, key_path, move_aside, from_backup)?;
+    crate::check_roaming_data_dir(globals, &requested, explicit)?;
+    Ok((data_dir, records))
+}
+
+/// Check custody, move flags and store state before taking a lease or asking for input.
+fn recovery_records(
+    data_dir: &Path,
+    key_path: Option<&Path>,
+    move_aside: bool,
+    from_backup: bool,
+) -> Result<Custody, CliError> {
+    let records = crate::custody_for(data_dir);
+    crate::guard_scoped_move(&records, move_aside)?;
+    records
+        .validate_recovery(
+            key_path.is_some() || crate::non_empty_env("CK_MASTER_KEY_PATH").is_some(),
+        )
+        .map_err(CliError::MasterKey)?;
+    if records.scope().is_some() {
+        if from_backup {
+            return Err(RecoveryRefusal::BackupVaultExists
+                .with_detail("recover the backup into another empty folder"));
+        }
+        RecoveryPreflight::check_scoped_store(&records).map_err(recover_error)?;
+    }
+    Ok(records)
+}
+
+pub(super) fn scoped_custody_error(error: RecoveryCustodyError) -> CliError {
+    match error {
+        RecoveryCustodyError::Unavailable => make_room::key_store_unavailable(None),
+        RecoveryCustodyError::Occupied => RecoveryRefusal::KeyStoreOccupied.with_detail(
+            "a scoped key slot holds a different key; recover into another empty folder",
+        ),
+        RecoveryCustodyError::CustodyChanged => CliError::MasterKey(
+            credentials_core::resolver::MasterKeyError::KeySourceInvalid(
+                "the vault's key custody changed during the operation; try again".into(),
+            ),
+        ),
+    }
+}
+
+fn custody_error(error: RecoveryCustodyError, custody: &RecoveryCustody) -> CliError {
+    if custody.is_scoped() || error == RecoveryCustodyError::CustodyChanged {
+        scoped_custody_error(error)
+    } else {
+        make_room::key_store_unavailable(recovery_key_path(custody))
+    }
 }
 
 fn recovery_key_path(custody: &RecoveryCustody) -> Option<&Path> {
@@ -839,23 +940,45 @@ enum Entered {
 fn preflight_recover_at(
     data_dir: &Path,
     key_path: Option<&Path>,
+    records: Custody,
     entered: Entered,
     input: impl FnOnce() -> Result<RecoveryKey, CliError>,
     inspect_custody: impl FnOnce(
         &Path,
         Option<&Path>,
         credentials_core::KeyId,
+        &Custody,
     ) -> Result<RecoveryCustody, RecoveryCustodyError>,
     occupied: impl FnOnce() -> CliError,
 ) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
     require_existing_store(data_dir)?;
-    let preflight = RecoveryPreflight::open(&descriptor_for(data_dir)).map_err(recover_error)?;
+    let descriptor = descriptor_for(data_dir);
+    let preflight = if records.scope().is_some() {
+        RecoveryPreflight::open_scoped(&descriptor)
+    } else {
+        RecoveryPreflight::open(&descriptor)
+    }
+    .map_err(recover_error)?;
+    records.recheck(data_dir).map_err(CliError::MasterKey)?;
     let key = input()?;
     let verified = preflight.authenticate(key).map_err(|error| match error {
         PreflightError::WrongKey(wrong) => wrong_key(&wrong, entered),
         error => recover_error(error),
     })?;
-    let custody = match inspect_custody(data_dir, key_path, verified.key_id()) {
+    records.recheck(data_dir).map_err(CliError::MasterKey)?;
+    if records.scope().is_some() {
+        let mut custody = verified
+            .scoped_custody(&records)
+            .map_err(scoped_custody_error)?;
+        if custody.needs_new_password() {
+            if !io::stdin().is_terminal() {
+                return Err(make_room::key_store_unavailable(None));
+            }
+            super::password_cli::set_recovery_password(&mut custody)?;
+        }
+        return Ok((verified, custody));
+    }
+    let mut custody = match inspect_custody(data_dir, key_path, verified.key_id(), &records) {
         // This Linux computer has no store for the key, so only a person's password is left.
         Err(RecoveryCustodyError::Unavailable)
             if cfg!(target_os = "linux") && key_path.is_none() && io::stdin().is_terminal() =>
@@ -865,8 +988,12 @@ fn preflight_recover_at(
         result => result.map_err(|error| match error {
             RecoveryCustodyError::Occupied => occupied(),
             RecoveryCustodyError::Unavailable => make_room::key_store_unavailable(key_path),
+            RecoveryCustodyError::CustodyChanged => scoped_custody_error(error),
         })?,
     };
+    custody
+        .bind_legacy_custody(records)
+        .map_err(CliError::MasterKey)?;
     Ok((verified, custody))
 }
 
@@ -903,6 +1030,9 @@ fn recover_error(error: PreflightError) -> CliError {
         }
         PreflightError::FolderNotWritable(reason) => return CliError::FolderNotWritable(reason),
         PreflightError::StoreUnreadable => RecoveryRefusal::RecoveryStoreUnreadable,
+        PreflightError::StoreNeverKeyed => return RecoveryRefusal::RecoveryStoreUnreadable.with_detail(
+            "finish setup with `ck auth bootstrap`, or put the backup's files into this folder and run `ck auth recover`",
+        ),
         PreflightError::WrapMissing => RecoveryRefusal::RecoveryWrapMissing,
         PreflightError::WrapUnreadable => RecoveryRefusal::RecoveryWrapUnreadable,
         PreflightError::WrongKey(_) => RecoveryRefusal::RecoveryInputInvalid,
@@ -934,10 +1064,14 @@ pub(super) fn check_key_path(data_dir: &Path, path: &Path) -> Result<(), CliErro
 
 /// Take the lease and open the keyed store for create, import and export. Recover
 /// instead needs a lease without a write-open, since it has no master key yet.
-pub(super) fn open_offline(
+fn open_offline(
+    custody: &resolver::Custody,
     data_dir: &Path,
     key_path: Option<&Path>,
 ) -> Result<EncryptedStore, CliError> {
+    custody
+        .validate_for_load(key_path)
+        .map_err(CliError::MasterKey)?;
     require_existing_store(data_dir)?;
     let descriptor = descriptor_for(data_dir);
     // The writer auto-claims ownerless files. Probe the owner read-only first so
@@ -964,15 +1098,24 @@ pub(super) fn open_offline(
             "if the store needs migration, start the vault once, then stop it and retry",
         )
     })?;
-    let source = resolver::key_source(data_dir, key_path)
-        .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    let source = custody
+        .select_source(key_path)
+        .map_err(|error| match error {
+            MasterKeyError::KeySourceInvalid(_) if custody.recheck(data_dir).is_err() => {
+                CliError::MasterKey(error)
+            }
+            _ => RecoveryRefusal::RecoveryStoreUnreadable.into(),
+        })?;
     let config = ResolverConfig {
         data_dir: data_dir.into(),
         source,
     };
-    let key = resolver::resolve_for_db_read_only(&config, db_key).map_err(CliError::MasterKey)?;
+    let key = custody
+        .resolve_read_only(&config, Some(db_key))
+        .map_err(CliError::MasterKey)?;
     let store = EncryptedStore::open_for_recovery(sqlite, key)
         .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    store.refresh_key_name_record(custody);
     heal(data_dir, &store);
     Ok(store)
 }
@@ -1001,11 +1144,15 @@ fn open_with_key_path(
     globals: &ParsedOptions,
 ) -> Result<EncryptedStore, CliError> {
     let key_path = globals.optional("--key-path").map(PathBuf::from);
+    let custody = crate::custody_for(data_dir);
+    custody
+        .validate_for_load(key_path.as_deref())
+        .map_err(CliError::MasterKey)?;
     let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
     for path in key_path.iter().chain(env_path.iter()) {
         check_key_path(data_dir, path)?;
     }
-    open_offline(data_dir, key_path.as_deref())
+    open_offline(&custody, data_dir, key_path.as_deref())
 }
 
 /// Said to a person whose vault already has a recovery key.
@@ -1899,6 +2046,10 @@ fn output_failed(_: io::Error) -> CliError {
 }
 
 #[cfg(test)]
+#[path = "recovery_cli_guard_tests.rs"]
+mod guard_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{CliError, MasterKeyError, RecoveryRefusal::*};
     use std::process::ExitCode;
@@ -1926,9 +2077,10 @@ mod tests {
             .values
             .insert("--data-dir".into(), data_dir.to_str().unwrap().into());
         let mut options = ParsedOptions::default();
-        let no_slot_reads = |_: &std::path::Path, _: Option<&std::path::Path>, _| {
-            panic!("recover inspected custody before authenticating the wrap and audit key")
-        };
+        let no_slot_reads =
+            |_: &std::path::Path, _: Option<&std::path::Path>, _, _: &super::Custody| {
+                panic!("recover inspected custody before authenticating the wrap and audit key")
+            };
 
         let fault = recovery::inject_wrap_file_fault(&data_dir, WrapFileFault::Read);
         let outcome = preflight_recover(
@@ -2085,7 +2237,7 @@ mod tests {
             &globals,
             &ParsedOptions::default(),
             |_| Ok(key),
-            resolver::preflight_recovery_custody,
+            |dir, path, id, _| resolver::preflight_recovery_custody(dir, path, id),
         )
         .unwrap();
         assert!(!custody.current_matches);
@@ -2116,6 +2268,329 @@ mod tests {
             stdout.is_empty(),
             "recover reported success after failed read-back"
         );
+    }
+
+    #[test]
+    fn recovery_write_retries_after_install_without_a_second_used_row() {
+        use super::{
+            complete_recover, descriptor_for, fs, preflight_recover, publish_change, recovery,
+            resolver, stage_change, EncryptedStore, ParsedOptions, RecoveryChange, RecoveryCustody,
+        };
+        use credentials_core::{
+            record::{CredentialKind, VaultRecord},
+            resolver::{KeySlot, KeySource},
+            store::{read_audit_read_only, verify_audit_chain_read_only},
+            test_support::{open_ready_sqlite, TestTempDir},
+            MasterKey,
+        };
+
+        let root = TestTempDir::new(format!("recover-cli-install-cut-{}", std::process::id()));
+        let root = root.canonicalize().unwrap();
+        let data_dir = root.join("vault");
+        let key_path = root.join("master.key");
+        let descriptor = descriptor_for(&data_dir);
+        let sqlite = open_ready_sqlite(&descriptor).unwrap();
+        let master = MasterKey::from_bytes([0x61; 32]);
+        let key_id = master.key_id();
+        EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+        let store = EncryptedStore::open(sqlite, master).unwrap();
+        let credential_id = "apikey:recover-test";
+        let payload = b"recovery round-trip test payload";
+        let original =
+            VaultRecord::new_static(CredentialKind::ApiKey, "operator", payload.to_vec(), None);
+        store.create(credential_id, &original).unwrap();
+        let recovery_key = || recovery::RecoveryKey::new([0x43; 32]);
+        stage_change(&store, RecoveryChange::Created, &recovery_key()).unwrap();
+        publish_change(&data_dir, &store, &recovery_key()).unwrap();
+        drop(store);
+
+        let mut globals = ParsedOptions::default();
+        for (flag, path) in [("--data-dir", &data_dir), ("--key-path", &key_path)] {
+            globals
+                .values
+                .insert(flag.into(), path.to_str().unwrap().into());
+        }
+        let preflight = || {
+            preflight_recover(
+                &globals,
+                &ParsedOptions::default(),
+                |_| Ok(recovery_key()),
+                |dir, path, id, _| resolver::preflight_recovery_custody(dir, path, id),
+            )
+            .unwrap()
+        };
+        let source = KeySource::OperatorPath { path: key_path };
+        let current = || {
+            source
+                .backend()
+                .load_slot(&data_dir, KeySlot::Current)
+                .unwrap()
+        };
+        let used_count = || {
+            read_audit_read_only(&data_dir.join("store.db"), None)
+                .unwrap()
+                .iter()
+                .filter(|entry| entry.op == "recovery_used")
+                .count()
+        };
+        let record = data_dir.join("key-source");
+        let mut stdout = Vec::new();
+        assert!(current().is_none());
+        let (verified, custody) = preflight();
+        let failed = complete_recover(
+            verified,
+            custody,
+            |custody, key| {
+                custody.install_current(key)?;
+                // Make publication fail only after Current has been installed and read back.
+                fs::create_dir(&record).unwrap();
+                Ok(())
+            },
+            &mut stdout,
+        );
+        assert!(matches!(
+            failed,
+            Err(CliError::MasterKey(MasterKeyError::KeySourceInvalid(_)))
+        ));
+        assert!(stdout.is_empty());
+        assert_eq!(current().unwrap().key_id(), key_id);
+        assert_eq!(used_count(), 1);
+        assert!(!fs::read_dir(&data_dir).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".key-source.")
+        }));
+
+        fs::remove_dir(&record).unwrap();
+        let (verified, custody) = preflight();
+        assert!(custody.current_matches);
+        complete_recover(
+            verified,
+            custody,
+            |_: &RecoveryCustody, _| panic!("a retry must not install a second key"),
+            &mut stdout,
+        )
+        .unwrap();
+        assert_eq!(
+            stdout,
+            format!("already_recovered {}\n", key_id.to_hex()).as_bytes()
+        );
+        assert_eq!(used_count(), 1);
+        assert_eq!(
+            resolver::read_key_source(&data_dir).unwrap(),
+            Some(source.clone())
+        );
+        let key = current().unwrap();
+        assert_eq!(
+            verify_audit_chain_read_only(&data_dir.join("store.db"), &key).unwrap(),
+            None
+        );
+        let sqlite = super::open_sqlite(&descriptor).unwrap();
+        let reopened = EncryptedStore::open_for_recovery(sqlite, key).unwrap();
+        assert!(reopened.get(credential_id).unwrap().payload.expose() == payload);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scoped_recovery_retries_publication_without_installing_or_auditing_twice() {
+        use super::{
+            complete_recover, descriptor_for, fs, recovery, EncryptedStore, RecoveryPreflight,
+        };
+        use credentials_core::{
+            record::{CredentialKind, VaultRecord},
+            resolver::{
+                encode_key_source_v2, Custody, KeyNameRecord, KeyScope, KeySlot, KeySource,
+                RecoveryCustodyError, VaultPassword,
+            },
+            secret::Secret,
+            store::read_audit_read_only,
+            test_support::{open_ready_sqlite, TestTempDir},
+            MasterKey,
+        };
+
+        for (case, record_kind, directory) in [
+            ("pending", 0, true),
+            ("absent", 1, false),
+            ("wrong", 2, false),
+        ] {
+            let fixture = TestTempDir::new(format!("recover-scoped-cut-{case}"));
+            let home = fixture.canonicalize().unwrap();
+            let data = home.join("cortexkit/claustrum");
+            let descriptor = descriptor_for(&data);
+            let sqlite = open_ready_sqlite(&descriptor).unwrap();
+            let master = MasterKey::from_bytes([0x61; 32]);
+            let id = master.key_id();
+            EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+            let store = EncryptedStore::open(sqlite, master).unwrap();
+            let payload = b"scoped recovery retained this synthetic payload";
+            let record_id = "apikey:scoped-recover";
+            store
+                .create(
+                    record_id,
+                    &VaultRecord::new_static(
+                        CredentialKind::ApiKey,
+                        "operator",
+                        payload.to_vec(),
+                        None,
+                    ),
+                )
+                .unwrap();
+            let words = || recovery::RecoveryKey::new([0x43; 32]);
+            store
+                .stage_recovery_key(recovery::RecoveryChange::Created, &words())
+                .unwrap();
+            store.publish_recovery_wrap(&data, &words()).unwrap();
+            store
+                .confirm_recovery_key(recovery::RecoveryChangeActor::OfflineCli)
+                .unwrap();
+            drop(store);
+
+            let scope = KeyScope::from_bytes([0x78; 16]);
+            let machine_id = "0123456789abcdef0123456789abcdef";
+            fs::write(data.with_file_name("machine-id"), machine_id).unwrap();
+            let name = data.with_file_name("vault-key-name");
+            fs::write(
+                &name,
+                KeyNameRecord {
+                    scope,
+                    machine_id: machine_id.parse().unwrap(),
+                }
+                .encode(),
+            )
+            .unwrap();
+            cortexkit_lease::protect_file(&name).unwrap();
+            let marker = data.join("key-source");
+            let selected = encode_key_source_v2(scope, Some(&KeySource::Password)).unwrap();
+            let original = match record_kind {
+                0 => Some(encode_key_source_v2(scope, None).unwrap()),
+                1 => None,
+                _ => Some(b"version:2\nmalformed but repairable\n".to_vec()),
+            };
+            let restore_original = || match &original {
+                Some(bytes) => fs::write(&marker, bytes).unwrap(),
+                None if marker.exists() => fs::remove_file(&marker).unwrap(),
+                None => {}
+            };
+            let preflight = || {
+                let custody = Custody::read(&data, &home);
+                let verified = RecoveryPreflight::open_scoped(&descriptor)
+                    .unwrap()
+                    .authenticate(words())
+                    .unwrap();
+                let plan = verified.scoped_password_custody_for_test(&custody);
+                (verified, plan)
+            };
+            let used = || {
+                read_audit_read_only(&data.join("store.db"), None)
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row.op == "recovery_used")
+                    .count()
+            };
+            restore_original();
+            let (verified, plan) = preflight();
+            let mut plan = plan.unwrap();
+            assert!(!plan.current_matches);
+            plan.set_new_password(
+                &VaultPassword::new(&Secret::new("synthetic scoped recovery password".into()))
+                    .unwrap(),
+            )
+            .unwrap();
+            let mut stdout = Vec::new();
+            let failed = complete_recover(
+                verified,
+                plan,
+                |plan, key| {
+                    plan.install_current(key)?;
+                    if directory {
+                        fs::remove_file(&marker).unwrap();
+                        fs::create_dir(&marker).unwrap();
+                    } else {
+                        fs::write(&marker, b"version:9\n").unwrap();
+                    }
+                    Ok(())
+                },
+                &mut stdout,
+            );
+            assert!(matches!(
+                failed,
+                Err(CliError::MasterKey(MasterKeyError::KeySourceInvalid(_)))
+            ));
+            assert!(stdout.is_empty());
+            assert_eq!(used(), 1);
+            assert!(fs::read_dir(&data).unwrap().all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".key-source.")));
+            if directory {
+                assert!(marker.is_dir());
+                fs::remove_dir(&marker).unwrap();
+            } else {
+                assert_eq!(fs::read(&marker).unwrap(), b"version:9\n");
+            }
+
+            fs::write(&marker, &selected).unwrap();
+            let backend = || {
+                Custody::read(&data, &home)
+                    .backend(&KeySource::Password)
+                    .unwrap()
+            };
+            assert_eq!(
+                backend()
+                    .load_slot(&data, KeySlot::Current)
+                    .unwrap()
+                    .unwrap()
+                    .key_id(),
+                id
+            );
+            backend()
+                .store_slot(&data, KeySlot::Next, &MasterKey::from_bytes([0x62; 32]))
+                .unwrap();
+            restore_original();
+            let (verified, plan) = preflight();
+            assert!(matches!(plan, Err(RecoveryCustodyError::Occupied)));
+            assert_eq!(used(), 1);
+            drop(verified);
+            fs::write(&marker, &selected).unwrap();
+            backend().clear_slot(&data, KeySlot::Next).unwrap();
+            restore_original();
+
+            let file = data
+                .with_file_name("claustrum-key")
+                .join(format!("sealed-key-{scope}.json"));
+            let installed = fs::read(&file).unwrap();
+            let modified = fs::metadata(&file).unwrap().modified().unwrap();
+            let (verified, plan) = preflight();
+            let plan = plan.unwrap();
+            assert!(plan.current_matches);
+            complete_recover(
+                verified,
+                plan,
+                |_, _| panic!("a scoped retry must not call install"),
+                &mut stdout,
+            )
+            .unwrap();
+            assert_eq!(
+                stdout,
+                format!("already_recovered {}\n", id.to_hex()).as_bytes()
+            );
+            assert_eq!(used(), 1);
+            assert!(fs::read(&file).unwrap() == installed);
+            assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), modified);
+            assert_eq!(fs::read(&marker).unwrap(), selected);
+            assert!(!file.with_file_name("sealed-key.json").exists());
+            let key = backend()
+                .load_slot(&data, KeySlot::Current)
+                .unwrap()
+                .unwrap();
+            let reopened =
+                EncryptedStore::open_for_recovery(super::open_sqlite(&descriptor).unwrap(), key)
+                    .unwrap();
+            assert!(reopened.get(record_id).unwrap().payload.expose() == payload);
+        }
     }
 
     #[cfg(unix)]

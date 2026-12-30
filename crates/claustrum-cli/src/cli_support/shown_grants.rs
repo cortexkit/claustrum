@@ -60,6 +60,7 @@ pub(super) fn revoke(global: &GlobalArgs, shown: ShownRevokeRequest) -> Result<(
     let outcome = admin_client::commit(
         &global.data_dir,
         &resolver_config(global),
+        &global.custody,
         connection,
         &AdminOpBody::SecretRevokeGrant {
             v: ADMIN_OP_SCHEMA_V2,

@@ -192,7 +192,9 @@ use credentials_core::http::ensure_tls_provider;
 use credentials_core::key::MasterKey;
 use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
 use credentials_core::recovery::RecoveryRotationError;
-use credentials_core::resolver::{self, KeySource, MasterKeyError, ResolverConfig};
+use credentials_core::resolver::{
+    self, Custody, CustodyOperation, KeySource, MasterKeyError, ResolverConfig,
+};
 use credentials_core::store::{
     EncryptedStore, GrantOperation, SelectorKind, SetCategoryMode, SetProvidersMode, StoreOpError,
 };
@@ -321,6 +323,7 @@ enum CliError {
     PasswordNeeded,
     /// `bootstrap --replace-empty` found a vault that isn't provably empty.
     VaultNotEmpty,
+    ScopedVaultMove,
     VaultInRoaming(PathBuf),
     Recovery {
         code: RecoveryRefusal,
@@ -556,6 +559,7 @@ impl CliError {
             CliError::MasterKey(_) | CliError::VaultClosed(_) => ExitCode::from(4),
             CliError::PasswordNeeded => ExitCode::from(50),
             CliError::VaultNotEmpty => ExitCode::from(53),
+            CliError::ScopedVaultMove => ExitCode::from(54),
             CliError::VaultInRoaming(_) => ExitCode::from(41),
             // A dispatched-but-unknown outcome gets its own code so a script does not
             // treat it as a clean failure and blindly retry a possibly-committed op.
@@ -655,6 +659,9 @@ impl std::fmt::Display for CliError {
             CliError::VaultNotEmpty => f.write_str(
                 "This vault isn't empty, so it was left as it is. If its password is lost, use \
                  your recovery key: ck auth recover.",
+            ),
+            CliError::ScopedVaultMove => f.write_str(
+                "this vault and its key cannot be moved aside; recover into another empty folder instead",
             ),
             CliError::VaultInRoaming(path) => write!(
                 f,
@@ -784,6 +791,7 @@ fn rotation_recovery_refusal_names_the_repair_and_exits_19() {
 struct GlobalArgs {
     data_dir: PathBuf,
     key_source: KeySource,
+    custody: Custody,
     /// The subc connection file, from `--subc`. When present, an admin WRITE is
     /// committed through the RUNNING module over the route plane (zero-downtime,
     /// master-key challenge-response); when absent, writes take the offline lease
@@ -2985,6 +2993,7 @@ fn commit_login_deposit(
                 admin_client::commit_sign_in(
                     &global.data_dir,
                     &resolver_config(global),
+                    &global.custody,
                     conn,
                     op,
                     Some(&key),
@@ -3182,6 +3191,7 @@ fn commit_admin_over(
     route: fn(
         &std::path::Path,
         &credentials_core::resolver::ResolverConfig,
+        &Custody,
         &std::path::Path,
         &AdminOpBody,
         Option<&MasterKey>,
@@ -3227,6 +3237,7 @@ fn commit_admin_over(
         match route(
             &global.data_dir,
             &resolver_config(global),
+            &global.custody,
             conn_path,
             &op,
             preflighted_key.as_ref(),
@@ -3343,6 +3354,10 @@ fn open_admin_store(
     route_path_exists: bool,
     preflighted_key: Option<MasterKey>,
 ) -> Result<EncryptedStore, CliError> {
+    global
+        .custody
+        .recheck(&global.data_dir)
+        .map_err(CliError::MasterKey)?;
     // The writer open can create a vault. For a missing store, prove possession
     // before taking that path; for an existing store, keep the lease-first order.
     let store_was_missing = !store_path(global).exists();
@@ -3358,25 +3373,40 @@ fn open_admin_store(
     let db_key_id = EncryptedStore::read_db_key_id(&store).map_err(CliError::StoreOpen)?;
     let key = match (db_key_id, preflighted_key) {
         (Some(db_key_id), Some(key)) if key.key_id() == db_key_id => key,
-        (Some(db_key_id), _) => resolver::resolve_for_db(&resolver_config(global), db_key_id)
+        (Some(db_key_id), _) => global
+            .custody
+            .resolve(&resolver_config(global), Some(db_key_id))
             .map_err(CliError::MasterKey)?,
         (None, Some(key)) => key,
-        (None, None) => {
-            resolver::resolve(&resolver_config(global), None).map_err(CliError::MasterKey)?
-        }
+        (None, None) => global
+            .custody
+            .resolve(&resolver_config(global), None)
+            .map_err(CliError::MasterKey)?,
     };
     if store_was_missing {
-        resolver::record_resolved_key_source(&resolver_config(global))
+        global
+            .custody
+            .record_resolved_key_source(&resolver_config(global))
             .map_err(CliError::MasterKey)?;
     }
+    global
+        .custody
+        .recheck(&global.data_dir)
+        .map_err(CliError::MasterKey)?;
     EncryptedStore::migrate_with_key(&store, &key).map_err(CliError::StoreOpen)?;
-    EncryptedStore::open(store, key).map_err(CliError::Store)
+    let store = EncryptedStore::open(store, key).map_err(CliError::Store)?;
+    store.refresh_key_name_record(&global.custody);
+    Ok(store)
 }
 
 /// Resolve the key for the destination store before an interactive flow opens a prompt.
 /// A missing store uses the configured current key, while an existing store selects the
 /// key whose fingerprint the database records.
 fn resolve_store_key(global: &GlobalArgs) -> Result<MasterKey, CliError> {
+    global
+        .custody
+        .recheck(&global.data_dir)
+        .map_err(CliError::MasterKey)?;
     let path = store_path(global);
     let db_key_id = if path.exists() {
         let conn = credentials_core::usable::open_store_read_only(&path)
@@ -3385,11 +3415,10 @@ fn resolve_store_key(global: &GlobalArgs) -> Result<MasterKey, CliError> {
     } else {
         None
     };
-    match db_key_id {
-        Some(key_id) => resolver::resolve_for_db(&resolver_config(global), key_id),
-        None => resolver::resolve(&resolver_config(global), None),
-    }
-    .map_err(CliError::MasterKey)
+    global
+        .custody
+        .resolve(&resolver_config(global), db_key_id)
+        .map_err(CliError::MasterKey)
 }
 
 enum LoginMethod {
@@ -3627,15 +3656,31 @@ fn created_id_is_already_reachable(global: &GlobalArgs, id: &str) -> bool {
 // ---- arg parsing helpers -------------------------------------------------
 
 fn resolve_data_dir(options: &ParsedOptions) -> Result<(PathBuf, bool), CliError> {
+    let (data_dir, explicit) = requested_data_dir(options);
+    check_roaming_data_dir(options, &data_dir, explicit)?;
+    Ok((data_dir, explicit))
+}
+
+fn requested_data_dir(options: &ParsedOptions) -> (PathBuf, bool) {
     // ZERO-FLAG default: on a standard install every flag below is derivable, so a
     // top-level command (`ck auth login --provider xai --replace`, `ck auth status`)
     // works with no path arguments at all. Flags are OVERRIDES for non-standard
     // installs, never requirements.
     if let Some(dir) = options.optional("--data-dir") {
-        return Ok((PathBuf::from(dir), true));
+        return (PathBuf::from(dir), true);
     }
     // The supervisor serves this same default, unless the operator overrides it.
-    let data_dir = default_data_home().join("cortexkit").join(MODULE_ID);
+    (default_data_home().join("cortexkit").join(MODULE_ID), false)
+}
+
+fn check_roaming_data_dir(
+    options: &ParsedOptions,
+    data_dir: &std::path::Path,
+    explicit: bool,
+) -> Result<(), CliError> {
+    if explicit {
+        return Ok(());
+    }
     let explicit_override = options.optional("--subc").is_some()
         || options.optional("--key-path").is_some()
         || non_empty_env("CK_MASTER_KEY_PATH").is_some();
@@ -3648,19 +3693,46 @@ fn resolve_data_dir(options: &ParsedOptions) -> Result<(PathBuf, bool), CliError
     ) {
         return Err(CliError::VaultInRoaming(roaming));
     }
-    Ok((data_dir, false))
+    Ok(())
 }
 
 fn resolve_globals(options: &ParsedOptions) -> Result<GlobalArgs, CliError> {
     let (data_dir, data_dir_explicit) = resolve_data_dir(options)?;
     let key_path = options.optional("--key-path").map(PathBuf::from);
-    let key_source =
-        resolver::key_source(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;
+    let custody = custody_for(&data_dir);
+    let key_source = custody
+        .select_source(key_path.as_deref())
+        .map_err(CliError::MasterKey)?;
     Ok(GlobalArgs {
         data_dir,
         key_source,
+        custody,
         subc_conn: resolve_subc_connection(options, data_dir_explicit),
     })
+}
+
+fn custody_for(data_dir: &std::path::Path) -> Custody {
+    Custody::read(data_dir, &default_data_home())
+}
+
+fn guard_scoped_move(custody: &Custody, requested: bool) -> Result<(), CliError> {
+    if requested && custody.scope().is_some() {
+        return Err(CliError::ScopedVaultMove);
+    }
+    Ok(())
+}
+
+fn guard_custody(
+    data_dir: &std::path::Path,
+    key_path: Option<&std::path::Path>,
+    operation: CustodyOperation,
+) -> Result<(), MasterKeyError> {
+    resolver::require_unscoped_custody(
+        data_dir,
+        &default_data_home(),
+        key_path.is_some() || non_empty_env("CK_MASTER_KEY_PATH").is_some(),
+        operation,
+    )
 }
 
 fn resolve_subc_connection(options: &ParsedOptions, data_dir_explicit: bool) -> Option<PathBuf> {
@@ -4401,7 +4473,11 @@ mod tests {
         let key_id = credentials_core::key::KeyId::from_hex("0123456789abcdef")
             .expect("a well-formed key id");
 
-        let rendered = match admin_client::resolve_signing_key(&config, key_id) {
+        let rendered = match admin_client::resolve_signing_key(
+            &config,
+            &custody_for(&config.data_dir),
+            key_id,
+        ) {
             Err(admin_client::RouteCommit::LocalFailure(m)) => {
                 CliError::LocalFailure(m).to_string()
             }
@@ -4807,6 +4883,7 @@ mod deposit_cli_tests {
 
     pub(super) fn global(root: &std::path::Path) -> GlobalArgs {
         GlobalArgs {
+            custody: custody_for(&root.join("vault")),
             data_dir: root.join("vault"),
             key_source: KeySource::OperatorPath {
                 path: root.join("master.key"),
@@ -5436,6 +5513,7 @@ mod explicit_route_regressions {
         let previous = std::env::var_os("SUBC_CONNECTION_FILE");
         std::env::set_var("SUBC_CONNECTION_FILE", &named);
         let global = GlobalArgs {
+            custody: custody_for(&root),
             data_dir: root.clone(),
             key_source: KeySource::OperatorPath {
                 path: root.join("missing.key"),

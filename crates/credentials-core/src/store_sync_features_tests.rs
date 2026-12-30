@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 const OWN: &str = "11111111111111111111111111111111";
 const PEER: &str = "22222222222222222222222222222222";
 const STREAM: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+const OTHER_PEER: &str = "44444444444444444444444444444444";
+const OTHER_STREAM: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 const BEARER: &str = "authorization_bearer";
 
 fn setup(label: &str) -> (crate::test_support::TestTempDir, EncryptedStore, PublicKey) {
@@ -78,6 +80,20 @@ fn save(store: &EncryptedStore, name: &str, fields: Value) {
         material_b64url: URL_SAFE_NO_PAD.encode(deposit_plaintext(&material()).expose()),
     };
     store.secret_put_audited(&put, "fixture").unwrap();
+}
+
+fn save_program_only(store: &EncryptedStore, name: &str, local_only: Option<bool>) -> Value {
+    store
+        .secret_put_from_admin_body_approved(
+            SecretPutBody::programs_only(
+                name.into(),
+                URL_SAFE_NO_PAD.encode(deposit_plaintext(&material()).expose()),
+                local_only,
+            ),
+            "fixture",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .unwrap()
 }
 
 fn declare(store: &EncryptedStore, capabilities: &[&str]) {
@@ -214,15 +230,13 @@ fn a_vault_that_does_not_declare_ports_gets_everything_but_them() {
 fn phone_lists_sync_and_waiting_computers_for_a_program_only_key() {
     use crate::store::store_agent_secrets::PhoneOperation;
 
-    const OLD: &str = "44444444444444444444444444444444";
-    const OLD_STREAM: &str = "5555555555555555555555555555555555555555555555555555555555555555";
     const PHONE: &str = "66666666666666666666666666666666";
     const ITEM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let (_root, store, key) = setup("phone-sync-program-only");
     let target = SyncWriteTarget {
-        fingerprint: OLD,
-        stream_key: OLD_STREAM,
-        box_id: OLD,
+        fingerprint: OTHER_PEER,
+        stream_key: OTHER_STREAM,
+        box_id: OTHER_PEER,
         key: &key,
     };
     store
@@ -232,7 +246,7 @@ fn phone_lists_sync_and_waiting_computers_for_a_program_only_key() {
         .record_sync_peer_features(
             vec![
                 (PEER.into(), STREAM.into(), vec!["program-input/v1".into()]),
-                (OLD.into(), OLD_STREAM.into(), vec![]),
+                (OTHER_PEER.into(), OTHER_STREAM.into(), vec![]),
             ],
             || true,
         )
@@ -275,7 +289,33 @@ fn phone_lists_sync_and_waiting_computers_for_a_program_only_key() {
     assert_eq!(row["sync"]["items"][0]["item_id"], ITEM);
     assert_eq!(
         row["waiting_computers"],
-        json!([format!("fed-computer:{OLD}")])
+        json!([format!("fed-computer:{OTHER_PEER}")])
+    );
+}
+
+#[test]
+fn only_peers_without_program_input_wait_for_a_program_only_key() {
+    let (_root, store, _) = setup("sync-program-input-mixed-peers");
+    store
+        .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
+        .unwrap();
+    save_program_only(&store, "backup", None);
+    store
+        .record_sync_peer_features(
+            vec![
+                (PEER.into(), STREAM.into(), vec!["program-input/v1".into()]),
+                (OTHER_PEER.into(), OTHER_STREAM.into(), Vec::new()),
+            ],
+            || true,
+        )
+        .unwrap();
+
+    let list = store.secret_desktop_list(|| 1_000).unwrap();
+    let backup = &list["program_secrets"][0];
+    assert_eq!(backup["name"], "backup");
+    assert_eq!(
+        backup["waiting_computers"],
+        json!([format!("fed-computer:{OTHER_PEER}")])
     );
 }
 
@@ -286,21 +326,8 @@ fn program_only_keys_wait_for_program_input_without_syncing_places() {
     sender
         .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
         .unwrap();
-    let put = |name: &str, local_only| {
-        sender
-            .secret_put_from_admin_body_approved(
-                SecretPutBody::programs_only(
-                    name.into(),
-                    URL_SAFE_NO_PAD.encode(deposit_plaintext(&material()).expose()),
-                    local_only,
-                ),
-                "fixture",
-                crate::admin_approval::ApprovalGuard::EXEMPT,
-            )
-            .unwrap()
-    };
-    let created = put("backup", None);
-    put("local-backup", Some(true));
+    let created = save_program_only(&sender, "backup", None);
+    save_program_only(&sender, "local-backup", Some(true));
     save(&sender, "website", json!({"host":"x.test"}));
     save(&sender, "port", json!({"host":"x.test", "port":8443}));
     let owner = SecretProgramPlaceOwner {
@@ -396,6 +423,55 @@ fn program_only_keys_wait_for_program_input_without_syncing_places() {
         .unwrap()
         .is_empty());
     assert_eq!(sender.list_secret_program_places(owner).unwrap(), [place]);
+}
+
+#[test]
+fn an_empty_rules_login_is_not_installed_or_held_back_as_a_program_key() {
+    let (_root, store, key) = setup("sync-empty-rules-login");
+    let mut login = item(&"a".repeat(32), "fixture-login", json!({"rules": []}));
+    let material = SecretMaterial::SiteLogin {
+        username: crate::secret::Secret::new("fixture-user".into()),
+        password: crate::secret::Secret::new("fixture-password".into()),
+        otpauth: None,
+    };
+    login["value"]["kind"] = json!("site_login");
+    login["value"]["material"] = json!(STANDARD.encode(deposit_plaintext(&material).expose()));
+    assert_eq!(
+        receive(&store, incoming(json!([login]), json!([])), 1),
+        SyncApplyOutcome::Applied
+    );
+    let list = store.secret_desktop_list(|| 1_000).unwrap();
+    assert!(list["secrets"].as_array().unwrap().is_empty());
+    assert!(list.get("program_secrets").is_none());
+
+    // Handover preserves opaque items even when this vault can't install them.
+    let removed = SyncRemovalTarget {
+        fingerprint: PEER.into(),
+        stream_key: STREAM.into(),
+        box_id: PEER.into(),
+        public: Some(key.clone()),
+    };
+    assert!(store.confirm_sync_removal(OWN, &removed, || true).unwrap());
+    let next_peer = SyncWriteTarget {
+        fingerprint: OTHER_PEER,
+        stream_key: OTHER_STREAM,
+        box_id: OTHER_PEER,
+        key: &key,
+    };
+    store
+        .record_verified_sync_target(&next_peer, None, || true)
+        .unwrap();
+    store
+        .record_sync_peer_features(
+            vec![(OTHER_PEER.into(), OTHER_STREAM.into(), vec![])],
+            || true,
+        )
+        .unwrap();
+    let write = store
+        .prepare_sync_write(&next_peer, OWN, &key.key_id(), true, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(names(&write), ["fixture-login"]);
 }
 
 #[test]

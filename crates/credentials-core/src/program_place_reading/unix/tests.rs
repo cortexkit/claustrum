@@ -5,6 +5,8 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 
+mod file_checks;
+
 fn native_bytes() -> &'static [u8] {
     #[cfg(target_os = "linux")]
     {

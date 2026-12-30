@@ -144,7 +144,7 @@ fn fleet_worker_skips_corrupt_candidates_and_finalizes_independent_applications(
         ]
     );
     store
-        .finish_local_fleet_revoke(&good, LocalRevokeSubmission::Accepted)
+        .finish_local_fleet_revoke_fixture(&good, LocalRevokeSubmission::Accepted)
         .unwrap();
     store.finalize_pending_grant_revokes().unwrap();
     assert_eq!(
@@ -200,7 +200,7 @@ fn fleet_worker_finalization_is_idle_until_proof_or_first_terminal_cause() {
         })
         .unwrap();
     store
-        .finish_local_fleet_revoke(&record.record_id, LocalRevokeSubmission::Refused)
+        .finish_local_fleet_revoke_fixture(&record.record_id, LocalRevokeSubmission::Refused)
         .unwrap();
     store.with_raw_conn(|db| {
         let member = format!("fed-computer:{MACHINE}");
@@ -287,7 +287,7 @@ fn fleet_worker_checks_local_history_before_submitting_a_reviewed_intent() {
         .unwrap()
         .is_none());
     store
-        .finish_local_fleet_revoke(&next.record_id, LocalRevokeSubmission::Accepted)
+        .finish_local_fleet_revoke_fixture(&next.record_id, LocalRevokeSubmission::Accepted)
         .unwrap();
     store.finalize_pending_grant_revokes().unwrap();
     assert_eq!(
@@ -444,7 +444,7 @@ fn reviewed_local_history_is_valid_and_reuse_prefers_recorded_proof() {
             );
             if state == "accepted" {
                 store
-                    .finish_local_fleet_revoke(
+                    .finish_local_fleet_revoke_fixture(
                         &read_intent(&store, "local").0,
                         crate::store::fleet_records::LocalRevokeSubmission::Accepted,
                     )
@@ -691,7 +691,7 @@ fn removing_a_row_ends_every_earlier_grant_of_it_with_one_signed_removal() {
             id
         );
         store
-            .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Accepted)
+            .finish_local_fleet_revoke_fixture(&id, LocalRevokeSubmission::Accepted)
             .unwrap();
         store.finalize_pending_grant_revokes().unwrap();
         let confirmation = confirmed(run(&store, &request, Some(MACHINE), NOW + 5));

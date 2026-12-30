@@ -1,9 +1,9 @@
 use cortexkit_fleet_records::{Cancel, Computers};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use super::{
     sql_i64, EncryptedStore, FleetRecordTransaction, HeldContainer, Intent, RecordHeader,
-    RecordKey, SecretCatchUpStatus,
+    RecordKey, SecretCatchUpStatus, OWN_REMOVAL_UNRESOLVED,
 };
 use crate::{
     fleet_record_guard::InertSecretCopy, store::grant_revoke::record_matches, StoreOpError,
@@ -159,9 +159,10 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> rusqlite::Result<()> {
         let RecordHeader { fleet_id, key, .. } = header;
         self.tx.execute(
-            "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms = ?5
+            "UPDATE fleet_secret_off_target_removal_intents
+             SET completed_at_ms = COALESCE(completed_at_ms, ?5), open_request = NULL
              WHERE fleet_id = ?1 AND record_id = ?2 AND record_digest = ?3 AND record = ?4
-                 AND completed_at_ms IS NULL",
+                  AND (completed_at_ms IS NULL OR open_request IS NOT NULL)",
             params![fleet_id, key.id, key.digest, record, sql_i64(now)?],
         )?;
         Ok(())
@@ -208,12 +209,41 @@ impl FleetRecordTransaction<'_, '_> {
         record_id: &str,
         issued_at_ms: u64,
     ) -> rusqlite::Result<()> {
+        let existing: Option<(i64, Option<String>, bool)> = self
+            .tx
+            .query_row(
+                &format!(
+                    "SELECT rowid, open_request, {OWN_REMOVAL_UNRESOLVED}
+             FROM fleet_secret_off_target_removal_intents AS i
+             WHERE fleet_id = :fleet AND target_computer_id = :target AND grant_id = :grant
+               AND row_key IS :row AND (refused = 1 OR open_request IS NOT NULL)
+             ORDER BY rowid DESC LIMIT 1"
+                ),
+                rusqlite::named_params! {
+                    ":revoke_kind": super::encode(&cortexkit_fleet_records::Kind::Revoke)?,
+                    ":fleet": fleet, ":target": target, ":grant": grant_id, ":row": row_key,
+                },
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if let Some((rowid, request, unresolved)) = existing {
+            if request.is_none() && unresolved {
+                // The caller's new id identifies the request, not the removal. The stored
+                // record and its signing identity do not change when the operator retries.
+                self.tx.execute(
+                    "UPDATE fleet_secret_off_target_removal_intents SET open_request = ?2 WHERE rowid = ?1",
+                    params![rowid, record_id],
+                )?;
+                self.store.note_fleet_revoke_queued();
+            }
+            return Ok(());
+        }
         let intent = Intent::with_id(record_id, grant_id, row_key, issued_at_ms);
         let (bytes, digest) = intent.build_with_scope(fleet, Computers::Fleet)?;
         self.tx.execute(
             "INSERT INTO fleet_secret_off_target_removal_intents
-                 (fleet_id, target_computer_id, record_id, record_digest, record, grant_id, row_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (fleet_id, target_computer_id, record_id, record_digest, record, grant_id, row_key, open_request)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?3)",
             params![fleet, target, record_id, digest, bytes, grant_id, row_key],
         )?;
         self.store.note_fleet_revoke_queued();
@@ -228,7 +258,7 @@ impl FleetRecordTransaction<'_, '_> {
     ) -> rusqlite::Result<bool> {
         self.tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM fleet_secret_off_target_removal_intents
-             WHERE fleet_id = ?1 AND grant_id = ?2 AND completed_at_ms IS NULL
+             WHERE fleet_id = ?1 AND grant_id = ?2 AND open_request IS NOT NULL
              AND (row_key IS NULL OR row_key = ?3))",
             params![fleet, grant_id, row_key],
             |r| r.get(0),
@@ -251,7 +281,7 @@ impl FleetRecordTransaction<'_, '_> {
         let mut stmt = self.tx.prepare(
             "SELECT record_id, record_digest, record, target_computer_id, grant_id, row_key
              FROM fleet_secret_off_target_removal_intents
-             WHERE fleet_id = ?1 AND completed_at_ms IS NULL",
+             WHERE fleet_id = ?1 AND open_request IS NOT NULL AND completed_at_ms IS NULL",
         )?;
         let open = stmt
             .query_map([fleet], |r| {
@@ -293,15 +323,17 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(())
     }
 
-    /// Every removal this vault started for another computer's grant in `fleet`, as
-    /// (target computer, grant id, row key), whether or not its signed revoke has returned.
+    /// Removals that still narrow another computer's displayed grant: open requests and
+    /// previously completed requests that were not refused. A refused, closed request
+    /// leaves the display to the other computer's report and any verified revocation.
     pub(crate) fn off_target_removal_intents(
         &self,
         fleet: &str,
     ) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
         let mut stmt = self.tx.prepare(
             "SELECT target_computer_id, grant_id, row_key
-             FROM fleet_secret_off_target_removal_intents WHERE fleet_id = ?1",
+             FROM fleet_secret_off_target_removal_intents
+             WHERE fleet_id = ?1 AND (open_request IS NOT NULL OR (refused = 0 AND completed_at_ms IS NOT NULL))",
         )?;
         let rows = stmt.query_map([fleet], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect()

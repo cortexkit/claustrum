@@ -46,7 +46,7 @@ fn removing_ids(
     };
     let mut statement = records.connection().prepare(
         "SELECT grant_id, row_key FROM fleet_secret_off_target_removal_intents
-         WHERE fleet_id = ?1 AND completed_at_ms IS NULL",
+         WHERE fleet_id = ?1 AND open_request IS NOT NULL",
     )?;
     let mut rows = statement.query([&first.fleet])?;
     let mut removing = BTreeSet::new();

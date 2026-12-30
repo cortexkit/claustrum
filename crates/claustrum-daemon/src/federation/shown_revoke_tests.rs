@@ -1081,7 +1081,7 @@ async fn admin_shown_revoke_checks_cancel_scope_row_and_action_at_the_fence() {
         )
         .unwrap();
     rig.store
-        .finish_local_fleet_revoke(
+        .finish_local_fleet_revoke_fixture(
             &intent,
             credentials_core::store::fleet_records::LocalRevokeSubmission::Refused,
         )
@@ -1103,7 +1103,7 @@ async fn admin_shown_revoke_checks_cancel_scope_row_and_action_at_the_fence() {
     let calls = asker.calls();
     assert_eq!(result(rig.request(OP_OPERATOR_OP, op).await), not_found());
     assert_eq!(asker.calls(), calls);
-    assert_eq!(revoke_count(&rig), (0, 1));
+    assert_eq!(revoke_count(&rig), (1, 1));
 }
 
 #[tokio::test]

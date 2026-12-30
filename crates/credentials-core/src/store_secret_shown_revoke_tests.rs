@@ -332,13 +332,14 @@ fn shown_revoke_large_group_is_not_queried_and_crossing_the_limit_wins_over_grou
 
 fn queued(store: &EncryptedStore) -> (String, Vec<u8>, String, Option<String>) {
     store.store.with_conn(|conn| conn.query_row(
-        "SELECT record_id, record, target_computer_id, row_key FROM fleet_secret_off_target_removal_intents",
+        "SELECT record_id, record, target_computer_id, row_key FROM fleet_secret_off_target_removal_intents
+         WHERE open_request IS NOT NULL ORDER BY rowid DESC",
         [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )).unwrap()
 }
 
 #[test]
-fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
+fn shown_revoke_is_atomic_and_refused_history_does_not_block_another_computer() {
     let (_root, store) = taxonomy_tests::rig("shown-revoke-queue", 74);
     secret_page::switched(&store, FLEET, true);
     let (r, _) = offer(&store, A, "first", None, 44);
@@ -423,11 +424,11 @@ fn shown_revoke_is_atomic_idempotent_and_retries_with_a_new_id_after_refusal() {
     assert_eq!(queued(&store).2, A);
     assert_eq!(state(&store), (1, 1));
     store
-        .finish_local_fleet_revoke(&first_id, LocalRevokeSubmission::Refused)
+        .finish_local_fleet_revoke_fixture(&first_id, LocalRevokeSubmission::Refused)
         .unwrap();
-    assert_eq!(state(&store), (0, 1));
+    assert_eq!(state(&store), (1, 1));
     assert_eq!(apply(&store, &other, &good), revoked);
-    assert_eq!(state(&store), (1, 2));
+    assert_eq!(state(&store), (2, 2));
     assert_ne!(queued(&store).0, first_id);
     assert_eq!(queued(&store).2, B);
 }
@@ -499,7 +500,7 @@ fn shown_revoke_checked_cancel_is_decided_per_member_and_selector() {
         assert_eq!(apply(&store, &r, &good), revoked);
         let (revoke_id, _, _, _) = queued(&store);
         store
-            .finish_local_fleet_revoke(&revoke_id, LocalRevokeSubmission::Refused)
+            .finish_local_fleet_revoke_fixture(&revoke_id, LocalRevokeSubmission::Refused)
             .unwrap();
         if retire {
             let page = store

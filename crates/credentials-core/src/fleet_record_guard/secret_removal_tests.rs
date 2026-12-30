@@ -824,6 +824,7 @@ async fn a_grant_removed_for_another_computer_stops_serving_there() {
     let t = RemovedElsewhere::new().await;
     let (_, here, here_guard) = &t.here;
     let (_, there, there_guard) = &t.there;
+    assert_eq!(unresolved(here), 1);
     let bytes = signed_by_vault(here_guard, here, 4);
     assert_eq!(
         deliver_to(there_guard, there, &bytes, 5, t.book(true)).await,
@@ -840,6 +841,75 @@ async fn a_grant_removed_for_another_computer_stops_serving_there() {
         [(OTHER.to_owned(), t.grant.clone(), None, true)]
     );
     assert!(here.next_local_fleet_revoke(MACHINE, "").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn fleet_wide_own_removal_counts_until_its_verified_container_is_retained() {
+    use crate::store::fleet_records::{LocalRevokeSubmission, RecordPhase};
+    let t = RemovedElsewhere::new().await;
+    let (_, here, guard) = &t.here;
+    let offer = here.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    let bytes = signed_by_vault(guard, here, 4);
+    let record = Record::decode(&offer.record).unwrap();
+    here.finish_local_fleet_revoke(&offer, LocalRevokeSubmission::Accepted)
+        .unwrap();
+    assert_eq!(unresolved(here), 1);
+    here.finish_local_fleet_revoke(&offer, LocalRevokeSubmission::Refused)
+        .unwrap();
+    assert_eq!(unresolved(here), 1);
+
+    assert_eq!(
+        deliver_to(guard, here, &bytes, 5, t.book(false)).await,
+        answer("signer_unknown")
+    );
+    assert_eq!(unresolved(here), 1);
+    assert_eq!(
+        deliver_to(guard, here, &bytes, 6, t.book(true)).await,
+        applied()
+    );
+    assert_eq!(unresolved(here), 0);
+    assert_eq!(
+        here.fleet_held_record(&record_key(&record))
+            .unwrap()
+            .unwrap()
+            .phase,
+        RecordPhase::Accepted
+    );
+    assert_eq!(
+        here.fleet_held_container_page(0, 6, 8)
+            .unwrap()
+            .into_iter()
+            .map(|(_, b)| b)
+            .collect::<Vec<_>>(),
+        std::slice::from_ref(&bytes)
+    );
+    here.finish_local_fleet_revoke(&offer, LocalRevokeSubmission::Accepted)
+        .unwrap();
+    assert!(here.next_local_fleet_revoke(MACHINE, "").unwrap().is_none());
+    assert!(here.fleet_secret_inert_listing().unwrap().copies[0].removed);
+
+    here.with_fleet_record_transaction(|tx| {
+        tx.test_execute(
+        "INSERT INTO fleet_local_revoke_intents (fleet_id, record_id, grant_id, issued_at_ms, state)
+         VALUES (?1, 'unsigned-local', ?2, 5, 'unbuilt')", params![FLEET, t.grant],
+    )
+    })
+    .unwrap();
+    assert_eq!(unresolved(here), 1);
+    here.with_recovery_transaction(|tx| tx.reset_fleet_records(7))
+        .unwrap();
+    assert!(here.fleet_held_container_page(0, 7, 8).unwrap().is_empty());
+    assert_eq!(
+        off_target_intents(here),
+        [(OTHER.to_owned(), t.grant.clone(), None, true)]
+    );
+    assert!(local_intents(here).is_empty());
+    assert_eq!(unresolved(here), 1);
+    assert_eq!(
+        deliver_to(guard, here, &bytes, 8, t.book(true)).await,
+        applied()
+    );
+    assert_eq!(unresolved(here), 0);
 }
 
 #[tokio::test]
@@ -917,7 +987,7 @@ async fn only_an_open_removal_of_another_computers_grant_is_signed() {
     );
     here.with_fleet_record_transaction(|tx| {
         tx.test_execute(
-            "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms = 5",
+            "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms = 5, open_request = NULL",
             [],
         )
     })
@@ -928,23 +998,70 @@ async fn only_an_open_removal_of_another_computers_grant_is_signed() {
 #[tokio::test]
 async fn a_refused_removal_of_another_computers_grant_can_be_started_again() {
     use crate::store::fleet_records::LocalRevokeSubmission;
-    let t = RemovedElsewhere::new().await;
-    let (_, here, _) = &t.here;
-    let removed = || here.fleet_secret_inert_listing().unwrap().copies[0].removed;
-    let pending = here.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
-    here.finish_local_fleet_revoke(&pending.record_id, LocalRevokeSubmission::Accepted)
-        .unwrap();
-    assert!(removed());
+    for late_first in [true, false] {
+        let t = RemovedElsewhere::new().await;
+        let (_, here, _) = &t.here;
+        let removed = || here.fleet_secret_inert_listing().unwrap().copies[0].removed;
+        let next = || here.next_local_fleet_revoke(MACHINE, "").unwrap();
+        let pending = next().unwrap();
+        here.finish_local_fleet_revoke(&pending, LocalRevokeSubmission::Refused)
+            .unwrap();
+        assert!(!removed());
+        assert!(next().is_none());
+        assert_eq!(unresolved(here), 1);
 
-    here.finish_local_fleet_revoke(&pending.record_id, LocalRevokeSubmission::Refused)
-        .unwrap();
-    assert!(!removed());
-    assert!(here.next_local_fleet_revoke(MACHINE, "").unwrap().is_none());
-    here.secret_permissions_revoke(&t.grant, "operator", 5)
-        .unwrap();
-    assert!(removed());
-    let again = here.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
-    assert_ne!(again.record_id, pending.record_id);
+        assert_eq!(
+            here.secret_permissions_revoke(&t.grant, "operator", 5)
+                .unwrap(),
+            json!({"outcome":"revoked"})
+        );
+        assert_eq!(
+            here.secret_permissions_revoke(&t.grant, "operator", 6)
+                .unwrap(),
+            json!({"outcome":"revoked"})
+        );
+        assert!(removed());
+        let again = next().unwrap();
+        assert_eq!(again.record_id, pending.record_id);
+        assert_eq!(again.record, pending.record);
+        assert_eq!(off_target_intents(here).len(), 1);
+
+        if late_first {
+            here.finish_local_fleet_revoke(&pending, LocalRevokeSubmission::Refused)
+                .unwrap();
+            assert!(removed());
+        }
+        here.finish_local_fleet_revoke(&again, LocalRevokeSubmission::Accepted)
+            .unwrap();
+        assert!(removed());
+        if !late_first {
+            here.finish_local_fleet_revoke(&pending, LocalRevokeSubmission::Refused)
+                .unwrap();
+            assert!(removed());
+        }
+        assert_eq!(unresolved(here), 1);
+        let (refused, latest) = here
+            .with_raw_conn(|conn| {
+                conn.query_row(
+            "SELECT refused, latest_offer_result FROM fleet_secret_off_target_removal_intents", [],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?)),
+        )
+            })
+            .unwrap();
+        assert!(refused);
+        assert_eq!(latest, if late_first { "accepted" } else { "refused" });
+        here.finish_local_fleet_revoke(&again, LocalRevokeSubmission::Refused)
+            .unwrap();
+        assert!(!removed());
+        assert!(next().is_none());
+        assert_eq!(unresolved(here), 1);
+    }
+}
+
+fn unresolved(store: &EncryptedStore) -> usize {
+    store
+        .with_fleet_record_read(|tx| tx.unresolved_own_removal_count(FLEET))
+        .unwrap()
 }
 
 #[tokio::test]

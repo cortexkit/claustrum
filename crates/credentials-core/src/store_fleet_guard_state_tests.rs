@@ -558,6 +558,130 @@ fn retained_evidence_must_match_the_removal_id_and_digest_to_avoid_a_startup_wai
 }
 
 #[test]
+fn own_removal_count_deduplicates_readable_ids_and_requires_legacy_container_evidence() {
+    let (_dir, _, vault) = rig("own-removal-count");
+    let count = || {
+        vault
+            .with_fleet_record_read(|tx| tx.unresolved_own_removal_count(A))
+            .unwrap()
+    };
+    vault.fenced_write(|tx| {
+        tx.execute(
+            "INSERT INTO fleet_local_revoke_intents
+             (fleet_id, record_id, grant_id, issued_at_ms, state, refused, record_digest, record)
+             VALUES (?1, 'overlap', 'g', 1, 'refused', 1, 'd', X'01'),
+                    (?1, X'FF', 'g', 1, 'refused', 1, NULL, NULL)",
+            [A],
+        )?;
+        tx.execute(
+            "INSERT INTO fleet_secret_off_target_removal_intents
+             (fleet_id, target_computer_id, record_id, record_digest, record, grant_id, completed_at_ms, refused)
+             VALUES (?1, 'target', 'overlap', 'd', X'01', 'g', 2, 1),
+                    (?1, 'target', X'FF', 'd', X'01', 'g', 2, 1),
+                    (?1, 'target', CAST(X'FF' AS TEXT), 'd', X'01', 'g', 2, 1),
+                    (?1, 'target', 'no-container', 'd', X'01', 'g', 2, 1)",
+            [A],
+        )?;
+        tx.execute(
+            "INSERT INTO fleet_secret_off_target_revokes (fleet_id, record_id, record_digest, record)
+             VALUES (?1, 'no-container', 'd', X'01')", [A],
+        )?;
+        Ok(())
+    }).unwrap();
+    assert_eq!(count(), 5);
+
+    vault.fenced_write(|tx| {
+        tx.execute(
+            "INSERT INTO fleet_held_records (fleet_id, record_id, record_digest, kind, phase, answer)
+             VALUES (?1, 'overlap', 'd', ?2, 'held', '{}')",
+            params![A, store::fleet_records::encode(&cortexkit_fleet_records::Kind::Revoke)?],
+        )?;
+        tx.execute(
+            "INSERT INTO fleet_record_containers (record_id, record_digest, container_hash, container)
+             VALUES ('overlap', 'd', 'hash', X'01')", [],
+        )?;
+        Ok(())
+    }).unwrap();
+    assert_eq!(count(), 5);
+    // Older accepted rows have the container, but no hash on the intent itself.
+    vault
+        .fenced_write(|tx| tx.execute("UPDATE fleet_held_records SET phase = 'accepted'", []))
+        .unwrap();
+    assert_eq!(count(), 4);
+}
+
+#[test]
+fn held_fleet_builds_its_refused_unbuilt_removal_without_reopening_it() {
+    use cortexkit_fleet_records::{Cancel, Computers, Record};
+    let (_dir, descriptor, vault) = rig("own-removal-build");
+    let id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    let grant = "ffffffffffffffffffffffffffffffff";
+    let machine = "cccccccccccccccccccccccccccccccc";
+    vault.fenced_write(|tx| {
+        tx.execute(
+            "INSERT INTO fleet_local_revoke_intents
+             (fleet_id, record_id, grant_id, issued_at_ms, state) VALUES (?1, ?2, ?3, 10, 'unbuilt')",
+            params![A, id, grant],
+        )?;
+        tx.execute(
+            "INSERT INTO fleet_local_revoke_intents
+             (fleet_id, record_id, grant_id, issued_at_ms, state) VALUES (?1, X'FF', ?2, 10, 'unbuilt')",
+            params![A, "dddddddddddddddddddddddddddddddd"],
+        )?;
+        store::fleet_records::pause_adopted_fleet(tx, A, B)?;
+        // The adopted fleet has since returned to A, leaving its refused intent behind.
+        store::fleet_records::pause_adopted_fleet(tx, B, A)
+    }).unwrap();
+    drop(vault);
+    let vault = open(&descriptor);
+    let state = || {
+        vault
+            .store
+            .with_conn(|conn| {
+                conn.query_row(
+        "SELECT state, refused, record FROM fleet_local_revoke_intents WHERE record_id = ?1", [id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<Vec<u8>>>(2)?)),
+    )
+            })
+            .unwrap()
+    };
+    vault.prepare_local_fleet_revokes(machine).unwrap();
+    assert_eq!(state(), ("refused".into(), true, None));
+    submit(
+        &vault,
+        json!({"fleet_id": A, "membership": "M", "hold": "H"}),
+    );
+    vault.prepare_local_fleet_revokes(machine).unwrap();
+    let (state, refused, bytes) = state();
+    assert_eq!(state, "refused");
+    assert!(refused);
+    let Record::Revoke(revoke) = Record::decode(&bytes.unwrap()).unwrap() else {
+        panic!("expected a revoke")
+    };
+    assert_eq!(revoke.id, id);
+    assert_eq!(revoke.computers, Computers::Listed(vec![machine.into()]));
+    assert_eq!(revoke.issued_at_ms, 10);
+    assert_eq!(
+        revoke.cancels,
+        [Cancel::Grant {
+            grant_id: grant.into(),
+            row_key: None,
+            action_id: None
+        }]
+    );
+    assert!(vault
+        .next_local_fleet_revoke(machine, "")
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        vault
+            .with_fleet_record_read(|tx| tx.unresolved_own_removal_count(A))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
 fn former_fleet_removals_dont_delay_start_but_adoption_requires_a_new_answer() {
     let (_dir, descriptor, vault) = rig("guard-former-removal");
     caught(&vault, A, Some("M"));

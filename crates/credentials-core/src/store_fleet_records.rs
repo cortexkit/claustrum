@@ -42,6 +42,7 @@ mod keys;
 pub(super) mod left_out;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
+pub(super) use local_revokes::{has_unresolved_own_removal, OWN_REMOVAL_UNRESOLVED};
 pub(super) use local_revokes::{more_grants, Intent};
 #[path = "store_fleet_off_target.rs"]
 mod off_target;
@@ -195,6 +196,11 @@ pub(super) fn pause_adopted_fleet(
     if super::read_schema_version(tx)? < super::FLEET_GUARD_STATE_SCHEMA_VERSION {
         return pause_fleet(tx, new_fleet);
     }
+    tx.execute(
+        "UPDATE fleet_local_revoke_intents SET refused = 1
+         WHERE fleet_id = ?1 AND state = 'refused' AND refused = 0",
+        [previous_fleet],
+    )?;
     super::fleet_guard_state::invalidate_for_guard_pause(
         tx,
         new_fleet,

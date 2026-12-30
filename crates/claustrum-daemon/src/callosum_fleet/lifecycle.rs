@@ -896,14 +896,14 @@ impl Carrier {
             else {
                 return Ok(retry);
             };
+            after = intent.record_id.clone();
             if let Some(result) = callosum.submit_revoke(&intent).await {
                 let stored = store.clone();
-                let id = intent.record_id.clone();
-                revoke_store_work(move || stored.finish_local_fleet_revoke(&id, result)).await?;
+                revoke_store_work(move || stored.finish_local_fleet_revoke(&intent, result))
+                    .await?;
             } else {
                 retry = true;
             }
-            after = intent.record_id;
         }
     }
 

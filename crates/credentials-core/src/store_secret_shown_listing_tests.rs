@@ -298,6 +298,11 @@ fn shown_list_removing_follows_only_an_open_intent_for_the_id_and_row() {
     let row = &groups[0].members()[0].grant.row_key;
     let status = BTreeMap::from([(g.clone(), applied(FP_B))]);
     let shown = || list(&store, &groups, &status)["shown_grants"][0].clone();
+    let has_open = || {
+        store
+            .with_fleet_record_read(|tx| tx.has_open_off_target_removal(FLEET, &g.id, row))
+            .unwrap()
+    };
     let queue = |n, fleet, row_key| {
         store
             .with_fleet_record_transaction(|tx| {
@@ -312,6 +317,7 @@ fn shown_list_removing_follows_only_an_open_intent_for_the_id_and_row() {
     assert!(baseline["grant"].get("removing").is_none());
     for (n, row_key) in [(12, Some(row.as_str())), (13, None)] {
         queue(n, FLEET, row_key);
+        assert!(has_open());
         let removing = shown();
         assert_eq!(removing["grant"]["removing"], true);
         assert_eq!(removing["can_revoke"], false);
@@ -319,13 +325,31 @@ fn shown_list_removing_follows_only_an_open_intent_for_the_id_and_row() {
             .get("shown_grants")
             .is_none());
         if row_key.is_some() {
-            exec(&store, "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms=21 WHERE row_key!='wrong-row'");
+            exec(&store, "UPDATE fleet_secret_off_target_removal_intents SET completed_at_ms=21, open_request=NULL WHERE row_key!='wrong-row'");
         } else {
             store
-                .finish_local_fleet_revoke(&id(n), LocalRevokeSubmission::Refused)
+                .finish_local_fleet_revoke_fixture(&id(n), LocalRevokeSubmission::Refused)
+                .unwrap();
+            assert_eq!(shown(), baseline);
+            assert!(!has_open());
+            queue(14, FLEET, row_key);
+            let offer = store
+                .next_local_fleet_revoke(MACHINE, &id(12))
+                .unwrap()
+                .unwrap();
+            assert_eq!(offer.record_id, id(n));
+            store
+                .finish_local_fleet_revoke(&offer, LocalRevokeSubmission::Accepted)
+                .unwrap();
+            assert_eq!(shown()["grant"]["removing"], true);
+            assert_eq!(shown()["can_revoke"], false);
+            assert!(has_open());
+            store
+                .finish_local_fleet_revoke(&offer, LocalRevokeSubmission::Refused)
                 .unwrap();
         }
         assert_eq!(shown(), baseline);
+        assert!(!has_open());
     }
 }
 

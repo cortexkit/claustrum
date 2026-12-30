@@ -1253,7 +1253,7 @@ async fn recovery_keeps_redelivered_grants_paused_until_matching_caught_up() {
         .unwrap()
         .unwrap();
     f.store
-        .finish_local_fleet_revoke(&queued.record_id, LocalRevokeSubmission::Accepted)
+        .finish_local_fleet_revoke_fixture(&queued.record_id, LocalRevokeSubmission::Accepted)
         .unwrap();
     assert!(f
         .store
@@ -1634,7 +1634,7 @@ async fn this_computer_revoke_refuses_mismatched_machine_and_releases_only_its_r
     assert_eq!(record.issued_at_ms, 21);
     assert_eq!(record.computers, Computers::Listed(vec![MACHINE.into()]));
     f.store
-        .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Accepted)
+        .finish_local_fleet_revoke_fixture(&id, LocalRevokeSubmission::Accepted)
         .unwrap();
 
     f.store.prepare_local_fleet_revokes(OTHER).unwrap();
@@ -1770,7 +1770,7 @@ async fn delivered_own_revoke_replaces_local_removal_atomically_and_signed_is_te
     let record = Record::decode(&intent.record).unwrap();
     let bytes = f.sign_local_revoke(&record, 21);
     f.store
-        .finish_local_fleet_revoke(&intent.record_id, LocalRevokeSubmission::Accepted)
+        .finish_local_fleet_revoke_fixture(&intent.record_id, LocalRevokeSubmission::Accepted)
         .unwrap();
 
     let db = f.intent_db();
@@ -1806,7 +1806,7 @@ async fn delivered_own_revoke_replaces_local_removal_atomically_and_signed_is_te
         LocalRevokeSubmission::Refused,
     ] {
         f.store
-            .finish_local_fleet_revoke(&intent.record_id, late_reply)
+            .finish_local_fleet_revoke_fixture(&intent.record_id, late_reply)
             .unwrap();
         assert_eq!(f.intent_state(&intent.record_id), "signed");
     }

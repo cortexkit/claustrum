@@ -597,10 +597,9 @@ pub(super) fn settle_held(
                 let accepted =
                     tx.accept_revoke(&revoke, &key.digest, hash, &verified.signer, &settled)?;
                 if accepted && revoke.issuer == "claustrum" {
-                    tx.complete_local_revoke(&key.id, raw)?;
                     // A removal of another computer's grant is addressed to the whole
                     // fleet, so its signed revoke comes back as one of this computer's own.
-                    tx.complete_off_target_removal(&header, raw, env.now)?;
+                    tx.complete_ordinary_own_revoke(&header, raw, hash, env.now)?;
                 }
                 accepted
             }

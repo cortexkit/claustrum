@@ -8,7 +8,10 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
-use super::{fleet_store::CURRENT_FLEET_SETTING, EncryptedStore, StoreOpError};
+use super::{
+    fleet_records::has_unresolved_own_removal, fleet_store::CURRENT_FLEET_SETTING, EncryptedStore,
+    StoreOpError,
+};
 
 #[cfg(test)]
 #[path = "store_fleet_guard_state_tests.rs"]
@@ -597,30 +600,6 @@ impl EncryptedStore {
         self.signal_commit(true);
         Ok(BookTransition::Published)
     }
-}
-
-fn has_unresolved_own_removal(tx: &Transaction<'_>, fleet: &str) -> rusqlite::Result<bool> {
-    tx.query_row(
-        "SELECT EXISTS (
-           SELECT 1 FROM (
-             SELECT record_id, record_digest FROM fleet_local_revoke_intents WHERE fleet_id = ?1
-             UNION ALL
-             SELECT record_id, record_digest FROM fleet_secret_off_target_removal_intents WHERE fleet_id = ?1
-           ) AS i
-           WHERE NOT EXISTS (
-             SELECT 1 FROM fleet_held_records h JOIN fleet_record_containers c
-               USING (record_id, record_digest)
-             WHERE h.fleet_id = ?1 AND h.record_id = i.record_id AND h.record_digest = i.record_digest
-               AND h.kind = ?2 AND h.phase = 'accepted' AND typeof(c.container) = 'blob'
-           ) AND NOT EXISTS (
-             SELECT 1 FROM fleet_retained_signed_returns r
-             WHERE r.fleet_id = ?1 AND r.record_id = i.record_id AND r.record_digest = i.record_digest
-               AND typeof(r.container) = 'blob'
-           )
-         )",
-        params![fleet, super::fleet_records::encode(&cortexkit_fleet_records::Kind::Revoke)?],
-        |r| r.get(0),
-    )
 }
 
 impl Pending {

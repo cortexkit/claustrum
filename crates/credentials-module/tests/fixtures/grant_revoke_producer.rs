@@ -156,13 +156,13 @@ async fn capture(name: &str, case: Case) -> Value {
         match case {
             Case::QueueProof => {
                 store
-                    .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Accepted)
+                    .finish_local_fleet_revoke_fixture(&id, LocalRevokeSubmission::Accepted)
                     .unwrap();
                 proof = Some(json!({"id": id, "digest": digest}));
             }
             Case::SignerRefused => {
                 store
-                    .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Refused)
+                    .finish_local_fleet_revoke_fixture(&id, LocalRevokeSubmission::Refused)
                     .unwrap();
             }
             Case::MachineChanged => {

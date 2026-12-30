@@ -605,8 +605,8 @@ async fn verified_exact_off_target_revoke_keeps_removal_and_completes_intent_ato
         .with_fleet_record_transaction(|tx| {
             tx.test_execute(
                 "INSERT INTO fleet_secret_off_target_removal_intents
-            (fleet_id, target_computer_id, record_id, record_digest, record, grant_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6), (?7, ?2, ?3, ?4, ?5, ?6)",
+             (fleet_id, target_computer_id, record_id, record_digest, record, grant_id, open_request)
+          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?3), (?7, ?2, ?3, ?4, ?5, ?6, ?3)",
                 params![FLEET, OTHER, key.id, key.digest, raw, id(8), FLEET_B],
             )
         })

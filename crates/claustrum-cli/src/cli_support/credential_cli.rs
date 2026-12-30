@@ -945,6 +945,14 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         let result = commit_admin(global, media.create_op(&id, record, AdminAuditOp::Import))?;
         media.print_hint(&id, &result);
         println!("imported {id}");
+        // The provider comes from the catalog row that the ID matches. Without one the
+        // sign-in is saved, but nothing that picks a model by provider ever finds it.
+        if credentials_core::catalog::provider(&id).is_none() {
+            eprintln!(
+                "The vault doesn't know the ID {id}, so no provider is saved with it. To use it \
+                 for models, name one: ck auth set-providers --id {id} --set <provider>"
+            );
+        }
     }
     if let Some(note) = claude_note {
         eprintln!("{note}");

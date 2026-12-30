@@ -4211,6 +4211,24 @@ fn import_and_set_identity_attach_sticky_account_metadata_without_replacing_secr
         "import: {}",
         String::from_utf8_lossy(&imported.stderr)
     );
+    let no_provider = "no provider is saved with it";
+    assert!(!String::from_utf8_lossy(&imported.stderr).contains(no_provider));
+    let unknown_id = run(&[
+        "import",
+        "--source",
+        "opencode",
+        "--id",
+        "oauth:antigravity",
+        "--json",
+        source.to_str().expect("source path"),
+    ]);
+    let note = String::from_utf8_lossy(&unknown_id.stderr);
+    assert!(unknown_id.status.success(), "import: {note}");
+    assert!(
+        note.contains(no_provider)
+            && note.contains("ck auth set-providers --id oauth:antigravity --set <provider>"),
+        "routing never finds this sign-in, so the import has to say it: {note}"
+    );
     let store = open_record();
     let imported_record = store.get("oauth:anthropic").expect("imported record");
     assert_eq!(

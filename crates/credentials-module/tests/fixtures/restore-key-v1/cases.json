@@ -145,43 +145,43 @@
     {
       "case": "other_key",
       "entry_reply_utf8": "{\"result\":{\"code\":\"recovery_other_key\",\"needs_key_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"result\":\"refused\"}}",
-      "reply_utf8": "{\"needs_key_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"state\":\"other_key\"}",
+      "reply_utf8": "{\"result\":{\"needs_key_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"state\":\"other_key\"}}",
       "request_utf8": "{\"method\":\"engram.restore_key_try\",\"params\":{\"try\":\"00000000000000000000000000000001\"}}"
     },
     {
       "case": "other_key_without_id",
       "entry_reply_utf8": "{\"result\":{\"code\":\"recovery_other_key\",\"result\":\"refused\"}}",
-      "reply_utf8": "{\"state\":\"other_key\"}",
+      "reply_utf8": "{\"result\":{\"state\":\"other_key\"}}",
       "request_utf8": "{\"method\":\"engram.restore_key_try\",\"params\":{\"try\":\"00000000000000000000000000000002\"}}"
     },
     {
       "case": "old_form",
       "entry_reply_utf8": "{\"result\":{\"code\":\"recovery_uses_old_code\",\"result\":\"refused\"}}",
-      "reply_utf8": "{\"state\":\"old_form\"}",
+      "reply_utf8": "{\"result\":{\"state\":\"old_form\"}}",
       "request_utf8": "{\"method\":\"engram.restore_key_try\",\"params\":{\"try\":\"00000000000000000000000000000003\"}}"
     },
     {
       "case": "not_set_up",
       "entry_reply_utf8": "{\"result\":{\"code\":\"recovery_not_set_up\",\"result\":\"refused\"}}",
-      "reply_utf8": "{\"state\":\"not_set_up\"}",
+      "reply_utf8": "{\"result\":{\"state\":\"not_set_up\"}}",
       "request_utf8": "{\"method\":\"engram.restore_key_try\",\"params\":{\"try\":\"00000000000000000000000000000004\"}}"
     },
     {
       "case": "incomplete",
       "entry_reply_utf8": "{\"result\":{\"code\":\"recovery_incomplete\",\"result\":\"refused\"}}",
-      "reply_utf8": "{\"state\":\"incomplete\"}",
+      "reply_utf8": "{\"result\":{\"state\":\"incomplete\"}}",
       "request_utf8": "{\"method\":\"engram.restore_key_try\",\"params\":{\"try\":\"00000000000000000000000000000005\"}}"
     },
     {
       "case": "unreachable",
       "entry_reply_utf8": "{\"result\":{\"code\":\"recovery_unreachable\",\"result\":\"refused\"}}",
-      "reply_utf8": "{\"state\":\"unreachable\"}",
+      "reply_utf8": "{\"result\":{\"state\":\"unreachable\"}}",
       "request_utf8": "{\"method\":\"engram.restore_key_try\",\"params\":{\"try\":\"00000000000000000000000000000006\"}}"
     },
     {
       "case": "unknown",
       "entry_reply_utf8": "{\"result\":{\"code\":\"recovery_unavailable\",\"result\":\"refused\"}}",
-      "reply_utf8": "{\"state\":\"future_state\"}",
+      "reply_utf8": "{\"result\":{\"state\":\"future_state\"}}",
       "request_utf8": "{\"method\":\"engram.restore_key_try\",\"params\":{\"try\":\"00000000000000000000000000000007\"}}"
     },
     {
@@ -193,7 +193,7 @@
     {
       "case": "opens",
       "entry_reply_utf8": "{\"result\":{\"result\":\"accepted\"}}",
-      "reply_utf8": "{\"state\":\"opens\"}",
+      "reply_utf8": "{\"result\":{\"state\":\"opens\"}}",
       "request_utf8": "{\"method\":\"engram.restore_key_try\",\"params\":{\"try\":\"00000000000000000000000000000009\"}}"
     }
   ]

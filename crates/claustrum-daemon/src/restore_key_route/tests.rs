@@ -244,7 +244,10 @@ impl Rig {
         let entry = self.start();
         let trying = self.tries.recv().await.unwrap();
         assert_eq!(code(&self.fetch(trying.params()).await), "served");
-        trying.reply.send(json!({"state":"opens"})).unwrap();
+        trying
+            .reply
+            .send(wrap_result(json!({"state":"opens"})))
+            .unwrap();
         assert!(matches!(entry.await.unwrap(), EntryAnswer::Accepted));
     }
 
@@ -300,7 +303,10 @@ async fn restore_key_candidate_is_single_use_and_replacement_withdraws_the_try()
     assert_eq!(code(&rig.fetch(old.params()).await), "needs_recovery_key");
     assert_eq!(code(&rig.fetch(current.params()).await), "served");
     let retry = current.params();
-    current.reply.send(json!({"state":"other_key"})).unwrap();
+    current
+        .reply
+        .send(wrap_result(json!({"state":"other_key"})))
+        .unwrap();
     assert_eq!(second.await.unwrap().body()["code"], "recovery_other_key");
     assert_eq!(code(&rig.fetch(retry).await), "needs_recovery_key");
     assert_eq!(
@@ -356,7 +362,10 @@ async fn restore_key_audit_failure_never_answers_and_account_is_rechecked_after_
     assert_eq!(row.credential_id.as_deref(), Some("restore-key-use:try"));
     assert_eq!(row.payload_hash.as_deref(), Some(key_id.as_str()));
     assert!(!format!("{rows:?}").contains(ACCOUNT));
-    trying.reply.send(json!({"state":"opens"})).unwrap();
+    trying
+        .reply
+        .send(wrap_result(json!({"state":"opens"})))
+        .unwrap();
     assert!(matches!(entry.await.unwrap(), EntryAnswer::Accepted));
     *rig.handler.services.after_audit.lock().unwrap() = Some(OTHER_ACCOUNT.into());
     let refused = rig.fetch(json!({"purpose":PURPOSE})).await;
@@ -615,6 +624,8 @@ async fn restore_key_v1_wire_recordings() {
         ("no_answer", None, Some("recovery_unavailable")),
         ("opens", Some(json!({"state":"opens"})), None),
     ] {
+        // Every management answer of the service stands in a `result` member.
+        let response = response.map(wrap_result);
         let entry = rig.start();
         let trying = rig.tries.recv().await.unwrap();
         if state == "opens" {
@@ -839,7 +850,8 @@ async fn restore_key_stdin_v1_1_recordings() {
         ),
     ] {
         let entry = rig.start();
-        rig.tries.recv().await.unwrap().reply.send(state).unwrap();
+        let trying = rig.tries.recv().await.unwrap();
+        trying.reply.send(wrap_result(state)).unwrap();
         let reply = entry.await.unwrap();
         assert_eq!(reply.body()["code"], expected);
         cases.push(answer(case, reply, 1));
@@ -878,7 +890,10 @@ fn restore_key_entry_only_accepts_unscoped_direct_binds_and_redacts_words() {
     let decoded = crate::RouteRequest::decode(frame);
     assert!(!format!("{:?}", decoded.body.unwrap()).contains("words-must-not-be-in-debug"));
     assert_eq!(
-        try_answer(br#"{"state":"other_key","needs_key_id":"words-must-not-be-in-error"}"#).body(),
+        try_answer(
+            br#"{"result":{"state":"other_key","needs_key_id":"words-must-not-be-in-error"}}"#
+        )
+        .body(),
         json!({"result":"refused","code":"recovery_other_key"})
     );
 }
@@ -892,8 +907,12 @@ fn restore_key_rejects_duplicate_selectors_and_malformed_service_success() {
     ] {
         assert!(matches!(Fetch::parse(raw), Err(Refusal::InvalidParams)));
     }
-    let malformed = br#"{"state":"other_key","state":"opens"}"#;
-    assert_eq!(try_answer(malformed).body()["code"], "recovery_unavailable");
+    for malformed in [
+        br#"{"result":{"state":"other_key","state":"opens"}}"#.as_slice(),
+        br#"{"state":"opens"}"#,
+    ] {
+        assert_eq!(try_answer(malformed).body()["code"], "recovery_unavailable");
+    }
     let malformed = br#"{"result":{"result":"refused","result":"accepted"}}"#;
     assert_eq!(
         EntryAnswer::from_route(malformed).body()["code"],

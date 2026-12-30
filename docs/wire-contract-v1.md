@@ -13035,8 +13035,8 @@ own recovery key.
 
 The vault asks Backup and Restore over its own route with
 `engram.restore_key_try {"try":"<32 random lowercase hex characters>"}`. The
-reply has `state` and, for `other_key`, may also have `needs_key_id`. The vault
-keeps the key only if the matching try fetched it and the reply says `opens`.
+reply is `{"result":{"state":…}}` and, for `other_key`, may also have `needs_key_id`
+beside `state`. The vault keeps the key only if the matching try fetched it and the reply says `opens`.
 The try ends after 60 seconds, on replacement, or when the entering route
 closes. A new entry replaces even a previously accepted key.
 

@@ -255,15 +255,8 @@ fn try_answer(body: &[u8]) -> EntryAnswer {
     struct Envelope {
         result: TryReply,
     }
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Reply {
-        Wrapped(Envelope),
-        Bare(TryReply),
-    }
-    let reply = match serde_json::from_slice::<Reply>(body) {
-        Ok(Reply::Wrapped(Envelope { result })) | Ok(Reply::Bare(result)) => result,
-        Err(_) => return EntryAnswer::unavailable(),
+    let Ok(Envelope { result: reply }) = serde_json::from_slice(body) else {
+        return EntryAnswer::unavailable();
     };
     match (reply.state.as_str(), reply.needs_key_id) {
         ("opens", None) => EntryAnswer::Accepted,

@@ -3330,6 +3330,23 @@ requests, replies, and prompts are in
 The upstream account-service exchanges are pinned separately in
 `crates/credentials-module/tests/fixtures/backup-enable-vectors-v1/`.
 
+#### Managed restore into a running vault
+
+Managed restore is disabled. A confirmed restore into a running vault can use a
+backup from this computer or from another computer. For `this_computer: true`,
+the prepared folder must identify the destination's machine; any `lost` entry is
+not used to identify the source. For `this_computer: false`, the source machine
+in the folder and the plan must agree, or both be absent for an older backup.
+
+Restore adds only missing items that the vault accepts; an existing name wins
+even if its item is retired, and a sign-in whose renewal is uncertain still
+needs a fresh sign-in. A local-program password comes back only when it is
+bound to this computer and the backup was made here. Restored items do not
+inherit item-bound permissions, requests, handles or pins; standing rules by
+ID or category listed by `ck auth grants` or `ck auth member list` still apply.
+Check and place answer `nothing` with exit code 0 when there are no items to
+bring back. Repeating a completed run returns its receipt without adding items.
+
 ### 12.1. Account identity (`account.identity`)
 
 ```json

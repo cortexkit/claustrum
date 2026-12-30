@@ -143,19 +143,8 @@ fn refuses_missing_duplicate_and_unrecognized_entries_in_the_vault_inventory() {
 }
 
 #[test]
-fn refuses_invalid_or_mismatched_machines_and_this_computer() {
+fn refuses_invalid_or_mismatched_machines() {
     let fixture = TestDestination::new("machine-binding");
-    assert_plan_changes(&fixture, "this computer", |plan| {
-        plan.this_computer = true;
-    });
-    assert_plan_changes(
-        &fixture,
-        "missing source cannot prove this computer",
-        |plan| {
-            plan.lost = None;
-            plan.this_computer = true;
-        },
-    );
     assert_plan_changes(&fixture, "same machine", |plan| {
         plan.lost.as_mut().unwrap().machine_id = MACHINE.into();
     });
@@ -165,6 +154,24 @@ fn refuses_invalid_or_mismatched_machines_and_this_computer() {
     assert_plan_changes(&fixture, "invalid lost machine", |plan| {
         plan.lost.as_mut().unwrap().machine_id.clear();
     });
+}
+
+#[test]
+fn same_computer_admission_does_not_use_the_lost_account_entry() {
+    let fixture = TestDestination::new("same-computer-plan");
+    let destination = fixture.destination();
+    let folder = fixture.root().join("synthetic-prepared");
+    for keep_lost in [false, true] {
+        let reply = reply_with(&destination, &folder, |plan| {
+            plan.this_computer = true;
+            if !keep_lost {
+                plan.lost = None;
+            }
+        });
+        let step = verified_step(&destination, &folder, &reply);
+        let admitted = AdmittedPlan::admit(&step, &selection()).unwrap();
+        assert_eq!(admitted.source_machine(), Some(MACHINE));
+    }
 }
 
 #[test]

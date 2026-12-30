@@ -79,6 +79,7 @@ impl EncryptedStore {
         descriptor: &StorageDescriptor,
         wrap: &WrapRead,
         recovery_key: &RecoveryKey,
+        this_computer: bool,
         visit: impl FnOnce(RestoreSourceSnapshot<'_>) -> T,
     ) -> Result<T, RestoreSourceError> {
         use RestoreSourceError::*;
@@ -91,7 +92,10 @@ impl EncryptedStore {
             return Err(StoreUnreadable);
         }
         let lease = acquire_store_lease(descriptor).map_err(|_| LeaseUnavailable)?;
-        let key = verify_before_migration(path, self.key_id(), wrap, recovery_key)?;
+        // A backup can share the live vault's key only when the caller has verified
+        // that it was made on this computer. The key ID alone does not establish that.
+        let excluded_source_key = (!this_computer).then(|| self.key_id());
+        let key = verify_before_migration(path, excluded_source_key, wrap, recovery_key)?;
 
         let sqlite = lease
             .open_live(SqliteOpenOptions::default())
@@ -127,7 +131,7 @@ impl EncryptedStore {
 
 fn verify_before_migration(
     path: &Path,
-    destination_key_id: KeyId,
+    excluded_source_key: Option<KeyId>,
     wrap: &WrapRead,
     recovery_key: &RecoveryKey,
 ) -> Result<MasterKey, RestoreSourceError> {
@@ -146,7 +150,7 @@ fn verify_before_migration(
         .map_err(read_error)?
         .and_then(|hex| KeyId::from_hex(&hex))
         .ok_or(AuditKeyUnreadable)?;
-    if source_key_id == destination_key_id {
+    if excluded_source_key == Some(source_key_id) {
         return Err(SameVault);
     }
     let wrap = match wrap {

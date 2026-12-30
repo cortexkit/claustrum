@@ -188,7 +188,7 @@ fn active_static_kinds_keep_record_fields_and_explicit_metadata() {
     };
 
     destination
-        .with_restore_source(&descriptor, &wrap, &recovery_key, |view| {
+        .with_restore_source(&descriptor, &wrap, &recovery_key, false, |view| {
             let mut visited = Vec::new();
             visit_restore_keys(&view, |position, row| {
                 let RestoreKeyRow::Candidate(row) = row else {

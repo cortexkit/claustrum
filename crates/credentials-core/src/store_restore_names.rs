@@ -3,7 +3,10 @@
 use super::{apply, live, SyncItemName, SyncName};
 use crate::{
     recovery::restore_summary::RestoreOutcome,
-    store::{module_secrets::ModuleSecretOwner, restore_keys::RestoreKeyCandidate, MasterKey},
+    store::{
+        local_programs, module_secrets::ModuleSecretOwner, restore_keys::RestoreKeyCandidate,
+        MasterKey,
+    },
 };
 use rusqlite::{params, Connection};
 use std::collections::BTreeSet;
@@ -88,6 +91,17 @@ impl<'a> RestoreNames<'a> {
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM agent_secrets WHERE name = ?1)")?
             .query_row([name], |row| row.get::<_, bool>(0))?;
         Ok(taken || self.sync_taken(SyncName::Secret(name))?)
+    }
+
+    pub(in crate::store) fn local_program_taken(
+        &self,
+        name: &str,
+        computer: &str,
+    ) -> Result<bool, RestoreNameReadError> {
+        // A held sync item can reserve the address before it has a local row.
+        // Check the address that the insertion would use, as well as the plain name.
+        Ok(self.secret_taken(name)?
+            || self.sync_taken(SyncName::Secret(&local_programs::address(name, computer)))?)
     }
 
     pub(in crate::store) fn module_item_taken(

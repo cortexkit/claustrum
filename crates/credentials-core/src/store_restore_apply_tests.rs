@@ -755,6 +755,7 @@ fn fenced_pass_uses_the_current_names_and_capacity_and_rechecks_the_receipt() {
         &descriptor(&copy.db),
         &copy.wrap,
         &copy.recovery_key,
+        false,
         |view| {
             let preflight = sql(&dest, |conn| {
                 let tx = conn.unchecked_transaction()?;

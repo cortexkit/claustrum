@@ -5,7 +5,9 @@ use crate::{
         append_audit_tx, audit, charge_basis_store, gateway, hex32, metadata, now_ms,
         restore_items::{
             module_items::{reread_restore_module_item, PreparedRestoreModuleItem},
-            saved_secrets::{reread_restore_saved_secret, PreparedRestoreSavedSecret},
+            saved_secrets::{
+                reread_restore_saved_secret, PreparedRestoreSavedSecret, RestoreLocalPrograms,
+            },
             RestoreItemRow,
         },
         restore_keys::{
@@ -215,11 +217,13 @@ impl<'a, 'tx> RestoreWriter<'a, 'tx> {
     pub(super) fn saved_secret(
         &mut self,
         source: &RestoreSourceSnapshot<'_>,
+        local_programs: &RestoreLocalPrograms<'_>,
         checked: PreparedRestoreSavedSecret<'_>,
     ) -> Result<(), RestoreError> {
         let name = checked.name;
         drop(checked);
-        let RestoreItemRow::Candidate(candidate) = reread_restore_saved_secret(source, name)?
+        let RestoreItemRow::Candidate(candidate) =
+            reread_restore_saved_secret(source, local_programs, name)?
         else {
             return Err(RestoreError::Storage);
         };

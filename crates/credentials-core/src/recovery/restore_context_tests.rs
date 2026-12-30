@@ -47,7 +47,7 @@ fn run(entries: &[(&str, &[&str])]) -> RestoreRunContext {
 }
 
 #[test]
-fn missing_source_is_not_a_placeholder_machine_id() {
+fn receipt_bindings_distinguish_unknown_other_and_this_computer() {
     let unknown = RestoreRunContext::new(
         RestoreRunId::new("rr_known").unwrap(),
         RestorePlanDigest::from_hex(PLAN).unwrap(),
@@ -63,6 +63,22 @@ fn missing_source_is_not_a_placeholder_machine_id() {
         &decode_lower_hex_32("5e38c027adc39d1919c9edaf7e8d3585d1f741e9444d193156666a68ce3f0467")
             .unwrap(),
     );
+    let here = RestoreRunContext::for_this_computer(
+        RestoreRunId::new("rr_known").unwrap(),
+        RestorePlanDigest::from_hex(PLAN).unwrap(),
+        RestoreDocumentDigest::from_hex(DOCUMENT).unwrap(),
+        RestoreMachineId::new("new").unwrap(),
+        RestoreModulePrefixes::new(map(&[])).unwrap(),
+    );
+    assert_eq!(here.this_computer_machine_id(), Some("new"));
+    assert_eq!(unknown.this_computer_machine_id(), None);
+    // Independent vector: both machine fields contain "new", with no prefixes.
+    assert_eq!(
+        here.receipt_binding(),
+        &decode_lower_hex_32("61c98dff120dcf77eaaa2a6e2d5cd29845356c6570b3c3b9c5c39c9e69eeb555")
+            .unwrap(),
+    );
+    assert_ne!(here.receipt_binding(), unknown.receipt_binding());
     for source in ["old", "unknown", "0"] {
         let known = run_with(
             "rr_known",
@@ -73,6 +89,8 @@ fn missing_source_is_not_a_placeholder_machine_id() {
             RestoreModulePrefixes::new(map(&[])).unwrap(),
         )
         .unwrap();
+        assert_eq!(known.this_computer_machine_id(), None);
+        assert_ne!(here.receipt_binding(), known.receipt_binding());
         assert_ne!(unknown.receipt_binding(), known.receipt_binding());
     }
 }

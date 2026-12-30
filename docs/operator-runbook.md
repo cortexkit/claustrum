@@ -3418,6 +3418,12 @@ if the key is already kept and you specified `--replace`. When the app runs an o
 
 ### Restore the vault
 
+Managed restore into a running vault is not enabled. It is separate from the
+folder recovery below: after confirmation it can add missing credentials from
+a backup, including one made on this computer, without overwriting or reviving
+anything already in the vault. A password for a local program, such as `sudo`,
+comes back only from a backup made on the computer it belongs to.
+
 **Never run a restored copy alongside the live home vault.** The matching master key makes
 the backup a complete credential copy, including rotating refresh tokens and federation
 settings; concurrent refreshes can revoke the login on both copies.

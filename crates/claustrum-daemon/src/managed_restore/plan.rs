@@ -48,11 +48,14 @@ impl<'a> AdmittedPlan<'a> {
     ) -> Result<Self, Refusal> {
         let plan = step.plan();
         let destination = step.destination();
-        let source_machine = plan.lost.as_ref().map(|lost| lost.machine_id.as_str());
+        let source_machine = if plan.this_computer {
+            Some(plan.here.machine_id.as_str())
+        } else {
+            plan.lost.as_ref().map(|lost| lost.machine_id.as_str())
+        };
 
         // Account membership of the lost computer is separate from the backup identity.
-        if plan.this_computer
-            || plan.here.machine_id != destination.machine_id()
+        if plan.here.machine_id != destination.machine_id()
             || plan.backup.account_id != destination.account_id()
             || plan.backup.device != selection.device
             || plan.backup.manifest_id != selection.manifest_id
@@ -71,16 +74,31 @@ impl<'a> AdmittedPlan<'a> {
             return Err(Refusal::binding_changed());
         }
 
-        // An older backup may not identify its source. That never proves this
-        // computer made it. We import neither machine identity nor pairings here.
-        let context = RestoreRunContext::new(
-            RestoreRunId::new(step.run())?,
-            RestorePlanDigest::from_hex(step.plan_sha256())?,
-            RestoreDocumentDigest::from_hex(step.document_sha256())?,
-            source_machine.map(RestoreMachineId::new).transpose()?,
-            RestoreMachineId::new(&plan.here.machine_id)?,
-            RestoreModulePrefixes::new(plan.secrets.clone())?,
-        )?;
+        let run = RestoreRunId::new(step.run())?;
+        let plan_digest = RestorePlanDigest::from_hex(step.plan_sha256())?;
+        let document_digest = RestoreDocumentDigest::from_hex(step.document_sha256())?;
+        let target = RestoreMachineId::new(&plan.here.machine_id)?;
+        let prefixes = RestoreModulePrefixes::new(plan.secrets.clone())?;
+        let context = if plan.this_computer {
+            // Legacy backups without a machine ID cannot establish this source.
+            // The folder must supply it before any items can be restored.
+            RestoreRunContext::for_this_computer(
+                run,
+                plan_digest,
+                document_digest,
+                target,
+                prefixes,
+            )
+        } else {
+            RestoreRunContext::new(
+                run,
+                plan_digest,
+                document_digest,
+                source_machine.map(RestoreMachineId::new).transpose()?,
+                target,
+                prefixes,
+            )?
+        };
         Ok(Self {
             step,
             entries: &row.entries,

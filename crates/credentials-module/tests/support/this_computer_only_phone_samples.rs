@@ -242,7 +242,7 @@ async fn this_computer_only_phone_samples_are_producer_generated_and_pinned() {
     let mut corpus = json!({
         "v": "ck-manage-this-computer-only-samples/v1",
         "capability": THIS_COMPUTER_ONLY_CAPABILITY,
-        "manifest": manifest_entries(SET_OPS.end..OPS.len()),
+        "manifest": manifest_entries(SET_OPS.end..SET_OPS.end + KINDS.len()),
         "ops": record.ops,
     });
     scrub(&mut corpus, &record.incarnations, INCARNATION);

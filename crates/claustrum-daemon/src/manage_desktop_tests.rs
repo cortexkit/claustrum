@@ -48,13 +48,18 @@ fn prepare_any(store: &EncryptedStore, method: &str) -> (Value, Option<Value>) {
     }
 }
 
+/// A program's file can be confirmed and removed only from a phone.
+fn desktop_ops() -> impl Iterator<Item = &'static str> {
+    OPS.into_iter().filter(|op| !is_program_change(op))
+}
+
 /// Every operation asks once at every level, also the two labels that a phone changes
 /// without a question. Only `confirmed` changes anything.
 #[tokio::test]
 async fn a_desktop_is_asked_about_every_change_at_every_level() {
     let mut seed = 0;
     for level in LEVELS {
-        for method in OPS {
+        for method in desktop_ops() {
             seed += 1;
             let rig = rig(seed);
             level.apply(&rig.store);
@@ -179,7 +184,7 @@ async fn a_desktop_needs_its_pairing_and_no_build_mark() {
         class: ApproverClass::Phone,
         ..desktop()
     };
-    for op in OPS {
+    for op in desktop_ops() {
         let cases = [
             (desktop(), unavailable(), "pairing_unavailable"),
             (desktop(), Ok(roster()), "phone_not_registered"),
@@ -213,7 +218,7 @@ async fn a_desktop_needs_its_pairing_and_no_build_mark() {
 /// opener gets no reply.
 #[tokio::test]
 async fn a_desktop_route_rebound_during_the_question_changes_nothing() {
-    for (index, method) in OPS.into_iter().enumerate() {
+    for (index, method) in desktop_ops().enumerate() {
         let rig = rig_with(210 + index as u8, Some(Ok(confirmed())), |_, epochs| {
             Some(Box::new(move || {
                 epochs.lock().unwrap().insert(CHANNEL, EPOCH + 1);

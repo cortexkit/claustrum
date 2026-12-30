@@ -4496,7 +4496,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on the phone or a Desktop.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: secret_copies::CHECK_OP.into(), description: Some("Check what a paired computer reported having.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: secret_copies::COPIES_OP.into(), description: Some("List keys and passwords to check after removal.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: secret_copies::COPIES_OP.into(), description: Some("List keys and passwords to change after removal.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Revoke a Fonso's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             // Which vault holds this account's secrets, so a phone finds the home from a field it reads.
@@ -5548,7 +5548,7 @@ mod tests {
             ("access.approve", "Approve a plugin's access"),
             ("secret.list", "List secrets"),
             ("secret.copies_check", "Check for copies"),
-            ("secret.copies", "List keys and passwords to check"),
+            ("secret.copies", "List keys and passwords to change"),
             ("secret.delete", "Delete a secret"),
             ("secret.revoke_grant", "Stop a Fonso from using a secret"),
             ("secret.home", "Show where secrets are kept"),

@@ -72,7 +72,7 @@ fn render(reply: &Value) -> Result<String, CliError> {
     if rows.is_empty() {
         return Ok(NO_NAMES.to_owned());
     }
-    let mut lines = vec!["Keys and passwords to check".to_owned()];
+    let mut lines = vec!["Keys and passwords to change".to_owned()];
     for row in rows {
         let name = row["name"]
             .as_str()
@@ -98,6 +98,6 @@ mod tests {
             "CortexKit can't tell which keys or passwords were on that computer."
         );
         let body = json!({"items": [{"domain":"secret","name":"sudo","kind":"local_program","computer":"Studio"}], "more":false});
-        assert_eq!(render(&body).unwrap(), "Keys and passwords to check\n  sudo (on Studio)\nThis list may be incomplete. Check other computers too.");
+        assert_eq!(render(&body).unwrap(), "Keys and passwords to change\n  sudo (on Studio)\nThis list may be incomplete. Check other computers too.");
     }
 }

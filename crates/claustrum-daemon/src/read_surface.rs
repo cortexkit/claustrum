@@ -6228,6 +6228,7 @@ mod error_class_tests {
             section("## 19c. Desktop recovery-key creation"),
             section("## 19e. Desktop recovery-key import"),
             section("## 19f. Desktop password recovery files"),
+            section("## 19i. Local recovery transfers (`recovery-key-transfer/v1`)"),
             section("## 20. `operator.op`"),
             section("## 21. `login.start`"),
             section("## 22. Desktop key creation"),

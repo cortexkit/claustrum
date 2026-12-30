@@ -179,19 +179,30 @@ fn decline(tx: &Transaction<'_>, card: &Card, now: i64) -> rusqlite::Result<()> 
     let statement: Value = serde_json::from_slice(&card.statement)
         .map_err(|_| rusqlite_err("filed fleet statement is unreadable"))?;
     if let Some(agent) = statement["agent_id"].as_str() {
+        use crate::store::secret_program_use::filing::{
+            is_program_input_statement, program_decline_agent,
+        };
+        let run = is_program_input_statement(&statement);
+        let cooldown_key = if run {
+            std::borrow::Cow::Owned(program_decline_agent(agent))
+        } else {
+            std::borrow::Cow::Borrowed(agent)
+        };
         tx.execute(
             "INSERT INTO secret_decline_cooldowns (computer_id, agent_id, secret_name, incarnation, until_ms)
                VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT DO UPDATE SET until_ms = excluded.until_ms",
             params![
                 card.computer_id,
-                agent,
+                cooldown_key.as_ref(),
                 card.secret_name,
                 card.incarnation,
                 now.saturating_add(DECLINE_PAUSE_LIMIT_MS)
             ],
         )?;
-        crate::store::fleet_records::join::refuse_agent_secret(tx, agent, &card.secret_name)?;
+        if !run {
+            crate::store::fleet_records::join::refuse_agent_secret(tx, agent, &card.secret_name)?;
+        }
     }
     reject(tx, &card.request_id)
 }
@@ -253,7 +264,7 @@ pub(super) fn open_local_card(
 /// Whether the person declined this agent and secret so recently that no new card is filed.
 /// Earlier versions stored an end up to a day ahead, and a clock set back can leave one like
 /// it. An end further away than one pause and the allowed clock difference is ignored.
-pub(super) fn declined_just_now(
+pub(in crate::store) fn declined_just_now(
     tx: &Transaction<'_>,
     computer: &str,
     agent: &str,
@@ -654,6 +665,20 @@ impl EncryptedStore {
     ) -> rusqlite::Result<bool> {
         let statement: Value = serde_json::from_slice(&card.statement)
             .map_err(|_| rusqlite_err("filed fleet statement is unreadable"))?;
+        use crate::store::secret_program_use::filing::{
+            claim_program_input, is_program_input_statement,
+        };
+        if is_program_input_statement(&statement) {
+            if envelope.duration != "once"
+                || !card.active
+                || !self.program_input_approval_live(tx, &card.request_id, &statement, now)?
+            {
+                return Ok(false);
+            }
+            claim_program_input(tx, &card.request_id, now)?;
+            reject(tx, &card.request_id)?;
+            return Ok(true);
+        }
         let present = subject_present(tx, card, &statement)?;
         let Some(local_use) = local_use(card, &statement).filter(|_| present) else {
             return Ok(false);

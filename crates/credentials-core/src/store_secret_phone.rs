@@ -1217,7 +1217,7 @@ pub(in crate::store) fn deposit_key_error(error: StoreOpError) -> SecretError {
     }
 }
 
-pub(super) fn self_member(conn: &rusqlite::Connection) -> Result<String, SecretError> {
+pub(in crate::store) fn self_member(conn: &rusqlite::Connection) -> Result<String, SecretError> {
     conn.query_row(
         "SELECT value FROM settings WHERE name='federation.self_member'",
         [],

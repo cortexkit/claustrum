@@ -891,7 +891,7 @@ async fn program_input_ask(
     call: Value,
 ) -> Value {
     body(
-        serve_program_input(store, machine, Some(aft), &call, || 1000)
+        serve_program_input(store, machine, Some(aft), &call, || 1000, async { false })
             .await
             .unwrap(),
     )

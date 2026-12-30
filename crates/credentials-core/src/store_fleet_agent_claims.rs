@@ -47,7 +47,8 @@ impl CardItem {
             && !card.settled
             && !card.answer_only
             && present
-            && local_use(&card, &statement).is_some()
+            && (crate::store::secret_program_use::filing::is_program_input_statement(&statement)
+                || local_use(&card, &statement).is_some())
             && sha256_hex_of_bytes(&card.statement) == card.statement_sha256
             && item.statement_sha256 == card.statement_sha256
             && now < card.expires_at_ms
@@ -72,6 +73,18 @@ impl CardItem {
 
     pub(in crate::store) fn local_program(&self) -> bool {
         self.card.local_program
+    }
+
+    pub(in crate::store) fn approval_live(
+        &self,
+        store: &EncryptedStore,
+        conn: &Connection,
+        now: i64,
+    ) -> rusqlite::Result<bool> {
+        if !crate::store::secret_program_use::filing::is_program_input_statement(&self.statement) {
+            return Ok(true);
+        }
+        store.program_input_approval_live(conn, &self.card.request_id, &self.statement, now)
     }
 
     /// The websites where the answer also covers pressing the sign-in button; empty when it

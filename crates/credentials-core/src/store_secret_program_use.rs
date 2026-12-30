@@ -17,6 +17,9 @@ use std::sync::Arc;
 
 #[path = "store_secret_program_use/card.rs"]
 pub(super) mod card;
+#[path = "store_secret_program_use/filing.rs"]
+pub(in crate::store) mod filing;
+pub use filing::{ProgramInputFiling, ProgramInputFilingOutcome};
 
 /// THRESHOLD: number of arguments that fit on a program card.
 const MAX_PROGRAM_INPUT_ARGS: usize = 64;
@@ -128,6 +131,7 @@ pub enum ProgramStart {
 }
 
 /// A preflight snapshot; it contains no secret material.
+#[derive(Clone)]
 pub struct ProgramInputKey {
     name: String,
     machine: String,
@@ -189,20 +193,7 @@ impl EncryptedStore {
         now_ms: i64,
     ) -> Result<(ProgramStart, ProgramInputKey), SecretError> {
         self.fenced_write(|tx| {
-            let Some((incarnation, scope)) = fleet_records::secrets::secret_scope(tx, name)? else {
-                return Ok(Err(SecretError::NotFound));
-            };
-            if scope.kind() != "agent_api_key" {
-                return Ok(Err(SecretError::NotFound));
-            }
-            let blob: Vec<u8> = tx.query_row(
-                "SELECT envelope FROM agent_secrets WHERE name=?1 AND incarnation=?2",
-                params![name, incarnation],
-                |row| row.get(0),
-            )?;
-            let Ok(SecretMaterial::ApiKey(value)) =
-                agent_secret::open(&self.key, &incarnation, name, &scope, &blob)
-            else {
+            let Some((incarnation, value_usable)) = self.program_input_key(tx, name)? else {
                 return Ok(Err(SecretError::NotFound));
             };
             let Some(machine) = machine.filter(|id| !id.is_empty()) else {
@@ -219,11 +210,38 @@ impl EncryptedStore {
                 name: name.into(),
                 machine: machine.into(),
                 incarnation,
-                value_usable: agent_secret::validate_program_input_key(value.expose()).is_ok(),
+                value_usable,
             };
             Ok(Ok((start, key)))
         })
         .map_err(|_| SecretError::StoreError)?
+    }
+
+    fn program_input_key(
+        &self,
+        conn: &rusqlite::Connection,
+        name: &str,
+    ) -> rusqlite::Result<Option<(String, bool)>> {
+        let Some((incarnation, scope)) = fleet_records::secrets::secret_scope(conn, name)? else {
+            return Ok(None);
+        };
+        if scope.kind() != "agent_api_key" {
+            return Ok(None);
+        }
+        let blob: Vec<u8> = conn.query_row(
+            "SELECT envelope FROM agent_secrets WHERE name=?1 AND incarnation=?2",
+            params![name, incarnation],
+            |row| row.get(0),
+        )?;
+        let Ok(SecretMaterial::ApiKey(value)) =
+            agent_secret::open(&self.key, &incarnation, name, &scope, &blob)
+        else {
+            return Ok(None);
+        };
+        Ok(Some((
+            incarnation,
+            agent_secret::validate_program_input_key(value.expose()).is_ok(),
+        )))
     }
 
     /// Check only a locally admitted key. File I/O is outside the store write;
@@ -441,7 +459,10 @@ mod tests {
         let scope = scope();
         let target = target();
         tx.execute(
-            "INSERT INTO secret_program_open_starts VALUES (?1,?2,?3,?4,?5,'request',?6,?7)",
+            "INSERT INTO secret_program_open_starts (asking_owner,asking_kind,asking_ref,
+                asking_epoch,start_id,request_id,call_digest,binding_digest,machine_id,
+                place_id,confirmation_id,inspected_identity)
+             VALUES (?1,?2,?3,?4,?5,'request',?6,?7,'machine','place','confirmed',x'00')",
             params![
                 scope.owner,
                 scope.kind,

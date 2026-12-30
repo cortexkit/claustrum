@@ -779,14 +779,16 @@ impl EncryptedStore {
                     Some(card) if card.local_program() && !phone::local_programs_enabled(conn) => {
                         first_failure.get_or_insert("secret_local_programs_disabled");
                     }
-                    Some(card) => items.push(DesktopSecretItem::Use {
-                        name: card.name().to_owned(),
-                        who: card.who(),
-                        // Only a signed permission record covers workers, never this answer.
-                        workers: false,
-                        sign_in_sites: card.sign_in_sites(),
-                    }),
-                    None => {
+                    Some(card) if card.approval_live(self, conn, now)? => {
+                        items.push(DesktopSecretItem::Use {
+                            name: card.name().to_owned(),
+                            who: card.who(),
+                            // Only a signed permission record covers workers, never this answer.
+                            workers: false,
+                            sign_in_sites: card.sign_in_sites(),
+                        })
+                    }
+                    _ => {
                         first_failure.get_or_insert("approval_invalid");
                     }
                 }
@@ -1383,6 +1385,27 @@ impl EncryptedStore {
             || p.flow_id.is_some()
         {
             return Ok(false);
+        }
+        use super::secret_program_use::filing::{claim_program_input, is_program_input_statement};
+        if is_program_input_statement(statement) {
+            if statement["secret"]["name"] != p.name
+                || statement["secret"]["incarnation"] != p.incarnation
+                || e.duration != "once"
+                || !self.program_input_approval_live(conn, &item.request_id, statement, now)?
+            {
+                return Ok(false);
+            }
+            let Some(tx) =
+                mode.writer(|| Ok(desktop_use_item(p, p.owner.as_deref().unwrap_or_default())))?
+            else {
+                return Ok(true);
+            };
+            claim_program_input(tx, &item.request_id, now)?;
+            tx.execute(
+                "UPDATE secret_pending_requests SET consumed=1 WHERE request_id=?1",
+                [&item.request_id],
+            )?;
+            return Ok(true);
         }
         let mut members: Value =
             match serde_json::from_str(p.local_use.as_deref().expect("local pending")) {

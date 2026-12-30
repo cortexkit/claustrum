@@ -414,6 +414,15 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
             "message": credentials_core::store::mark_there(computer),
         }});
     }
+    if let E::SyncReplacementPending { computer, name } = error {
+        let mut reply = refusal("sync_replacement_pending", "transient");
+        let mut waiting_for = json!({"computer": computer});
+        if let Some(name) = name {
+            waiting_for["name"] = json!(name);
+        }
+        reply["error"]["computer"] = waiting_for;
+        return reply;
+    }
     if let Some((code, class)) = error.wire_code().zip(error.wire_class()) {
         return refusal(code, class);
     }
@@ -433,6 +442,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::SyncChangeOutdated
         | E::SyncUpdateNeeded
         | E::SyncConflictUnresolved { .. }
+        | E::SyncReplacementPending { .. }
         | E::ThisComputerOnlySynced
         | E::ThisComputerOnlyBusy
         | E::ThisComputerOnlyNotApplicable
@@ -565,6 +575,9 @@ pub(crate) fn refusal(code: &str, class: &str) -> Value {
         "sync_conflict_unresolved" => {
             "Resolve the different synced values before making this change."
         }
+        "sync_replacement_pending" => {
+            "This secret is waiting for its replacement from another computer."
+        }
         "statement_outdated" => credentials_core::agent_secret::STATEMENT_OUTDATED_MESSAGE,
         "fenced" => "Another process took over the vault.",
         "corrupt" => "The vault could not read the credential.",
@@ -609,6 +622,26 @@ mod tests {
     use credentials_core::record::CredentialKind;
     use credentials_core::store::module_secrets::ModuleSecretError as M;
     use credentials_core::EnvelopeError;
+
+    #[test]
+    fn operator_reports_the_replacement_computer_with_an_optional_display_name() {
+        let computer = "fed-computer:00000000000000000000000000000001";
+        for (name, expected) in [
+            (None, json!({"computer": computer})),
+            (
+                Some("Test laptop"),
+                json!({"computer": computer, "name": "Test laptop"}),
+            ),
+        ] {
+            let result = store_refusal(&StoreOpError::SyncReplacementPending {
+                computer: computer.into(),
+                name: name.map(str::to_owned),
+            });
+            assert_eq!(result["error"]["code"], "sync_replacement_pending");
+            assert_eq!(result["error"]["class"], "transient");
+            assert_eq!(result["error"]["computer"], expected);
+        }
+    }
 
     #[test]
     fn operator_remove_summary_keeps_visible_unicode_within_the_daemon_limit() {

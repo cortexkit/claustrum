@@ -617,7 +617,7 @@ impl EncryptedStore {
         let mut plain = match kind {
             Kind::Ended => Plaintext::Ended {},
             _ => {
-                let (items, notes) = if kind == Kind::List {
+                let (items, notes, continued) = if kind == Kind::List {
                     let capable = features::declares(
                         conn,
                         target.fingerprint,
@@ -642,15 +642,21 @@ impl EncryptedStore {
                         target.stream_key,
                         &mut items,
                     )?;
-                    (items, notes(conn)?)
+                    let continued = if capable {
+                        super::replacement::outgoing(conn)?
+                    } else {
+                        Vec::new()
+                    };
+                    (items, notes(conn)?, continued)
                 } else {
-                    (Vec::new(), Vec::new())
+                    (Vec::new(), Vec::new(), Vec::new())
                 };
                 Plaintext::List(Box::new(List {
                     generation: "0".into(),
                     abandon_id,
                     items,
                     notes,
+                    continued,
                     waiting_notes: Vec::new(),
                     set_aside: Vec::new(),
                     for_you: self.sync_feedback_from_conn(

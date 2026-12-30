@@ -1554,6 +1554,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::SECRET_PROGRAM_STARTS_SCHEMA_VERSION,
         statements: include_str!("secret_program_starts.sql"),
     },
+    Migration {
+        version: super::SECRET_SYNC_REPLACEMENT_SCHEMA_VERSION,
+        statements: include_str!("secret_sync_replacement.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

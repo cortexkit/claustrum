@@ -10,15 +10,15 @@ use rusqlite::{Connection, Transaction};
 #[path = "store_sync_secret_arrival_tests.rs"]
 mod tests;
 
-struct Identity {
-    incarnation: String,
+pub(super) struct Identity {
+    pub(super) incarnation: String,
     lineage: Option<String>,
-    held: Option<(String, u64)>,
+    pub(super) held: Option<(String, u64)>,
     unproven: bool,
 }
 
 impl Identity {
-    fn read(conn: &Connection, name: &str) -> rusqlite::Result<Self> {
+    pub(super) fn read(conn: &Connection, name: &str) -> rusqlite::Result<Self> {
         conn.query_row(
             "SELECT incarnation, lineage, held_item, held_version, unproven FROM agent_secrets WHERE name=?1",
             [name],
@@ -39,7 +39,7 @@ impl Identity {
             .is_some_and(|(id, version)| *id == candidate.id && *version == candidate.version)
     }
 
-    fn continues(&self, lineage: &str) -> bool {
+    pub(super) fn continues(&self, lineage: &str) -> bool {
         self.lineage.as_deref() == Some(lineage)
             || self
                 .held
@@ -84,6 +84,9 @@ impl EncryptedStore {
             }
             // A row waiting for its replacement must treat a different item version
             // with no lineage as a new row, even when the value is equal.
+            if super::replacement::Wait::read(tx, row)?.is_some() {
+                return Ok(None);
+            }
             if let Some(peer) = winner.stream {
                 if features::declares(
                     tx,
@@ -125,6 +128,7 @@ impl EncryptedStore {
             self.write_edited_secret_row(tx, row, &identity.incarnation, scope, material)?;
             clear_release_replies(tx, &identity.incarnation)?;
         }
+        super::replacement::record_continuation(tx, &identity, &members.lineage, winner)?;
         secret_members::hold(
             tx,
             &identity.incarnation,

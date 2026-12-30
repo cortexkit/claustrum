@@ -1912,10 +1912,14 @@ impl AdminSurface {
                 ..
             } = &op
             {
-                let marked =
-                    store.check_secret_this_computer_only_target(name, incarnation.as_deref())?;
+                let keep = op.keeps_secret_only_here().is_some();
+                let marked = store.check_secret_this_computer_only_target(
+                    name,
+                    incarnation.as_deref(),
+                    keep,
+                )?;
                 // As for a saved key: refuse a stale or missing set before asking.
-                if op.keeps_secret_only_here().is_some() && !marked {
+                if keep && !marked {
                     store.check_keep_here_sync_change("secret", name, items.as_deref())?;
                 }
             }

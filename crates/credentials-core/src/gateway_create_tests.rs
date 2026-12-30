@@ -730,6 +730,8 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         "secret_edit_initialization",
         "secret_edit_receipts",
         "secret_switch_card_withdrawals",
+        "sync_secret_continuations",
+        "sync_secret_replacement_waits",
     ] {
         let index = added.iter().position(|name| name == table).unwrap();
         added.remove(index);

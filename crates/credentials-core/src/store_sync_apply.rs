@@ -393,6 +393,8 @@ pub(super) struct List {
     pub(super) abandon_id: Option<String>,
     pub(super) items: Vec<Item>,
     pub(super) notes: Vec<Note>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) continued: Vec<super::replacement::Continued>,
     pub(super) for_you: SyncFeedback,
     /// Received notes that wait for a later build. Never written to another vault.
     #[serde(skip)]
@@ -432,6 +434,8 @@ impl List {
             abandon_id: Option<String>,
             items: Vec<Box<RawValue>>,
             notes: Vec<Box<RawValue>>,
+            #[serde(default)]
+            continued: Vec<super::replacement::Continued>,
             for_you: SyncFeedback,
         }
         let wire: Wire = serde_json::from_slice(bytes).ok()?;
@@ -440,12 +444,13 @@ impl List {
             abandon_id: wire.abandon_id,
             items: parse_items(wire.items)?,
             notes: Vec::new(),
+            continued: wire.continued,
             for_you: wire.for_you,
             waiting_notes: Vec::new(),
             set_aside: Vec::new(),
         };
         list.add_notes(wire.notes)?;
-        Some(list)
+        super::replacement::well_formed(&list).then_some(list)
     }
 
     fn add_notes(&mut self, notes: Vec<Box<RawValue>>) -> Option<()> {
@@ -626,6 +631,7 @@ pub(super) fn close_retained_list_tx(
             continue;
         };
         list.notes.clear();
+        list.continued.clear();
         list.waiting_notes.clear();
         let (taken, left): (Vec<_>, Vec<_>) = std::mem::take(&mut list.items)
             .into_iter()
@@ -789,7 +795,7 @@ fn closed_stream_writer(fingerprint: &str, stream_key: &str) -> String {
 }
 
 /// Whether a recorded writer is this fingerprint, in its present or an earlier stream.
-fn same_writer(recorded: &str, fingerprint: &str) -> bool {
+pub(super) fn same_writer(recorded: &str, fingerprint: &str) -> bool {
     recorded
         .strip_prefix(fingerprint)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -1090,6 +1096,7 @@ fn remember_history(
             // An item that another vault took over leaves its owner's list too. That is
             // no deletion: the copy made from it stays good.
             let moved = handed_over
+                || list.continued.iter().any(|entry| entry.item_id == id)
                 || list
                     .notes
                     .iter()
@@ -1388,6 +1395,7 @@ impl EncryptedStore {
         if let Some(list) = retained.last().and_then(|peer| peer.list.as_ref()) {
             super::abandon::release_sync_holds_tx(tx, &self.key, ctx, &list.for_you, &retained)?;
         }
+        super::replacement::observe(tx, ctx, new_abandon)?;
         let updated = self.sync_materialize_tx(tx, &retained, ctx.own_box, Some(ctx), now)?;
         Ok((SyncApplyOutcome::Applied, updated))
     }

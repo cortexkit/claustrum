@@ -1719,26 +1719,46 @@ impl EncryptedStore {
                 params![name.as_name().parts().0, name.id],
                 |r| r.get::<_, bool>(0),
             )?;
-            let can_remove = backing.is_some_and(|id| !live.unavailable.contains(id));
-            let served = if live.waiting_names.contains(name) {
+            let mut can_remove = backing.is_some_and(|id| !live.unavailable.contains(id));
+            let wait = if name.domain == Domain::Secret {
+                super::replacement::Wait::read(tx, &name.id)?
+            } else {
+                None
+            };
+            let unreadable = live.waiting_names.contains(name);
+            let served = if unreadable && wait.is_none() {
                 // An item that can't be read neither deletes nor switches a row, and may be
                 // what replaced the row's value. So only the item that the row holds still
                 // changes it, or another one while there is no row at all.
                 let own = candidates
                     .iter()
                     .find(|candidate| Some(&candidate.id) == backing);
-                let served = own.or_else(|| {
+                own.or_else(|| {
                     let empty =
                         backing.is_none() && matches!(current, sync_local::RowValue::Missing);
                     candidates.first().filter(|_| empty)
-                });
-                if served.is_none() {
-                    continue;
-                }
-                served
+                })
             } else {
                 served(candidates, backing, || eligible_value(name, &current))
             };
+            if served.is_none() {
+                let wait = match (wait, &current) {
+                    (None, sync_local::RowValue::Eligible { .. })
+                        if !held && name.domain == Domain::Secret && candidates.is_empty() =>
+                    {
+                        super::replacement::Wait::start(tx, retained, &name.id)?
+                    }
+                    (wait, _) => wait,
+                };
+                if let Some(wait) = wait {
+                    if !wait.deletion(tx, retained, source, name)? {
+                        continue;
+                    }
+                    can_remove = true;
+                } else if unreadable {
+                    continue;
+                }
+            }
             if !held
                 && self.sync_materialize_name_tx(
                     tx,
@@ -1921,6 +1941,9 @@ impl EncryptedStore {
             SyncValue::Waiting(_) => return Ok(false),
         };
         associate_backing_tx(tx, name.as_name(), &winner.id)?;
+        if name.domain == Domain::Secret {
+            super::replacement::finish(tx, id)?;
+        }
         if let Some(writer_box) = apply.writer_box.filter(|_| changed) {
             let op = if matches!(current, RowValue::Unreadable) {
                 AuditOp::SyncRepair

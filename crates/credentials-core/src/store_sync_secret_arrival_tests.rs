@@ -8,6 +8,9 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rusqlite::params;
 use serde_json::{json, Value};
 
+#[path = "store_sync_replacement_tests.rs"]
+mod replacement;
+
 const NAME: &str = "reports";
 const OWN: &str = "00000000000000000000000000000001";
 const PEER: &str = "00000000000000000000000000000002";
@@ -248,7 +251,7 @@ fn marking_a_synced_secret_resets_sync_identity_and_renews_only_an_unproven_row(
         receipt(&store, &before.incarnation);
         let reviewed = store.sync_items_for("secret", NAME).unwrap().unwrap();
         assert!(!store
-            .check_secret_this_computer_only_target(NAME, Some(&before.incarnation))
+            .check_secret_this_computer_only_target(NAME, Some(&before.incarnation), true)
             .unwrap());
         let audit = store.read_audit(None).unwrap();
         store

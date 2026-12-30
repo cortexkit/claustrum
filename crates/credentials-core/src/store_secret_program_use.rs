@@ -1000,6 +1000,7 @@ mod tests {
             target: &target,
             inspection: &first,
             expected_request: None,
+            ready_to_file: true,
         };
         assert!(
             matches!(store.file_program_input(&filing, || 1000).unwrap(), ProgramInputFilingOutcome::Retry),

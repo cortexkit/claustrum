@@ -106,6 +106,7 @@ impl Setup {
                 target: &self.target,
                 inspection: &self.inspection,
                 expected_request,
+                ready_to_file: true,
             },
             || {
                 if expected_request.is_some() {

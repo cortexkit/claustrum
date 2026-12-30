@@ -4,6 +4,12 @@ use crate::store::taxonomy_tests::{reopen, rig};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use std::path::Path;
 
+#[path = "store_secret_program_places_tests/removal_checks.rs"]
+mod removal_checks;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "store_secret_program_places_tests/update_checks.rs"]
+mod update_checks;
+
 const HERE: &str = "11111111111111111111111111111111";
 const AWAY: &str = "22222222222222222222222222222222";
 const NOW: i64 = 123;

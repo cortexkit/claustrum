@@ -31,6 +31,8 @@ mod producer;
 mod secret_producer;
 #[path = "shown_tests.rs"]
 mod shown_tests;
+#[path = "watch_key_book_tests.rs"]
+mod watch_key_book_tests;
 
 const MACHINE: &str = "0000000000000000000000000000000a";
 const PEER: &str = "0000000000000000000000000000000b";

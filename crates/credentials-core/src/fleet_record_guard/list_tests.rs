@@ -169,6 +169,35 @@ async fn a_late_list_container_ends_like_a_late_single_one() {
     assert_eq!(calls.get(), 1, "the second answer is the kept one");
 }
 
+fn list_with_strangers_record(secret: &SigningKey) -> (RecordKey, Vec<u8>, Vec<u8>) {
+    let [(_, first), (_, second)] = card(secret, &[MACHINE]);
+    let (stranger_key, stranger) = fixtures::device_grant(grant_input(3), FLEET, 10, 100, secret);
+    let genuine = fixtures::sign_as_list(&[&stranger, &second], &[], secret).remove(0);
+    // The third grant's record and payload beside the list and signature of the other two.
+    let text = String::from_utf8(first.clone()).unwrap();
+    let (first, second): (Value, Value) = (
+        serde_json::from_slice(&first).unwrap(),
+        serde_json::from_slice(&second).unwrap(),
+    );
+    let parsed_stranger: Value = serde_json::from_slice(&stranger).unwrap();
+    assert_eq!(first["signature"], second["signature"]);
+    let forged = text
+        .replace(
+            &first["record"].to_string(),
+            &parsed_stranger["record"].to_string(),
+        )
+        .replace(
+            &first["payload"].to_string(),
+            &parsed_stranger["payload"].to_string(),
+        )
+        .into_bytes();
+    assert!(!digests(&forged)
+        .as_array()
+        .unwrap()
+        .contains(&stranger_key.digest.clone().into()));
+    (stranger_key, genuine, forged)
+}
+
 #[tokio::test]
 async fn a_valid_list_without_this_records_digest_is_refused() {
     let secret = key(3);
@@ -177,31 +206,7 @@ async fn a_valid_list_without_this_records_digest_is_refused() {
         keys: vec![public(&secret, None)],
         calls: &calls,
     };
-    let [(_, first), (_, second)] = card(&secret, &[MACHINE]);
-    let (stranger_key, stranger) = fixtures::device_grant(grant_input(3), FLEET, 10, 100, &secret);
-    // The third grant's record and payload beside the list and signature of the other two.
-    let text = String::from_utf8(first.clone()).unwrap();
-    let (first, second): (Value, Value) = (
-        serde_json::from_slice(&first).unwrap(),
-        serde_json::from_slice(&second).unwrap(),
-    );
-    let stranger: Value = serde_json::from_slice(&stranger).unwrap();
-    assert_eq!(first["signature"], second["signature"]);
-    let forged = text
-        .replace(
-            &first["record"].to_string(),
-            &stranger["record"].to_string(),
-        )
-        .replace(
-            &first["payload"].to_string(),
-            &stranger["payload"].to_string(),
-        )
-        .into_bytes();
-    assert!(!digests(&forged)
-        .as_array()
-        .unwrap()
-        .contains(&stranger_key.digest.clone().into()));
-
+    let (stranger_key, _, forged) = list_with_strangers_record(&secret);
     let (_dir, _, store) = rig();
     fleet(&store, FLEET);
     app(&store, "demo", "20418", Some(AGENT));
@@ -214,6 +219,33 @@ async fn a_valid_list_without_this_records_digest_is_refused() {
     assert!(store.fleet_held_record(&stranger_key).unwrap().is_none());
     assert!(held_bytes(&store).is_empty());
     assert!(effective_ids(&guard, &store).await.is_empty());
+}
+
+#[tokio::test]
+async fn watched_delivery_refuses_a_bad_list_digest_before_waiting_for_keys() {
+    let secret = key(3);
+    let (key, genuine, wrong_list) = list_with_strangers_record(&secret);
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    assert_eq!(
+        guard
+            .deliver_watched(&store, &wrong_list, || 20, None, &reports)
+            .await
+            .unwrap(),
+        answer("signature_invalid")
+    );
+    assert!(store.fleet_held_record(&key).unwrap().is_none());
+    assert_eq!(
+        guard
+            .deliver_watched(&store, &genuine, || 20, None, &reports)
+            .await
+            .unwrap(),
+        answer("keybook_unavailable")
+    );
+    assert_eq!(held_bytes(&store), [genuine]);
 }
 
 #[tokio::test]

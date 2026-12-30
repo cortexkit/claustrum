@@ -260,7 +260,6 @@ fn watched_book(
     computer: Option<(&str, &Ed25519KeyPair)>,
     hold: Option<&str>,
 ) -> WatchedKeyRows {
-    use crate::store::fleet_guard_state::GuardBook;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     let rows = computer
         .into_iter()
@@ -271,15 +270,164 @@ fn watched_book(
         .collect::<Vec<_>>();
     let value = json!({"box_id": MACHINE, "fleet_id": FLEET, "devices": [],
         "computers": rows, "membership": "M", "hold": hold});
+    publish_watch_book(store, &value)
+}
+
+fn publish_watch_book(store: &EncryptedStore, value: &Value) -> WatchedKeyRows {
+    use crate::store::fleet_guard_state::GuardBook;
     store.start_fleet_guard().unwrap();
     store
-        .submit_fleet_guard_book(&GuardBook::decode(&value, MACHINE).unwrap(), || {
+        .submit_fleet_guard_book(&GuardBook::decode(value, MACHINE).unwrap(), || {
             store.retry_fleet_guard_mark()
         })
         .unwrap();
-    let rows = WatchedKeyRows::decode(&value, MACHINE).unwrap();
+    let rows = WatchedKeyRows::decode(value, MACHINE).unwrap();
     rows.record_left_out(store).unwrap();
     rows
+}
+
+#[tokio::test]
+async fn watched_delivery_waits_for_the_book_of_the_records_fleet() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let pair = key_pair(5);
+    let bytes = signed_computer_revoke(2, OTHER, &pair);
+    let key = record_key(&revoke(2, 10, vec![cancel(1)]));
+    let mut book = json!({"box_id": MACHINE, "fleet_id": FLEET_B, "devices": [],
+        "computers": [{"box_id": OTHER, "paired": true,
+            "public_keys_b64url": [URL_SAFE_NO_PAD.encode(pair.public_key().as_ref())]}],
+        "membership": "M"});
+
+    let other = publish_watch_book(&store, &book);
+    let epoch = store.fleet_guard_book_epoch().unwrap();
+    assert_eq!(
+        guard
+            .deliver_watched(&store, &bytes, || 20, Some((epoch, &other)), &reports)
+            .await
+            .unwrap(),
+        answer("keybook_unavailable")
+    );
+
+    book["fleet_id"] = json!(FLEET);
+    let current = publish_watch_book(&store, &book);
+    guard
+        .recheck_watched(
+            &store,
+            || 21,
+            Recheck::Retry,
+            store
+                .fleet_guard_book_epoch()
+                .map(|epoch| (epoch, &current)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.fleet_held_record(&key).unwrap().unwrap().answer,
+        applied()
+    );
+}
+
+#[tokio::test]
+async fn watched_delivery_respects_a_removal_recorded_after_the_book() {
+    use crate::store::fleet_records::DeviceObservation;
+
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let secret = key(3);
+    let public_key = public(&secret, None).public_key;
+    let fingerprint = records::fingerprint(&public_key);
+    let mut counted = key_snapshot(10);
+    counted.devices.devices.push(DeviceObservation {
+        device_fingerprint: id(1),
+        pairing_id: "fixture-pairing".into(),
+        approval_key_fingerprint: fingerprint.clone(),
+        approval_public_key: Some(public_key.clone()),
+        fleet_records: true,
+        fleet_since_ms: 10,
+    });
+    counted.reconcile_bookkeeping(&store).unwrap();
+    let book = publish_watch_book(
+        &store,
+        &json!({"box_id": MACHINE, "fleet_id": FLEET,
+        "computers": [], "membership": "M", "devices": [{"fingerprint": fingerprint,
+            "public_key_b64url": URL_SAFE_NO_PAD.encode(public_key), "registered_at_ms": 10}]}),
+    );
+    let epoch = store.fleet_guard_book_epoch().unwrap();
+
+    for (n, delivered, expected) in [(2, 19, applied()), (3, 21, answer("signer_removed"))] {
+        if delivered > 20 {
+            // The bookkeeping read observes the removal before it appears in the watch.
+            key_snapshot(20).reconcile_bookkeeping(&store).unwrap();
+        }
+        let (_, bytes) = fixtures::device_grant(grant_input(n), FLEET, 19, 100, &secret);
+        assert_eq!(
+            guard
+                .deliver_watched(&store, &bytes, || delivered, Some((epoch, &book)), &reports)
+                .await
+                .unwrap(),
+            expected,
+            "grant delivered at {delivered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn watched_delivery_keeps_a_waiting_signature_while_its_computer_is_named() {
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    let old = key_pair(5);
+    let new = key_pair(6);
+    let bytes = signed_computer_revoke(2, OTHER, &new);
+    let key = record_key(&revoke(2, 10, vec![cancel(1)]));
+    let named = watched_book(&store, Some((OTHER, &old)), None);
+    let epoch = store.fleet_guard_book_epoch().unwrap();
+    assert_eq!(
+        guard
+            .deliver_watched(&store, &bytes, || 20, Some((epoch, &named)), &reports)
+            .await
+            .unwrap(),
+        answer("signer_unknown")
+    );
+
+    let after_expiry = 20 + 91 * 24 * 60 * 60 * 1_000;
+    guard
+        .recheck_watched(
+            &store,
+            || after_expiry,
+            Recheck::Retry,
+            Some((epoch, &named)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.fleet_held_record(&key).unwrap().map(|row| row.answer),
+        Some(answer("signer_unknown")),
+        "a named computer can still publish its new key"
+    );
+
+    let unnamed = watched_book(&store, None, None);
+    guard
+        .recheck_watched(
+            &store,
+            || after_expiry,
+            Recheck::Retry,
+            store
+                .fleet_guard_book_epoch()
+                .map(|epoch| (epoch, &unnamed)),
+            &reports,
+        )
+        .await
+        .unwrap();
+    assert!(store.fleet_held_record(&key).unwrap().is_none());
 }
 
 fn waiting_usage(store: &EncryptedStore) -> (i64, i64) {

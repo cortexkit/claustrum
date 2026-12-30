@@ -3808,6 +3808,36 @@ mod tests {
                 AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
             )
             .unwrap();
+        // A vault serving elsewhere may still hold a synced copy. The home setter
+        // requires an empty vault, so arrange the retained copy and setting directly.
+        rusqlite::Connection::open(rig._root.join("store.db"))
+            .unwrap()
+            .execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('secrets.home_member', ?1, 0)",
+                [HOME],
+            )
+            .unwrap();
+        let desktop = OperatorBind::capture(
+            6,
+            1,
+            &Principal::Direct,
+            Some(crate::operator_admission::DESKTOP_APP),
+            false,
+            false,
+        )
+        .unwrap();
+        let epochs = RouteEpochMap::new([(6, 1)].into());
+        let op = serde_json::from_value::<AdminSecretProgramOp>(remove.clone()).unwrap();
+        let before = rig.store.audit_tip().unwrap();
+        let desktop_removal = rig
+            .admin
+            .execute_secret_program(ProgramPlaceRoute::Desktop(&desktop, &epochs), op, None)
+            .await;
+        assert!(matches!(desktop_removal,
+            Err(ProgramPlaceRouteError::Place(ProgramPlaceOperationError::HomeElsewhere(member)))
+                if member == HOME));
+        assert_eq!(rig.store.audit_tip().unwrap(), before);
+        // A signed removal request from the terminal can still clean up this computer's place.
         for expected in [true, false] {
             assert!(
                 matches!(send(remove.clone()).await, AdminOutcome::Ok(reply) if reply == json!({"removed":expected}))

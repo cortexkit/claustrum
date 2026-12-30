@@ -2578,7 +2578,11 @@ async fn dispatch_request(
     if method.as_ref().is_some_and(|r| {
         matches!(
             r.method.as_str(),
-            "secret.use" | "secret.targets" | "secret.ssh_sign" | "secret.flow_install_status"
+            "secret.use"
+                | "secret.cancel"
+                | "secret.targets"
+                | "secret.ssh_sign"
+                | "secret.flow_install_status"
         )
     }) && !matches!(caller, federation::RouteCaller::Principal(_))
     {
@@ -3266,6 +3270,38 @@ async fn serve_read_request_inner(
                         epoch,
                         corr,
                         "invalid secret targets parameters",
+                    )
+                    .await;
+                }
+            }
+        }
+        "secret.cancel" => {
+            let store = Arc::clone(surface.store());
+            let answer = blocking_task(move || {
+                secret_use::serve_program_input_cancel(
+                    &store,
+                    principal.as_ref(),
+                    caller.program_scope.as_deref(),
+                    request.params,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+            })
+            .await?;
+            match answer {
+                secret_use::UseAnswer::Reply(reply) => {
+                    if reply["status"] == "cancelled" {
+                        routes.access_card_wake().notify_one();
+                    }
+                    wrap_result(reply)
+                }
+                secret_use::UseAnswer::InvalidParams => {
+                    return invalid_params(
+                        writer,
+                        ver,
+                        channel,
+                        epoch,
+                        corr,
+                        "invalid secret cancel parameters",
                     )
                     .await;
                 }
@@ -4515,6 +4551,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.home".into(), description: Some("Show which computer holds this account's Fonso secrets.".into()), kind: ManagementOperationKind::Query },
             // A use can consume a grant with duration `once`, so it must not be relayed as a retryable query.
             ManagementOperation { name: "secret.use".into(), description: Some("Release a saved secret for use by an approved Fonso.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.cancel".into(), description: Some("Cancel a program input request.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.targets".into(), description: Some("Name the services on other ports that some saved keys belong to.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.ssh_sign".into(), description: Some("Sign a Fonso's SSH request with a saved key that never leaves the vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.propose_bindings".into(), description: Some("Keep one approval card for each Fonso's bot, with every repository it needs.".into()), kind: ManagementOperationKind::Mutate },
@@ -5374,6 +5411,7 @@ mod tests {
         for name in secret_phone::PHONE_OPS.into_iter().chain([
             "secret.home",
             "secret.use",
+            "secret.cancel",
             "secret.targets",
             "secret.ssh_sign",
             manifest_propose::bindings::OP,
@@ -5565,6 +5603,7 @@ mod tests {
             ("secret.revoke_grant", "Stop a Fonso from using a secret"),
             ("secret.home", "Show where secrets are kept"),
             ("secret.use", "Use a secret"),
+            ("secret.cancel", "Cancel a program input request"),
             ("secret.targets", "Find a secret's service"),
             ("secret.ssh_sign", "Sign with an SSH key"),
             (
@@ -9001,6 +9040,77 @@ mod tests {
             }
         }
         assert!(!format!("{:?}", store.recent_auth_events(100).unwrap()).contains("canary-token"));
+    }
+
+    #[tokio::test]
+    async fn secret_cancel_dispatch_checks_its_caller_binding_and_exact_keys() {
+        use subc_protocol::scope::{ScopeAttributes, ScopeKind, ScopeStamp};
+
+        let (surface, admin, _store, path, _root) = scoped_rig_with_db(94);
+        let db = rusqlite::Connection::open(path).unwrap();
+        let spent = || {
+            db.query_row(
+                "SELECT count(*) FROM secret_program_spent_starts",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        let aft = subc_protocol::Principal::Reserved {
+            module_id: "aft".into(),
+        };
+        let stamp = ScopeStamp::new(
+            subc_protocol::Principal::Reserved {
+                module_id: "prefrontal".into(),
+            },
+            "archive-runner",
+            1,
+            ScopeKind::Head,
+        )
+        .with_attributes(ScopeAttributes::new().with_agent_id(Some("archive-fixture".into())));
+        let params = json!({"stamp":stamp,"start_id":"a".repeat(32)});
+        admin.record_bind_at(91, 1, subc_protocol::Principal::Direct, "harness:aft");
+        assert_eq!(
+            routed_reply(&surface, &admin, 91, "secret.cancel", json!({})).await,
+            (
+                FrameType::Response,
+                serde_json::to_vec(&uniform_not_found()).unwrap()
+            ),
+        );
+        admin.record_bind_at(92, 1, aft.clone(), "harness:aft");
+        assert_eq!(
+            routed_json(&surface, &admin, 92, "secret.cancel", params.clone()).await,
+            json!({"result":{"status":"not_open"}}),
+        );
+        assert_eq!(spent(), 0, "an unbound caller must not spend any start");
+        admin.record_connector_bind(92, 1, aft, "harness:aft", None, Some(&stamp), None, None);
+
+        for malformed in [
+            json!({"stamp":stamp}),
+            json!({"start_id":"a".repeat(32)}),
+            json!({"stamp":stamp,"start_id":"a".repeat(32),"name":"extra"}),
+            json!({"stamp":stamp,"start_id":"A".repeat(32)}),
+            json!({"stamp":stamp,"start_id":"a".repeat(31)}),
+            json!({"stamp":stamp,"start_id":"a".repeat(33)}),
+            json!({"stamp":true,"start_id":"a".repeat(32)}),
+        ] {
+            let (kind, body) = routed_reply(&surface, &admin, 92, "secret.cancel", malformed).await;
+            assert_eq!(kind, FrameType::Error);
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], "invalid_params");
+        }
+        assert_eq!(spent(), 0);
+        for _ in 0..2 {
+            assert_eq!(
+                routed_json(&surface, &admin, 92, "secret.cancel", params.clone()).await,
+                json!({"result":{"status":"not_open"}}),
+            );
+        }
+        assert_eq!(
+            spent(),
+            1,
+            "a bound cancel must preempt even a use that has not arrived"
+        );
     }
 
     #[tokio::test]

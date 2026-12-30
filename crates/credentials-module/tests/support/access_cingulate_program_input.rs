@@ -1,5 +1,5 @@
 use super::*;
-use crate::secret_use::{serve_program_input, UseAnswer};
+use crate::secret_use::{serve_program_input, serve_program_input_cancel, UseAnswer};
 use credentials_core::{
     agent_secret::{ApprovalEnvelope, ApprovalItem, USE_ENVELOPE_TAG},
     store::{
@@ -129,6 +129,22 @@ impl Run {
 
     async fn ask(&self, call: &Value, now: i64) -> Value {
         self.ask_on(&self.fixture.rig, call, now).await
+    }
+
+    fn cancel(&self, call: &Value, bound: &Value, now: i64) -> Value {
+        let reply = serve_program_input_cancel(
+            &self.fixture.rig.store,
+            Some(&Principal::Reserved {
+                module_id: "aft".into(),
+            }),
+            Some(bound),
+            json!({"stamp": call["stamp"], "start_id": call["target"]["start_id"]}),
+            now,
+        );
+        let UseAnswer::Reply(reply) = reply else {
+            panic!("expected a cancel reply");
+        };
+        reply
     }
 
     async fn ask_on(&self, rig: &Rig, call: &Value, now: i64) -> Value {
@@ -638,19 +654,47 @@ async fn program_input_opening_a_backup_ends_its_unused_yes() {
         let question = run.ask(&run.call, now).await;
         let id = question["request_id"].as_str().unwrap();
         run.approve(id, now + 1);
+        let mut pending = run.call.clone();
+        pending["target"]["start_id"] = json!("b".repeat(32));
+        let pending_question = run.ask(&pending, now).await;
+        let pending_id = pending_question["request_id"].as_str().unwrap();
 
-        let saved = run.fixture.rig.copy_fixture("before-release");
+        seed_sudo(&run.fixture);
+        let sudo = sudo_params(fleet_agent_card_head("H", 1), "sudo -k");
+        let ask_sudo = |rig: &Rig| {
+            let UseAnswer::Reply(reply) = crate::secret_use::serve_on_machine(
+                &rig.store,
+                Some(MIGRATION_MACHINE),
+                Some(&Principal::Reserved {
+                    module_id: "aft".into(),
+                }),
+                &sudo,
+                || now + 3,
+            ) else {
+                panic!("expected a sudo reply");
+            };
+            assert_eq!(reply["status"], "approval_required");
+            reply["request_id"].as_str().unwrap().to_owned()
+        };
+        let sudo_id = ask_sudo(&run.fixture.rig);
+
+        let open_saved = run.fixture.rig.snapshot_fixture("before-release");
         assert_released(run.ask(&run.call, now + 2).await, ORIGINAL_VALUE);
+        let saved = open_saved();
         let from_backup = run.ask_on(&saved, &run.call, now + 3).await;
         assert_eq!(from_backup["status"], "approval_required");
         assert_ne!(from_backup["request_id"], id);
         assert!(from_backup.get("value").is_none());
+        let pending_from_backup = run.ask_on(&saved, &pending, now + 3).await;
+        assert_eq!(pending_from_backup["status"], "approval_required");
+        assert_ne!(pending_from_backup["request_id"], pending_id);
+        assert_eq!(ask_sudo(&saved), sudo_id);
         assert!(matches!(
             saved
                 .store
                 .check_desktop_approval(
                     DesktopApprovalOp::Secret,
-                    run.envelope(id, now + 4),
+                    run.envelope(pending_id, now + 4),
                     None,
                     now + 4,
                 )
@@ -663,7 +707,13 @@ async fn program_input_opening_a_backup_ends_its_unused_yes() {
 #[tokio::test]
 async fn program_input_last_read_retries_current_checks_after_concurrent_changes() {
     for fleet in [false, true] {
-        for change in ["remove", "confirm", "edit", "switch"] {
+        for change in [
+            "remove",
+            "remove_with_alternate",
+            "confirm",
+            "edit",
+            "switch",
+        ] {
             let now = 1_000;
             let run = Run::new(fleet, now).await;
             run.ready();
@@ -683,6 +733,14 @@ async fn program_input_last_read_retries_current_checks_after_concurrent_changes
                 "remove" => assert!(store
                     .remove_secret_program_place(run.owner(), PLACE_ID)
                     .unwrap()),
+                "remove_with_alternate" => {
+                    let alternate = run.path.with_file_name("another-archive-tool");
+                    symlink(&run.path, &alternate).unwrap();
+                    run.add_place(&alternate, &"0".repeat(32), now);
+                    assert!(store
+                        .remove_secret_program_place(run.owner(), PLACE_ID)
+                        .unwrap());
+                }
                 "confirm" => run.confirm(&run.new_bytes(&run.path, b"new version"), now + 2),
                 "edit" => {
                     run.edit_value("fixture-temporary-service-key");
@@ -706,7 +764,7 @@ async fn program_input_last_read_retries_current_checks_after_concurrent_changes
             match change {
                 "remove" => assert_eq!(result["error"]["code"], "program_not_listed"),
                 "confirm" => assert_eq!(result["error"]["code"], "program_stale"),
-                "edit" => {
+                "edit" | "remove_with_alternate" => {
                     assert_eq!(result["status"], "approval_required");
                     assert_ne!(result["request_id"], id);
                 }
@@ -796,6 +854,99 @@ async fn program_input_requires_a_new_confirmation_and_new_yes_after_file_change
 }
 
 #[tokio::test]
+async fn program_input_unchanged_confirmation_keeps_a_yes_but_a_round_trip_ends_it() {
+    for fleet in [false, true] {
+        let now = 1_000;
+        let run = Run::new(fleet, now).await;
+        run.ready();
+        let store = &run.fixture.rig.store;
+        let question = run.ask(&run.call, now).await;
+        run.approve(question["request_id"].as_str().unwrap(), now);
+        let first = store.list_secret_program_places(run.owner()).unwrap()[0]
+            .confirmation_id
+            .clone();
+        let repeated = store
+            .confirm_secret_program_place(run.owner(), PLACE_ID, &first, &run.file, now)
+            .unwrap();
+        assert!(!repeated.changed);
+        assert_eq!(repeated.place.confirmation_id, first);
+        assert_released(run.ask(&run.call, now).await, ORIGINAL_VALUE);
+
+        let mut next = run.call.clone();
+        next["target"]["start_id"] = json!("b".repeat(32));
+        let question = run.ask(&next, now).await;
+        let id = question["request_id"].as_str().unwrap();
+        run.approve(id, now);
+        let original = fs::read(&run.path).unwrap();
+        run.confirm(&run.new_bytes(&run.path, b"other build"), now);
+        fs::write(&run.path, original).unwrap();
+        run.confirm(&run.file, now);
+        assert_ne!(
+            store.list_secret_program_places(run.owner()).unwrap()[0].confirmation_id,
+            first
+        );
+        assert_eq!(
+            run.count("SELECT count(*) FROM secret_program_open_starts"),
+            0
+        );
+        let again = run.ask(&next, now).await;
+        assert_eq!(again["status"], "approval_required");
+        assert_ne!(again["request_id"], id);
+    }
+}
+
+#[tokio::test]
+async fn program_input_ends_on_expiry_key_deletion_and_an_unusable_value_edit() {
+    for fleet in [false, true] {
+        let now = 1_000;
+        let run = Run::new(fleet, now).await;
+        run.ready();
+        let initial = run.ask(&run.call, now).await;
+        run.approve(initial["request_id"].as_str().unwrap(), now);
+
+        let now = initial["expires_at_ms"].as_i64().unwrap();
+        let after_expiry = run.ask(&run.call, now).await;
+        assert_eq!(after_expiry["status"], "approval_required");
+        assert_ne!(after_expiry["request_id"], initial["request_id"]);
+        run.approve(after_expiry["request_id"].as_str().unwrap(), now);
+        let too_long = "x".repeat(credentials_core::agent_secret::MAX_PROGRAM_INPUT_KEY_BYTES + 1);
+        run.edit_value(&too_long);
+        let unusable = run.ask(&run.call, now).await;
+        assert_eq!(unusable["error"]["code"], "program_value_unusable");
+        assert_eq!(
+            run.count("SELECT count(*) FROM secret_program_open_starts"),
+            0
+        );
+        assert_eq!(run.count("SELECT count(*) FROM secret_program_places"), 1);
+
+        run.edit_value(ORIGINAL_VALUE);
+        let usable = run.ask(&run.call, now).await;
+        assert_eq!(usable["status"], "approval_required");
+        assert_ne!(usable["request_id"], after_expiry["request_id"]);
+        run.approve(usable["request_id"].as_str().unwrap(), now);
+        assert_released(run.ask(&run.call, now).await, ORIGINAL_VALUE);
+
+        let mut next = run.call.clone();
+        next["target"]["start_id"] = json!("b".repeat(32));
+        let last = run.ask(&next, now).await;
+        run.approve(last["request_id"].as_str().unwrap(), now);
+        assert_eq!(
+            run.fixture
+                .rig
+                .store
+                .secret_operator_delete_audited(KEY_NAME, "fixture")
+                .unwrap(),
+            json!({"status":"deleted"})
+        );
+        assert_eq!(
+            run.count("SELECT count(*) FROM secret_program_open_starts"),
+            0
+        );
+        assert_eq!(run.ask(&next, now).await["error"]["code"], "not_found");
+    }
+}
+
+#[tokio::test]
 async fn program_input_link_move_ends_yes_even_when_the_new_file_has_the_same_bytes() {
     for fleet in [false, true] {
         let now = 1_000;
@@ -833,6 +984,136 @@ async fn program_input_link_move_ends_yes_even_when_the_new_file_has_the_same_by
         run.approve(next["request_id"].as_str().unwrap(), now + 6);
         assert_released(run.ask(&call, now + 7).await, ORIGINAL_VALUE);
     }
+}
+
+#[tokio::test]
+async fn program_input_cancel_only_ends_its_bound_scope_and_epoch() {
+    for fleet in [false, true] {
+        let now = 1_000;
+        let run = Run::new(fleet, now).await;
+        run.ready();
+        let question = run.ask(&run.call, now).await;
+        let id = question["request_id"].as_str().unwrap();
+        run.approve(id, now);
+
+        for stamp in [
+            fleet_agent_card_head("other", 1),
+            fleet_agent_card_head("H", 2),
+        ] {
+            let mut other = run.call.clone();
+            other["stamp"] = json!(stamp);
+            assert_eq!(
+                run.cancel(&run.call, &other["stamp"], now),
+                json!({"status":"not_open"})
+            );
+            assert_eq!(
+                run.cancel(&other, &other["stamp"], now),
+                json!({"status":"not_open"})
+            );
+            assert_start_used(run.ask(&other, now).await);
+            assert_eq!(run.count("SELECT count(*) FROM secret_program_open_starts WHERE approved_at_ms IS NOT NULL"), 1);
+        }
+
+        assert_eq!(
+            run.cancel(&run.call, &run.call["stamp"], now),
+            json!({"status":"cancelled"})
+        );
+        assert_eq!(
+            run.cancel(&run.call, &run.call["stamp"], now),
+            json!({"status":"not_open"})
+        );
+        assert_start_used(run.ask(&run.call, now).await);
+        assert_eq!(
+            run.count("SELECT count(*) FROM secret_program_open_starts"),
+            0
+        );
+        assert_eq!(
+            run.count("SELECT count(*) FROM audit_log WHERE op='secret_local_release'"),
+            0
+        );
+        assert_eq!(
+            run.count("SELECT count(*) FROM secret_decline_cooldowns"),
+            0
+        );
+
+        let mut next = run.call.clone();
+        next["target"]["start_id"] = json!("b".repeat(32));
+        let next_question = run.ask(&next, now).await;
+        assert_eq!(next_question["status"], "approval_required");
+        assert_ne!(next_question["request_id"], id);
+        run.approve(next_question["request_id"].as_str().unwrap(), now);
+        assert_released(run.ask(&next, now).await, ORIGINAL_VALUE);
+    }
+}
+
+#[tokio::test]
+async fn program_input_cancel_withdraws_vault_cards_even_after_an_answer() {
+    crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(1_000));
+    for stage in ["unsent", "open", "answered"] {
+        let now = 1_000;
+        let run = Run::new(true, now).await;
+        run.ready();
+        let f = &run.fixture;
+        f.answer(FILINGS, card_reply("stopped-run-card"));
+        f.answer(WITHDRAW, card_reply("stopped-run-card"));
+        let question = run.ask(&run.call, now).await;
+        let id = question["request_id"].as_str().unwrap();
+        if stage != "unsent" {
+            fleet_agent_card_pass(f, &mut Some(0)).await;
+            assert_eq!(f.requests(FILINGS).len(), 1);
+        }
+        if stage == "answered" {
+            run.approve(id, now);
+            f.rig
+                .db()
+                .execute(
+                    "UPDATE secret_agent_cards SET settled_card_id=card_id WHERE request_id=?1",
+                    [id],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            run.cancel(&run.call, &run.call["stamp"], now),
+            json!({"status":"cancelled"})
+        );
+        if stage == "open" {
+            let sent = f.requests(FILINGS);
+            f.rig.store.apply_agent_card_record(&json!({
+                "kind":"secret_use", "state":"answered", "elicitation_id":"stopped-run-card",
+                "answered_choice_id":"decline", "secret_use":sent[0]["secret_use"],
+            }), now).unwrap();
+            assert_eq!(
+                run.count("SELECT count(*) FROM secret_decline_cooldowns"),
+                0
+            );
+        }
+        fleet_agent_card_pass(f, &mut Some(0)).await;
+        if stage == "unsent" {
+            assert!(f.requests(FILINGS).is_empty());
+            assert!(f.requests(WITHDRAW).is_empty());
+        } else {
+            assert_eq!(
+                f.requests(WITHDRAW),
+                [json!({"elicitation_id":"stopped-run-card"})]
+            );
+        }
+        if stage != "answered" {
+            assert!(matches!(
+                f.rig
+                    .store
+                    .check_desktop_approval(
+                        DesktopApprovalOp::Secret,
+                        run.envelope(id, now),
+                        None,
+                        now,
+                    )
+                    .unwrap(),
+                DesktopApprovalCheck::Reply(_)
+            ));
+        }
+        assert_start_used(run.ask(&run.call, now).await);
+    }
+    crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(None);
 }
 
 #[tokio::test]

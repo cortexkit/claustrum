@@ -20,6 +20,7 @@ pub fn children(path: &str) -> &'static [&'static str] {
         "secret" => &[
             "put",
             "list",
+            "program",
             "grants",
             "delete",
             "revoke",
@@ -33,6 +34,7 @@ pub fn children(path: &str) -> &'static [&'static str] {
             "this-computer-only",
         ],
         "secret home" => &["show", "set", "unset"],
+        "secret program" => &["list", "add", "confirm", "remove"],
         "secret switch" => &["dry-run", "status", "start"],
         "secret phone-gate"
         | "secret multi-host"

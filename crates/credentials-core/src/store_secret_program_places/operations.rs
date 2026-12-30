@@ -21,6 +21,7 @@ pub enum ProgramPlaceOperationError {
     RemoteSetupIncomplete(Option<String>),
     Disabled,
     RouteClosed,
+    QuestionTooLong,
 }
 
 impl From<SecretProgramPlaceError> for ProgramPlaceOperationError {
@@ -59,6 +60,7 @@ impl ProgramPlaceOperationError {
             RemoteSetupIncomplete(_) => "remote_setup_incomplete",
             Disabled => "secret_local_programs_disabled",
             RouteClosed => "approval_unavailable",
+            QuestionTooLong => "limit_exceeded",
         }
     }
 
@@ -74,6 +76,7 @@ impl ProgramPlaceOperationError {
             Self::Place(SecretProgramPlaceError::TooManyPrograms) => Some("too_many_programs"),
             Self::Refused(reason) => Some(reason.code()),
             Self::RouteClosed => Some("route_closed"),
+            Self::QuestionTooLong => Some("question_too_long"),
             _ => None,
         }
     }

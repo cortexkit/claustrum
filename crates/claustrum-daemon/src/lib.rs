@@ -2822,6 +2822,10 @@ async fn serve_operator(
         .await;
     }
     if bind.is_none() {
+        if method == OP_OPERATOR_OP && operator_admission::is_program_place_op(&params) {
+            let frame = route_result_frame(header, uniform_not_found())?;
+            return send_live_operator_frame(writer, header, routes, frame).await;
+        }
         return send_live_operator_carrier_required(writer, header, routes).await;
     }
     let store = surface.store();

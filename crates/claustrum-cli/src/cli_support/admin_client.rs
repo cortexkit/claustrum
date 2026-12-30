@@ -181,6 +181,33 @@ pub(super) fn secret_list(
     ))
 }
 
+pub(super) fn secret_program(
+    global: &crate::GlobalArgs,
+    conn_path: &std::path::Path,
+    op: &credentials_core::store::secret_program_places::AdminSecretProgramOp,
+) -> RouteCommit {
+    use credentials_core::store::secret_program_places::AdminSecretProgramOp::{Add, Confirm};
+    let request = serde_json::to_vec(op)
+        .map(|bytes| PreparedOp {
+            bytes: Secret::new(bytes),
+            preview: None,
+            timeout: if matches!(op, Add { .. } | Confirm { .. }) {
+                APPROVAL_RPC_MAX_WAIT
+            } else {
+                route_client::RPC_TIMEOUT
+            },
+        })
+        .map_err(|error| RouteCommit::LocalFailure(format!("encoding program op: {error}")));
+    run_async(commit_prepared(
+        &global.data_dir,
+        conn_path,
+        request,
+        None,
+        &mut None,
+        |id| resolve_signing_key(&crate::resolver_config(global), id),
+    ))
+}
+
 /// How often a finished sign-in asks a restarting vault again. A vault may take half a
 /// minute to stop, and then opens its store.
 const RESTART_MAX_RETRIES: u32 = 60;

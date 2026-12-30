@@ -1334,6 +1334,7 @@ fn scan_verb_args(
         }
         let subcommand = args.first().map(String::as_str).unwrap_or_default();
         let (value_flags, bool_flags) = cli_support::secret_switch_cli::flag_spec(&path)
+            .or_else(|| (path == "secret program list").then_some((&[][..], &["--json"][..])))
             .unwrap_or_else(|| verb_flags(&command, subcommand));
         if GLOBAL_FLAGS.contains(&arg.as_str()) {
             let value = flag_value(&arg, &mut input, |next| {
@@ -1381,6 +1382,10 @@ fn scan_verb_args(
                 // Let the secret parser check these operands without echoing any
                 // text the operator may have pasted in place of secret input.
                 "secret put" | "secret delete" => true,
+                "secret program list"
+                | "secret program add"
+                | "secret program confirm"
+                | "secret program remove" => true,
                 _ => false,
             };
             if wants_child || arg.starts_with("--") || !allows_operand {
@@ -4813,6 +4818,131 @@ mod deposit_cli_tests {
             },
             subc_conn: None,
         }
+    }
+
+    #[test]
+    fn secret_program_terminal_offline_never_confirms_or_removes_another_computers_place() {
+        use base64::Engine as _;
+        use credentials_core::admin_ops::SecretPutBody;
+        use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
+        use credentials_core::audit::{AuditCtx, AuditOp};
+        use credentials_core::store::secret_program_places::{
+            SecretProgramFile, SecretProgramPlaceOwner,
+        };
+
+        const HERE: &str = "0123456789abcdef0123456789abcdef";
+        const AWAY: &str = "abcdef0123456789abcdef0123456789";
+        let root = root("secret-programs");
+        let config = global(&root);
+        let id_path = root.join("cli-home/share/cortexkit/machine-id");
+        std::fs::create_dir_all(id_path.parent().unwrap()).unwrap();
+        std::fs::write(&id_path, format!("{HERE}\n")).unwrap();
+        let store = open_for_admin(&config, false).unwrap();
+        store
+            .set_secret_local_programs_audited(
+                true,
+                AuditCtx::admin(AuditOp::SecretLocalProgramsSet),
+            )
+            .unwrap();
+        let key = SecretPutBody::programs_only(
+            "fixture".into(),
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                deposit_plaintext(&SecretMaterial::ApiKey(b"test-only".to_vec().into())).expose(),
+            ),
+            None,
+        );
+        let created = credentials_core::admin_ops::apply_terminal(
+            &store,
+            AdminOpBody::SecretPut(key),
+            "offline-cli",
+            credentials_core::admin_approval::ApprovalContext::Offline,
+            None,
+            None,
+        )
+        .unwrap();
+        let incarnation = created["incarnation"].as_str().unwrap();
+        let owner = |id| SecretProgramPlaceOwner {
+            machine_id: Some(id),
+            name: "fixture",
+            incarnation,
+        };
+        let place = |machine, path: &str| {
+            store
+                .add_secret_program_place(
+                    owner(machine),
+                    path,
+                    &SecretProgramFile {
+                        file: path.into(),
+                        size: 2,
+                        sha256: "1a".repeat(32),
+                    },
+                    42,
+                )
+                .unwrap()
+                .place
+        };
+        let home = place(HERE, "/local-backup-tool");
+        let away = place(AWAY, "/other-computers-backup-tool");
+        let before = store.audit_tip().unwrap();
+        drop(store);
+
+        let list = success(&root, &["secret", "program", "list", "--json"]);
+        assert!(list.contains(&home.body().to_string()));
+        assert!(!list.contains(&away.place_id));
+        assert!(success(&root, &["secret", "program", "list", "fixture"])
+            .contains("/local-backup-tool: ready"));
+        for (verb, target) in [("add", "/another-tool"), ("confirm", home.path.as_str())] {
+            let stopped = invoke(&root, &["secret", "program", verb, "fixture", target]);
+            assert_eq!(stopped.status.code(), Some(9));
+            assert!(String::from_utf8_lossy(&stopped.stderr).contains("approval_requires_vault"));
+        }
+        assert!(success(
+            &root,
+            &["secret", "program", "remove", "fixture", &away.place_id]
+        )
+        .contains("No such program."));
+        std::fs::remove_file(&id_path).unwrap();
+        let missing = invoke(&root, &["secret", "program", "list"]);
+        assert!(missing.status.success());
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).contains("This computer's id can't be read")
+        );
+        let missing = invoke(
+            &root,
+            &["secret", "program", "remove", "fixture", &home.place_id],
+        );
+        assert!(!missing.status.success());
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("secret_setup_incomplete"));
+        let store = open_for_admin(&config, false).unwrap();
+        assert_eq!(store.audit_tip().unwrap(), before);
+        assert_eq!(
+            store.list_secret_program_places(owner(HERE)).unwrap(),
+            vec![home.clone()]
+        );
+        assert_eq!(
+            store.list_secret_program_places(owner(AWAY)).unwrap(),
+            vec![away.clone()]
+        );
+        drop(store);
+
+        std::fs::write(&id_path, HERE).unwrap();
+        assert!(success(
+            &root,
+            &["secret", "program", "remove", "fixture", &home.path]
+        )
+        .contains("Removed."));
+        let store = open_for_admin(&config, false).unwrap();
+        assert_ne!(store.audit_tip().unwrap(), before);
+        assert!(store
+            .list_secret_program_places(owner(HERE))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            store.list_secret_program_places(owner(AWAY)).unwrap(),
+            vec![away]
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 use credentials_core::admin_ops::AdminOpBody;
 use credentials_core::shared_copy::SharedCopy;
+use credentials_core::store::secret_program_places::AdminSecretProgramOp;
 use credentials_core::store::StoreOpError;
 use serde_json::{json, Value};
 use subc_protocol::{
@@ -22,7 +23,8 @@ use subc_protocol::{
 
 use crate::admin_surface::{
     encoded_refusal, validate_op, AdminAdmission, AdminApplyError, AdminDispatch,
-    AdminPreparationFailure, AdminSurface, MAX_OP_BODY_LEN,
+    AdminPreparationFailure, AdminSurface, ProgramPlaceRoute, ProgramPlaceRouteError,
+    MAX_OP_BODY_LEN,
 };
 use crate::desktop_confirm::{require_confirmation, AdminConfirmRefusal};
 
@@ -81,6 +83,13 @@ impl OperatorBind {
         "operator_app:alfonso-desktop"
     }
 
+    pub(crate) fn operation_question(&self, summary: String) -> OperatorConfirmRequest {
+        let mut request = OperatorConfirmRequest::new(summary, self.channel, self.epoch)
+            .with_kind(Some(OperatorConfirmKind::Operation));
+        request.operation = Some(crate::OP_OPERATOR_OP.into());
+        request
+    }
+
     pub(crate) fn while_live<T>(
         &self,
         epochs: &RouteEpochMap,
@@ -113,6 +122,21 @@ pub async fn execute_operator_op(
     params: Value,
 ) -> Option<Value> {
     let bind = admitted_bind(bind, epochs, header, &params)?;
+    if is_program_place_op(&params) {
+        let op = decode_bounded(params).filter(AdminSecretProgramOp::is_v1);
+        let Some(op) = op else {
+            return Some(refusal("invalid_params", "permanent"));
+        };
+        let result = admin
+            .execute_secret_program(ProgramPlaceRoute::Desktop(bind, epochs), op, None)
+            .await;
+        bind.while_live(epochs, || ())?;
+        return Some(match result {
+            Ok(value) => value,
+            Err(ProgramPlaceRouteError::Place(error)) => error.body(),
+            Err(ProgramPlaceRouteError::Confirmation(error)) => confirmation_refusal(&error, false),
+        });
+    }
     let op = match decode_op(params) {
         Some(op) => op,
         None => return Some(refusal("invalid_params", "permanent")),
@@ -297,6 +321,16 @@ pub(crate) fn assert_portable_summary(summary: &str) {
 }
 
 pub(crate) fn decode_op(params: Value) -> Option<AdminOpBody> {
+    decode_bounded(params)
+}
+
+pub(crate) fn is_program_place_op(params: &Value) -> bool {
+    params["op"]
+        .as_str()
+        .is_some_and(AdminSecretProgramOp::recognizes)
+}
+
+fn decode_bounded<T: serde::de::DeserializeOwned>(params: Value) -> Option<T> {
     // The route envelope has decoded params as JSON, but not as an operation.
     // Limit the body before interpreting any of its fields as typed data.
     if serde_json::to_vec(&params).ok()?.len() > MAX_OP_BODY_LEN {

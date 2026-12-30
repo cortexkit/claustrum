@@ -25,6 +25,8 @@ use credentials_core::agent_secret::{self, SecretPut, UnusableKeyReason, Validat
 
 #[path = "secret_permissions.rs"]
 mod permissions;
+#[path = "secret_program_cli.rs"]
+pub(crate) mod program;
 
 const BEARER: &str = "authorization_bearer";
 const NO_TABLES: &str = "no Fonso secret tables yet";
@@ -42,6 +44,7 @@ pub fn cmd_secret(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
         "local-programs" => local_programs(global, rest),
         "desktop-confirm" => super::desktop_confirm_cli::setting(global, rest),
         "put" => put(global, rest),
+        "program" => program::run(global, rest),
         "list" => list(global, rest),
         "grants" => grants(global, rest),
         "delete" => delete(global, rest),
@@ -121,6 +124,9 @@ pub fn guard_args(args: &[String]) -> Result<(), CliError> {
     };
     if verb == "switch" {
         return super::secret_switch_cli::guard_args(rest);
+    }
+    if verb == "program" {
+        return program::guard_args(rest);
     }
     let Some((value_flags, positional)) = flag_spec(verb) else {
         // `home` and unknown verbs are checked at dispatch.
@@ -204,6 +210,7 @@ pub fn help_text() -> &'static str {
       who has each permission. delete removes a secret with its grants and pending\n\
       requests. revoke ends one grant. home set <member-id>|self names the\n\
       vault that holds Fonso secrets, home unset clears it, and home show prints it.\n\
+      program list|add|confirm|remove manages where an API key can be used.\n\
       switch dry-run|status|start moves this vault's secret permissions to\n\
       device-signed fleet records; see ck auth help secret switch.\n\
       this-computer-only keeps a secret on this computer only, or lets it sync\n\

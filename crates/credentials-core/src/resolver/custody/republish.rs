@@ -120,7 +120,10 @@ impl Custody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{resolver, test_support::TestTempDir};
+    use crate::{
+        resolver::{self, memory_stores::descriptor},
+        test_support::{open_ready_sqlite, TestTempDir},
+    };
     use std::path::PathBuf;
 
     const OLD: &str = "0123456789abcdef0123456789abcdef";
@@ -165,6 +168,64 @@ mod tests {
         fn assert_no_temp(&self) {
             assert_eq!(fs::read_dir(&self.group).unwrap().count(), 3);
         }
+    }
+
+    #[test]
+    fn republish_refuses_a_store_opened_in_another_folder() {
+        let vault = Vault::new("wrong-store");
+        let other = vault.group.parent().unwrap().join("other");
+        resolver::ensure_vault_dir(&other).unwrap();
+        let store = open_ready_sqlite(&descriptor(&other)).unwrap();
+        let custody = vault.custody();
+
+        let result = custody.republish_key_name(&store);
+
+        assert!(
+            matches!(result, Err(MasterKeyError::KeySourceInvalid(reason)) if reason.contains("custody changed"))
+        );
+        assert_eq!(fs::read(&vault.name).unwrap(), Vault::name_bytes(OLD));
+        let store = open_ready_sqlite(&descriptor(&vault.dir)).unwrap();
+        custody.republish_key_name(&store).unwrap();
+        assert_eq!(fs::read(&vault.name).unwrap(), Vault::name_bytes(NEW));
+        vault.assert_no_temp();
+    }
+
+    #[test]
+    fn republish_is_a_no_op_for_a_vault_outside_the_ordinary_folder() {
+        let vault = Vault::new("nonordinary");
+        let home = vault.group.parent().unwrap();
+        let other = home.join("other");
+        resolver::ensure_vault_dir(&other).unwrap();
+        fs::write(other.join("key-source"), SOURCE).unwrap();
+        let store = open_ready_sqlite(&descriptor(&other)).unwrap();
+        let custody = Custody::read(&other, home);
+        assert!(matches!(custody.state(), CustodyState::Selected(_)));
+        assert!(custody.scope().is_some());
+
+        custody.republish_key_name(&store).unwrap();
+
+        assert_eq!(fs::read(&vault.name).unwrap(), Vault::name_bytes(OLD));
+        vault.assert_no_temp();
+    }
+
+    #[test]
+    fn republish_does_not_prepare_a_replacement_for_an_existing_unsafe_record() {
+        let vault = Vault::new("unsafe-at-entry");
+        let unsafe_record = b"bad record";
+        fs::write(&vault.name, unsafe_record).unwrap();
+        let custody = vault.custody();
+        assert!(matches!(custody.key_name(), KeyNameState::Unsafe(_)));
+        assert!(matches!(custody.state(), CustodyState::Selected(_)));
+
+        custody
+            .publish_key_name(
+                || panic!("an unsafe record must not get a replacement"),
+                || panic!("an unsafe record must not be changed"),
+            )
+            .unwrap();
+
+        assert_eq!(fs::read(&vault.name).unwrap(), unsafe_record);
+        vault.assert_no_temp();
     }
 
     #[test]

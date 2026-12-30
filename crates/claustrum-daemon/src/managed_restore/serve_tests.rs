@@ -51,6 +51,21 @@ impl Rig {
     }
 
     async fn step(&self, phase: Phase, key: bool, replies: Vec<Option<RestoreRunReply>>) -> Answer {
+        let held = key.then(|| Material {
+            key: RecoveryKey::new([63; 32]),
+            device: BACKUP_DEVICE.into(),
+            manifest_id: MANIFEST_ID.into(),
+            commit_hash: COMMIT_HASH.into(),
+        });
+        self.step_with(phase, Ok(held), replies).await
+    }
+
+    async fn step_with(
+        &self,
+        phase: Phase,
+        material: Result<Option<Material>, Refusal>,
+        replies: Vec<Option<RestoreRunReply>>,
+    ) -> Answer {
         let replies = replies
             .into_iter()
             .map(|reply| reply.map(|reply| serde_json::to_vec(&reply).unwrap()))
@@ -69,14 +84,7 @@ impl Rig {
             vault,
             params.into_call(),
             Arc::new(Replies(Mutex::new(replies))),
-            |_, _| {
-                Ok(key.then(|| Material {
-                    key: RecoveryKey::new([63; 32]),
-                    device: BACKUP_DEVICE.into(),
-                    manifest_id: MANIFEST_ID.into(),
-                    commit_hash: COMMIT_HASH.into(),
-                }))
-            },
+            |_, _| material,
         )
         .await
         .unwrap();
@@ -123,6 +131,21 @@ async fn a_vault_that_restarted_asks_for_the_key_and_then_goes_on() {
         .step(Phase::Place, true, vec![Some(rig.reply(Phase::Place))])
         .await;
     assert_eq!(answer.result, AnswerResult::Placed, "{answer:?}");
+}
+
+/// The restore that is already finished would answer even without a key, so the refusal can only
+/// come from the key.
+#[tokio::test]
+async fn a_key_entered_for_another_backup_stops_every_step() {
+    let rig = Rig::new();
+    let place = || vec![Some(rig.reply(Phase::Place))];
+    let placed = rig.step(Phase::Place, true, place()).await;
+    assert_eq!(placed.result, AnswerResult::Placed, "{placed:?}");
+    let answer = rig
+        .step_with(Phase::Place, Err(Refusal::binding_changed()), place())
+        .await;
+    assert_eq!(answer.result, AnswerResult::Refused);
+    assert_eq!(answer.code, "plan_changed");
 }
 
 #[tokio::test]
@@ -181,7 +204,7 @@ fn only_a_check_or_a_place_with_a_run_goes_to_the_running_vault() {
     for args in [
         &["/f", "--check"][..],
         &["/f"][..],
-        &["/f", "--replace"][..],
+        &["/f", "--replace", "--run", "r"][..],
         &["--undo", "/f", "--run", "r"][..],
         &["--here", "--run", "r"][..],
     ] {

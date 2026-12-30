@@ -55,10 +55,6 @@ impl CheckedBinding {
         }
     }
 
-    pub(super) fn is_for(&self, run: &str) -> bool {
-        self.run == run
-    }
-
     pub(super) fn require_match(&self, plan: &AdmittedPlan<'_>) -> Result<(), Refusal> {
         let step = plan.step();
         let approved = step.plan();

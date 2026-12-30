@@ -160,7 +160,7 @@ pub(super) async fn run(
         let mut fresh = || handle.block_on(service.ask(&id));
         // A vault that restarted since the check remembers none. The service gives out the
         // place only after a successful check of the same plan.
-        let earlier = checked.take().filter(|checked| checked.is_for(&id));
+        let earlier = checked.take();
         let place = PlaceInputs::new(earlier.as_ref(), &mut fresh);
         let outcome = check::run(
             &call,

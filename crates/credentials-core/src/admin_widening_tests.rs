@@ -311,9 +311,13 @@ fn every_admin_variant_matches_the_widening_table() {
         .record_safety_raises(crate::settings::SafetySettings::STRICT)
         .unwrap();
     put_secret(&store, MARKED_SECRET, true);
+    let owner = crate::store::module_secrets::ModuleSecretOwner::new("callosum").unwrap();
+    store
+        .put_module_secret(&owner, "identity", b"fixture", None, Some(true))
+        .unwrap();
     let rows = [
         (WideningClass::Never, "status approval_preview signing_public_key policy_root_show module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke transfer_reject enroll_label set_identity set_plan clear_condition lost_login_drop operator_sign federation_self_set login_move_cancel transfer_resume transfer_receive github_app_manifest_prepare github_app_install_check github_app_create_approve github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
-        (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle approval github_app_create_complete transfer_send transfer_accept transfer_recover login_move remote_add member_grant module_secret_move module_secret_put_back set_charge_basis"),
+        (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle approval github_app_create_complete transfer_send transfer_accept transfer_recover login_move remote_add member_grant module_secret_move module_secret_put_back module_secret_set_aside set_charge_basis"),
         (WideningClass::Conditional, "reactivate secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow secret_put secret_home_set secret_set_this_computer_only"),
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
@@ -349,6 +353,9 @@ fn every_admin_variant_matches_the_widening_table() {
                 .extend(extra.as_object().unwrap().clone());
             match name {
                 "approval_preview" => fields["body"] = json!({"op":"admin.status", "v":1}),
+                "module_secret_set_aside" => {
+                    fields = json!({"module":"callosum","name":"identity","expected_version":1});
+                }
                 "secret_revoke_grant" => {
                     fields = json!({"v": 2, "grant_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"});
                 }
@@ -424,7 +431,7 @@ fn every_admin_variant_matches_the_widening_table() {
             assert_eq!(body.widening_class(), class, "{}", body.op_name());
             assert_eq!(
                 body.approval_preview().is_none(),
-                class == WideningClass::Never
+                class == WideningClass::Never || name == "module_secret_set_aside"
             );
             assert!(tested.insert(body.op_name()), "duplicate {name}");
             if matches!(class, WideningClass::Always | WideningClass::Conditional) {

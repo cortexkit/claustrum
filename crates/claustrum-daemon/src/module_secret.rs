@@ -30,7 +30,7 @@ pub const LIST: &str = "module_secret.list";
 pub const SET_ASIDE: &str = "module_secret.set_aside";
 pub const SET_ASIDE_CAPABILITY: &str = "module-secret-set-aside/v1";
 
-const SET_ASIDE_QUESTION: &str =
+pub(crate) const SET_ASIDE_QUESTION: &str =
     "Give this computer a new identity in Connected Devices? Every pairing on it ends.";
 
 pub fn is_op(method: &str) -> bool {

@@ -1,0 +1,119 @@
+{
+  "cases": [
+    {
+      "args": [
+        "module-secret",
+        "set-aside",
+        "--module",
+        "callosum",
+        "--name",
+        "identity",
+        "--expected-version",
+        "2"
+      ],
+      "case": "version-conflict",
+      "human": {
+        "exit": 1,
+        "stderr": "error: the vault refused this: module_secret_version_conflict/permanent\n",
+        "stdout": ""
+      },
+      "json": {
+        "exit": 1,
+        "stderr": "",
+        "stdout": "{\"error\":{\"code\":\"module_secret_version_conflict\",\"class\":\"permanent\"}}\n"
+      }
+    },
+    {
+      "args": [
+        "module-secret",
+        "set-aside",
+        "--module",
+        "callosum",
+        "--name",
+        "identity",
+        "--expected-version",
+        "1"
+      ],
+      "case": "declined",
+      "human": {
+        "exit": 7,
+        "stderr": "refused: approval_declined\n",
+        "stdout": ""
+      },
+      "json": {
+        "exit": 7,
+        "stderr": "",
+        "stdout": "{\"error\":{\"code\":\"approval_declined\",\"class\":\"permanent\"}}\n"
+      }
+    },
+    {
+      "args": [
+        "module-secret",
+        "set-aside",
+        "--module",
+        "callosum",
+        "--name",
+        "identity",
+        "--expected-version",
+        "1"
+      ],
+      "case": "approval-unavailable",
+      "human": {
+        "exit": 8,
+        "stderr": "refused: approval_unavailable (provider_error)\n",
+        "stdout": ""
+      },
+      "json": {
+        "exit": 8,
+        "stderr": "",
+        "stdout": "{\"error\":{\"code\":\"approval_unavailable\",\"class\":\"transient\"}}\n"
+      }
+    },
+    {
+      "args": [
+        "module-secret",
+        "set-aside",
+        "--module",
+        "callosum",
+        "--name",
+        "other",
+        "--expected-version",
+        "1"
+      ],
+      "case": "unknown-item",
+      "human": {
+        "exit": 1,
+        "stderr": "error: the vault refused this: module_secret_protected/permanent\n",
+        "stdout": ""
+      },
+      "json": {
+        "exit": 1,
+        "stderr": "",
+        "stdout": "{\"error\":{\"code\":\"module_secret_protected\",\"class\":\"permanent\"}}\n"
+      }
+    },
+    {
+      "args": [
+        "module-secret",
+        "set-aside",
+        "--module",
+        "callosum",
+        "--name",
+        "identity",
+        "--expected-version",
+        "1"
+      ],
+      "case": "done",
+      "human": {
+        "exit": 0,
+        "stderr": "",
+        "stdout": "set aside Connected Devices identity as identity.before-1\n"
+      },
+      "json": {
+        "exit": 0,
+        "stderr": "",
+        "stdout": "{\"set_aside\":\"identity.before-1\"}\n"
+      }
+    }
+  ]
+}

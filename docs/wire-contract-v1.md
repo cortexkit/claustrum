@@ -12981,6 +12981,9 @@ observed active row and return `corrupt`; failed quarantine returns `store_error
 
 Check `capabilities.provides` for `module-secret-set-aside/v1` before calling this
 operation. Only `callosum` can use it, and only for the name `identity`.
+Use the module call where the system can show the question by itself. On a headless
+server, run `ck auth module-secret set-aside --module callosum --name identity
+--expected-version <n>` in a terminal so the vault can ask there.
 
 1. The vault checks the module/name pair, then compares the expected version with
    the present item, including a quarantined item. `null` matches only an absent
@@ -13009,6 +13012,17 @@ module can create its new `identity` with the ordinary `put` (`protected: true`)
 Only the operator can put an archived identity back.
 
 Producer recordings: [module-secret-set-aside-v1](../crates/credentials-module/tests/fixtures/module-secret-set-aside-v1/).
+
+The command sends a signed, direct-only `admin.module_secret_set_aside` operation
+with the body `{v: 2, module, name, expected_version}`. The expected version is a
+required integer ≥ 1; an absent item cannot be set aside through the command. The
+vault must be running. It makes the same checks and asks the same question at every
+safety level, then repeats the checks in the write transaction after a yes. A closed
+route or a comparison that no longer matches cannot write. The reply returns
+`{set_aside: name}`; admin refusals carry the same codes and classes as the module
+operation. With `--json`, the command prints one line, `{"set_aside":"identity.before-1"}`
+on success or `{"error":{"code":"…","class":"…"}}` on refusal, and exits nonzero
+on refusal. See the [CLI recordings](../crates/credentials-module/tests/fixtures/module-secret-set-aside-cli-v1/).
 
 ### Module-secret refusals
 

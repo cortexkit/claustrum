@@ -993,7 +993,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "module-secret" => {
             return (
                 module_secret_cli::value_flags(subcommand).unwrap_or(&[]),
-                &[],
+                module_secret_cli::bool_flags(subcommand),
             )
         }
         "secret" => {
@@ -1557,7 +1557,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        sync                show sync health or choose between duplicate keys\n\
          federation          member setup and config-file sharing status\n\
            secret              Fonso secrets; phone, multi-host, basic-auth gates\n\
-           module-secret       list, delete, move or put back module-owned secrets\n\
+           module-secret       manage module-owned secrets and device identities\n\
         rotate-master-key   rotate the master key and report corrupt rows (offline)\n\
          recover             recover a local vault (including piped words) or a backup\n\
          recovery-key        manage a recovery key or request a phone passkey file\n\

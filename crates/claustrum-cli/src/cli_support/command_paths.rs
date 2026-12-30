@@ -14,7 +14,7 @@ pub fn children(path: &str) -> &'static [&'static str] {
         "key" => &["password", "status"],
         "policy-root" => &["show"],
         "ssh-key" => &["allow", "deny"],
-        "module-secret" => &["list", "delete", "move", "put-back"],
+        "module-secret" => &["list", "delete", "move", "set-aside", "put-back"],
         "recovery-key" => &["create", "export", "import", "passkey-file"],
         "sync" => &["status", "resolve", "clear"],
         "secret" => &[

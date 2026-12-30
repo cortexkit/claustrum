@@ -3717,6 +3717,12 @@ them, it says so; check them yourself then. If you opened the store without `rec
 
 ### Put back a Connected Devices identity
 
+If the system can't show the question itself, list the current version with
+`ck auth module-secret list --module callosum`, then run `ck auth module-secret
+set-aside --module callosum --name identity --expected-version <n>` in a terminal
+with the vault running. Confirm the question to archive the current identity;
+every pairing on this computer ends.
+
 Stop Connected Devices before you begin. Its `before-<date>` folder and the vault
 item were set aside together: put the matching folder back with the item, not an
 older folder or a folder from another computer.

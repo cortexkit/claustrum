@@ -39,6 +39,9 @@ use super::super::{
 };
 use super::*;
 
+#[path = "local_start_tests.rs"]
+mod local_start;
+
 const OWN_STATIC: [u8; 32] = [1; 32];
 const OWN_BOX: &str = "11111111111111111111111111111111";
 const PEER_BOX: &str = "22222222222222222222222222222222";

@@ -544,6 +544,10 @@ async fn start(
     let route_live = route.live_check(Arc::clone(routes));
     live()?;
     let report = blocking_task(move || {
+        #[cfg(test)]
+        if let Some(hook) = &target.routes.confirm_hooks().before_lock {
+            hook();
+        }
         receiving.install_and_drive(peer, prepared, carrier, target, Some(ticket), route_live)
     })
     .await

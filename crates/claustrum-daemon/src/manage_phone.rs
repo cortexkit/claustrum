@@ -118,8 +118,11 @@ pub(crate) const TITLES: [(&str, &str); 12] = [
         SECRET_SET_THIS_COMPUTER_ONLY,
         "Keep a secret on one computer",
     ),
-    (SECRET_PROGRAM_CONFIRM, "Confirm a changed program"),
-    (SECRET_PROGRAM_REMOVE, "Remove a program place"),
+    (SECRET_PROGRAM_CONFIRM, "Allow a changed program"),
+    (
+        SECRET_PROGRAM_REMOVE,
+        "Stop a program from using a saved key",
+    ),
 ];
 
 /// Add the `manage.*` mutations to the module's declared operations.
@@ -169,11 +172,11 @@ pub(crate) fn with_operations(
         ),
         (
             SECRET_PROGRAM_CONFIRM,
-            "Confirm a changed program on this computer from a paired phone.",
+            "Let a changed program on this computer use a saved key again, after you confirm on the paired phone.",
         ),
         (
             SECRET_PROGRAM_REMOVE,
-            "Remove a program place on this computer after you confirm on the paired phone.",
+            "Stop a program on this computer from using a saved key, after you confirm on the paired phone.",
         ),
     ];
     operations.extend(described.map(|(name, description)| ManagementOperation {

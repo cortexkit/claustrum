@@ -2252,8 +2252,8 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
         "every row under every gate combination"
     );
 
-    // A paired desktop app reaches `manage.*` under the same two gates as a phone, and none
-    // of the operations that stay with the phone.
+    // A paired desktop app reaches the shared manage operations under the same two gates as
+    // a phone, and none of the operations that stay with the phone.
     let looked_up = (
         FrameType::Response,
         serde_json::to_vec(&wrap_result(
@@ -2272,6 +2272,7 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
             for op in crate::manage_phone::OPS {
                 let answer = sc_dispatch(&surface, &admin, app.clone(), op, json!({})).await;
                 let expected = match manage_matrix_expected(true, member, phone) {
+                    _ if matches!(op, crate::manage_phone::SECRET_PROGRAM_CONFIRM | crate::manage_phone::SECRET_PROGRAM_REMOVE) => &not_found,
                     SecretCell::Served => &looked_up,
                     _ => &not_found,
                 };

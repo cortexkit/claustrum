@@ -1,7 +1,12 @@
 use super::*;
-use crate::program_place_reading::{ProgramReading, ProgramRefusal};
+use crate::program_place_reading::{ProgramReadError, ProgramReading, ProgramRefusal};
 use crate::store::FleetPageInputs;
 use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::sync::{oneshot, Mutex};
+
+// Only one list refresh can run in a process, even on different test stores.
+static LIST_REFRESH_TEST: Mutex<()> = Mutex::const_new(());
 
 fn list(store: &EncryptedStore, machine: Option<&str>) -> Value {
     store
@@ -144,11 +149,11 @@ fn program_place_list_sample_contains_all_states_and_only_this_computers_places(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn program_place_list_during_a_held_refresh_shows_the_cache_and_rechecks_an_older_rule() {
+async fn program_place_lists_show_the_cache_during_refresh_and_can_refresh_again() {
     use crate::program_place_reading::check_program_path;
-    use std::{fs, os::unix::fs::PermissionsExt, sync::Arc};
-    use tokio::sync::oneshot;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
+    let _serial = LIST_REFRESH_TEST.lock().await;
     let (root, store) = rig("program-place-list-refresh", 51);
     let store = Arc::new(store);
     let incarnation = put(&store, &api_key("sample", "authorization_bearer"));
@@ -211,8 +216,206 @@ async fn program_place_list_during_a_held_refresh_shows_the_cache_and_rechecks_a
     assert_eq!(row["reason"], "script");
     assert_eq!(row["sha256"], confirmed.sha256);
     assert!(row.get("found").is_none());
+
+    fs::remove_file(path).unwrap();
+    store
+        .start_listed_program_refresh(Some(HERE), &after, |ticket| async move {
+            let observed = ticket.read_for_list().await;
+            (ticket, observed)
+        })
+        .expect("a completed refresh must make room for the next list")
+        .await
+        .unwrap();
+    assert_eq!(
+        list(&store, Some(HERE))["secrets"][0]["programs"][0]["state"],
+        "missing"
+    );
     assert!(
         !writes.has_changed().unwrap(),
         "list readings must not publish events"
+    );
+}
+
+fn add_listed_place(store: &EncryptedStore, owner: SecretProgramPlaceOwner<'_>) {
+    let confirmed = file(format!("/opt/sample/{}", owner.name));
+    store
+        .add_secret_program_place(owner, &confirmed.file, &confirmed, NOW)
+        .unwrap();
+}
+
+fn missing() -> ProgramReading {
+    ProgramReading::refused(ProgramRefusal::Missing)
+}
+
+#[tokio::test]
+async fn a_list_reading_does_not_keep_the_old_vault_open() {
+    let _serial = LIST_REFRESH_TEST.lock().await;
+    let (root, store) = rig("program-list-vault-lifetime", 51);
+    let store = Arc::new(store);
+    let incarnation = put(&store, &api_key("sample", "authorization_bearer"));
+    add_listed_place(&store, owner("sample", &incarnation));
+
+    let (started, reading) = oneshot::channel();
+    let (finish, held) = oneshot::channel();
+    let signals = std::sync::Mutex::new(Some((started, held)));
+    let worker = store
+        .start_listed_program_refresh(Some(HERE), &list(&store, Some(HERE)), move |ticket| {
+            let (started, held) = signals.lock().unwrap().take().unwrap();
+            async move {
+                started.send(()).unwrap();
+                held.await.unwrap();
+                (ticket, Ok(missing()))
+            }
+        })
+        .unwrap();
+    reading.await.unwrap();
+    let old_vault = Arc::downgrade(&store);
+    drop(store);
+    let reopened = old_vault.upgrade().is_none().then(|| reopen(&root, 51));
+    finish.send(()).unwrap();
+    worker.await.unwrap();
+    let reopened = reopened.expect("a pending file read kept the old vault alive");
+    assert_eq!(
+        list(&reopened, Some(HERE))["secrets"][0]["programs"][0]["state"],
+        "ok"
+    );
+}
+
+#[tokio::test]
+async fn deleted_and_replaced_keys_do_not_stop_the_rest_of_a_list_refresh() {
+    let _serial = LIST_REFRESH_TEST.lock().await;
+    let (_root, store) = rig("program-list-retired-keys", 51);
+    let store = Arc::new(store);
+    for name in ["deleted", "replaced", "survivor"] {
+        let incarnation = put(&store, &api_key(name, "authorization_bearer"));
+        add_listed_place(&store, owner(name, &incarnation));
+    }
+    let initial = list(&store, Some(HERE));
+    assert_eq!(initial["secrets"][0]["name"], "deleted");
+    assert_eq!(initial["secrets"][1]["name"], "replaced");
+    assert_eq!(initial["secrets"][2]["name"], "survivor");
+    for name in ["deleted", "replaced"] {
+        store
+            .secret_operator_delete_audited(name, "operator")
+            .unwrap();
+    }
+    let current = put(&store, &api_key("replaced", "authorization_bearer"));
+    assert_ne!(initial["secrets"][1]["incarnation"], current);
+
+    store
+        .start_listed_program_refresh(Some(HERE), &initial, |ticket| async move {
+            assert!(ticket.place().path.ends_with("/survivor"));
+            (ticket, Ok(missing()))
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    let after = list(&store, Some(HERE));
+    assert_eq!(after["secrets"][0]["programs"], json!([]));
+    assert_eq!(after["secrets"][1]["name"], "survivor");
+    assert_eq!(after["secrets"][1]["programs"][0]["state"], "missing");
+}
+
+#[tokio::test]
+async fn a_list_refresh_skips_files_it_cannot_read_consistently() {
+    let _serial = LIST_REFRESH_TEST.lock().await;
+    let (_root, store) = rig("program-list-unstable-files", 51);
+    let store = Arc::new(store);
+    for name in ["changing", "invalid", "stable"] {
+        let incarnation = put(&store, &api_key(name, "authorization_bearer"));
+        add_listed_place(&store, owner(name, &incarnation));
+    }
+    let initial = list(&store, Some(HERE));
+    assert_eq!(initial["secrets"][0]["name"], "changing");
+    assert_eq!(initial["secrets"][1]["name"], "invalid");
+    assert_eq!(initial["secrets"][2]["name"], "stable");
+    store
+        .start_listed_program_refresh(Some(HERE), &initial, |ticket| async move {
+            let result = if ticket.place().path.ends_with("/changing") {
+                Err(ProgramReadError::ChangedDuringRead)
+            } else if ticket.place().path.ends_with("/invalid") {
+                Err(ProgramReadError::InvalidPath)
+            } else {
+                Ok(missing())
+            };
+            (ticket, result)
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    let after = list(&store, Some(HERE));
+    assert_eq!(
+        after["secrets"][0]["programs"],
+        initial["secrets"][0]["programs"]
+    );
+    assert_eq!(
+        after["secrets"][1]["programs"],
+        initial["secrets"][1]["programs"]
+    );
+    assert_eq!(after["secrets"][2]["programs"][0]["state"], "missing");
+}
+
+#[tokio::test]
+async fn a_list_refresh_stops_when_the_reader_is_unavailable() {
+    let _serial = LIST_REFRESH_TEST.lock().await;
+    let (_root, store) = rig("program-list-reader-unavailable", 51);
+    let store = Arc::new(store);
+    for name in ["first", "second"] {
+        let incarnation = put(&store, &api_key(name, "authorization_bearer"));
+        add_listed_place(&store, owner(name, &incarnation));
+    }
+    let initial = list(&store, Some(HERE));
+    assert_eq!(initial["secrets"][0]["name"], "first");
+    assert_eq!(initial["secrets"][1]["name"], "second");
+    for error in [
+        ProgramReadError::Busy,
+        ProgramReadError::UnsupportedPlatform,
+    ] {
+        store
+            .start_listed_program_refresh(Some(HERE), &initial, move |ticket| async move {
+                let result = if ticket.place().path.ends_with("/first") {
+                    Err(error)
+                } else {
+                    Ok(missing())
+                };
+                (ticket, result)
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(
+            list(&store, Some(HERE)),
+            initial,
+            "reader returned {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn program_only_keys_refresh_even_when_the_website_list_is_empty() {
+    let _serial = LIST_REFRESH_TEST.lock().await;
+    let (_root, store) = rig("program-list-program-only", 51);
+    let store = Arc::new(store);
+    let incarnation = "00000000000000000000000000000001";
+    crate::test_support::secret_page::agent_secret(
+        &store,
+        "backup",
+        incarnation,
+        &SecretScope::ProgramsOnly,
+    );
+    add_listed_place(&store, owner("backup", incarnation));
+    let initial = list(&store, Some(HERE));
+    assert_eq!(initial["secrets"], json!([]));
+    assert_eq!(initial["program_secrets"][0]["programs"][0]["state"], "ok");
+    store
+        .start_listed_program_refresh(Some(HERE), &initial, |ticket| async move {
+            (ticket, Ok(missing()))
+        })
+        .expect("a listed program-only key needs a reading")
+        .await
+        .unwrap();
+    assert_eq!(
+        list(&store, Some(HERE))["program_secrets"][0]["programs"][0]["state"],
+        "missing"
     );
 }

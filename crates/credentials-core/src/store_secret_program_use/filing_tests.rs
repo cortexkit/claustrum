@@ -211,16 +211,24 @@ impl Setup {
     }
 
     fn file_to_approvals(&self, id: &str) {
-        self.store
-            .claim_agent_card_filing(id, NOW + 2, false, false)
-            .unwrap()
-            .expect("send the program card");
+        self.claim_filing(id);
         self.store
             .record_agent_card_filing(id, Some("card-1"), false, false)
             .unwrap();
     }
 
+    fn claim_filing(&self, id: &str) {
+        self.store
+            .claim_agent_card_filing(id, NOW + 2, false, false)
+            .unwrap()
+            .expect("send the program card");
+    }
+
     fn read_fleet_yes(&self, id: &str) -> FleetKeyBook {
+        self.read_fleet_yes_with_reply(id, true)
+    }
+
+    fn read_fleet_yes_with_reply(&self, id: &str, filing_reply_arrived: bool) -> FleetKeyBook {
         use fleet_records::{DeviceObservation, DeviceSnapshot};
 
         let signer = SigningKey::from_bytes((&[7u8; 32]).into()).unwrap();
@@ -247,12 +255,18 @@ impl Setup {
         }
         .reconcile(&self.store, &FleetRecordGuard::new(MACHINE.into()))
         .unwrap();
-        self.file_to_approvals(id);
+        if filing_reply_arrived {
+            self.file_to_approvals(id);
+        } else {
+            self.claim_filing(id);
+        }
         let envelope = self.envelope(id, "once", 600_000, &fingerprint);
         let signature: Signature = signer.sign(&envelope);
+        let statement = URL_SAFE_NO_PAD.encode(self.statement(id));
         self.store.fenced_write(|tx| observe_feed_record(tx, &json!({
             "elicitation_id":"card-1", "kind":"secret_use", "state":"answered",
             "answered_choice_id":"allow",
+            "secret_use":{"items":[{"statement_b64url":statement}]},
             "secret_use_envelope_b64url":URL_SAFE_NO_PAD.encode(envelope),
             "secret_use_signature_b64url":URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()),
         }), NOW + 2)).unwrap();
@@ -580,6 +594,57 @@ fn a_computer_removed_between_approval_and_release_cannot_spend_the_yes() {
             ProgramInputFilingOutcome::Retry
         ),
         "an otherwise releasable key must stay in the vault after the computer was removed"
+    );
+}
+
+#[test]
+fn releasing_a_key_leaves_the_answered_program_card_in_approvals() {
+    let mut setup = Setup::new("program-release-keeps-card", true);
+    let id = setup.file_fleet();
+    let keys = setup.read_fleet_yes(&id);
+    setup
+        .store
+        .settle_fleet_card_answers_with_clock(&keys, NOW + 2, || NOW + 2)
+        .unwrap();
+    assert!(setup.is_approved(&id));
+
+    setup.inspection.release_read = true;
+    assert!(matches!(
+        setup.file_call(Some(&id)).unwrap(),
+        ProgramInputFilingOutcome::Released(_)
+    ));
+    assert_eq!(
+        setup.store.agent_card_withdrawals(NOW + 3).unwrap(),
+        Vec::<String>::new(),
+        "using the key must not ask Approvals to withdraw the answered card"
+    );
+}
+
+#[test]
+fn cancelling_an_approved_start_withdraws_the_card_discovered_in_the_feed() {
+    let setup = Setup::new("program-cancel-withdraws-card", true);
+    let id = setup.file_fleet();
+    // Approvals has the card, but the vault only learns its ID from the answer.
+    let keys = setup.read_fleet_yes_with_reply(&id, false);
+    setup
+        .store
+        .settle_fleet_card_answers_with_clock(&keys, NOW + 2, || NOW + 2)
+        .unwrap();
+    assert!(setup.is_approved(&id));
+    assert!(setup
+        .store
+        .agent_card_withdrawals(NOW + 2)
+        .unwrap()
+        .is_empty());
+
+    assert!(setup
+        .store
+        .cancel_program_start(&setup.scope, &setup.target.start_id, false, NOW + 3)
+        .unwrap());
+    assert_eq!(
+        setup.store.agent_card_withdrawals(NOW + 3).unwrap(),
+        ["card-1"],
+        "cancelling the start must withdraw the answered card even without a filing reply"
     );
 }
 

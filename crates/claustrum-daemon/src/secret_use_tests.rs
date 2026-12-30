@@ -878,6 +878,86 @@ fn program_input_params() -> Value {
     }})
 }
 
+#[test]
+fn forwarded_program_input_is_refused_before_looking_up_the_key() {
+    let (_root, store) = rig("program-input-forwarded");
+    put_basic(&store, "key");
+    programs_on(&store);
+    let request = ReleaseRequest {
+        requester: "fed-computer:11111111111111111111111111111111",
+        pairing_id: "pair-A",
+        nonce: "00000000000000000000000000000000",
+        aad: b"aad",
+    };
+    let ask = |sender| {
+        serve_forwarded(
+            &store,
+            sender,
+            &program_input_params(),
+            &request,
+            |_| -> Result<SealedRelease, ()> {
+                panic!("a forwarded program call must not release a key")
+            },
+            || 1000,
+        )
+    };
+    assert!(matches!(
+        ask(SecretSender::Aft),
+        ForwardedUseAnswer::InvalidParams
+    ));
+    assert!(matches!(
+        ask(SecretSender::Cerebellum),
+        ForwardedUseAnswer::Reply(reply) if reply == SecretError::NotFound.body()
+    ));
+    assert!(store.recent_auth_events(100).unwrap().is_empty());
+}
+
+#[test]
+fn program_input_reports_a_start_already_bound_to_different_arguments_as_used() {
+    let (root, store) = rig("program-input-start-bound");
+    put_basic(&store, "key");
+    programs_on(&store);
+    let call = program_input_params();
+    let mut filed = call["target"].clone();
+    filed["args"] = json!(["original"]);
+    let filed: ProgramInputTarget = serde_json::from_value(filed).unwrap();
+    let (scope, _) = asking(&stamp(ScopeKind::Head)).unwrap();
+    let db = rusqlite::Connection::open(root.join("store.db")).unwrap();
+    db.execute(
+        "INSERT INTO secret_filed_requests(request_id,statement_bytes,statement_sha256,request_expires_at_ms,mode)
+         VALUES ('filed',x'00','digest',2000,'fleet')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO secret_program_open_starts VALUES (?1,?2,?3,?4,?5,'filed',?6,zeroblob(32))",
+        rusqlite::params![
+            scope.owner,
+            scope.kind,
+            scope.scope_ref,
+            i64::try_from(scope.epoch).unwrap(),
+            filed.start_id,
+            filed.call_digest("key").as_slice(),
+        ],
+    )
+    .unwrap();
+
+    let Err(refused) = preflight_program_input(
+        &store,
+        Some(MACHINE),
+        Some(&principal("aft")),
+        &call,
+        true,
+        || 1000,
+    ) else {
+        panic!("the conflicting start must be refused before reading its file");
+    };
+    assert_eq!(
+        body(refused.explained()),
+        json!({"error":{"code":"start_used","class":"permanent"}})
+    );
+}
+
 // These fixtures exercise real file reads. Don't fill the shared worker slots
 // merely because the test runner starts the fixtures at the same time.
 #[cfg(any(target_os = "linux", target_os = "macos"))]

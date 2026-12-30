@@ -768,4 +768,39 @@ mod tests {
             assert_eq!(remaining, 0);
         }
     }
+
+    #[test]
+    fn cleaning_up_a_filed_request_also_clears_its_open_start() {
+        let (_root, store) = rig("program-open-cleanup", 95);
+        store
+            .fenced_write(|tx| file_test_request(tx, "fleet"))
+            .unwrap();
+        store
+            .sweep_agent_card_filings(DEADLINE + 31 * 86_400_000, false)
+            .unwrap();
+        store
+            .with_raw_conn(|conn| {
+                for table in ["secret_filed_requests", "secret_program_open_starts"] {
+                    assert_eq!(
+                        conn.query_row::<i64, _, _>(
+                            &format!("SELECT count(*) FROM {table}"),
+                            [],
+                            |row| row.get(0),
+                        )?,
+                        0,
+                        "{table}"
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_new_confirmation_changes_the_release_binding_for_the_same_call() {
+        let target = target();
+        let bind =
+            |confirmation| target.binding_digest("key", "incarnation", 1, "place", confirmation);
+        assert_ne!(bind("first-confirmation"), bind("second-confirmation"));
+    }
 }

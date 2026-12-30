@@ -157,6 +157,114 @@ fn wait_rejects_bad_frames_and_ignores_an_unknown_entry_member() {
 }
 
 #[test]
+fn a_continuation_must_have_a_valid_lineage_and_omit_the_old_item() {
+    let (_root, store) = rig("replacement-invalid-notices", SEED);
+    let before = seed(&store);
+    let mut invalid_lineage = former(2);
+    invalid_lineage["continued"][0]["lineage"] = json!("not-a-lineage");
+    let mut still_listed = former(2);
+    still_listed["items"] = json!([with_members(
+        item(ITEM, PEER, 1, b"sample", false),
+        &anchor(),
+        json!([null]),
+    )]);
+    for (reason, list) in [
+        ("invalid lineage", invalid_lineage),
+        ("still listed", still_listed),
+    ] {
+        assert_eq!(
+            apply(&store, PEER, "pair", 2, &list),
+            SyncApplyOutcome::Rejected(SyncRejection::InvalidList),
+            "{reason}"
+        );
+        assert_eq!(snapshot(&store), before);
+        assert!(!waiting(&store));
+    }
+    apply_list(&store, PEER, 2, &former(2));
+    assert!(waiting(&store));
+}
+
+#[test]
+fn only_the_old_items_writer_can_continue_its_lineage() {
+    let (_root, store) = rig("replacement-other-writer", SEED);
+    let before = seed(&store);
+    apply_list(&store, THIRD, 1, &former(1));
+    assert!(!waiting(&store));
+    assert_eq!(snapshot(&store), before);
+
+    apply_list(&store, PEER, 2, &wire(2, &[]));
+    assert_deleted(&store);
+}
+
+#[test]
+fn a_notice_for_another_lineage_does_not_keep_the_old_row() {
+    let (_root, store) = rig("replacement-other-lineage", SEED);
+    seed(&store);
+    let mut list = former(2);
+    list["continued"][0]["lineage"] = json!(NEW_LINEAGE);
+    apply_list(&store, PEER, 2, &list);
+    assert_deleted(&store);
+}
+
+#[test]
+fn rereading_the_generation_that_started_the_wait_cannot_withdraw_it() {
+    let (_root, store) = rig("replacement-reread", SEED);
+    let before = seed(&store);
+    apply_list(&store, PEER, 2, &former(2));
+    assert!(waiting(&store));
+    store
+        .fenced_write(super::super::super::request_reread_tx)
+        .unwrap();
+
+    // Even if the writer sends different content for a generation already seen,
+    // it has not advanced past the list that started the wait.
+    apply_list(&store, PEER, 2, &wire(2, &[]));
+    assert!(waiting(&store));
+    assert_eq!(snapshot(&store), before);
+
+    apply_list(&store, PEER, 3, &wire(3, &[]));
+    assert_deleted(&store);
+}
+
+#[test]
+fn a_legacy_equal_item_starts_a_fresh_row_instead_of_inheriting_a_waiting_rows_grants() {
+    let (_root, store) = rig("replacement-legacy-arrival", SEED);
+    let before = seed(&store);
+    apply_list(&store, PEER, 2, &former(2));
+    assert!(waiting(&store));
+    assert_eq!(use_at(&store, "a.test"), "released");
+
+    let mut arrival = successor(1, b"sample");
+    let value = arrival["items"][0]["value"].as_object_mut().unwrap();
+    value.remove("lineage");
+    value.remove("rule_ids");
+    apply_list(&store, OTHER, 1, &arrival);
+
+    assert!(!waiting(&store));
+    let after = snapshot(&store);
+    assert_eq!(after.held, (CHOICE.into(), 1));
+    assert_ne!(after.incarnation, before.incarnation);
+    assert_eq!(use_at(&store, "a.test"), "approval_required");
+}
+
+#[test]
+fn a_continued_item_is_remembered_as_moved_not_omitted() {
+    let (_root, store) = rig("replacement-remember-moved", SEED);
+    seed(&store);
+    apply_list(&store, PEER, 2, &former(2));
+    let cause: String = store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT cause FROM sync_deletion_memory WHERE item_id=?1 AND version=1",
+                [ITEM],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(cause, "handover");
+}
+
+#[test]
 fn deletion_signals_end_the_wait_and_do_not_restore_permissions() {
     for ending in [
         "no continuation",
@@ -328,7 +436,17 @@ fn the_successors_first_list_is_its_starting_point_even_with_an_abandon_id() {
     assert_deleted(&store);
 }
 
-fn former_owner_publishes(earlier_equal_candidate: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    Direct,
+    Competing,
+    CompetingWithUnrelatedNote,
+    Handover,
+    BeforeRetirement,
+    MarkedLocal,
+}
+
+fn former_owner_publishes(case: Publication) {
     let (_root, store) = rig("replacement-publisher", SEED);
     let public = store.ensure_sync_key().unwrap();
     store
@@ -380,15 +498,40 @@ fn former_owner_publishes(earlier_equal_candidate: bool) {
             .unwrap();
         serde_json::from_slice::<Value>(sent.plaintext()).unwrap()
     };
+    let declare_capable = || {
+        store
+            .record_sync_peer_features(
+                vec![(
+                    OWN.into(),
+                    "pair".into(),
+                    vec![SECRET_EDIT_CAPABILITY.into()],
+                )],
+                || true,
+            )
+            .unwrap();
+    };
+    let content = if case == Publication::Handover {
+        b"sample".as_slice()
+    } else {
+        REPLACEMENT
+    };
     let mut takeover = wire(
         1,
         &[with_members(
-            item(CHOICE, OTHER, 1, REPLACEMENT, false),
+            item(CHOICE, OTHER, 1, content, false),
             lineage,
             json!([null]),
         )],
     );
     takeover["notes"] = json!([ordinary(PEER, old)]);
+    if case == Publication::Handover {
+        takeover["notes"][0]["handover"] = json!(true);
+        takeover["items"][0]["from"] = ordinary(PEER, old);
+    }
+    let earlier_equal_candidate = matches!(
+        case,
+        Publication::Competing | Publication::CompetingWithUnrelatedNote
+    );
     if earlier_equal_candidate {
         let mut earlier = with_members(
             item(NEW_LINEAGE, THIRD, 1, REPLACEMENT, false),
@@ -396,26 +539,35 @@ fn former_owner_publishes(earlier_equal_candidate: bool) {
             json!([null]),
         );
         earlier["created_at_ms"] = json!(5);
-        receive(THIRD, &wire(1, &[earlier]));
+        let mut competing = wire(1, &[earlier]);
+        if case == Publication::CompetingWithUnrelatedNote {
+            competing["notes"] = json!([ordinary(PEER, ADDED)]);
+        }
+        receive(THIRD, &competing);
         assert_eq!(snapshot(&store).held.0, old);
     }
     receive(OTHER, &takeover);
+    if case == Publication::BeforeRetirement {
+        declare_capable();
+        assert_eq!(
+            count(&store, "SELECT count(*) FROM sync_secret_continuations"),
+            1
+        );
+        assert_eq!(count(&store, "SELECT count(*) FROM sync_retired_items"), 0);
+        assert!(
+            send().get("continued").is_none(),
+            "the publisher has not retired the old item yet"
+        );
+    }
     assert!(store
         .prepare_sync_publish(&[(OWN, "pair", OWN)], |_, _, _| true, || true)
         .unwrap());
-    let legacy = send();
-    assert_eq!(legacy["items"], json!([]));
-    assert!(legacy.get("continued").is_none());
-    store
-        .record_sync_peer_features(
-            vec![(
-                OWN.into(),
-                "pair".into(),
-                vec![SECRET_EDIT_CAPABILITY.into()],
-            )],
-            || true,
-        )
-        .unwrap();
+    if case != Publication::BeforeRetirement {
+        let legacy = send();
+        assert_eq!(legacy["items"], json!([]));
+        assert!(legacy.get("continued").is_none());
+        declare_capable();
+    }
     if earlier_equal_candidate {
         assert_eq!(snapshot(&store).held.0, NEW_LINEAGE);
         let mut removed = send();
@@ -432,8 +584,48 @@ fn former_owner_publishes(earlier_equal_candidate: bool) {
         assert_eq!(use_at(&reader, "a.test"), "approval_required");
         return;
     }
+    if case == Publication::Handover {
+        assert_eq!(snapshot(&store).held.0, CHOICE);
+        assert!(send().get("continued").is_none());
+        return;
+    }
     let expected = json!([entry(old, lineage, OTHER, CHOICE)]);
     assert_eq!(send()["continued"], expected);
+
+    if case == Publication::MarkedLocal {
+        let before = snapshot(&store);
+        let reviewed = store.sync_items_for("secret", NAME).unwrap().unwrap();
+        store
+            .set_secret_this_computer_only_approved(
+                NAME,
+                crate::store::this_computer_only::ReviewedRow {
+                    incarnation: Some(&before.incarnation),
+                    ..Default::default()
+                },
+                true,
+                Some(&reviewed),
+                "operator",
+                ApprovalGuard::EXEMPT,
+            )
+            .unwrap();
+        let (incarnation, new_lineage): (String, String) = store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT incarnation, lineage FROM agent_secrets WHERE name=?1",
+                    [NAME],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(incarnation, before.incarnation);
+        assert_ne!(new_lineage, lineage);
+        assert_eq!(
+            count(&store, "SELECT count(*) FROM sync_secret_continuations"),
+            0
+        );
+        assert!(send().get("continued").is_none());
+        return;
+    }
 
     let mut next = wire(
         1,
@@ -455,12 +647,32 @@ fn former_owner_publishes(earlier_equal_candidate: bool) {
 
 #[test]
 fn former_owner_publishes_only_the_direct_successor_and_only_to_capable_peers() {
-    former_owner_publishes(false);
+    former_owner_publishes(Publication::Direct);
 }
 
 #[test]
 fn an_equal_competing_candidate_does_not_name_an_indirect_successor() {
-    former_owner_publishes(true);
+    former_owner_publishes(Publication::Competing);
+}
+
+#[test]
+fn an_unrelated_replacement_note_does_not_name_an_indirect_successor() {
+    former_owner_publishes(Publication::CompetingWithUnrelatedNote);
+}
+
+#[test]
+fn a_handover_note_does_not_publish_a_replacement_notice() {
+    former_owner_publishes(Publication::Handover);
+}
+
+#[test]
+fn a_replacement_notice_is_not_published_before_the_old_item_is_retired() {
+    former_owner_publishes(Publication::BeforeRetirement);
+}
+
+#[test]
+fn marking_a_row_local_discards_notices_for_its_old_lineage() {
+    former_owner_publishes(Publication::MarkedLocal);
 }
 
 fn started_over(writer: &str, new_stream: bool, ends_with_note: bool) {

@@ -1,10 +1,11 @@
 //! Desktop and phone confirmation for edits. Store checks run before and after the prompt.
 
-use std::sync::Arc;
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use credentials_core::{
     admin_ops::SecretEditArgs,
-    agent_secret::{joined_with_and, shown_address, SecretScope},
+    agent_secret::{joined_with_and, shown_address, SecretError, SecretScope},
+    federation::{ApproverClass, ApproverPairing},
     store::{SecretEditError, SecretEditOutcome, SecretEditReply, SecretEditReview, StoreOpError},
 };
 use serde_json::{json, Value};
@@ -14,11 +15,13 @@ use tokio::sync::watch;
 use super::AdminSurface;
 use crate::{
     desktop_confirm::require_confirmation,
+    federation::{self, ingress::PhoneCaller, Lookup},
     manage_phone::{self, Route, SECRET_EDIT},
     operator_admission::{
         live_epoch, refusal, store_refusal, valid_remove_summary, while_live, RouteEpochMap,
     },
     read_surface::confirmed_account_token::Pending,
+    secret_phone::{self, DEPOSIT_OP, PHONE_OP_DEADLINE},
 };
 
 const OP: &str = "admin.secret_edit";
@@ -47,6 +50,116 @@ impl EditRoute {
 }
 
 impl AdminSurface {
+    pub(crate) fn serve_phone_deposit_replacement<'a>(
+        &'a self,
+        phone: &'a PhoneCaller,
+        header: EnvelopeHeader,
+        params: &'a Value,
+        epochs: &'a Arc<RouteEpochMap>,
+    ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
+        Box::pin(async move {
+            let route = Route {
+                channel: header.channel,
+                epoch: header.epoch,
+                epochs,
+                class: phone.class,
+            };
+            let deadline = tokio::time::Instant::now() + PHONE_OP_DEADLINE;
+            let lookup = async {
+                let reply = federation::callosum_lookup(
+                    self.home.outbound(),
+                    "callosum.paired_devices_read",
+                    deadline,
+                )
+                .await;
+                federation::ingress::lookup_approver_pairing(&reply, phone.device())
+            };
+            self.replace_secret_from_phone(phone, &route, params, lookup, deadline)
+                .await
+        })
+    }
+
+    pub(crate) async fn replace_secret_from_phone(
+        &self,
+        phone: &PhoneCaller,
+        route: &Route<'_>,
+        params: &Value,
+        lookup: impl Future<Output = Lookup<ApproverPairing>>,
+        deadline: tokio::time::Instant,
+    ) -> Option<Value> {
+        route.live().then_some(())?;
+        if phone.class != ApproverClass::Phone {
+            return Some(SecretError::NotFound.body());
+        }
+        if phone.peer_build.as_deref() != Some("production") {
+            return Some(SecretError::PhoneNotAttested.body());
+        }
+        if federation::carries_bearer(params) {
+            return Some(SecretError::InvalidParams.body());
+        }
+        let request = match secret_phone::parse_deposit_replacement(params) {
+            Ok(request) => Arc::new(request),
+            Err(error) => return Some(error.body()),
+        };
+        let pairing = match tokio::time::timeout_at(deadline, lookup).await {
+            Ok(Lookup::Found(pairing)) => Arc::new(pairing),
+            Ok(Lookup::Absent) => {
+                return route.live().then(|| SecretError::PhoneNotRegistered.body())
+            }
+            Ok(Lookup::Unavailable) | Err(_) => {
+                return route.live().then(|| SecretError::PairingUnavailable.body());
+            }
+        };
+        let (channel, epoch) = (route.channel, route.epoch);
+        let store = Arc::clone(self.engine.store());
+        let epochs = Arc::clone(route.epochs);
+        let phone = phone.clone();
+        let pending = (
+            Arc::clone(&store),
+            Arc::clone(&request),
+            Arc::clone(&pairing),
+            Arc::clone(&epochs),
+            phone.clone(),
+        );
+        let checked = tokio::task::spawn_blocking(move || {
+            let (store, request, pairing, epochs, phone) = pending;
+            store.review_phone_deposit_replacement(&request, phone.device(), &pairing, || {
+                deposit_admission(&epochs, channel, epoch, deadline)
+            })
+        })
+        .await
+        .unwrap_or_else(|_| Err(edit_task_error()));
+        let review = match checked {
+            Ok(SecretEditOutcome::Complete(done)) => return route.live().then(|| success(done)),
+            Ok(SecretEditOutcome::Confirm(review)) => review,
+            Err(error) => return self.edit_refusal(error, || route.live()).await,
+        };
+        let Some(summary) = edit_summary(&review) else {
+            return route.live().then(|| refusal("limit_exceeded", "permanent"));
+        };
+        if let Err(refused) = manage_phone::confirm(self, route, DEPOSIT_OP, summary).await {
+            return refused;
+        }
+        // The confirmation has its own deadline. Give the confirmed write the same
+        // admission budget as a deposit that did not have to wait for a person.
+        let deadline = tokio::time::Instant::now() + PHONE_OP_DEADLINE;
+        let result = tokio::task::spawn_blocking(move || {
+            store.commit_phone_deposit_replacement(
+                &request,
+                phone.device(),
+                &pairing,
+                &review,
+                || deposit_admission(&epochs, channel, epoch, deadline),
+            )
+        })
+        .await
+        .unwrap_or_else(|_| Err(edit_task_error()));
+        match result {
+            Ok(done) => route.live().then(|| success(done)),
+            Err(error) => self.edit_refusal(error, || route.live()).await,
+        }
+    }
+
     pub(crate) async fn edit_secret_from_phone(
         &self,
         edit: SecretEditArgs,
@@ -183,6 +296,7 @@ impl AdminSurface {
         }
         let reply = match error {
             SecretEditError::Store(error) => store_refusal(&error),
+            SecretEditError::Deposit(error) => error.body(),
             SecretEditError::InvalidParams => refusal("invalid_params", "permanent"),
             SecretEditError::LimitExceeded => refusal("limit_exceeded", "permanent"),
             SecretEditError::RowChanged { row } => {
@@ -203,6 +317,19 @@ impl AdminSurface {
         };
         live().then_some(reply)
     }
+}
+
+fn deposit_admission(
+    epochs: &RouteEpochMap,
+    channel: u16,
+    epoch: u32,
+    deadline: tokio::time::Instant,
+) -> Result<impl Drop + '_, SecretEditError> {
+    let guard = live_epoch(epochs, channel, epoch).ok_or(StoreOpError::ApprovalStale)?;
+    if tokio::time::Instant::now() >= deadline {
+        return Err(SecretEditError::Deposit(SecretError::PairingUnavailable));
+    }
+    Ok(guard)
 }
 
 fn edit_task_error() -> SecretEditError {

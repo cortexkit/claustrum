@@ -14,8 +14,9 @@ use credentials_core::{
     store::{
         fleet_records::{CopyKey, GrantStateReports},
         flow_entries::valid_connect_ref,
-        valid_sync_items, EncryptedStore, FleetPageInputs, KeyDeposit, KeyDepositEnvelope,
-        PhoneDeposit, PhoneOperation, SignedDesktopApproval, SyncResolveCandidate,
+        valid_sync_items, DepositReplaces, EncryptedStore, FleetPageInputs, KeyDeposit,
+        KeyDepositEnvelope, PhoneDeposit, PhoneDepositReplacement, PhoneOperation,
+        SignedDesktopApproval, SyncResolveCandidate,
     },
     MAX_PROVIDER_ID_LEN,
 };
@@ -35,6 +36,7 @@ pub const MAX_DEPOSIT_CIPHERTEXT: usize = 16384;
 pub const MAX_SECRET_CARD_REF_BYTES: usize = 64;
 pub(crate) const OP_ACCESS_APPROVE: &str = "access.approve";
 pub(crate) const OP_PASSKEY_SEAL_PHONE: &str = "recovery.passkey_seal_phone";
+pub(crate) const DEPOSIT_OP: &str = "secret.deposit";
 pub(crate) const LIST_OP: &str = "secret.list";
 pub(crate) const DELETE_OP: &str = "secret.delete";
 pub(crate) const REVOKE_OP: &str = "secret.revoke_grant";
@@ -897,11 +899,22 @@ fn card_ref(params: &Value) -> Result<Option<&str>, SecretError> {
 }
 
 fn keys(params: &Value, required: &[&str], optional: &[&str]) -> Result<(), SecretError> {
+    keys_with_extra(params, required, optional, None)
+}
+
+fn keys_with_extra(
+    params: &Value,
+    required: &[&str],
+    optional: &[&str],
+    extra: Option<&str>,
+) -> Result<(), SecretError> {
     let object = params.as_object().ok_or(SecretError::InvalidParams)?;
     if required.iter().any(|key| !object.contains_key(*key))
-        || object
-            .keys()
-            .any(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
+        || object.keys().any(|key| {
+            !required.contains(&key.as_str())
+                && !optional.contains(&key.as_str())
+                && Some(key.as_str()) != extra
+        })
     {
         return Err(SecretError::InvalidParams);
     }
@@ -1078,6 +1091,31 @@ pub(crate) fn parse(
     params: &Value,
     allow_rsa: bool,
 ) -> Result<PhoneOperation, SecretError> {
+    parse_store(method, params, allow_rsa, false)
+}
+
+pub(crate) fn parse_deposit_replacement(
+    params: &Value,
+) -> Result<PhoneDepositReplacement, SecretError> {
+    let replaces: DepositReplaces = serde_json::from_value(
+        params
+            .get("replaces")
+            .ok_or(SecretError::InvalidParams)?
+            .clone(),
+    )
+    .map_err(|_| SecretError::InvalidParams)?;
+    let PhoneOperation::Deposit(deposit) = parse_store(DEPOSIT_OP, params, false, true)? else {
+        unreachable!("secret.deposit parses as a phone deposit");
+    };
+    PhoneDepositReplacement::prepare(deposit, replaces)
+}
+
+fn parse_store(
+    method: &str,
+    params: &Value,
+    allow_rsa: bool,
+    replacing: bool,
+) -> Result<PhoneOperation, SecretError> {
     match method {
         OP_CONNECT_DESCRIBE => parse_connect_describe(params).map(|params| {
             PhoneOperation::ConnectedProviders(PROVIDER_CATALOG, params.providers, params.resources)
@@ -1110,13 +1148,15 @@ pub(crate) fn parse(
                 approval_pub,
             })
         }
-        "secret.deposit" => {
+        DEPOSIT_OP => {
+            let keys = |required: &[&str], optional: &[&str]| {
+                keys_with_extra(params, required, optional, replacing.then_some("replaces"))
+            };
             let kind = text(params, "kind")?;
             let programs_only = kind == "agent_api_key" && params.get("programs_only").is_some();
             let (fields, location) = match kind {
                 "agent_api_key" if programs_only => {
                     keys(
-                        params,
                         &[
                             "deposit_id",
                             "member_id",
@@ -1135,7 +1175,6 @@ pub(crate) fn parse(
                 }
                 "local_program" => {
                     keys(
-                        params,
                         &[
                             "deposit_id",
                             "member_id",
@@ -1157,7 +1196,6 @@ pub(crate) fn parse(
                 "agent_api_key" => {
                     let extended = params.get("rules").is_some();
                     keys(
-                        params,
                         &[
                             "deposit_id",
                             "member_id",
@@ -1184,7 +1222,6 @@ pub(crate) fn parse(
                 "site_login" => {
                     let extended = params.get("origins").is_some();
                     keys(
-                        params,
                         &[
                             "deposit_id",
                             "member_id",

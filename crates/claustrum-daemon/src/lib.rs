@@ -2691,6 +2691,20 @@ async fn dispatch_request(
                 };
                 return send_route_result(writer, header, wrap_result(reply)).await;
             }
+            if request.method == secret_phone::DEPOSIT_OP
+                && request.params.get("replaces").is_some()
+            {
+                let reply = admin.serve_phone_deposit_replacement(
+                    &phone,
+                    header,
+                    &request.params,
+                    &routes.0,
+                );
+                let Some(reply) = reply.await else {
+                    return Ok(());
+                };
+                return send_route_result(writer, header, wrap_result(reply)).await;
+            }
             let answer = if request.method == secret_phone::OP_PASSKEY_SEAL_PHONE {
                 let store = surface.store();
                 let device = phone.device();

@@ -2315,8 +2315,8 @@ mod secret_edit;
 #[path = "store_secret_edit_init.rs"]
 mod secret_edit_init;
 pub use secret_edit::{
-    SecretEdit, SecretEditError, SecretEditOutcome, SecretEditReply, SecretEditReview,
-    SecretEditRow,
+    DepositReplaces, PhoneDepositReplacement, SecretEdit, SecretEditError, SecretEditOutcome,
+    SecretEditReply, SecretEditReview, SecretEditRow,
 };
 #[path = "store_secret_program_places.rs"]
 pub mod secret_program_places;

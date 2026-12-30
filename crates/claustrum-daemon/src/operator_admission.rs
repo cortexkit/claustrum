@@ -435,7 +435,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
             Some((code, _)) => (code, "permanent"),
             None => ("store_error", "transient"),
         },
-        E::Store(_) | E::CorruptVault(_) => ("store_error", "transient"),
+        E::Store(_) | E::DatabaseDamaged(_) | E::CorruptVault(_) => ("store_error", "transient"),
         E::NotFound => ("not_found", "permanent"),
         E::GrantRevocationsPending => ("grant_revocations_pending", "transient"),
         E::SyncChangeStale

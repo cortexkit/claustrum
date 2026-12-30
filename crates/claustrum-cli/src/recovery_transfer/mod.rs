@@ -61,7 +61,7 @@ pub(super) fn run(globals: &ParsedOptions, options: &ParsedOptions) -> Result<()
             ))
         })
     };
-    render(outcome, options.has_flag("--json"))
+    render(outcome, options.has_flag("--json"), globals)
 }
 
 trait Rpc {
@@ -496,7 +496,7 @@ fn receipt_words(attempt: &Attempt, state: &str, from: &str, to: &str) -> String
     format!("{words}: {from} to {to}.")
 }
 
-fn render(outcome: Outcome, json_output: bool) -> Result<(), CliError> {
+fn render(outcome: Outcome, json_output: bool, globals: &ParsedOptions) -> Result<(), CliError> {
     match outcome {
         Ok(Success::AlreadyKept(recovery_key_id)) => {
             if json_output {
@@ -525,13 +525,23 @@ fn render(outcome: Outcome, json_output: bool) -> Result<(), CliError> {
                 requiredln!("{}", failure_json(&failure, request_id.as_deref()))?;
             }
             let retry = failure.retry_at_ms.and_then(words::deadline);
+            let advice = if failure.code() == "vault_locked" {
+                resolve_data_dir(globals).ok().map(|(dir, _)| {
+                    format!(
+                        "{} (vault_locked)",
+                        admin_client::closed_vault_sentence(&dir)
+                    )
+                })
+            } else {
+                None
+            };
             eprintln!(
                 "{}",
-                words::refusal(
+                advice.unwrap_or_else(|| words::refusal(
                     failure.code(),
                     failure.other_computer.as_deref(),
                     retry.as_deref()
-                )
+                ))
             );
             if words::offers_other_import(failure.code()) {
                 eprintln!("You can also import from recovery words or a recovery file.");

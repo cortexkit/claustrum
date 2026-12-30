@@ -976,11 +976,53 @@ where
         }
         tracing::info!(target: "claustrum", "the vault is unlocked and starts");
     }
+    let mut deferred = std::collections::VecDeque::new();
+    let result = serve_open_vault(
+        config,
+        &ack,
+        config_path,
+        start_hub,
+        started_at,
+        startup_frames::Connection {
+            ingress: &mut ingress,
+            deferred: &mut deferred,
+            control: &daemon_control,
+            egress: &egress,
+        },
+    )
+    .await;
+    match result {
+        Err(ModuleError::DamagedStore) => {
+            startup_frames::serve_damaged(&mut ingress, &daemon_control, &egress, deferred).await
+        }
+        other => other,
+    }
+}
 
+async fn serve_open_vault<H>(
+    config: &ModuleConfig,
+    ack: &ModuleHelloAckBody,
+    config_path: PathBuf,
+    start_hub: impl FnOnce(Arc<hub_nats::HubHealth>) -> H,
+    started_at: tokio::time::Instant,
+    startup_frames::Connection {
+        ingress,
+        deferred,
+        control: daemon_control,
+        egress,
+    }: startup_frames::Connection<'_>,
+) -> Result<(), ModuleError>
+where
+    H: std::future::Future<Output = Option<Arc<dyn federation::hub::Hub>>> + Send + 'static,
+{
+    let claims = config
+        .registration
+        .is_channel()
+        .then(|| daemon_control.clone());
     // Boot gate: build the vault from the resolved descriptor, then reconcile any
     // dangling refresh intents BEFORE accepting any request.
     let (surface, admin, login_sharing, (org_learner, plan_reader)) =
-        build_surface(&ack, config_path.clone()).await?;
+        build_surface(ack, config_path.clone()).await?;
     let surface = Arc::new(surface);
     let admin = Arc::new(admin);
     // Read before any request is served, so a move that begins from now on isn't in the list.
@@ -995,7 +1037,6 @@ where
     }));
     let _close_logins = login_daemon::CloseLogins(Arc::clone(&routes));
     surface.set_live_routes(Arc::clone(&routes));
-    let mut deferred = std::collections::VecDeque::new();
     let (gate, login_sharing_task) = if ack
         .subc_capabilities
         .iter()
@@ -1011,11 +1052,11 @@ where
         // Keep reading config replies, reviews and probes during startup, but do not
         // expose routes or start federation until the first delivery has settled.
         let mut startup = startup_frames::StartupFrames {
-            ingress: &mut ingress,
-            deferred: &mut deferred,
-            control: &daemon_control,
+            ingress,
+            deferred,
+            control: daemon_control,
             gate: Some(&gate),
-            egress: &egress,
+            egress,
             surface: &surface,
             admin: &admin,
             routes: &routes,
@@ -1030,14 +1071,14 @@ where
         tracing::warn!(target: "federation", "daemon does not support config.gate; recorded safety settings retained");
         (None, AbortOnDrop(tokio::spawn(login_sharing.run())))
     };
-    let _login_sharing_guard = login_sharing_task;
+    let mut login_sharing_guard = login_sharing_task;
     // Record the rollback-compatible setting before serving routes.
     let mut startup = startup_frames::StartupFrames {
-        ingress: &mut ingress,
-        deferred: &mut deferred,
-        control: &daemon_control,
+        ingress,
+        deferred,
+        control: daemon_control,
         gate: gate.as_ref(),
-        egress: &egress,
+        egress,
         surface: &surface,
         admin: &admin,
         routes: &routes,
@@ -1046,7 +1087,7 @@ where
     if startup.serve_until(settled).await?.is_none() {
         return Ok(());
     }
-    let _org_learner_guard = AbortOnDrop(tokio::spawn(org_learner.run()));
+    let mut org_learner_guard = AbortOnDrop(tokio::spawn(org_learner.run()));
     // The outbound client: this vault's own connection to subc for calls it makes as a
     // consumer (callosum's pairing and key lookups, a peer vault, insula). Built once,
     // with either a fresh self-connection claim from this registration, or the legacy
@@ -1063,27 +1104,8 @@ where
             config.launch_nonce.as_deref(),
         ),
     };
-    // Keep retrying the local bus independently of hub setup and route admission.
-    // Dropping the sender on loop exit cancels the worker.
-    let (_stop_grant_revokes, revoke_stop) = tokio::sync::oneshot::channel();
-    let connection_path = config.connection_file_path.clone();
-    let catalog_client = outbound.clone();
-    let machine = surface
-        .fleet_record_guard()
-        .map(|guard| guard.machine_id().to_owned());
-    let grant_revokes =
-        grant_revoke_consumer::Consumer::new(Arc::clone(surface.store()), Arc::default());
-    tokio::spawn(grant_revokes.run(
-        async move || {
-            catalog_client
-                .control_request(&json!({"op":"catalog.list"}), federation::HOME_OP_DEADLINE)
-                .await
-                .map_err(|_| ())
-        },
-        async move || grant_revoke_consumer::connect_local(&connection_path).await,
-        move || machine.clone(),
-        revoke_stop,
-    ));
+    let (_stop_grant_revokes, mut grant_revoke_task) =
+        startup_frames::start_grant_revokes(&surface, &outbound, &config.connection_file_path);
     // The home side asks callosum about pairings and keys, the remote reader fetches
     // tokens from other members' vaults, and the usage relay sends insula batches.
     // Clones share one connection and one binding cache.
@@ -1092,13 +1114,31 @@ where
     surface.remote().attach_outbound(outbound.clone());
     // Never await an outbound call here: on the registration channel its claim reply
     // arrives through the main loop below.
-    let fleet_carrier = callosum_fleet::Carrier::start(
+    let fleet_carrier = match callosum_fleet::Carrier::start(
         &surface,
         Some(outbound.clone()),
         callosum_fleet::RETRY_INTERVAL,
     )
     .await
-    .ok_or_else(|| ModuleError::Message("fleet guard startup re-evaluation failed".into()))?;
+    .map_err(startup_frames::fleet_recheck_error)
+    {
+        Err(ModuleError::DamagedStore) => {
+            // Stop the workers. Store work already running can briefly keep the lease.
+            let workers = [
+                &mut login_sharing_guard.0,
+                &mut org_learner_guard.0,
+                &mut grant_revoke_task,
+            ];
+            for worker in &workers {
+                worker.abort();
+            }
+            for worker in workers {
+                let _ = worker.await;
+            }
+            return Err(ModuleError::DamagedStore);
+        }
+        result => result?,
+    };
     let _fleet_guard = AbortOnDrop(tokio::spawn(fleet_carrier));
     let _fleet_revokes = AbortOnDrop(tokio::spawn(callosum_fleet::Carrier::run_revokes(
         Arc::clone(&surface),
@@ -1445,14 +1485,14 @@ async fn build_surface(
             Err(StoreError::Lease(_)) if attempt < 5 => {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
-            Err(error) => return Err(ModuleError::Message(format!("open store: {error}"))),
+            Err(error) => return Err(startup_frames::store_error("open store", error)),
         }
     };
     let db_key_id = EncryptedStore::read_db_key_id(&store)
-        .map_err(|e| ModuleError::Message(format!("read db key id: {e}")))?;
+        .map_err(|e| startup_frames::store_error("read db key id", e))?;
     let key = custody
         .resolve_for_startup(&resolver_config, db_key_id)
-        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
+        .map_err(startup_frames::key_error)?;
     // After key resolution, because the resolver creates the data dir and sets it
     // owner-only. Failing to write the descriptor only means engram keeps backing up
     // whatever descriptor is already there (or none), so it is logged and the vault
@@ -1465,7 +1505,7 @@ async fn build_surface(
         );
     }
     EncryptedStore::migrate_with_key(&store, &key)
-        .map_err(|e| ModuleError::Message(format!("migrate: {e}")))?;
+        .map_err(|e| startup_frames::store_error("migrate", e))?;
 
     // Derive the admin-op authority material from the master key BEFORE it is moved
     // into the store: the MAC key (Gate 2's authority root) and this key's non-secret
@@ -1475,7 +1515,7 @@ async fn build_surface(
     let admin_key_id = key.key_id();
 
     let store = EncryptedStore::open(store, key)
-        .map_err(|e| ModuleError::Message(format!("open vault: {e}")))?;
+        .map_err(|e| startup_frames::store_op_error("open vault", e))?;
     store.refresh_key_name_record(&custody);
     store.grant_revoke_barrier().arm();
     let data_dir = &resolver_config.data_dir;
@@ -1490,14 +1530,14 @@ async fn build_surface(
     let no_recovery_key = recovery_create_route::no_key_confirmed(data_dir);
     store
         .ensure_secret_deposit_key()
-        .map_err(|e| ModuleError::Message(format!("bootstrap deposit key: {e}")))?;
+        .map_err(|e| startup_frames::store_op_error("bootstrap deposit key", e))?;
     access_switches::turn_on_unset(&store);
     store
         .ensure_cortexkit_github_record()
-        .map_err(|e| ModuleError::Message(format!("bootstrap CortexKit GitHub credential: {e}")))?;
+        .map_err(|e| startup_frames::store_op_error("bootstrap CortexKit GitHub credential", e))?;
     store
         .ensure_fleet_keys(federation::transfer::wall_now_ms())
-        .map_err(|e| ModuleError::Message(format!("bootstrap fleet keys: {e}")))?;
+        .map_err(startup_frames::fleet_bootstrap_error)?;
     let store = Arc::new(store);
     // Legacy startup reads before surface construction. Gate delivery applies in
     // the module loop before exposing routes or starting federation workers.
@@ -1508,10 +1548,13 @@ async fn build_surface(
         .iter()
         .any(|cap| cap == subc_protocol::config::CONFIG_GATE_CAPABILITY)
     {
-        login_sharing
-            .poll()
-            .await
-            .map_err(|_| ModuleError::Message("cannot apply login sharing config".into()))?;
+        login_sharing.poll().await.map_err(|e| {
+            if e.is_damaged() {
+                ModuleError::DamagedStore
+            } else {
+                ModuleError::Message("cannot apply login sharing config".into())
+            }
+        })?;
     }
 
     let http =
@@ -1541,11 +1584,13 @@ async fn build_surface(
     // Record the reason in `auth_events`: the audit chain records state changes,
     // including the replacement that may already have parked the credential.
     // Diagnostics are best-effort and must not prevent startup.
-    let outcomes = engine
-        .reconcile()
-        .await
-        .map_err(|e| ModuleError::Message(format!("boot reconciliation: {e}")))?;
-    record_reconciliation_reasons(&engine, &outcomes);
+    let outcomes = engine.reconcile().await.map_err(|e| match e {
+        credentials_core::engine::EngineError::Store(e) => {
+            startup_frames::store_op_error("boot reconciliation", e)
+        }
+        _ => ModuleError::Message(format!("boot reconciliation: {e}")),
+    })?;
+    startup_frames::record_reconciliation_reasons(&engine, &outcomes);
 
     // The admin surface shares the engine (same store + per-credential single-flight
     // locks), so a route-driven admin write and a refresh for one credential are
@@ -1560,7 +1605,7 @@ async fn build_surface(
     surface
         .store()
         .settle_local_programs(surface.fleet_record_guard().map(|guard| guard.machine_id()))
-        .map_err(|e| ModuleError::Message(format!("settle local-program secrets: {e}")))?;
+        .map_err(|e| startup_frames::store_op_error("settle local-program secrets", e))?;
     let admin = admin_surface::AdminSurface::new(
         Arc::clone(&engine),
         admin_mac_key,
@@ -1571,39 +1616,6 @@ async fn build_surface(
     .with_fleet_machine(surface.fleet_record_guard().map(|guard| guard.machine_id()));
     surface.set_fleet_recovery(admin.fleet_recovery());
     Ok((surface, admin, login_sharing, (org_learner, plan_reader)))
-}
-
-/// Record WHY boot reconciliation forced any credential to `needs_reauth`.
-///
-/// A free function rather than an inline loop so the boot gate and its test call the
-/// SAME code. Written inline first, which made the test pass with the boot gate's copy
-/// deleted -- it was exercising its own duplicate, not the daemon's path.
-///
-/// Best-effort: a diagnostics write must never fail the boot gate, whose job is to
-/// resolve dangling intents before any read is served.
-fn record_reconciliation_reasons(
-    engine: &RefreshEngine,
-    outcomes: &[credentials_core::engine::Reconciliation],
-) {
-    for outcome in outcomes {
-        if let credentials_core::engine::Reconciliation::NeedsReauth {
-            credential_id,
-            reason,
-        } = outcome
-        {
-            let _ = engine.store().record_auth_event(
-                credential_id,
-                credentials_core::store::AuthObservation {
-                    kind: AuthEventKind::ReconcileNeedsReauth.as_str(),
-                    provider_status: None,
-                    detail: Some(reason.as_str()),
-                    reporter_source: None,
-                    principal: None,
-                },
-                None,
-            );
-        }
-    }
 }
 
 /// Drain both egress lanes to the wire, CONTROL-FIRST. On every wakeup, all currently-
@@ -4921,6 +4933,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
 
 #[derive(Debug)]
 enum ModuleError {
+    DamagedStore,
     Message(String),
     Json(serde_json::Error),
 }
@@ -4928,6 +4941,7 @@ enum ModuleError {
 impl std::fmt::Display for ModuleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::DamagedStore => f.write_str(credentials_core::store::STORE_DAMAGE_ADVICE),
             Self::Message(m) => write!(f, "{m}"),
             Self::Json(e) => write!(f, "json: {e}"),
         }
@@ -6128,7 +6142,7 @@ mod tests {
         // daemon's recording deleted, which is exactly what it did before this was
         // extracted.
         let outcomes = engine.reconcile().await.expect("reconcile");
-        record_reconciliation_reasons(&engine, &outcomes);
+        startup_frames::record_reconciliation_reasons(&engine, &outcomes);
 
         let events = store.recent_auth_events(10).expect("read events");
         assert_eq!(events.len(), 1, "the reconciliation must leave a row");

@@ -290,11 +290,15 @@ fn surface() -> RouteTarget {
 #[tokio::test(start_paused = true)]
 async fn a_locked_vault_answers_every_class_of_request_with_vault_locked() {
     let mut vault = LockedVault::start("classes").await;
+    assert_closed_refusals(&mut vault, SENTENCE).await;
+}
+
+async fn assert_closed_refusals(vault: &mut LockedVault, sentence: &str) {
     vault.bind(5, 1, surface()).await;
     let response = |reply: Value| (FrameType::Response, json!({ "result": reply }));
     let error = json!({"error": {"code": "vault_locked", "class": "transient"}});
     let error_in_words = json!({"error": {
-        "code": "vault_locked", "class": "transient", "message": SENTENCE,
+        "code": "vault_locked", "class": "transient", "message": sentence,
     }});
     let admin = (
         FrameType::Error,
@@ -380,6 +384,46 @@ async fn a_locked_vault_answers_every_class_of_request_with_vault_locked() {
         (ty, body["code"].as_str()),
         (FrameType::Error, Some("unavailable"))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_damaged_vault_keeps_refusing_after_a_good_copy_appears() {
+    let (root, dir) = folder("damaged-no-retry");
+    let key = resolver::bootstrap(&ResolverConfig {
+        data_dir: dir.clone(),
+        source: KeySource::OperatorPath {
+            path: root.join("master.key"),
+        },
+    })
+    .unwrap();
+    let descriptor = descriptor(&dir);
+    let sql = cortexkit_store::open_sqlite(&descriptor).unwrap();
+    EncryptedStore::migrate_with_key(&sql, &key).unwrap();
+    drop(EncryptedStore::open(sql, key).unwrap());
+
+    let path = dir.join("store.db");
+    let good = std::fs::read(&path).unwrap();
+    let mut damaged = good.clone();
+    // The first page carries the database header and then the schema b-tree header.
+    // Damage the latter while keeping SQLite's signature intact.
+    damaged[100] = 0;
+    std::fs::write(&path, damaged).unwrap();
+    let mut vault = LockedVault::run(root, dir, None).await;
+    let health = vault.health().await;
+    let sentence = "The Credential Vault can't open its database, because the file is damaged. Run `ck doctor` before you change anything.";
+    assert!(crate::health_summary::fits(sentence));
+    assert_eq!(health["summary"], sentence);
+    assert_eq!(health["status"], "failing");
+    assert_eq!(health["metrics"], json!({"damaged": "store_damaged"}));
+    assert_ne!(health["ready"], true);
+    assert_closed_refusals(&mut vault, sentence).await;
+
+    // A restore made outside the module doesn't make this process open the store.
+    std::fs::write(&path, &good).unwrap();
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert_eq!(vault.health().await, health);
+    assert_eq!(std::fs::read(path).unwrap(), good);
+    assert_closed_refusals(&mut vault, sentence).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -626,6 +670,35 @@ async fn a_vault_without_its_key_says_what_to_do_and_opens_when_the_key_is_back(
     tokio::time::sleep(Duration::from_secs(120)).await;
     assert_eq!(vault.health().await, closed_health);
     assert_eq!(vault.files(), files);
+
+    // A restore may leave the database unreadable while the vault already waits
+    // for a key. The reason changes, but the same wait and routes stay open.
+    let path = vault.dir.join("store.db");
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, [b'x'; 4096]).unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let damaged = vault.health().await;
+    let advice = credentials_core::store::STORE_DAMAGE_ADVICE;
+    assert_eq!(damaged["status"], "failing");
+    assert_eq!(damaged["summary"], advice);
+    assert_eq!(damaged["metrics"], json!({"damaged": "store_damaged"}));
+    let (_, refused) = vault
+        .ask(5, 1, 13, json!({"method": "operator.op", "params": {}}))
+        .await;
+    assert_eq!(
+        refused["result"]["error"],
+        json!({
+            "code": "vault_locked", "class": "transient", "message": advice,
+        })
+    );
+
+    std::fs::write(&path, good).unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(vault.health().await, closed_health);
+    let (_, refused) = vault
+        .ask(5, 1, 14, json!({"method": "operator.op", "params": {}}))
+        .await;
+    assert_eq!(refused["result"]["error"]["message"], sentence);
     let lease = cortexkit_store::acquire_store_lease(&vault.descriptor).expect("a free lease");
 
     // Neither another vault's key nor half a key opens it.

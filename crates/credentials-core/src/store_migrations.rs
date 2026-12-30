@@ -2084,25 +2084,23 @@ impl EncryptedStore {
     /// sealed under (see [`resolver::resolve_for_db`]). `None` on a brand-new vault
     /// whose audit-key row does not exist yet (then `Current` is the only candidate).
     pub fn read_db_key_id(store: &SqliteStore) -> Result<Option<KeyId>, StoreError> {
-        let hex: Option<String> = store
-            .with_conn(|c| {
-                c.query_row(
-                    "SELECT key_id FROM vault_secrets WHERE name = ?1",
-                    rusqlite::params![AUDIT_KEY_SECRET_NAME],
-                    |r| r.get::<_, String>(0),
-                )
-                .map(Some)
-                .or_else(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                    rusqlite::Error::SqliteFailure(_, Some(ref message))
-                        if message.contains("no such table: vault_secrets") =>
-                    {
-                        Ok(None)
-                    }
-                    other => Err(other),
-                })
+        let hex: Option<String> = store.with_conn(|c| {
+            c.query_row(
+                "SELECT key_id FROM vault_secrets WHERE name = ?1",
+                rusqlite::params![AUDIT_KEY_SECRET_NAME],
+                |r| r.get::<_, String>(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                rusqlite::Error::SqliteFailure(_, Some(ref message))
+                    if message.contains("no such table: vault_secrets") =>
+                {
+                    Ok(None)
+                }
+                other => Err(other),
             })
-            .map_err(|e| StoreError::Backend(e.to_string()))?;
+        })?;
         // Distinguish "no row" (a brand-new vault, resolve against `Current`) from "row
         // present but its fingerprint is unparseable" (a corrupt anchor). The old code
         // collapsed both to `None`, which would silently downgrade a corrupt anchor into
@@ -2266,14 +2264,12 @@ impl EncryptedStore {
 }
 
 pub(super) fn configure_durability(store: &SqliteStore) -> Result<(), StoreError> {
-    store
-        .with_conn(|conn| {
-            conn.pragma_update(None, "synchronous", "FULL")?;
-            // On macOS, fsync alone need not flush the drive's write cache.
-            conn.pragma_update(None, "fullfsync", "ON")?;
-            conn.pragma_update(None, "checkpoint_fullfsync", "ON")
-        })
-        .map_err(|error| StoreError::Backend(error.to_string()))?;
+    store.with_conn(|conn| {
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        // On macOS, fsync alone need not flush the drive's write cache.
+        conn.pragma_update(None, "fullfsync", "ON")?;
+        conn.pragma_update(None, "checkpoint_fullfsync", "ON")
+    })?;
     #[cfg(any(test, feature = "test-support"))]
     skip_disk_waits(store)?;
     Ok(())
@@ -2291,7 +2287,5 @@ fn skip_disk_waits(store: &SqliteStore) -> Result<(), StoreError> {
         return Ok(());
     }
     store.set_drive_cache_flush(cortexkit_store::DriveCacheFlush::Off)?;
-    store
-        .with_conn(|conn| conn.pragma_update(None, "synchronous", "OFF"))
-        .map_err(|error| StoreError::Backend(error.to_string()))
+    store.with_conn(|conn| conn.pragma_update(None, "synchronous", "OFF"))
 }

@@ -880,7 +880,8 @@ pub(crate) async fn locked_sample_replies(channel: u16, requests: Vec<Value>) ->
     else {
         panic!("the fixture vault must be locked");
     };
-    let (_state, closed) = tokio::sync::watch::channel(vault);
+    let (_state, closed) =
+        tokio::sync::watch::channel(crate::startup_frames::ClosedReason::Locked(vault));
     let (incoming, mut ingress) = mpsc::channel(requests.len() + 1);
     let (route, mut replies) = mpsc::channel(requests.len());
     let (control, _controls) = mpsc::channel(8);

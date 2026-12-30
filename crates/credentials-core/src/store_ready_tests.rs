@@ -122,6 +122,56 @@ fn a_ready_store_equals_a_store_built_step_by_step() {
 }
 
 #[test]
+fn deleting_plaintext_from_a_retained_vault_page_clears_its_bytes() {
+    let (dir, store) = built_step_by_step();
+    let path = dir.path().join("vault/store.db");
+    let marker = "vault-delete-test-plaintext-settings-value";
+    let checkpoint = |store: SqliteStore| {
+        let busy = store
+            .with_conn(|conn| {
+                conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+            })
+            .unwrap();
+        assert_eq!(busy, 0);
+    };
+    let contains_marker = || {
+        std::fs::read(&path)
+            .unwrap()
+            .windows(marker.len())
+            .any(|bytes| bytes == marker.as_bytes())
+    };
+    store
+        .with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO settings (name, value, updated_at_ms)
+                 VALUES ('delete-test', ?1, 1), ('delete-test-neighbor', 'kept', 1)",
+                [marker],
+            )
+        })
+        .unwrap();
+    checkpoint(store);
+    assert!(
+        contains_marker(),
+        "the value must be in the main database before deletion"
+    );
+
+    let store = open_sqlite(&descriptor(&dir)).unwrap();
+    assert_eq!(
+        store
+            .with_conn(|conn| conn.execute("DELETE FROM settings WHERE name = 'delete-test'", []))
+            .unwrap(),
+        1
+    );
+    checkpoint(store);
+    assert!(
+        !contains_marker(),
+        "the retained page still contains the deleted value"
+    );
+}
+
+#[test]
 fn a_step_that_writes_a_value_of_its_own_into_each_store_is_noticed() {
     let with_an_id = || {
         let (dir, store) = ready();

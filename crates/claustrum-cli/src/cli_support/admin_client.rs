@@ -625,13 +625,29 @@ async fn commit_route<'a>(
 /// Why the running vault is closed. Its refusals don't say it, so that all of them look
 /// alike to every caller. This command looks for the key in the same way as the vault.
 fn closed_vault(data_dir: &std::path::Path) -> RouteCommit {
-    match crate::custody_for(data_dir).look_before_start(None) {
+    let look = crate::custody_for(data_dir).look_before_start(None);
+    match look {
         Ok(StartLook::Closed(vault, _)) => RouteCommit::VaultClosed(vault.sentence()),
-        // The key has just come back, and the vault notices it with its next look.
-        Ok(StartLook::KeyFound | StartLook::NotSetUp) => {
+        // The key may have just come back, or the database may be damaged in a place that
+        // the cheap read above cannot see. Neither calls for unlocking the key.
+        Ok(StartLook::KeyFound) => RouteCommit::VaultRestarting(
+            "The Credential Vault isn't open, although its key is available. Wait a minute and try again. If it stays closed, run `ck doctor`.".into(),
+        ),
+        Ok(StartLook::NotSetUp) => {
             RouteCommit::VaultRestarting("the vault is opening; try again in a few seconds".into())
         }
+        Err(resolver::MasterKeyError::StoreDamaged(_)) => {
+            RouteCommit::VaultClosed(credentials_core::store::STORE_DAMAGE_ADVICE.into())
+        }
         Err(error) => RouteCommit::VaultClosed(format!("The vault is closed: {error}")),
+    }
+}
+
+/// Human advice after a live refusal, for commands that keep their own error codes.
+pub(crate) fn closed_vault_sentence(data_dir: &std::path::Path) -> String {
+    match closed_vault(data_dir) {
+        RouteCommit::VaultClosed(message) | RouteCommit::VaultRestarting(message) => message,
+        _ => unreachable!("a closed vault cannot commit"),
     }
 }
 

@@ -476,7 +476,7 @@ impl StoreFacts {
                 never_used: crate::store::never_held_anything(data_dir, &conn),
             })
         };
-        read().map_err(|e| fault(&e))
+        read().map_err(|e| source_record::sqlite_inspection_error(&path, &e))
     }
 }
 

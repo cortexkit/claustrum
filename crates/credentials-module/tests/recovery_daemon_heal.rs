@@ -45,6 +45,8 @@ const UNFINISHED: &str = "recovery key change unfinished: it completes or is dis
 const MISSING: &str = "recovery wrap missing for the current master key";
 const UNREADABLE: &str =
     "recovery wrap unreadable for the current master key: check permissions on recovery/";
+const DAMAGED: &str = "The Credential Vault can't open its database, because the file is damaged. Run `ck doctor` before you change anything.";
+const CLOSED_WITH_KEY: &str = "The Credential Vault isn't open, although its key is available. Wait a minute and try again. If it stays closed, run `ck doctor`.";
 
 struct Vault {
     root: TestTempDir,
@@ -236,7 +238,7 @@ impl Vault {
             .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
             .map(|path| fs::read_to_string(path).unwrap().matches(detail).count())
             .sum();
-        assert_eq!(count, 1, "heal must log its advice once per startup");
+        assert_eq!(count, 1, "expected one startup log line: {detail}");
     }
 }
 
@@ -505,6 +507,248 @@ fn keep_recovery(vault: &Vault, store: &EncryptedStore) {
     store
         .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
         .unwrap();
+}
+
+fn database_files(dir: &std::path::Path) -> Vec<Option<Vec<u8>>> {
+    ["store.db", "store.db-wal", "store.db-shm"]
+        .into_iter()
+        .map(|name| match fs::read(dir.join(name)) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("cannot read {name}: {error}"),
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_still_serves_a_key_when_the_open_moves_read_finds_damage() {
+    let vault = Vault::new("damaged-open-moves", false, |_, _| {});
+    let path = vault.config.data_dir.join("store.db");
+    let conn = vault.connection();
+    // An empty primary-key index could satisfy the open-moves query without
+    // reading the table at all. Give it a move whose details it has to read.
+    conn.execute(
+        "INSERT INTO agent_moves (cut_id, side, step, refs, operations)
+         VALUES ('housekeeping-fixture', 'source', 'prepared', '[]', '{}')",
+        [],
+    )
+    .unwrap();
+    let page: i64 = conn
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE name = 'agent_moves'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let size: i64 = conn
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .unwrap();
+    assert!(
+        page > 1,
+        "the fixture must not damage the database schema page"
+    );
+    drop(conn);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[usize::try_from((page - 1) * size).unwrap()] = 0;
+    fs::write(&path, bytes).unwrap();
+
+    let store = vault.store();
+    assert!(store.open_agent_moves().unwrap_err().is_damaged());
+    drop(store);
+
+    let mut daemon = vault.start().await;
+    vault.assert_serves(&mut daemon).await;
+    daemon.stop().await;
+    vault.assert_logged_once(
+        "could not read the open moves of GitHub Apps; trying again at the next start",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_with_non_database_stays_registered_and_does_not_change_its_files() {
+    let vault = Vault::new("not-a-database", false, |_, _| {});
+    let dir = &vault.config.data_dir;
+    let path = dir.join("store.db");
+    let good = fs::read(&path).unwrap();
+    fs::write(&path, [b'x'; 4096]).unwrap();
+    let before = database_files(dir);
+    let mut daemon = vault.start().await;
+    let health = daemon.health().await;
+    assert_eq!(health["status"], "failing");
+    assert_eq!(health["summary"], DAMAGED);
+    assert_ne!(health["ready"], true);
+    assert_eq!(database_files(dir), before);
+    let lease = cortexkit_store::acquire_store_lease(&vault.descriptor).unwrap();
+    assert_eq!(database_files(dir), before);
+    drop(lease);
+
+    let copies = [
+        "secret",
+        "copies-check",
+        "--fingerprint",
+        "00000000000000000000000000000001",
+    ];
+    let status = vault.cli_beside(&mut daemon, &["status", "--json"]).await;
+    assert!(String::from_utf8_lossy(&status.stderr).starts_with(DAMAGED));
+    let refused = vault.cli_beside(&mut daemon, &copies).await;
+    assert_eq!(refused.status.code(), Some(4));
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        format!("error: {DAMAGED}\n")
+    );
+    assert_eq!(database_files(dir), before);
+
+    // The operator puts back a sound file while the same process still refuses requests.
+    fs::write(&path, good).unwrap();
+    let status = vault.cli_beside(&mut daemon, &["status"]).await;
+    assert!(status.status.success());
+    assert!(String::from_utf8_lossy(&status.stderr).contains(CLOSED_WITH_KEY));
+    let refused = vault.cli_beside(&mut daemon, &copies).await;
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(CLOSED_WITH_KEY));
+
+    let KeySource::OperatorPath { path: key_path } = &vault.config.source else {
+        unreachable!()
+    };
+    fs::remove_file(key_path).unwrap();
+    let key_missing = format!(
+        "The vault's key file `{}` can't be found or doesn't fit this vault.",
+        key_path.display()
+    );
+    let status = vault.cli_beside(&mut daemon, &["status"]).await;
+    assert!(status.status.success());
+    assert!(String::from_utf8_lossy(&status.stderr).starts_with(&key_missing));
+    let refused = vault.cli_beside(&mut daemon, &copies).await;
+    assert_eq!(refused.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&refused.stderr).starts_with(&format!("error: {key_missing}")));
+    daemon.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_with_a_damaged_migration_page_stays_registered_and_rolls_back_the_step() {
+    let root = tmp_root("damaged-migration");
+    let dir = root.canonicalize().unwrap().join("vault");
+    let path = dir.join("store.db");
+    let descriptor = StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_str().unwrap().into(),
+        },
+    };
+    resolver::bootstrap(&ResolverConfig {
+        data_dir: dir.clone(),
+        source: KeySource::OperatorPath {
+            path: root.canonicalize().unwrap().join("master.key"),
+        },
+    })
+    .unwrap();
+    let store = open_sqlite(&descriptor).unwrap();
+    // Schema 56 adds columns before it reads auth_events to populate last_seen_ms.
+    // The key lookup and all steps before that migration can read this store.
+    credentials_core::store::migrate_through_for_test(&store, 55).unwrap();
+    let (page, size) = store
+        .with_conn(|conn| {
+            let page: i64 = conn.query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE name = 'auth_events'",
+                [],
+                |row| row.get(0),
+            )?;
+            let size: i64 = conn.pragma_query_value(None, "page_size", |row| row.get(0))?;
+            Ok((page, size))
+        })
+        .unwrap();
+    assert!(page > 1);
+    drop(store);
+    let mut damage = fs::read(&path).unwrap();
+    damage[usize::try_from((page - 1) * size).unwrap()] = 0;
+    fs::write(&path, damage).unwrap();
+
+    let schema = |conn: &rusqlite::Connection| -> (u32, u32) {
+        conn.query_row("SELECT MAX(version), (SELECT COUNT(*) FROM pragma_table_info('auth_events')
+                       WHERE name IN ('last_seen_ms', 'repeat_count')) FROM cortexkit_schema_version",
+            [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+    };
+    let probe = open_sqlite(&descriptor).expect("opening must not read the damaged page");
+    assert_eq!(EncryptedStore::read_db_key_id(&probe).unwrap(), None);
+    probe
+        .with_conn(|conn| {
+            assert_eq!(schema(conn), (55, 0));
+            let error = conn
+                .query_row("SELECT COUNT(*) FROM auth_events NOT INDEXED", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap_err();
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt)
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(probe);
+
+    let mut daemon = RunningVault::start(root.path(), &descriptor, &[]).await;
+    let health = daemon.health().await;
+    assert_eq!(health["status"], "failing");
+    assert_eq!(health["summary"], DAMAGED);
+    let lease = cortexkit_store::acquire_store_lease(&descriptor).unwrap();
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(
+        schema(&conn),
+        (55, 0),
+        "the version and ALTER TABLE steps must roll back"
+    );
+    drop(conn);
+    drop(lease);
+    daemon.stop().await;
+}
+
+async fn assert_start_ends(vault: &Vault) {
+    let mut daemon = vault.start().await;
+    let status = timeout(SETUP_TIMEOUT, daemon.child.wait())
+        .await
+        .expect("the vault stayed registered after a startup error that is not damage")
+        .unwrap();
+    assert!(!status.success());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_with_a_newer_schema_still_exits() {
+    let vault = Vault::new("newer-schema", false, |_, _| {});
+    vault
+        .connection()
+        .execute(
+            "UPDATE cortexkit_schema_version SET version = ?1 WHERE version = ?2",
+            rusqlite::params![
+                credentials_core::store::newest_migration_version() + 1,
+                credentials_core::store::newest_migration_version()
+            ],
+        )
+        .unwrap();
+    assert_start_ends(&vault).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_with_an_unreadable_database_still_exits() {
+    let vault = Vault::new("unreadable-database", false, |_, _| {});
+    let path = vault.config.data_dir.join("store.db");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        fs::File::open(&path).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_start_ends(&vault).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_with_a_held_writer_lease_still_exits() {
+    let vault = Vault::new("held-lease", false, |_, _| {});
+    let lease = cortexkit_store::acquire_store_lease(&vault.descriptor).unwrap();
+    assert_start_ends(&vault).await;
+    drop(lease);
 }
 
 #[tokio::test]

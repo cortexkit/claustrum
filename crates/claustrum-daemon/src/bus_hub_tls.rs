@@ -100,7 +100,7 @@ pub(crate) async fn serve(
         Err(error) => {
             let code = match error {
                 StoreOpError::NotSigningKey => ReadError::KindNotSignable,
-                StoreOpError::Store(_) => ReadError::StoreError,
+                StoreOpError::Store(_) | StoreOpError::DatabaseDamaged(_) => ReadError::StoreError,
                 StoreOpError::GrantRevocationsPending => ReadError::GrantRevocationsPending,
                 _ => read_surface::map_store_error(&error),
             };

@@ -13,7 +13,7 @@ use crate::{
 use cortexkit_store::{
     acquire_store_lease, SqliteOpenOptions, SqliteStore, StorageBackend, StorageDescriptor,
 };
-use rusqlite::{Connection, Error, ErrorCode, OpenFlags};
+use rusqlite::{Connection, Error, OpenFlags};
 use std::{fmt, path::Path};
 
 // v0.5.0 is the first release that wrote a recovery wrap.
@@ -174,11 +174,10 @@ fn open_read_only(path: &Path) -> Result<Connection, RestoreSourceError> {
 }
 
 fn read_error(error: Error) -> RestoreSourceError {
-    match error.sqlite_error_code() {
-        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
-            RestoreSourceError::DatabaseDamaged
-        }
-        _ => RestoreSourceError::StoreUnreadable,
+    if super::sqlite_error_is_damaged(&error) {
+        RestoreSourceError::DatabaseDamaged
+    } else {
+        RestoreSourceError::StoreUnreadable
     }
 }
 

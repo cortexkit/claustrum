@@ -171,6 +171,15 @@ struct ModuleSecretRevision {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ModuleSecretSetAsideRevision(ModuleSecretRevision);
+
+impl std::fmt::Debug for ModuleSecretSetAsideRevision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ModuleSecretSetAsideRevision(..)")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ModuleSecretPutBackRevision {
     source: Option<ModuleSecretRevision>,
     current: Option<ModuleSecretRevision>,
@@ -359,6 +368,28 @@ fn check_archive_capacity(
         return Err(ModuleSecretError::Limit);
     }
     Ok(())
+}
+
+pub(super) fn check_module_secret_set_aside_in_conn(
+    conn: &rusqlite::Connection,
+    owner: &ModuleSecretOwner,
+    name: &str,
+    expected_version: Option<u64>,
+) -> Result<ModuleSecretSetAsideCheck, ModuleSecretError> {
+    let row = check_set_aside(conn, owner, name, expected_version)?;
+    check_archive_capacity(conn, owner, row.is_some())?;
+    Ok(ModuleSecretSetAsideCheck {
+        owner: owner.clone(),
+        name: name.to_owned(),
+        expected_version,
+        revision: row.map(|row| row.revision()),
+    })
+}
+
+impl ModuleSecretSetAsideCheck {
+    pub(super) fn revision(&self) -> Option<ModuleSecretSetAsideRevision> {
+        self.revision.map(ModuleSecretSetAsideRevision)
+    }
 }
 
 pub(super) fn module_secret_put_back_revision(
@@ -722,17 +753,12 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let snapshot = conn.unchecked_transaction()?;
-                Ok(
-                    check_set_aside(&snapshot, owner, name, expected_version).and_then(|row| {
-                        check_archive_capacity(&snapshot, owner, row.is_some())?;
-                        Ok(ModuleSecretSetAsideCheck {
-                            owner: owner.clone(),
-                            name: name.to_owned(),
-                            expected_version,
-                            revision: row.map(|row| row.revision()),
-                        })
-                    }),
-                )
+                Ok(check_module_secret_set_aside_in_conn(
+                    &snapshot,
+                    owner,
+                    name,
+                    expected_version,
+                ))
             })
             .map_err(|_| ModuleSecretError::Store)?
     }

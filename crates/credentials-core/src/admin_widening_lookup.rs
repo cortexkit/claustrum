@@ -78,7 +78,8 @@ pub(super) fn unread_effects(op: &AdminOpBody) -> Draft {
         | Classification::Reach(_)
         | Classification::EnrollReissue(_)
         | Classification::ModuleSecretMove { .. }
-        | Classification::ModuleSecretPutBack { .. } => {
+        | Classification::ModuleSecretPutBack { .. }
+        | Classification::ModuleSecretSetAside { .. } => {
             draft.incomplete = true;
         }
     }
@@ -137,6 +138,41 @@ pub(super) fn effects(
                     name: name.to_owned(),
                     revision,
                 });
+            }
+        }
+        Classification::ModuleSecretSetAside {
+            module,
+            name,
+            expected_version,
+        } => {
+            use super::super::module_secrets::{
+                check_module_secret_set_aside_in_conn, ModuleSecretError, ModuleSecretOwner,
+            };
+            let Some(schema) = draft.lookup(read_schema_version(conn)) else {
+                return draft;
+            };
+            if schema >= MODULE_SECRET_SCHEMA_VERSION {
+                let checked = ModuleSecretOwner::new(module).and_then(|owner| {
+                    check_module_secret_set_aside_in_conn(
+                        conn,
+                        &owner,
+                        name,
+                        Some(expected_version),
+                    )
+                });
+                match checked {
+                    Ok(checked) => {
+                        if let Some(revision) = checked.revision() {
+                            draft.effects.insert(WideningEffect::ModuleSecretSetAside {
+                                module: module.to_owned(),
+                                name: name.to_owned(),
+                                revision,
+                            });
+                        }
+                    }
+                    Err(ModuleSecretError::Store) => draft.incomplete = true,
+                    Err(_) => (),
+                }
             }
         }
         Classification::Reach(change) => {

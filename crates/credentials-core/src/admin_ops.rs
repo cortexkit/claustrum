@@ -912,6 +912,13 @@ pub enum AdminOpBody {
         module: String,
         name: String,
     },
+    #[serde(rename = "admin.module_secret_set_aside")]
+    ModuleSecretSetAside {
+        v: u32,
+        module: String,
+        name: String,
+        expected_version: u64,
+    },
     /// `ck auth secret revoke`: remove one grant by id, keeping the secret itself.
     #[serde(rename = "admin.secret_revoke_grant")]
     #[serde(deserialize_with = "secret_revoke_grant_fields")]
@@ -1557,6 +1564,18 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("module", module)
                 .field("name", name)
                 .finish(),
+            AdminOpBody::ModuleSecretSetAside {
+                v,
+                module,
+                name,
+                expected_version,
+            } => f
+                .debug_struct("ModuleSecretSetAside")
+                .field("v", v)
+                .field("module", module)
+                .field("name", name)
+                .field("expected_version", expected_version)
+                .finish(),
             AdminOpBody::SecretDelete {
                 v, name, computer, ..
             } => f
@@ -1778,6 +1797,7 @@ impl AdminOpBody {
             | AdminOpBody::ModuleSecretDelete { v, .. }
             | AdminOpBody::ModuleSecretMove { v, .. }
             | AdminOpBody::ModuleSecretPutBack { v, .. }
+            | AdminOpBody::ModuleSecretSetAside { v, .. }
             | AdminOpBody::SecretRevokeGrant { v, .. }
             | AdminOpBody::SecretHomeSet { v, .. }
             | AdminOpBody::FederationSelfSet { v, .. }
@@ -1886,6 +1906,7 @@ impl AdminOpBody {
             | AdminOpBody::ModuleSecretDelete { .. }
             | AdminOpBody::ModuleSecretMove { .. }
             | AdminOpBody::ModuleSecretPutBack { .. }
+            | AdminOpBody::ModuleSecretSetAside { .. }
             | AdminOpBody::SecretRevokeGrant { .. }
             | AdminOpBody::SecretHomeSet { .. }
             | AdminOpBody::FederationSelfSet { .. }
@@ -2110,6 +2131,7 @@ impl AdminOpBody {
             | AdminOpBody::ModuleSecretDelete { .. }
             | AdminOpBody::ModuleSecretMove { .. }
             | AdminOpBody::ModuleSecretPutBack { .. }
+            | AdminOpBody::ModuleSecretSetAside { .. }
             | AdminOpBody::SecretRevokeGrant { .. }
             | AdminOpBody::SecretHomeSet { .. }
             | AdminOpBody::FederationSelfSet { .. }
@@ -2240,6 +2262,7 @@ impl AdminOpBody {
             AdminOpBody::ModuleSecretDelete { .. } => "admin.module_secret_delete",
             AdminOpBody::ModuleSecretMove { .. } => "admin.module_secret_move",
             AdminOpBody::ModuleSecretPutBack { .. } => "admin.module_secret_put_back",
+            AdminOpBody::ModuleSecretSetAside { .. } => "admin.module_secret_set_aside",
             AdminOpBody::SecretRevokeGrant { .. } => "admin.secret_revoke_grant",
             AdminOpBody::SecretHomeSet { .. } => "admin.secret_home_set",
             AdminOpBody::FederationSelfSet { .. } => "admin.federation_self_set",
@@ -2369,6 +2392,7 @@ impl AdminOpBody {
             | AdminOpBody::MemberGrant { .. } => true,
             // The switch's readiness checks read Approvals, Connected Devices, Agents and
             // Projects and the sync writer's view of each outgoing stream.
+            AdminOpBody::ModuleSecretSetAside { .. } => true,
             AdminOpBody::SecretEdit(_)
             | AdminOpBody::SecretSwitchDryRun(_)
             | AdminOpBody::SecretSwitchStart(_)
@@ -3885,6 +3909,7 @@ fn apply_op(
         // Refused above, before any write: these need the live daemon.
         op @ (AdminOpBody::GitHubAppRelaySlotOpen { .. }
         | AdminOpBody::SecretEdit(_)
+        | AdminOpBody::ModuleSecretSetAside { .. }
         | AdminOpBody::SecretSwitchDryRun(_)
         | AdminOpBody::SecretSwitchStart(_)
         | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }

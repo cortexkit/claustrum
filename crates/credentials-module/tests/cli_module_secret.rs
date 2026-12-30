@@ -160,6 +160,56 @@ fn refused(output: Output, code: &str) {
     );
 }
 
+#[path = "support/module_secret_set_aside_cli.rs"]
+mod module_secret_set_aside_cli;
+
+#[test]
+fn module_secret_set_aside_requires_the_running_vault() {
+    let vault = Vault::new();
+    vault.bootstrap();
+    vault.seed("callosum", "identity", true);
+    let before = vault.store().audit_tip().unwrap();
+    let args = [
+        "module-secret",
+        "set-aside",
+        "--module",
+        "callosum",
+        "--name",
+        "identity",
+        "--expected-version",
+        "1",
+    ];
+    refused(
+        vault.run(&args),
+        "start the vault module before setting aside",
+    );
+    let output = vault.run(&[args.as_slice(), &["--json"]].concat());
+    assert!(!output.status.success());
+    assert_eq!(
+        output.stdout,
+        b"{\"error\":{\"code\":\"approval_unavailable\",\"class\":\"transient\"}}\n"
+    );
+    assert!(output.stderr.is_empty());
+    let op = AdminOpBody::ModuleSecretSetAside {
+        v: ADMIN_OP_SCHEMA_V2,
+        module: "callosum".into(),
+        name: "identity".into(),
+        expected_version: 1,
+    };
+    let store = vault.store();
+    let result = credentials_core::admin_ops::apply_terminal(
+        &store,
+        op,
+        "offline-cli",
+        credentials_core::admin_approval::ApprovalContext::Offline,
+        None,
+    );
+    assert!(
+        matches!(result, Err(StoreOpError::Encode(message)) if message.starts_with(credentials_core::admin_ops::FEDERATION_REQUIRES_DAEMON))
+    );
+    assert_eq!(store.audit_tip().unwrap(), before);
+}
+
 #[test]
 fn module_secret_list_is_sorted_metadata_only_and_filterable() {
     let vault = Vault::new();
@@ -705,17 +755,37 @@ fn module_secret_admin_bodies_round_trip_and_keep_schema_pairing() {
             },
             "admin.module_secret_put_back",
         ),
+        (
+            AdminOpBody::ModuleSecretSetAside {
+                v: ADMIN_OP_SCHEMA_V2,
+                module: "callosum".into(),
+                name: "identity".into(),
+                expected_version: 1,
+            },
+            "admin.module_secret_set_aside",
+        ),
     ] {
         assert!(op.has_valid_schema_version());
         assert_eq!(op.schema_version(), 2);
         assert_eq!(op.required_schema_version(), 2);
         assert_eq!(op.lock_id(), None);
-        assert!(!op.requires_daemon());
+        assert_eq!(
+            op.requires_daemon(),
+            name == "admin.module_secret_set_aside"
+        );
         assert_eq!(op.op_name(), name);
         let bytes = op.to_bytes().unwrap();
         let decoded: AdminOpBody = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(decoded.to_bytes().unwrap(), bytes);
         let mut invalid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        if name == "admin.module_secret_set_aside" {
+            let mut absent = invalid.clone();
+            absent.as_object_mut().unwrap().remove("expected_version");
+            assert!(serde_json::from_value::<AdminOpBody>(absent).is_err());
+            absent = invalid.clone();
+            absent["expected_version"] = serde_json::Value::Null;
+            assert!(serde_json::from_value::<AdminOpBody>(absent).is_err());
+        }
         invalid["v"] = 1.into();
         assert!(!serde_json::from_value::<AdminOpBody>(invalid)
             .unwrap()
@@ -731,7 +801,7 @@ fn module_secret_help_has_each_verb_and_stays_within_eighty_columns() {
         .lines()
         .any(|line| line.trim_start().starts_with("module-secret ")));
     let table = success(vault.run(&["help", "module-secret"]));
-    for verb in ["list", "delete", "move", "put-back"] {
+    for verb in ["list", "delete", "move", "put-back", "set-aside"] {
         assert!(table
             .lines()
             .any(|line| line.trim_start().starts_with(&format!("{verb} "))));

@@ -4,8 +4,8 @@
 //! recompute the same effects on its own connection and compare them as sets.
 
 use super::{
-    module_secrets::ModuleSecretPutBackRevision, DeclaredGrantSet, EncryptedStore, GrantOperation,
-    SetCategoryMode,
+    module_secrets::{ModuleSecretPutBackRevision, ModuleSecretSetAsideRevision},
+    DeclaredGrantSet, EncryptedStore, GrantOperation, SetCategoryMode,
 };
 use crate::admin_ops::{AdminOpBody, SecretHomeTarget, StoreMode};
 use crate::charge_basis::ChargeAllowance;
@@ -84,6 +84,11 @@ pub enum WideningEffect {
         name: String,
         revision: Option<ModuleSecretPutBackRevision>,
     },
+    ModuleSecretSetAside {
+        module: String,
+        name: String,
+        revision: ModuleSecretSetAsideRevision,
+    },
     /// Keep a key on this computer only and delete it from the other computers.
     KeepOnlyHere(String),
     /// Another of the person's computers holds this login from now on.
@@ -137,8 +142,19 @@ enum Classification<'a> {
     Always(WideningEffect),
     Enrollment(EnrollApproval<'a>),
     EnrollReissue(&'a str),
-    ModuleSecretMove { from: &'a str, to: &'a str },
-    ModuleSecretPutBack { module: &'a str, name: &'a str },
+    ModuleSecretMove {
+        from: &'a str,
+        to: &'a str,
+    },
+    ModuleSecretPutBack {
+        module: &'a str,
+        name: &'a str,
+    },
+    ModuleSecretSetAside {
+        module: &'a str,
+        name: &'a str,
+        expected_version: u64,
+    },
     Conditional(Predicate<'a>),
     Reach(Change<'a>),
 }
@@ -433,6 +449,9 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         AdminOpBody::ModuleSecretPutBack { module, name, .. } => {
             Classification::ModuleSecretPutBack { module, name }
         }
+        AdminOpBody::ModuleSecretSetAside { module, name, expected_version, .. } => {
+            Classification::ModuleSecretSetAside { module, name, expected_version: *expected_version }
+        }
         Reactivate { id, .. } => Conditional(Predicate::Reactivate(id)),
         SecretMultiHostSet { enabled, .. } => {
             switch(MULTI_HOST_SETTING, "multi-host secrets", *enabled, false)
@@ -532,7 +551,8 @@ impl AdminOpBody {
             | Classification::Enrollment(_)
             | Classification::EnrollReissue(_)
             | Classification::ModuleSecretMove { .. }
-            | Classification::ModuleSecretPutBack { .. } => WideningClass::Always,
+            | Classification::ModuleSecretPutBack { .. }
+            | Classification::ModuleSecretSetAside { .. } => WideningClass::Always,
             Classification::Conditional(_) => WideningClass::Conditional,
             Classification::Reach(_) => WideningClass::Reach,
         }
@@ -576,7 +596,7 @@ impl AdminOpBody {
                     header.value.zeroize();
                 }
             }
-            ApprovalPreview { .. } | SecretEdit(_) => return None,
+            ApprovalPreview { .. } | SecretEdit(_) | ModuleSecretSetAside { .. } => return None,
             Status { .. }
             | SigningPublicKey { .. }
             | PolicyRootShow { .. }

@@ -1836,6 +1836,24 @@ impl AdminSurface {
         if let AdminOpBody::GitHubAppCreateApprove { agent, .. } = op {
             return self.approve_github_app(agent, channel, epoch).await;
         }
+        if let AdminOpBody::ModuleSecretSetAside {
+            module,
+            name,
+            expected_version,
+            ..
+        } = op
+        {
+            return self
+                .set_aside_module_secret_from_terminal(
+                    module,
+                    name,
+                    expected_version,
+                    channel,
+                    epoch,
+                    pending_confirmation,
+                )
+                .await;
+        }
         let (op, approval) = match self.take_github_app_approval(&op, channel, epoch) {
             Some(approval) => (op, approval),
             None => match self
@@ -1856,6 +1874,76 @@ impl AdminSurface {
                 refused("not_found", "permanent", None)
             }
             result => result.into_admin_outcome(),
+        }
+    }
+
+    async fn set_aside_module_secret_from_terminal(
+        &self,
+        module: String,
+        name: String,
+        expected_version: u64,
+        channel: u16,
+        epoch: u32,
+        mut pending: Option<Pending>,
+    ) -> AdminOutcome {
+        use credentials_core::store::module_secrets::{ModuleSecretError, ModuleSecretOwner};
+
+        let refusal = |error| store_err(StoreOpError::ModuleSecret(error));
+        let store = Arc::clone(self.engine.store());
+        let checked = tokio::task::spawn_blocking(move || {
+            let owner = ModuleSecretOwner::new(&module)?;
+            store.check_module_secret_set_aside(&owner, &name, Some(expected_version))
+        })
+        .await;
+        let checked = match checked {
+            Ok(Ok(checked)) => checked,
+            Ok(Err(error)) => return refusal(error),
+            Err(_) => return refusal(ModuleSecretError::Store),
+        };
+        if self.while_direct(channel, epoch, || ()).is_none() {
+            return approval_unavailable("route_closed");
+        }
+        // Use the terminal confirmation carrier so a headless vault can ask on
+        // the command's terminal. Leave the confirmation kind unset so no safety
+        // level can skip the question as routine.
+        let request =
+            OperatorConfirmRequest::new(crate::module_secret::SET_ASIDE_QUESTION, channel, epoch);
+        let ask = confirm_admin(self.desktop_confirmation(), request);
+        let answer = match &mut pending {
+            Some(pending) => tokio::select! {
+                biased;
+                () = pending.cancelled() => return approval_unavailable("caller_cancelled"),
+                answer = ask => answer,
+            },
+            None => ask.await,
+        };
+        if let Err(error) = answer {
+            return preparation_refusal(AdminPreparationFailure::Confirmation(error), false);
+        }
+
+        let store = Arc::clone(self.engine.store());
+        let binds = Arc::clone(&self.binds);
+        let cancelled = pending.as_ref().map(Pending::cancellation);
+        let result = tokio::task::spawn_blocking(move || {
+            // Keep the direct bind stable until commit. Take the bind-change
+            // lock before entering the store transaction, like other admin writes.
+            let _bind_changes = binds.lock_changes();
+            store.set_aside_module_secret(&checked, || {
+                let live = binds.lock().get(&channel).is_some_and(|bind| {
+                    bind.epoch == epoch && matches!(bind.principal, Principal::Direct)
+                });
+                let signal = cancelled.as_ref().map(|signal| signal.borrow());
+                (live && !signal.as_ref().is_some_and(|signal| **signal)).then_some(signal)
+            })
+        })
+        .await;
+        match result {
+            Ok(Ok(Some(done))) => {
+                AdminOutcome::Ok(serde_json::json!({"set_aside": done.set_aside}))
+            }
+            Ok(Ok(None)) => approval_unavailable("route_closed"),
+            Ok(Err(error)) => refusal(error),
+            Err(_) => refusal(ModuleSecretError::Store),
         }
     }
 
@@ -5011,6 +5099,205 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].actor, ROUTE_ADMIN_ACTOR);
             assert_eq!(rows[0].alarm_reason.as_deref(), Some("admin_write"));
+        }
+    }
+
+    #[tokio::test]
+    async fn module_secret_set_aside_is_signed_direct_and_asks_once_at_both_safety_levels() {
+        use crate::operator_confirmation::{confirmed, StandIn};
+        use credentials_core::store::module_secrets::ModuleSecretOwner;
+
+        for (seed, strict) in [(210, false), (211, true)] {
+            let r = rig(seed);
+            r.admin.record_bind(5, Principal::Direct);
+            r.admin.record_bind(
+                6,
+                Principal::Reserved {
+                    module_id: "callosum".into(),
+                },
+            );
+            let owner = ModuleSecretOwner::new("callosum").unwrap();
+            r.store
+                .put_module_secret(&owner, "identity", b"synthetic identity", None, Some(true))
+                .unwrap();
+            if strict {
+                raise_terminal_approval(&r.store);
+            }
+            let confirmer = StandIn::attach(&r.admin, Ok(confirmed()), None);
+            let op = |name: &str, expected_version| AdminOpBody::ModuleSecretSetAside {
+                v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
+                module: "callosum".into(),
+                name: name.into(),
+                expected_version,
+            };
+            let body = op("identity", 1).to_bytes().unwrap();
+            let (tag, _) = challenge_and_sign(&r, 5, std::str::from_utf8(&body).unwrap());
+            assert_eq!(
+                approval_refusal(r.admin.execute(6, &body, &tag).await),
+                "admin ops require a direct bind"
+            );
+            assert_eq!(
+                approval_refusal(r.admin.execute(5, &body, &"00".repeat(tag.len() / 2)).await),
+                "auth failed"
+            );
+            let audit = r.store.audit_tip().unwrap();
+            for (name, version, code) in [
+                ("identity", 0, "invalid_params/permanent"),
+                ("identity", 2, "module_secret_version_conflict/permanent"),
+                ("unknown", 1, "module_secret_protected/permanent"),
+            ] {
+                assert_eq!(
+                    approval_refusal(execute_direct(&r, &op(name, version)).await),
+                    code
+                );
+            }
+            assert!(confirmer.requests.lock().unwrap().is_empty());
+            assert_eq!(r.store.audit_tip().unwrap(), audit);
+            match execute_direct(&r, &op("identity", 1)).await {
+                AdminOutcome::Ok(body) => {
+                    assert_eq!(body, serde_json::json!({"set_aside":"identity.before-1"}))
+                }
+                _ => panic!("expected a confirmed set-aside"),
+            }
+            {
+                let requests = confirmer.requests.lock().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(
+                    requests[0].summary,
+                    crate::module_secret::SET_ASIDE_QUESTION
+                );
+                assert!(requests[0].kind.is_none());
+            }
+            let entries = r.store.read_audit(None).unwrap();
+            let set_aside: Vec<_> = entries
+                .iter()
+                .filter(|row| row.op == "module_secret_set_aside")
+                .collect();
+            assert_eq!(set_aside.len(), 1);
+            assert_eq!(
+                set_aside[0].credential_id.as_deref(),
+                Some("module-secret|callosum|identity->module-secret|callosum|identity.before-1")
+            );
+            assert!(set_aside[0].payload_hash.is_none());
+            let put_back = AdminOpBody::ModuleSecretPutBack {
+                v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
+                module: "callosum".into(),
+                name: "identity.before-1".into(),
+            };
+            assert!(matches!(
+                execute_direct(&r, &put_back).await,
+                AdminOutcome::Ok(_)
+            ));
+            assert!(
+                r.store
+                    .get_module_secret(&owner, "identity")
+                    .unwrap()
+                    .value
+                    .expose()
+                    == b"synthetic identity"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn module_secret_set_aside_does_not_write_on_no_closed_route_or_changed_row() {
+        use crate::operator_confirmation::{refused as prompt_refused, StandIn};
+        use credentials_core::audit::{AuditCtx, AuditOp};
+        use credentials_core::store::module_secrets::{ModuleSecretError, ModuleSecretOwner};
+
+        for (seed, refusal) in [
+            (216, "approval_declined/permanent"),
+            (217, "approval_unavailable/transient"),
+            (218, "module_secret_version_conflict/permanent"),
+        ] {
+            let r = rig(seed);
+            r.admin.record_bind(5, Principal::Direct);
+            let owner = ModuleSecretOwner::new("callosum").unwrap();
+            r.store
+                .put_module_secret(&owner, "identity", b"synthetic identity", None, Some(true))
+                .unwrap();
+            let audit = r.store.audit_tip().unwrap();
+            let (held, prompts) = if seed == 216 {
+                (
+                    None,
+                    StandIn::attach(
+                        &r.admin,
+                        Ok(prompt_refused(
+                            "operator_declined",
+                            serde_json::json!({"reason":"person"}),
+                        )),
+                        None,
+                    ),
+                )
+            } else {
+                let (stand, held) = StandIn::hold(&r.admin);
+                (Some(held), stand)
+            };
+            let op = AdminOpBody::ModuleSecretSetAside {
+                v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V2,
+                module: "callosum".into(),
+                name: "identity".into(),
+                expected_version: 1,
+            };
+            let mut operation = std::pin::pin!(execute_direct(&r, &op));
+            if let Some(mut held) = held {
+                let answer = tokio::select! {
+                    answer = held.recv() => answer.unwrap(),
+                    _ = operation.as_mut() => panic!("set-aside did not wait for the person"),
+                };
+                if seed == 217 {
+                    r.admin.drop_bind(5);
+                    answer.send(()).unwrap();
+                } else {
+                    // Let the command receive the yes. Keep the bind-change lock
+                    // until a competing writer replaces the identity.
+                    let _write_fence = r.admin.binds.lock_changes();
+                    answer.send(()).unwrap();
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    assert!(operation.as_mut().poll(&mut cx).is_pending());
+                    r.store
+                        .delete_module_secret_as_operator(
+                            &owner,
+                            "identity",
+                            AuditCtx::admin(AuditOp::ModuleSecretDelete),
+                        )
+                        .unwrap();
+                    r.store
+                        .put_module_secret(
+                            &owner,
+                            "identity",
+                            b"competing identity",
+                            None,
+                            Some(true),
+                        )
+                        .unwrap();
+                }
+            }
+            let outcome = operation.await;
+            assert_eq!(approval_refusal(outcome).split(':').next(), Some(refusal));
+            assert_eq!(prompts.requests.lock().unwrap().len(), 1);
+            let row = r.store.get_module_secret(&owner, "identity").unwrap();
+            assert_eq!(row.version, 1);
+            let expected = if seed == 218 {
+                b"competing identity"
+            } else {
+                b"synthetic identity"
+            };
+            assert!(row.value.expose() == expected);
+            assert!(matches!(
+                r.store.get_module_secret(&owner, "identity.before-1"),
+                Err(ModuleSecretError::NotFound)
+            ));
+            if seed != 218 {
+                assert_eq!(r.store.audit_tip().unwrap(), audit);
+            } else {
+                assert!(!r
+                    .store
+                    .read_audit(None)
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry.op == "module_secret_set_aside"));
+            }
         }
     }
 

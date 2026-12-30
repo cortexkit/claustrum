@@ -379,6 +379,23 @@ fn every_command_path_handles_json_or_refuses_it() {
                     serde_json::json!({"key_source": null, "open": false, "never_used": false})
                 );
             }
+            "module-secret set-aside" => {
+                args.extend([
+                    "--module",
+                    "callosum",
+                    "--name",
+                    "identity",
+                    "--expected-version",
+                    "1",
+                ]);
+                let output = home.run(AUTH, &args);
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(output.stderr.is_empty(), "{output:?}");
+                assert_eq!(
+                    output.stdout,
+                    b"{\"error\":{\"code\":\"approval_unavailable\",\"class\":\"transient\"}}\n"
+                );
+            }
             "list" | "status" | "sync status" => {
                 let vault = Home::new();
                 let globals = ["--data-dir", "vault", "--key-path", "master.key"];

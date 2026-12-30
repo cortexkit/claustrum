@@ -143,6 +143,7 @@ fn parses(mut args: Vec<String>) -> Result<(), String> {
             continue;
         }
         args[i] = match (args[0].as_str(), args[i - 1].as_str()) {
+            ("module-secret", "--expected-version") if args[i] == "<n>" => "1",
             ("ssh-key", "allow" | "deny") => "signing:example",
             ("ssh-key", "--target") => "example",
             ("secret", "--confirm-reader") => claustrum_outbound::switch_readers::READERS[0].0,

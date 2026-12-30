@@ -420,6 +420,8 @@ pub(super) fn manifest(
             ManagementOperation { name: "push.sender_key_next".into(), description: Some("Make the next key for phone alerts, or return the one already made.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "push.sender_key_retire".into(), description: Some("Remove an old key for phone alerts and revoke every permission to use it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.restore_key".into(), description: Some("Return the entered key to Backup and Restore for one use.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "recovery.restore_key_enter".into(), description: Some("Check entered recovery words for the signed-in account.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_prepare".into(), description: Some("Prepare a passkey recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.key_create_prepare".into(), description: Some("Prepare a new recovery key and show its words.".into()), kind: ManagementOperationKind::Mutate },

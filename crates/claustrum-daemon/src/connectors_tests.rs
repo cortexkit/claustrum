@@ -1462,7 +1462,9 @@ mod connectors_contract {
                 // Admitted by the phone's route, or by the attested module that sends alerts.
                 crate::push_keys::SECRETS_READ => None,
                 name if crate::push_keys::is_sender_op(name) => None,
-                crate::recovery_route::DERIVED_KEY => None,
+                crate::recovery_route::DERIVED_KEY
+                | crate::restore_key_route::ENTER
+                | crate::restore_key_route::FETCH => None,
                 // Only the Message Bus, with its exact grant for the one key; no request names it.
                 OP_BUS_HUB_TLS_ROTATE => None,
                 // Service Connections checks local App presence by its attested identity.

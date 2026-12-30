@@ -13,7 +13,7 @@ use credentials_core::{
     refresh_adapters::HttpTransport,
     store::{
         account_token_audience_admits, AuthEventPrincipal, GrantOperation,
-        ACCOUNT_IDENTITY_AUDIENCE, BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE,
+        ACCOUNT_IDENTITY_AUDIENCE, BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE, RESTORE_AUDIENCE,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -139,6 +139,17 @@ pub(crate) fn grant_error(code: ReadError) -> AccountTokenError {
 }
 
 impl ReadSurface {
+    /// The account in the local sign-in, verified against the live vault selection.
+    pub(crate) fn verified_local_account(&self) -> Result<String, CandidateError> {
+        let path = self
+            .account_tokens
+            .path()
+            .ok_or(CandidateError::NoMachineKey)?;
+        candidate(&self.engine, &path)
+            .and_then(|key| verify_machine_key(&self.engine, key))
+            .map(|key| key.account)
+    }
+
     pub async fn account_identity(
         self: &Arc<Self>,
         caller: &crate::federation::ingress::ScopedCaller,
@@ -152,13 +163,8 @@ impl ReadSurface {
                 ACCOUNT_IDENTITY_AUDIENCE,
                 GrantOperation::AccountIdentity,
             )?;
-            let path = surface
-                .account_tokens
-                .path()
-                .ok_or(ReadError::AccountLoginRequired)?;
-            candidate(&surface.engine, &path)
-                .and_then(|key| verify_machine_key(&surface.engine, key))
-                .map(|key| key.account)
+            surface
+                .verified_local_account()
                 .map_err(|error| match error {
                     CandidateError::NoMachineKey | CandidateError::Unusable => {
                         ReadError::AccountLoginRequired
@@ -234,7 +240,10 @@ impl ReadSurface {
     ) -> Mint {
         // The confirmed audience must never reach the ordinary worker-token cache.
         if params.audience == BACKUP_ENABLE_AUDIENCE
-            || (params.audience == BACKUP_READ_AUDIENCE && !backup_caller_admitted(caller, params))
+            || (matches!(
+                params.audience.as_str(),
+                BACKUP_READ_AUDIENCE | RESTORE_AUDIENCE
+            ) && !backup_caller_admitted(caller, params))
         {
             return Err(AccountTokenError::new("not_found", ErrorClass::Permanent));
         }

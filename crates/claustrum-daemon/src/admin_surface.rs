@@ -1285,6 +1285,17 @@ impl AdminSurface {
         )
     }
 
+    pub(crate) fn admits_restore_entry(&self, channel: u16, epoch: u32) -> bool {
+        self.binds.lock().get(&channel).is_some_and(|bind| {
+            bind.epoch == epoch
+                && crate::restore_key_route::entry_bind(
+                    &bind.principal,
+                    bind.scope_present,
+                    &bind.harness,
+                )
+        })
+    }
+
     /// Snapshot who a route bind speaks for, through the federation ingress mapping
     /// (`federation::map_route_caller`). This is where the request path reads a channel's
     /// principal and harness for federation mapping. With the

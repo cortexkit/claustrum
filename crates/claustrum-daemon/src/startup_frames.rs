@@ -284,8 +284,8 @@ pub(crate) async fn closed(
 }
 
 /// The frame loop of a vault that cannot open: it answers everything and keeps
-/// nothing. There is no store, no lease and no proof of who asks, so every request gets the
-/// same refusal, whoever sends it.
+/// nothing. Most requests get the locked refusal; restore-key routes still check
+/// their daemon-stamped caller so unrelated callers cannot discover the operations.
 pub(crate) struct LockedFrames<'a> {
     pub ingress: &'a mut mpsc::Receiver<Result<Frame, ModuleError>>,
     pub control: &'a RegistrationClaims,
@@ -297,6 +297,8 @@ struct LockedRoute {
     epoch: u32,
     /// Agent-data routes answer with their role's own refusal codes.
     agent_data: bool,
+    restore_entry: bool,
+    restore_caller: Option<crate::federation::RouteCaller>,
 }
 
 impl LockedFrames<'_> {
@@ -356,7 +358,7 @@ impl LockedFrames<'_> {
 
     async fn serve(
         &mut self,
-        frame: Frame,
+        mut frame: Frame,
         routes: &mut HashMap<u16, LockedRoute>,
     ) -> Result<bool, ModuleError> {
         let header = frame.header;
@@ -375,6 +377,32 @@ impl LockedFrames<'_> {
                 let answer = if route.agent_data {
                     let body = json!(agent_move::locked_refusal(self.sentence()));
                     frame_with(header, FrameType::Error, &body)?
+                } else if crate::restore_key_route::names_request(
+                    &frame.body,
+                    crate::restore_key_route::ENTER,
+                ) {
+                    drop(credentials_core::secret::SecretBytes::new(std::mem::take(
+                        &mut frame.body,
+                    )));
+                    let body = if route.restore_entry {
+                        wrap_result(
+                            crate::restore_key_route::EntryAnswer::refused("vault_locked").body(),
+                        )
+                    } else {
+                        crate::uniform_not_found()
+                    };
+                    route_result_frame(header, body)?
+                } else if crate::restore_key_route::names_request(
+                    &frame.body,
+                    crate::restore_key_route::FETCH,
+                ) {
+                    route_result_frame(
+                        header,
+                        crate::restore_key_route::locked_fetch(
+                            &frame.body,
+                            route.restore_caller.as_ref(),
+                        ),
+                    )?
                 } else {
                     locked_answer(header, &frame.body, &self.sentence())?
                 };
@@ -439,10 +467,34 @@ impl LockedFrames<'_> {
                         route_channel,
                         epoch,
                         target,
+                        identity,
+                        principal,
+                        scope,
                         ..
                     }) => {
                         let agent_data = agent_move::is_agent_data(&target);
-                        routes.insert(route_channel, LockedRoute { epoch, agent_data });
+                        let restore_entry = principal.as_ref().is_some_and(|principal| {
+                            crate::restore_key_route::entry_bind(
+                                principal,
+                                scope.is_some(),
+                                &identity.harness,
+                            )
+                        });
+                        let restore_caller = (matches!(&principal, Some(subc_protocol::Principal::Reserved { module_id }) if module_id == "engram")
+                            && !identity.harness.starts_with("fed-")).then(|| {
+                            let mut scoped = crate::federation::ingress::ScopedCaller::hand_only(principal);
+                            scoped.attestation = serde_json::from_slice::<subc_protocol::peer::RouteBindPeer>(&frame.body).ok().and_then(|peer| peer.caller);
+                            crate::federation::RouteCaller::Principal(scoped)
+                        });
+                        routes.insert(
+                            route_channel,
+                            LockedRoute {
+                                epoch,
+                                agent_data,
+                                restore_entry,
+                                restore_caller,
+                            },
+                        );
                         let ack = json!(ModuleControlResponse::RouteBindAck {});
                         frame_with(header, FrameType::Response, &ack)?
                     }

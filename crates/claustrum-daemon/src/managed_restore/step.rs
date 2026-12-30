@@ -5,7 +5,7 @@ use std::{
 
 use cortexkit_restore::{
     plan::Plan,
-    run::{Phase, RestoreRunReply, RestoreRunRequest},
+    run::{Phase, RestoreRunReply, RestoreRunRequest, RunError},
 };
 use credentials_core::contract::MODULE_ID;
 
@@ -13,6 +13,10 @@ use super::{call::ManagedCall, destination::Destination, refusal::Refusal};
 
 pub(super) fn run_request(call: &ManagedCall<'_>) -> RestoreRunRequest {
     RestoreRunRequest::new(call.run())
+}
+
+pub(crate) fn decode_run_reply(bytes: &[u8]) -> Result<RestoreRunReply, RunError> {
+    RestoreRunReply::decode(bytes)
 }
 
 /// A confirmed service step matched to the local call and destination.
@@ -36,7 +40,7 @@ impl<'a> VerifiedStep<'a> {
         reply_bytes: Option<&[u8]>,
     ) -> Result<Self, Refusal> {
         let request = run_request(call);
-        let reply = RestoreRunReply::decode(reply_bytes.ok_or_else(Refusal::unverified_run)?)?;
+        let reply = decode_run_reply(reply_bytes.ok_or_else(Refusal::unverified_run)?)?;
         reply.verify_step_for(&request.run, MODULE_ID)?;
         let RestoreRunReply {
             run,

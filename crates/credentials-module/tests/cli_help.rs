@@ -710,6 +710,134 @@ fn daemon_help_and_bad_options_do_not_need_a_connection_file() {
     }
 }
 
+#[test]
+fn restore_key_helper_requires_a_connection_and_does_not_open_a_store() {
+    let home = Home::new();
+    for args in [
+        &["restore-key"][..],
+        &["restore-key", "--stdin", "--run"][..],
+        &["restore-key", "synthetic-invalid-words"][..],
+    ] {
+        let out = home.run(DAEMON, args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.is_empty());
+        home.assert_empty(args);
+    }
+    let args = ["restore-key", "--stdin"];
+    let out = home.run(DAEMON, &args);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        out.stdout,
+        b"{\"result\":\"refused\",\"code\":\"recovery_unavailable\"}\n"
+    );
+    assert!(out.stderr.is_empty());
+    home.assert_empty(&args);
+}
+
+#[tokio::test]
+async fn restore_key_helper_passes_the_pipe_to_the_live_vault_as_direct() {
+    use std::{net::Ipv4Addr, process::Stdio, time::Duration};
+    use subc_protocol::{Flags, Frame, FrameType, Priority};
+    use subc_transport::{
+        authenticate_server, connection_file, read_frame, write_frame, ConnectionInfo, Endpoint,
+    };
+    use tokio::{io::AsyncWriteExt, net::TcpListener, time::timeout};
+
+    let home = Home::new();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let connection = ConnectionInfo {
+        schema: connection_file::SCHEMA_VERSION,
+        wire_version: None,
+        endpoints: vec![Endpoint {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+        }],
+        key: vec![7; 32],
+        daemon_id: [11; 16],
+        pid: std::process::id(),
+        daemon_ver: "test".into(),
+    };
+    let args = ["restore-key", "--stdin"];
+    let mut command = dev_command(ckdev_binary(DAEMON));
+    isolated_cli::isolate_in(&mut command, &home.0);
+    let path = home.0.join("connection.json");
+    connection_file::write_atomic(&path, &connection).unwrap();
+    let mut child = tokio::process::Command::from(command)
+        .env("SUBC_CONNECTION_FILE", &path)
+        .env(subc_protocol::SUBC_MODULE_ID_ENV, "inherited-module")
+        .current_dir(&home.0)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    let key = credentials_core::recovery::RecoveryKey::new([0x42; 32]);
+    let words = credentials_core::recovery::encode_words(&key);
+    pipe.write_all(words.expose().as_bytes()).await.unwrap();
+    pipe.write_all(b"\r\n").await.unwrap();
+    drop(pipe);
+
+    let bound = Duration::from_secs(5);
+    timeout(bound, async {
+        let (mut peer, _) = listener.accept().await.unwrap();
+        authenticate_server(
+            &mut peer,
+            &connection.key,
+            &connection.daemon_id,
+            "test",
+            bound,
+        )
+        .await
+        .unwrap();
+        let bind = read_frame(&mut peer).await.unwrap().expect("route.open");
+        let body: serde_json::Value = serde_json::from_slice(&bind.body).unwrap();
+        assert_eq!(bind.header.channel, 0);
+        assert_eq!(body["op"], "route.open");
+        assert_eq!(body["target"]["module_id"], "claustrum");
+        assert!(body.get("consumer_identity").is_none());
+        let flags = Flags::new(false, Priority::Interactive, false);
+        let bound = Frame::build(
+            FrameType::Response,
+            flags,
+            0,
+            0,
+            bind.header.corr,
+            br#"{"route_channel":7,"route_epoch":1}"#.to_vec(),
+        )
+        .unwrap();
+        write_frame(&mut peer, &bound).await.unwrap();
+        let request = read_frame(&mut peer).await.unwrap().expect("entry request");
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(request.header.channel, 7);
+        assert_eq!(body["method"], "recovery.restore_key_enter");
+        assert!(body["params"]["words"].as_str() == Some(words.expose()));
+        let reply = Frame::build(
+            FrameType::Response,
+            flags,
+            7,
+            1,
+            request.header.corr,
+            br#"{"result":{"result":"accepted"}}"#.to_vec(),
+        )
+        .unwrap();
+        write_frame(&mut peer, &reply).await.unwrap();
+
+        let out = child.wait_with_output().await.unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(out.stdout, b"{\"result\":\"accepted\"}\n");
+        assert!(out.stderr.is_empty());
+    })
+    .await
+    .expect("the helper should run with no local vault");
+    std::fs::remove_file(path).unwrap();
+    home.assert_empty(&args);
+}
+
 /// The daemon refuses an unknown launch shape before any work: exit 2, one
 /// stderr line naming the argument and a second usage line, with nothing
 /// created in the throwaway home.

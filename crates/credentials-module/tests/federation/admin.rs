@@ -1892,6 +1892,10 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "module_secret.rs",
         "module_secret_tests.rs",
         "recovery_route.rs",
+        "restore_key_command.rs",
+        "restore_key_route.rs",
+        "restore_key_route/state.rs",
+        "restore_key_route/tests.rs",
         "recovery_passkey_phone.rs",
         "recovery_passkey_route.rs",
         "recovery_create_route.rs",
@@ -1927,6 +1931,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "recovery_transfer/tests.rs",
         "recovery_transfer_loop_tests.rs",
         "operation_titles.rs",
+        "module_manifest.rs",
         "operator_admission.rs",
         "secret_edit_admin.rs",
         "manage_phone.rs",
@@ -2134,6 +2139,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation",
         "managed_restore",
         "recovery_transfer",
+        "restore_key_route",
     ] {
         for entry in std::fs::read_dir(src.join(dir)).unwrap() {
             let path = entry.unwrap().path();

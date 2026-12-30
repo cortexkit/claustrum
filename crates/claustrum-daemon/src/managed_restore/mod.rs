@@ -10,6 +10,8 @@ mod scratch;
 mod step;
 mod working_source;
 
+pub(crate) use step::decode_run_reply;
+
 #[cfg(test)]
 mod failure_tests;
 #[cfg(test)]

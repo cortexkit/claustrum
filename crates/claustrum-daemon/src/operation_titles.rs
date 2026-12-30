@@ -116,6 +116,11 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         "Remove an old key for phone alerts",
     ),
     ("recovery.derived_key", "Get Engram's recovery-copy key"),
+    ("recovery.restore_key", "Get the entered restore key"),
+    (
+        "recovery.restore_key_enter",
+        "Check recovery words for restore",
+    ),
     (
         recovery_passkey_route::PREPARE,
         "Prepare a passkey recovery file",

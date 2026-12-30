@@ -19,7 +19,7 @@ use crate::{
 };
 
 pub const DERIVED_KEY: &str = "recovery.derived_key";
-const PURPOSE: &str = "engram/recovery-copy/v1";
+pub(crate) const PURPOSE: &str = "engram/recovery-copy/v1";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

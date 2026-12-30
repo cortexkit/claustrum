@@ -603,12 +603,12 @@ fn doctor_custody_mismatch_advice_only_uses_proven_store_state() {
     assert_uncertain_mismatch(&vault.check(Mode::Quick));
     assert_uncertain_mismatch(&vault.check(Mode::Full));
 
-    // A store that SQLite doesn't even open says nothing about its key, either.
+    // A store that this user can't open says nothing about its key, either.
     #[cfg(unix)]
     {
-        let elsewhere = vault.dir().join("moved.db");
-        fs::rename(&db, &elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &db).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&db, fs::Permissions::from_mode(0)).unwrap();
+        // The superuser can read it anyway; then this repeats the check above.
         assert_uncertain_mismatch(&vault.check(Mode::Full));
     }
 }

@@ -235,7 +235,7 @@ type StageHook = Box<dyn Fn(&EncryptedStore) + Send + Sync>;
 #[derive(Default)]
 pub(crate) struct ConfirmHooks {
     before_handoff: Option<fn(&RouteEpochs)>,
-    before_lock: Option<BlockingHook>,
+    pub(crate) before_lock: Option<BlockingHook>,
     pub(crate) after_stage: Option<StageHook>,
     pub(crate) after_first_publish_error: Option<BlockingHook>,
     pub(crate) before_heal: Option<BlockingHook>,

@@ -417,9 +417,7 @@ impl EncryptedStore {
                 Ok(removed) => removed,
                 Err(error) => return Ok(Err(error.into())),
             };
-            if let Err(error) = self.program_value_status(tx, owner)? {
-                return Ok(Err(error));
-            }
+            // The value isn't looked at: a place has to go even if the value can't be opened.
             if removed {
                 audit(
                     tx,

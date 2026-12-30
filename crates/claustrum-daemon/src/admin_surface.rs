@@ -1708,9 +1708,6 @@ impl AdminSurface {
         }
     }
 
-    /// The question before a key is sent to another computer, with that computer's name.
-    /// `None` when nobody is asked, or when the name isn't known: the store's own wording
-    /// then names the member id.
     async fn execute_secret_program(
         &self,
         channel: u16,
@@ -1792,6 +1789,9 @@ impl AdminSurface {
         Ok(serde_json::json!({"program":place.body()}))
     }
 
+    /// The question before a key is sent to another computer, with that computer's name.
+    /// `None` when nobody is asked, or when the name isn't known: the store's own wording
+    /// then names the member id.
     async fn transfer_question(&self, op: &AdminOpBody) -> Option<String> {
         use crate::manage_phone::{Fill, Sentence};
         let AdminOpBody::TransferSend {

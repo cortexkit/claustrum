@@ -551,6 +551,16 @@ fn removal_shrinks_reviewed_sets_and_readding_does_not_restore_them() {
     let two = json!({"rules":[{"host":"api.test"},{"host":"x.test"}]});
     let one = json!({"host":"api.test"});
     let incarnation = put(&store, &api(two.clone()), &new_material(), true);
+    let lineage = store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT lineage FROM agent_secrets WHERE name=?1",
+                [NAME],
+                |r| r.get::<_, String>(0),
+            )
+        })
+        .unwrap();
+    assert!(crate::federation::is_lower_hex_16_bytes(&lineage));
     let rule_id = |rule: &str| {
         store
             .with_raw_conn(|conn| {
@@ -659,10 +669,13 @@ fn removal_shrinks_reviewed_sets_and_readding_does_not_restore_them() {
         )
         .unwrap();
     assert!(!metadata(&store).4);
-    assert_eq!(
-        item_value(&store, SyncName::Secret(NAME))["scope"],
-        api(two).use_fields()
-    );
+    let published = item_value(&store, SyncName::Secret(NAME));
+    assert_eq!(published["scope"], api(two).use_fields());
+    assert_eq!(published["lineage"], lineage);
+    assert!(published["rule_ids"][0].is_null());
+    let added = published["rule_ids"][1].as_str().unwrap();
+    assert!(crate::federation::is_lower_hex_16_bytes(added));
+    assert_ne!(added, rule_id(r#"{"host":"x.test"}"#));
 }
 
 #[test]

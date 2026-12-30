@@ -604,6 +604,7 @@ impl EncryptedStore {
         tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",
             rusqlite::params![name,scope.kind(),incarnation,host,prefix,location,origin,self.key_id.to_hex(),blob,now_ms(),scope_json])?;
         crate::store::secret_coverage::seed_rules(tx, &incarnation, scope)?;
+        crate::store::sync::secret_members::start_lineage(tx, &incarnation, scope)?;
         if matches!(scope, SecretScope::LocalProgram { .. }) {
             local_programs::bind_new_row_tx(tx, &incarnation)?;
         }

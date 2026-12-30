@@ -171,6 +171,9 @@ impl EncryptedStore {
                 },
             )?;
             sync_local::local_change_tx(tx, &self.key, name.as_name(), &current, Some(&bytes))?;
+            if changed {
+                super::secret_members::record_owned_backing(tx, name.as_name())?;
+            }
             append_audit_tx(
                 tx,
                 &self.audit_key,

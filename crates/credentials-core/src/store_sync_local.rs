@@ -76,6 +76,8 @@ struct SecretValue<'a> {
     kind: &'a str,
     scope: serde_json::Value,
     material: &'a str,
+    #[serde(flatten)]
+    members: Option<sync::secret_members::SecretMembers>,
 }
 
 fn encode_value(value: &impl Serialize, created_at_ms: i64) -> rusqlite::Result<RowValue> {
@@ -253,6 +255,7 @@ fn secret_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::Resul
             kind: scope.kind(),
             scope: scope.use_fields(),
             material: &material,
+            members: sync::secret_members::SecretMembers::from_row(conn, &incarnation, &scope)?,
         },
         created_at_ms,
     )
@@ -392,6 +395,9 @@ impl EncryptedStore {
             return Err(rusqlite_err(SYNC_UPDATE_NEEDED));
         }
         local_change_tx(tx, &self.key, name, &before, next)?;
+        if next.is_some() && !force {
+            sync::secret_members::record_owned_backing(tx, name)?;
+        }
         if matches!(after, RowValue::Missing) {
             self.uncover_other_kind_tx(tx, &write.name)?;
         }
@@ -474,6 +480,7 @@ fn seed_tx(tx: &Transaction<'_>, key: &MasterKey) -> rusqlite::Result<()> {
             {
                 let item = sync::insert_owned_item_tx(tx, key, name, created_at_ms, None, &bytes)?;
                 sync::associate_backing_tx(tx, name, &item)?;
+                sync::secret_members::record_owned_backing(tx, name)?;
             }
         }
     }

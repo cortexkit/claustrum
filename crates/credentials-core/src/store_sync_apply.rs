@@ -1517,6 +1517,159 @@ mod tests {
                 "host":"x.test","path_prefix":path,"location":"authorization_bearer"},"material":STANDARD.encode(frame.expose())}})
     }
 
+    #[test]
+    fn sync_secret_members_on_an_equal_winner_do_not_replace_the_rows_identities() {
+        let (_root, store) = rig("sync-secret-equal-identities", 65);
+        let mut original = secret(B, 1, "", b"same");
+        original["value"]["lineage"] = json!(B);
+        original["value"]["rule_ids"] = json!([Y]);
+        assert_eq!(
+            receive(&store, B, 1, &list(1, &[original], &[])),
+            SyncApplyOutcome::Applied
+        );
+        let metadata = || {
+            store
+                .with_raw_conn(|conn| {
+                    conn.query_row(
+                        "SELECT a.incarnation, lineage, local_id, sync_id FROM agent_secrets a
+                 JOIN agent_secret_rules USING (incarnation) WHERE a.name = 'demo'",
+                        [],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                            ))
+                        },
+                    )
+                })
+                .unwrap()
+        };
+        let initial = metadata();
+        assert_eq!(initial.1, B);
+        assert_eq!(initial.3, Y);
+        assert_ne!(initial.2, Y);
+        store.fenced_write(|tx| {
+            tx.execute("INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind,
+                        scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, covered)
+                        VALUES ('grant', 'demo', ?1, 'owner', 'head', 'ref', 'scope', 'permanent', 0, 0, 'hash', ?2)",
+                params![initial.0, json!([initial.2]).to_string()])
+        }).unwrap();
+        let mut stronger_candidate = secret(A, 1, "", b"same");
+        stronger_candidate["value"]["lineage"] = json!(A);
+        stronger_candidate["value"]["rule_ids"] = json!([X]);
+        assert_eq!(
+            receive(&store, A, 1, &list(1, &[stronger_candidate], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(text(&store, "SELECT item_id FROM sync_name_backing"), X);
+        assert_eq!(metadata(), initial);
+        assert_eq!(
+            text(
+                &store,
+                "SELECT covered FROM secret_grants WHERE grant_id = 'grant'"
+            ),
+            json!([initial.2]).to_string()
+        );
+    }
+
+    #[test]
+    fn sync_secret_members_upgrade_one_version_while_a_bad_pair_only_waits() {
+        let (_root, store) = rig("sync-secret-members-wait", 65);
+        let mut valid = secret(A, 1, "", b"valid");
+        assert_eq!(
+            receive(&store, A, 1, &list(1, &[valid.clone()], &[])),
+            SyncApplyOutcome::Applied
+        );
+        valid["value"]["lineage"] = json!(format!("{X}@1"));
+        valid["value"]["rule_ids"] = json!([null]);
+        let mut waiting = secret(A, 1, "", b"other");
+        waiting["item_id"] = json!(Y);
+        waiting["name"]["id"] = json!("waiting");
+        waiting["value"]["lineage"] = json!(B);
+        assert_eq!(
+            receive(&store, A, 2, &list(2, &[valid, waiting], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert_eq!(count(&store, "agent_secrets"), 1);
+        let feedback = feedback(&store, A);
+        // Feedback acknowledges retention, not whether the item can serve a value.
+        assert_eq!(
+            feedback["held"],
+            json!([{"item_id":X,"version":1},{"item_id":Y,"version":1}])
+        );
+        assert_eq!(feedback["regressed"], json!([]));
+        assert!(store
+            .with_raw_conn(|conn| store.sync_update_needed(conn, SyncName::Secret("waiting")))
+            .unwrap());
+        assert!(!store
+            .with_raw_conn(|conn| store.sync_update_needed(conn, SyncName::Secret("demo")))
+            .unwrap());
+    }
+
+    #[test]
+    fn sync_secret_members_follow_the_value_chosen_or_handed_over() {
+        use crate::store::sync_local::tests::item_value;
+
+        let (_root, store) = rig("sync-secret-members-choice", 65);
+        for (writer, material) in [(A, b"left".as_slice()), (B, b"right".as_slice())] {
+            let mut item = secret(writer, 1, "", material);
+            item["value"]["lineage"] = json!(writer);
+            item["value"]["rule_ids"] = json!([if writer == A { X } else { Y }]);
+            assert_eq!(
+                receive(&store, writer, 1, &list(1, &[item], &[])),
+                SyncApplyOutcome::Applied
+            );
+        }
+        store
+            .resolve_sync_candidate(
+                &SyncResolve {
+                    id: "secret:demo".into(),
+                    keep: Y.into(),
+                    candidates: None,
+                },
+                "test",
+            )
+            .unwrap();
+        let chosen = item_value(&store, SyncName::Secret("demo"));
+        assert_eq!(chosen["lineage"], B);
+        assert_eq!(chosen["rule_ids"], json!([Y]));
+        assert_eq!(
+            text(
+                &store,
+                "SELECT lineage FROM agent_secrets WHERE name = 'demo'"
+            ),
+            B
+        );
+
+        let (_root, store) = rig("sync-secret-members-handover", 66);
+        ready(&store);
+        let mut item = secret(A, 1, "", b"handover");
+        item["value"]["lineage"] = json!(A);
+        item["value"]["rule_ids"] = json!([X]);
+        assert_eq!(
+            current_receive(&store, "pair", 1, &list(1, &[item], &[])).unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        let mut next = list(2, &[], &[]);
+        next["abandon_id"] = json!(B);
+        assert_eq!(
+            current_receive(&store, "pair", 2, &next).unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        let handed_over = item_value(&store, SyncName::Secret("demo"));
+        assert_eq!(handed_over["lineage"], A);
+        assert_eq!(handed_over["rule_ids"], json!([X]));
+        assert_eq!(
+            text(
+                &store,
+                "SELECT lineage FROM agent_secrets WHERE name = 'demo'"
+            ),
+            A
+        );
+    }
+
     fn list(generation: u64, items: &[Value], notes: &[Value]) -> Value {
         json!({"kind":"list","generation":generation.to_string(),"items":items,"notes":notes,
            "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}})

@@ -1115,6 +1115,7 @@ fn open_offline(
         .map_err(CliError::MasterKey)?;
     let store = EncryptedStore::open_for_recovery(sqlite, key)
         .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
+    store.refresh_key_name_record(custody);
     heal(data_dir, &store);
     Ok(store)
 }

@@ -3392,7 +3392,9 @@ fn open_admin_store(
         .recheck(&global.data_dir)
         .map_err(CliError::MasterKey)?;
     EncryptedStore::migrate_with_key(&store, &key).map_err(CliError::StoreOpen)?;
-    EncryptedStore::open(store, key).map_err(CliError::Store)
+    let store = EncryptedStore::open(store, key).map_err(CliError::Store)?;
+    store.refresh_key_name_record(&global.custody);
+    Ok(store)
 }
 
 /// Resolve the key for the destination store before an interactive flow opens a prompt.

@@ -1452,6 +1452,7 @@ async fn build_surface(
 
     let store = EncryptedStore::open(store, key)
         .map_err(|e| ModuleError::Message(format!("open vault: {e}")))?;
+    store.refresh_key_name_record(&custody);
     store.grant_revoke_barrier().arm();
     let data_dir = &resolver_config.data_dir;
     store.catalog_trust().set_vault_dir(data_dir);

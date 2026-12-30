@@ -3,7 +3,17 @@ use crate::store::{FleetAgentUseAttempt, FleetCardMode};
 
 #[test]
 fn a_pause_seen_during_selection_withholds_the_already_selected_grant() {
+    pause_during_selection(false);
+}
+
+#[test]
+fn a_local_reread_during_a_pause_does_not_put_a_shared_permission_on_hold() {
+    pause_during_selection(true);
+}
+
+fn pause_during_selection(local_once: bool) {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
     let (_dir, _, store) = secret_rig();
@@ -14,18 +24,27 @@ fn a_pause_seen_during_selection_withholds_the_already_selected_grant() {
         path_prefix: Some("/repos/a".into()),
         location: ORIGINAL.into(),
     };
-    let keys = [1, 2].map(|n| {
+    let accept = |n, scope: &SecretScope| {
         let input = crate::test_support::secret_page::agent_grant_input(
             &id(n),
             MACHINE,
             "sample",
-            &scope,
+            scope,
             AGENT,
             false,
             None,
         );
         crate::test_support::secret_page::accept_secret_grant(&store, FLEET, input, 1, SECRET_INC)
-    });
+    };
+    let drifted = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: Some("/repos/a".into()),
+        location: DRIFTED.into(),
+    };
+    let stale = accept(1, &scope);
+    set_scope(&store, DRIFTED);
+    let selected = accept(2, &drifted);
+    let paused = accept(3, &drifted);
     store
         .with_fleet_record_transaction(|tx| {
             tx.test_execute(
@@ -42,6 +61,22 @@ fn a_pause_seen_during_selection_withholds_the_already_selected_grant() {
         scope_ref: "release".into(),
         epoch: 1,
     };
+    if local_once {
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute(
+                    "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
+                         scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
+                         envelope_sha256, agent_id, settlement_destination, covered)
+                     VALUES ('here', 'sample', ?1, ?2, ?3, ?4, 'scope', 'once', 100, 1,
+                             'digest', ?5, ?6,
+                             (SELECT json_group_array(local_id) FROM agent_secret_rules WHERE incarnation = ?1))",
+                    params![SECRET_INC, asking.owner, asking.kind, asking.scope_ref, AGENT,
+                        drifted.use_fields().to_string()],
+                )
+            })
+            .unwrap();
+    }
     let stamp = VerifiedAgentStamp::Head {
         scope: &asking,
         agent_id: Some(AGENT),
@@ -56,10 +91,11 @@ fn a_pause_seen_during_selection_withholds_the_already_selected_grant() {
     }
     .with_name("sample".into());
 
-    // The local queue reads the first grant's provenance only after shared admission
-    // passed. If the fleet's book watch ends with a refusal during that read, shared
-    // admission closes for the next candidate.
+    // The first grant no longer matches the secret's location. The second passes shared
+    // admission, but the fleet's book watch ends during its local queue check, before
+    // shared admission for the third grant.
     let weak = Arc::downgrade(&store);
+    let reads = AtomicUsize::new(0);
     store
         .with_raw_writer_mut(|conn| {
             conn.authorizer(Some(move |context: AuthContext<'_>| {
@@ -69,7 +105,8 @@ fn a_pause_seen_during_selection_withholds_the_already_selected_grant() {
                         table_name: "fleet_accepted_grants",
                         column_name: "provenance",
                     }
-                ) {
+                ) && reads.fetch_add(1, Ordering::Relaxed) == 1
+                {
                     weak.upgrade().unwrap().fleet_guard_watch_ended(true);
                 }
                 Authorization::Allow
@@ -87,13 +124,21 @@ fn a_pause_seen_during_selection_withholds_the_already_selected_grant() {
     );
     store.clear_writer_authorizer().unwrap();
 
-    assert!(matches!(
-        answer.unwrap(),
-        FleetAgentUseAttempt::SharedPaused
-    ));
+    if local_once {
+        assert!(matches!(
+            answer.unwrap(),
+            FleetAgentUseAttempt::Done(FleetAgentUse::Released(outcome)) if outcome.reply["location"] == DRIFTED
+        ));
+    } else {
+        assert!(matches!(
+            answer.unwrap(),
+            FleetAgentUseAttempt::SharedPaused
+        ));
+    }
     assert_eq!(
-        keys.each_ref().map(|key| row_state(&store, key)),
-        [(false, None); 2]
+        [&stale, &selected, &paused].map(|key| row_state(&store, key)),
+        [(false, None); 3],
+        "answering a use request during a pause must leave shared permissions untouched"
     );
 }
 

@@ -370,7 +370,7 @@ async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
 }
 
 #[tokio::test]
-async fn fleet_named_flow_checks_signed_destination_and_methods_after_restart() {
+async fn fleet_named_flow_checks_destination_and_methods_and_waits_for_queued_removals() {
     let (_dir, descriptor, store) = secret_rig();
     set_scope(&store, "header:X-Api-Key");
     let guard = FleetRecordGuard::new(MACHINE.into());
@@ -414,6 +414,14 @@ async fn fleet_named_flow_checks_signed_destination_and_methods_after_restart() 
     assert_eq!(run(&call, 3), Err(SecretError::NotFound));
     assert_eq!(row_state(&store, &old), (false, None));
     path(&mut call.target, "/repos/a/reports/q1");
+    store.grant_revoke_barrier().arm();
+    assert_eq!(
+        run(&call, 4),
+        Err(SecretError::GrantRevocationsPending),
+        "a flow cannot read its secret until the vault has checked for queued removals"
+    );
+    assert_eq!(row_state(&store, &old), (false, None));
+    store.grant_revoke_barrier().open_without_bus();
     assert_eq!(run(&call, 4).unwrap()["status"], "released");
 
     set_scope(&store, "header:X-Changed");

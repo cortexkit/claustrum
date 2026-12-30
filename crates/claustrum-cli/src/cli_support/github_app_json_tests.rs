@@ -739,7 +739,7 @@ fn create_json_opens_only_the_page_of_its_own_listener() {
 }
 
 #[test]
-fn github_app_relay_retry_json_has_one_line_no_remote_text_and_matching_exit() {
+fn github_app_relay_retry_json_reports_one_line_and_never_completes_for_another_bot() {
     let args = ["--json", "--slug", SLUG].map(str::to_owned);
     for (code, expected) in [
         (
@@ -782,6 +782,12 @@ fn github_app_relay_retry_json_has_one_line_no_remote_text_and_matching_exit() {
         String::from_utf8(bytes).unwrap(),
         format!("{{\"event\":\"done\",\"slug\":\"{SLUG}\"}}\n")
     );
+    let mut bytes = Vec::new();
+    let error = run_retry_json(&args, |_| ok(json!({"slug": "other-bot"})), &mut bytes)
+        .expect_err("another bot's reply must not report the requested bot as done");
+    assert_eq!(error.exit_code(), ExitCode::FAILURE);
+    assert_eq!(bytes, b"{\"event\":\"refused\",\"code\":\"github_app_failed\",\"message\":\"The bot couldn't be finished.\"}\n");
+
     let reply = || RouteCommit::VaultRestarting("raw-text-canary".into());
     let mut bytes = Vec::new();
     let json_error = run_retry_json(&args, |_| reply(), &mut bytes).unwrap_err();

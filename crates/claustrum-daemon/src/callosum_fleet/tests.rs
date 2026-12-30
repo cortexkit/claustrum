@@ -4150,6 +4150,26 @@ async fn fleet_guard_resync_does_not_ack_a_hold_until_its_mark_is_visible() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn fleet_guard_startup_refuses_to_run_when_it_cannot_read_held_records() {
+    let (surface, _, store, db, _root) = scoped_rig_with_db(243);
+    let surface = ready_surface(surface);
+    store.start_fleet_guard().unwrap();
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute("DROP TABLE fleet_held_records", [])
+        .unwrap();
+
+    let result = Carrier::start(&surface, None, Duration::from_secs(60)).await;
+    let Err(error) = result else {
+        panic!("the daemon must refuse startup rather than run without checking held records");
+    };
+    assert!(matches!(
+        error,
+        credentials_core::StoreOpError::Store(message) if message.contains("fleet_held_records")
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn fleet_guard_startup_wait_accepts_before_five_seconds_and_refuses_at_the_bound() {
     for finish_early in [true, false] {
         let (surface, _, _, _, _root) = scoped_rig_with_db(243);

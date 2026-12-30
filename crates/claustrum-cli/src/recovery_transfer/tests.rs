@@ -541,6 +541,24 @@ async fn transfer_rejects_an_unclear_start_without_walking_or_using_any_request_
 }
 
 #[tokio::test(start_paused = true)]
+async fn transfer_rejects_start_replies_that_do_not_say_where_to_answer() {
+    for state in ["waiting", "approved", "committing", "imported"] {
+        let mut reply = started(FROM, state);
+        reply["transfer"]["answer_at"] = Value::Null;
+        let script = Script::new(
+            summary(vec![offer(FROM)], None, false, None),
+            [(FROM, Step::now(reply))],
+        );
+
+        let Err((failure, request_id)) = transfer(&script, None, false).await else {
+            panic!("start reply with state {state} and no answer location was accepted");
+        };
+        assert_eq!(failure.code(), "recovery_transfer_unconfirmed", "{state}");
+        assert_eq!(request_id, None, "{state}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn transfer_checks_request_status_until_a_receipt_or_decision_and_ignores_restart_replies() {
     let script = Script::new(
         summary(vec![offer(FROM)], None, false, None),

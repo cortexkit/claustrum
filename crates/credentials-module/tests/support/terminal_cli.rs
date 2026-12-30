@@ -15,7 +15,7 @@ const HANG_GUARD: Duration = Duration::from_secs(60);
 /// terminal echo to be disabled, so the harness cannot echo a value before the
 /// password widget has started reading it.
 pub fn run(command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, String) {
-    let (status, terminal, _) = run_terminal(command, steps, false, HANG_GUARD, |_| {});
+    let (status, terminal, _) = run_terminal(command, steps, false, HANG_GUARD, |_| {}, |_, _| {});
     (status, terminal)
 }
 
@@ -26,7 +26,7 @@ pub fn run_for(
     steps: &[(&str, &[u8], bool)],
     deadline: Duration,
 ) -> (ExitStatus, String) {
-    let (status, terminal, _) = run_terminal(command, steps, false, deadline, |_| {});
+    let (status, terminal, _) = run_terminal(command, steps, false, deadline, |_| {}, |_, _| {});
     (status, terminal)
 }
 
@@ -38,7 +38,7 @@ pub fn run_with_stdout(
     steps: &[(&str, &[u8], bool)],
     deadline: Duration,
 ) -> (ExitStatus, String, Vec<u8>) {
-    run_terminal(command, steps, true, deadline, |_| {})
+    run_terminal(command, steps, true, deadline, |_| {}, |_, _| {})
 }
 
 /// Change the fixture after an input prompt appears, but before answering it.
@@ -49,7 +49,39 @@ pub fn run_with_stdout_before_answer(
     deadline: Duration,
     before_answer: impl FnMut(usize),
 ) -> (ExitStatus, String, Vec<u8>) {
-    run_terminal(command, steps, true, deadline, before_answer)
+    run_terminal(command, steps, true, deadline, before_answer, |_, _| {})
+}
+
+/// Let a test share the controlling terminal with its simulated peer. Mark the
+/// command as having an agent so terminal confirmation uses the PTY without
+/// starting a real polkit agent.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // Only tests observing terminal confirmation need this driver.
+pub fn run_with_terminal_agent(
+    command: Command,
+    setup: impl FnOnce(&File, &File),
+) -> (ExitStatus, String, Vec<u8>) {
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .arg("-c")
+        .arg(format!(
+            "export {}=$$; exec \"$@\"",
+            subc_client_rs::terminal_confirm::AGENT_ENV
+        ))
+        .arg("ck-auth-terminal-confirm")
+        .arg(command.get_program())
+        .args(command.get_args());
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            shell.env(name, value);
+        } else {
+            shell.env_remove(name);
+        }
+    }
+    if let Some(dir) = command.get_current_dir() {
+        shell.current_dir(dir);
+    }
+    run_terminal(shell, &[], true, HANG_GUARD, |_| {}, setup)
 }
 
 #[cfg(target_os = "macos")]
@@ -84,6 +116,7 @@ fn run_terminal(
     pipe_stdout: bool,
     timeout: Duration,
     mut before_answer: impl FnMut(usize),
+    setup: impl FnOnce(&File, &File),
 ) -> (ExitStatus, String, Vec<u8>) {
     let (mut master_fd, mut slave_fd) = (-1, -1);
     // SAFETY: both output pointers are valid; optional arguments request defaults.
@@ -129,6 +162,7 @@ fn run_terminal(
     // yet, so a CLI that prints an error and exits at once could otherwise leave an
     // empty screen. With this copy open, the child's exit is never the last close.
     let held_slave = slave.try_clone().unwrap();
+    setup(&master, &slave);
     let stdout = if pipe_stdout {
         Stdio::piped()
     } else {

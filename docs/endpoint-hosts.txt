@@ -1521,6 +1521,7 @@ crates/credentials-core/src/store_secret_conformance_tests.rs INLINE_003 z.test
 crates/credentials-core/src/store_secret_conformance_tests.rs INLINE_004 a.test
 crates/credentials-core/src/store_secret_conformance_tests.rs INLINE_005 a.test
 crates/credentials-core/src/store_secret_conformance_tests.rs INLINE_006 z.test
+crates/credentials-core/src/store_secret_edit_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_extended_tests.rs INLINE_001 x.test
 crates/credentials-core/src/store_secret_extended_tests.rs INLINE_002 y.test:443
 crates/credentials-core/src/store_secret_extended_tests.rs INLINE_003 x.test:443

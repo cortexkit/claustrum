@@ -9,6 +9,9 @@ use crate::store::flow_entries::EntryFlowError;
 use crate::store::{EntryFlowUse, EntryFlowUseSelector, FleetAgentUse};
 use secret_preparation_tests::flow_call;
 
+#[path = "secret_pause_tests.rs"]
+mod secret_pause_tests;
+
 const ORIGINAL: &str = "authorization_basic:user-x";
 const DRIFTED: &str = "authorization_basic:user-y";
 

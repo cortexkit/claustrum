@@ -3,6 +3,9 @@ use crate::{store, CredentialKind, MasterKey, VaultRecord};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use serde_json::json;
 
+#[path = "store_fleet_guard_first_book_tests.rs"]
+mod first_book_tests;
+
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const BOX: &str = "vault-box";

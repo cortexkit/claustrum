@@ -3,6 +3,9 @@ use credentials_core::{key::MasterKey, test_support::TestTempDir};
 use serde_json::json;
 use subc_protocol::scope::{ScopeAttributes, ScopeParent};
 
+#[path = "secret_use_first_book_tests.rs"]
+mod first_book_tests;
+
 fn rig(tag: &str) -> (TestTempDir, Arc<EncryptedStore>) {
     let root = TestTempDir::new(format!("secret-use-{tag}-{}", std::process::id()));
     let descriptor = cortexkit_store::StorageDescriptor {

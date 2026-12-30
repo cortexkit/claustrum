@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
-    store::fleet_records::{RecordAnswer, RecordHeader},
+    store::fleet_records::{RecordAnswer, RecordHeader, RecordKey},
     test_support::{
         fleet_records::{grant, grant_input, signed},
         open_ready_sqlite, TestTempDir,
@@ -107,6 +107,56 @@ fn own(tx: &FleetRecordTransaction<'_, '_>, record: &Record, built: bool) -> rus
             built.then(|| record.canonical_digest().unwrap())],
     )?;
     Ok(())
+}
+
+#[test]
+fn one_removal_in_both_intent_tables_counts_once() {
+    let (_dir, _, store) = rig();
+    let record = revoke(1, Computers::Listed(vec![OTHER.into()]));
+    store
+        .with_fleet_record_transaction(|tx| {
+            own(tx, &record, true)?;
+            tx.tx.execute(
+                "INSERT INTO fleet_secret_off_target_removal_intents
+                     (fleet_id, target_computer_id, record_id, record_digest, record, grant_id)
+                 SELECT fleet_id, ?1, record_id, record_digest, record, grant_id
+                 FROM fleet_local_revoke_intents",
+                [OTHER],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(first(&store, 10).to_sign, 1);
+}
+
+#[test]
+fn a_wrong_intent_digest_binds_the_snapshot_to_the_raw_intent() {
+    let (_dir, _, store) = rig();
+    let record = revoke(1, Computers::Fleet);
+    store
+        .with_fleet_record_transaction(|tx| {
+            own(tx, &record, true)?;
+            tx.tx.execute(
+                "UPDATE fleet_local_revoke_intents SET record_digest = ?1",
+                ["0".repeat(64)],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let before = first(&store, 10);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.tx.execute(
+                "UPDATE fleet_local_revoke_intents SET issued_at_ms = 11",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let after = first(&store, 10);
+    assert_eq!(before.to_sign, 1);
+    assert_eq!(after.to_sign, 1);
+    assert_ne!(before.snapshot, after.snapshot);
 }
 
 fn first(store: &EncryptedStore, now: u64) -> RecoveryInventoryPage {
@@ -295,6 +345,47 @@ fn retain(
         bytes
     )?);
     Ok(())
+}
+
+#[test]
+fn returned_removals_follow_retention_order_not_record_identity() {
+    let (_dir, _, store) = rig();
+    let expected = store
+        .with_fleet_record_transaction(|tx| {
+            let mut expected = Vec::new();
+            for id in [2, 1] {
+                let record = revoke(id, Computers::Listed(vec![OTHER.into()]));
+                let bytes = sign(&record, None, 61);
+                own(tx, &record, true)?;
+                retain(tx, &record, &bytes)?;
+                expected.push(URL_SAFE_NO_PAD.encode(bytes));
+            }
+            Ok(expected)
+        })
+        .unwrap();
+    assert_eq!(first(&store, 10).containers_b64url, expected);
+}
+
+#[test]
+fn ordinary_evidence_for_another_computer_is_excluded() {
+    let (_dir, _, store) = rig();
+    let addressed = sign(
+        &revoke(1, Computers::Listed(vec![COMPUTER.into()])),
+        None,
+        61,
+    );
+    let elsewhere = sign(&revoke(2, Computers::Listed(vec![OTHER.into()])), None, 61);
+    store
+        .with_fleet_record_transaction(|tx| {
+            ordinary(tx, &addressed)?;
+            ordinary(tx, &elsewhere)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        first(&store, 10).containers_b64url,
+        [URL_SAFE_NO_PAD.encode(addressed)]
+    );
 }
 
 #[test]
@@ -493,6 +584,109 @@ fn unreadable_evidence_after_the_first_page_never_returns_a_partial_view() {
 }
 
 #[test]
+fn a_negative_grant_deadline_is_not_treated_as_an_expired_grant() {
+    let (_dir, _, store) = rig();
+    let (record, payload) = grant(grant_input("ee".repeat(16), COMPUTER), FLEET, 10, 20);
+    store
+        .with_fleet_record_transaction(|tx| {
+            ordinary(tx, &sign(&record, Some(&payload), 61))?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(first(&store, 21).containers_b64url.is_empty());
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.tx
+                .execute("UPDATE fleet_held_records SET deliver_until_ms = -1", [])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.fleet_recovery_inventory(COMPUTER, FLEET, HOLD, None, 1, 21),
+        Err(RecoveryInventoryError::StoreError)
+    );
+}
+
+#[test]
+fn recovery_refuses_a_mismatched_hash_or_delivery_deadline() {
+    use rusqlite::types::Value;
+
+    for (sql, value) in [
+        (
+            "UPDATE fleet_record_containers SET container_hash = ?1",
+            Value::Text("0".repeat(64)),
+        ),
+        (
+            "UPDATE fleet_held_records SET deliver_until_ms = ?1",
+            Value::Integer(21),
+        ),
+    ] {
+        let (_dir, _, store) = rig();
+        let (record, payload) = grant(grant_input("ee".repeat(16), COMPUTER), FLEET, 10, 20);
+        let bytes = sign(&record, Some(&payload), 61);
+        store
+            .with_fleet_record_transaction(|tx| {
+                ordinary(tx, &bytes)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            first(&store, 20).containers_b64url,
+            [URL_SAFE_NO_PAD.encode(bytes)]
+        );
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.tx.execute(sql, [value])?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            store.fleet_recovery_inventory(COMPUTER, FLEET, HOLD, None, 1, 20),
+            Err(RecoveryInventoryError::StoreError),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn recovery_refuses_a_held_record_from_a_foreign_issuer() {
+    let (_dir, _, store) = rig();
+    let Record::Revoke(mut removal) = revoke(1, Computers::Fleet) else {
+        unreachable!()
+    };
+    removal.issuer = "other-issuer".into();
+    let record = Record::Revoke(removal);
+    let bytes = sign(&record, None, 61);
+    let header = RecordHeader {
+        fleet_id: FLEET.into(),
+        kind: Kind::Revoke,
+        key: RecordKey {
+            id: format!("{:032x}", 1),
+            digest: record.canonical_digest().unwrap(),
+        },
+        deliver_until_ms: None,
+    };
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.hold(
+                &header,
+                &bytes,
+                &RecordAnswer {
+                    state: State::Waiting,
+                    reason: Some("signer_unknown".into()),
+                    superseded_by: None,
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        store.fleet_recovery_inventory(COMPUTER, FLEET, HOLD, None, 1, 10),
+        Err(RecoveryInventoryError::StoreError)
+    );
+}
+
+#[test]
 fn pages_do_not_truncate_4097_distinct_removals() {
     let (_dir, _, store) = rig();
     let expected = store
@@ -539,6 +733,9 @@ fn wrapped_byte_limit_does_not_skip_the_first_removal_that_did_not_fit() {
         first.offer(&bytes);
         expected.push(URL_SAFE_NO_PAD.encode(bytes));
     }
+    // A small removal would fit in the space left by the first one that did not fit.
+    first.offer(b"small removal");
+    expected.push(URL_SAFE_NO_PAD.encode(b"small removal"));
     let first = first.finish(EMPTY_SNAPSHOT.to_owned(), 1).unwrap();
     assert!(first.containers_b64url.len() < MAX_ENTRIES);
     let size =
@@ -558,5 +755,34 @@ fn wrapped_byte_limit_does_not_skip_the_first_removal_that_did_not_fit() {
     assert_eq!(
         [first.containers_b64url, second.containers_b64url].concat(),
         expected
+    );
+}
+
+#[test]
+fn a_continuation_displaces_the_last_entry_when_its_cursor_needs_the_space() {
+    let mut page = Page::new(0, 0).unwrap();
+    let largest = vec![1; cortexkit_fleet_records::MAX_CONTAINER_BYTES];
+    for _ in 0..MAX_ENTRIES {
+        if page.used + (largest.len() * 4).div_ceil(3) + 3 >= MAX_WRAPPED_BYTES - 64 {
+            break;
+        }
+        page.offer(&largest);
+    }
+    // Leave room for another tiny entry, but not for the continuation's cursor.
+    let remaining = MAX_WRAPPED_BYTES - page.used;
+    let displaced = vec![2; (remaining - 32) * 3 / 4];
+    let offset = page.reply.containers_b64url.len();
+    page.offer(&displaced);
+    assert_eq!(page.reply.containers_b64url.len(), offset + 1);
+    page.offer(&largest);
+
+    let page = page.finish(EMPTY_SNAPSHOT.to_owned(), 1).unwrap();
+    assert!(serde_json::to_vec(&json!({"result": page})).unwrap().len() <= MAX_WRAPPED_BYTES);
+    assert_eq!(page.containers_b64url.len(), offset);
+    assert_eq!(
+        Cursor::parse(page.next_cursor.as_deref().unwrap())
+            .unwrap()
+            .offset,
+        offset as u64
     );
 }

@@ -2787,7 +2787,7 @@ impl EncryptedStore {
     /// Run a test-only closure with mutable access to the live writer so tests can
     /// install and remove connection-local SQLite hooks.
     #[cfg(test)]
-    fn with_raw_writer_mut<T>(
+    pub(crate) fn with_raw_writer_mut<T>(
         &self,
         f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<T>,
     ) -> Result<T, StoreOpError> {
@@ -2795,7 +2795,7 @@ impl EncryptedStore {
     }
 
     #[cfg(test)]
-    fn clear_writer_authorizer(&self) -> Result<(), StoreOpError> {
+    pub(crate) fn clear_writer_authorizer(&self) -> Result<(), StoreOpError> {
         use rusqlite::hooks::{AuthContext, Authorization};
         self.with_raw_writer_mut(|conn| {
             conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)

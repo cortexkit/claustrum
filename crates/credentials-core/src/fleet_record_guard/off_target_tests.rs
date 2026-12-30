@@ -105,6 +105,37 @@ fn set_return_hold(store: &EncryptedStore, hold: Option<&str>) {
 }
 
 #[tokio::test]
+async fn a_second_signature_on_a_settled_removal_is_not_retained() {
+    for off_target_intent in [false, true] {
+        let (_dir, _, store) = secret_rig();
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        let record = copied_own_removal(&store, 9, off_target_intent);
+        set_return_hold(&store, Some("hold"));
+
+        let first = key(52);
+        let second = key(53);
+        let book = Book {
+            keys: vec![public(&first, None), public(&second, None)],
+            calls: &Cell::new(0),
+        };
+        let returned = signed(&record, None, &device(&first), &first);
+        assert_eq!(
+            deliver(&guard, &store, &returned, 3, &book, &reports).await,
+            applied()
+        );
+        assert_eq!(unresolved(&store), 0);
+
+        let later = signed(&record, None, &device(&second), &second);
+        assert_eq!(
+            deliver(&guard, &store, &later, 4, &book, &reports).await,
+            answer("wrong_computer")
+        );
+        assert_eq!(signed_returns(&store), [returned]);
+    }
+}
+
+#[tokio::test]
 async fn signed_returns_during_hold_resolve_both_intent_tables_and_survive_release_and_restart() {
     let (dir, descriptor, store) = secret_rig();
     let signer = key(52);

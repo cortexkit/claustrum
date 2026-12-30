@@ -1,6 +1,102 @@
 use super::*;
 use crate::store::{FleetAgentUseAttempt, FleetCardMode};
 
+#[test]
+fn a_pause_seen_during_selection_withholds_the_already_selected_grant() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::Arc;
+
+    let (_dir, _, store) = secret_rig();
+    let store = Arc::new(store);
+    set_scope(&store, ORIGINAL);
+    let scope = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: Some("/repos/a".into()),
+        location: ORIGINAL.into(),
+    };
+    let keys = [1, 2].map(|n| {
+        let input = crate::test_support::secret_page::agent_grant_input(
+            &id(n),
+            MACHINE,
+            "sample",
+            &scope,
+            AGENT,
+            false,
+            None,
+        );
+        crate::test_support::secret_page::accept_secret_grant(&store, FLEET, input, 1, SECRET_INC)
+    });
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE fleet_accepted_grants SET provenance = 'operator'",
+                [],
+            )
+        })
+        .unwrap();
+    store.grant_revoke_barrier().arm();
+
+    let asking = AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: "release".into(),
+        epoch: 1,
+    };
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &asking,
+        agent_id: Some(AGENT),
+    };
+    let call = SecretUseByTarget {
+        sender: SecretSender::Aft,
+        scope: asking.clone(),
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: Some(AGENT.into()),
+        target: flow_call().target,
+    }
+    .with_name("sample".into());
+
+    // The local queue reads the first grant's provenance only after shared admission
+    // passed. If the fleet's book watch ends with a refusal during that read, shared
+    // admission closes for the next candidate.
+    let weak = Arc::downgrade(&store);
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.authorizer(Some(move |context: AuthContext<'_>| {
+                if matches!(
+                    context.action,
+                    AuthAction::Read {
+                        table_name: "fleet_accepted_grants",
+                        column_name: "provenance",
+                    }
+                ) {
+                    weak.upgrade().unwrap().fleet_guard_watch_ended(true);
+                }
+                Authorization::Allow
+            }))
+        })
+        .unwrap();
+    let answer = store.fleet_agent_use_with_card_mode(
+        MACHINE,
+        stamp,
+        &asking,
+        &call,
+        false,
+        FleetCardMode::Old,
+        || 3,
+    );
+    store.clear_writer_authorizer().unwrap();
+
+    assert!(matches!(
+        answer.unwrap(),
+        FleetAgentUseAttempt::SharedPaused
+    ));
+    assert_eq!(
+        keys.each_ref().map(|key| row_state(&store, key)),
+        [(false, None); 2]
+    );
+}
+
 #[tokio::test]
 async fn fresh_worker_secret_request_does_not_file_a_local_card_during_a_fleet_pause() {
     let (_dir, _, store) = secret_rig();

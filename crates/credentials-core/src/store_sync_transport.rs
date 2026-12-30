@@ -636,12 +636,19 @@ impl EncryptedStore {
                         target.stream_key,
                         &mut items,
                     )?;
-                    account_id::leave_out_for_older_vaults(
-                        conn,
-                        target.fingerprint,
-                        target.stream_key,
-                        &mut items,
-                    )?;
+                    for (member, capability) in [
+                        ("account_id", crate::sync_seal::ACCOUNT_ID_CAPABILITY),
+                        ("lineage", crate::sync_seal::CREDENTIAL_LINEAGE_CAPABILITY),
+                    ] {
+                        account_id::leave_out_credential_member(
+                            conn,
+                            target.fingerprint,
+                            target.stream_key,
+                            &mut items,
+                            member,
+                            capability,
+                        )?;
+                    }
                     let continued = if capable {
                         super::replacement::outgoing(conn)?
                     } else {

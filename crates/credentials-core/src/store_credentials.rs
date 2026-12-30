@@ -1399,7 +1399,7 @@ impl EncryptedStore {
                 pins = self.finish_flow_pin_replacement(tx, FlowPinChange {
                     id: credential_id, old_incarnation: &incarnation, new_incarnation: &incarnation,
                     previous: Some(&existing_record), next: &record, actor: ctx.actor,
-                }, approval.confirmed_flow_pins())?;
+                })?;
                 self.end_transfers_if_value_changed_tx(
                     tx, credential_id, Some(&existing_record), &record,
                 )?;
@@ -1683,7 +1683,7 @@ impl EncryptedStore {
                 pins = self.finish_flow_pin_replacement(tx, FlowPinChange {
                     id: credential_id, old_incarnation: &incarnation, new_incarnation: &incarnation,
                     previous: existing_record.as_ref(), next: &sealed, actor: ctx.actor,
-                }, approval.confirmed_flow_pins())?;
+                })?;
                 self.end_transfers_if_value_changed_tx(
                     tx, credential_id, existing_record.as_ref(), &sealed,
                 )?;
@@ -1772,7 +1772,6 @@ impl EncryptedStore {
         actor: &str,
         items: Option<&[SyncResolveCandidate]>,
         default_provider_ids: &[String],
-        flow_pins: Option<&super::flow_entries::FlowPinCarryPlan>,
     ) -> Result<(RecordIdentity, FlowPinReplacement), StoreOpError> {
         validate_deposit_credential_id(id)?;
         refuse_token_key_deposit(id, record.kind)?;
@@ -1782,7 +1781,7 @@ impl EncryptedStore {
             record,
             true,
             AuditCtx::route_admin(AuditOp::Overwrite, actor),
-            crate::admin_approval::ApprovalGuard::EXEMPT.with_confirmed_flow_pins(flow_pins),
+            crate::admin_approval::ApprovalGuard::EXEMPT,
             SyncChangeReview::Person(items),
             default_provider_ids,
             LoginReplacement::default(),

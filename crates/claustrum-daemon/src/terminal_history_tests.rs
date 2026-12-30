@@ -163,7 +163,6 @@ async fn terminal_history_next_daemon_sends_an_offline_commit() {
         "offline-cli",
         ApprovalContext::Offline,
         None,
-        None,
     )
     .unwrap();
     let end = store.terminal_history_end().unwrap();

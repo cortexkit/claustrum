@@ -1523,7 +1523,6 @@ async fn program_place_operator_op_admits_only_the_local_desktop() {
         "offline-cli",
         credentials_core::admin_approval::ApprovalContext::Offline,
         None,
-        None,
     )
     .unwrap();
     let path = rig._root.join("backup-tool");

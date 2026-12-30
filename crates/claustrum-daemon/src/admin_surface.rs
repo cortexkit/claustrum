@@ -50,8 +50,8 @@ use credentials_core::store::secret_program_places::{
     ProgramPlaceUpdatePlan, ProgramPlaceUpdateTarget, SecretProgramPlaceOwner,
 };
 use credentials_core::store::{
-    flow_entries::FlowPinCarryPlan, parse_declared_grants, DeclaredGrantSet, EncryptedStore,
-    IncarnationFence, SettingsRefSet, ShownRevokeRequest, StoreOpError,
+    parse_declared_grants, DeclaredGrantSet, EncryptedStore, IncarnationFence, SettingsRefSet,
+    ShownRevokeRequest, StoreOpError,
 };
 use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
@@ -176,7 +176,7 @@ pub fn apply_unlocked(
     actor: &str,
     approval: ApprovalContext<'_>,
 ) -> Result<serde_json::Value, AdminApplyError> {
-    apply_unlocked_with_deposit_identity(store, op, actor, approval, None).map(|(result, _)| result)
+    apply_unlocked_with_deposit_identity(store, op, actor, approval).map(|(result, _)| result)
 }
 
 pub(crate) fn apply_unlocked_with_deposit_identity(
@@ -184,7 +184,6 @@ pub(crate) fn apply_unlocked_with_deposit_identity(
     op: AdminOpBody,
     actor: &str,
     approval: ApprovalContext<'_>,
-    confirmed_flow_pins: Option<&FlowPinCarryPlan>,
 ) -> Result<
     (
         serde_json::Value,
@@ -193,14 +192,8 @@ pub(crate) fn apply_unlocked_with_deposit_identity(
     AdminApplyError,
 > {
     validate_op(&op)?;
-    credentials_core::admin_ops::apply_with_deposit_identity_and_flow_pins(
-        store,
-        op,
-        actor,
-        approval,
-        confirmed_flow_pins,
-    )
-    .map_err(AdminApplyError::Store)
+    credentials_core::admin_ops::apply_with_deposit_identity(store, op, actor, approval)
+        .map_err(AdminApplyError::Store)
 }
 
 pub(crate) enum AdminDispatch {
@@ -407,7 +400,6 @@ pub(crate) struct DirectApproval {
     channel: u16,
     epoch: u32,
     effects: WideningEffects,
-    flow_pins: Option<FlowPinCarryPlan>,
     account_approval: Option<credentials_core::admin_ops::AccountApprovalPlan>,
 }
 
@@ -433,12 +425,12 @@ fn advisory_plan(
     Some(store.plan_admin_widening_with_flow_pins(op, &live, automations))
 }
 
-fn advisory_flow_pins(
+fn advisory_automation_count(
     store: &EncryptedStore,
     op: &AdminOpBody,
-) -> Result<Option<FlowPinCarryPlan>, StoreOpError> {
+) -> Result<usize, StoreOpError> {
     if let Some((id, record)) = op.flow_pin_replacement() {
-        return store.plan_flow_pin_carry(id, Some(record));
+        return store.count_automations_for_replacement(id, Some(record));
     }
     if let AdminOpBody::TransferAccept {
         from,
@@ -451,10 +443,10 @@ fn advisory_flow_pins(
             row.state == credentials_core::federation::IncomingTransferState::Pending
                 && row.kind == credentials_core::record::CredentialKind::ApiKey.as_str()
         }) {
-            return store.plan_flow_pin_carry(&row.credential_id, None);
+            return store.count_automations_for_replacement(&row.credential_id, None);
         }
     }
-    Ok(None)
+    Ok(0)
 }
 
 fn with_approval<T>(
@@ -479,13 +471,12 @@ struct RecordingApproval<'a> {
     binds: &'a AdminBinds,
     effects: Option<&'a WideningEffects>,
     op: &'a AdminOpBody,
-    flow_pins: Option<&'a FlowPinCarryPlan>,
 }
 
 impl RecordingApproval<'_> {
     fn write<T>(&self, write: impl FnOnce(ApprovalGuard<'_>) -> T) -> T {
         with_approval(self.binds, self.effects, |context| {
-            write(ApprovalGuard::for_op(self.op, context).with_confirmed_flow_pins(self.flow_pins))
+            write(ApprovalGuard::for_op(self.op, context))
         })
     }
 }
@@ -1777,16 +1768,10 @@ impl AdminSurface {
                 }
                 // Material is intentionally blank in a preview. Only the authenticated
                 // commit validates it, before any request for confirmation.
-                let pins = advisory_flow_pins(&store, &body).ok().flatten();
-                advisory_plan(
-                    &store,
-                    &binds,
-                    &body,
-                    pins.as_ref().map_or(0, FlowPinCarryPlan::count),
-                )
-                .and_then(|plan| plan.summary)
-                .map(|summary| question.unwrap_or(summary))
-                .or_else(|| pins.map(|pins| pins.summary()))
+                let automations = advisory_automation_count(&store, &body).unwrap_or_default();
+                advisory_plan(&store, &binds, &body, automations)
+                    .and_then(|plan| plan.summary)
+                    .map(|summary| question.unwrap_or(summary))
             })
             .await
             {
@@ -2045,13 +2030,8 @@ impl AdminSurface {
                     store.validate_charge_basis_target(credential_id, incarnation.as_deref())?;
                 }
             }
-            let pins = advisory_flow_pins(&store, &op)?;
-            let plan = advisory_plan(
-                &store,
-                &binds,
-                &op,
-                pins.as_ref().map_or(0, FlowPinCarryPlan::count),
-            );
+            let automations = advisory_automation_count(&store, &op)?;
+            let plan = advisory_plan(&store, &binds, &op, automations);
             // The write checks this set again, but a person must not confirm a change
             // that is then refused because the synced values were not reviewed.
             if let AdminOpBody::SetCategory {
@@ -2064,10 +2044,10 @@ impl AdminSurface {
                     store.check_credential_sync_change(credential_id, items.as_deref())?;
                 }
             }
-            Ok::<_, StoreOpError>((op, plan, pins, account_approval))
+            Ok::<_, StoreOpError>((op, plan, account_approval))
         })
         .await;
-        let (op, plan, mut flow_pins, account_approval) = match plan {
+        let (op, plan, account_approval) = match plan {
             Ok(Ok(value)) => value,
             Ok(Err(error)) => return Err(AdminPreparationFailure::Store(error)),
             Err(_) => {
@@ -2085,8 +2065,7 @@ impl AdminSurface {
         let summary = mandatory
             .as_ref()
             .and_then(|plan| plan.summary.clone())
-            .map(|summary| question.unwrap_or(summary))
-            .or_else(|| flow_pins.as_ref().map(FlowPinCarryPlan::summary));
+            .map(|summary| question.unwrap_or(summary));
         if let Some(plan) = &account_approval {
             if self.while_direct(channel, epoch, || ()).is_none() {
                 return Err(AdminPreparationFailure::Confirmation(
@@ -2111,16 +2090,11 @@ impl AdminSurface {
             answer.map_err(AdminPreparationFailure::Confirmation)?;
         } else if let Some(summary) = summary {
             let request = OperatorConfirmRequest::new(summary, channel, epoch);
-            match confirm_admin(self.desktop_confirmation(), request).await {
-                Ok(()) => {
-                    if let Some(plan) = mandatory {
-                        effects = plan.effects;
-                    }
-                }
-                Err(failure) if mandatory.is_some() => {
-                    return Err(AdminPreparationFailure::Confirmation(failure));
-                }
-                Err(_) => flow_pins = None,
+            confirm_admin(self.desktop_confirmation(), request)
+                .await
+                .map_err(AdminPreparationFailure::Confirmation)?;
+            if let Some(plan) = mandatory {
+                effects = plan.effects;
             }
         }
         Ok((
@@ -2129,7 +2103,6 @@ impl AdminSurface {
                 channel,
                 epoch,
                 effects,
-                flow_pins,
                 account_approval,
             },
         ))
@@ -2213,7 +2186,7 @@ impl AdminSurface {
         if op.requires_daemon() {
             let started = tokio::time::Instant::now();
             let budget = started + self.federation_budget;
-            let (op, approval, flow_pins) = match admission {
+            let (op, approval) = match admission {
                 AdminAdmission::Direct(approval)
                     if matches!(
                         op,
@@ -2229,7 +2202,7 @@ impl AdminSurface {
                     {
                         return AdminDispatch::Daemon(approval_unavailable("route_closed"));
                     }
-                    (op, None, None)
+                    (op, None)
                 }
                 AdminAdmission::Direct(approval) => {
                     let guard = if let Some(id) = op
@@ -2257,7 +2230,6 @@ impl AdminSurface {
                         channel,
                         epoch,
                         effects,
-                        flow_pins,
                         ..
                     } = approval;
                     let Some(worker) = self.while_direct(channel, epoch, || {
@@ -2272,7 +2244,7 @@ impl AdminSurface {
                         return AdminDispatch::Daemon(approval_unavailable("route_closed"));
                     };
                     match worker.await {
-                        Ok(Ok((op, effects))) => (op, Some(effects), flow_pins),
+                        Ok(Ok((op, effects))) => (op, Some(effects)),
                         Ok(Err(error)) => return AdminDispatch::Daemon(store_err(error)),
                         Err(_) => {
                             return AdminDispatch::Daemon(store_err(StoreOpError::Store(
@@ -2281,7 +2253,7 @@ impl AdminSurface {
                         }
                     }
                 }
-                AdminAdmission::Exempt(_) => (op, None, None),
+                AdminAdmission::Exempt(_) => (op, None),
                 AdminAdmission::OperatorConfirmed(approval, bind, epochs)
                     if matches!(
                         op,
@@ -2291,7 +2263,7 @@ impl AdminSurface {
                     if bind.while_live(epochs, || ()).is_none() {
                         return AdminDispatch::BindChanged;
                     }
-                    (op, Some(approval.effects), None)
+                    (op, Some(approval.effects))
                 }
                 AdminAdmission::OperatorConfirmed(..) | AdminAdmission::Phone(_) => {
                     return AdminDispatch::Daemon(refused(
@@ -2365,7 +2337,7 @@ impl AdminSurface {
                     }
                 }
                 other => {
-                    self.dispatch_federation(other, approval.as_ref(), flow_pins.as_ref(), budget)
+                    self.dispatch_federation(other, approval.as_ref(), budget)
                         .await
                 }
             });
@@ -2399,7 +2371,6 @@ impl AdminSurface {
         let outbound = self.home.outbound().cloned();
         let actor = actor.to_owned();
         let spawn = move |effects: Option<WideningEffects>,
-                          flow_pins: Option<FlowPinCarryPlan>,
                           incarnation: Option<String>,
                           terminal: bool,
                           account_approval: Option<
@@ -2429,7 +2400,6 @@ impl AdminSurface {
                             op,
                             actor,
                             context,
-                            flow_pins.as_ref(),
                             machine.as_deref(),
                         )
                         .map_err(AdminApplyError::Store)
@@ -2442,15 +2412,6 @@ impl AdminSurface {
                             IncarnationFence::expect(incarnation),
                         )
                         .map_err(AdminApplyError::Store)
-                    } else if let Some(flow_pins) = flow_pins.as_ref() {
-                        apply_unlocked_with_deposit_identity(
-                            &store,
-                            op,
-                            actor,
-                            context,
-                            Some(flow_pins),
-                        )
-                        .map(|(result, _)| result)
                     } else if let Some(machine) = machine.as_deref() {
                         credentials_core::admin_ops::apply_on_machine(
                             &store, op, actor, context, machine,
@@ -2489,24 +2450,18 @@ impl AdminSurface {
         };
         let worker = match admission {
             AdminAdmission::Exempt(Some((bind, epochs))) => {
-                match bind.while_live(epochs, || spawn(None, None, None, false, None)) {
+                match bind.while_live(epochs, || spawn(None, None, false, None)) {
                     Some(worker) => worker,
                     None => return AdminDispatch::BindChanged,
                 }
             }
-            AdminAdmission::Exempt(None) => spawn(None, None, None, false, None),
-            AdminAdmission::OperatorConfirmed(
-                DirectApproval {
-                    effects, flow_pins, ..
-                },
-                bind,
-                epochs,
-            ) => match bind.while_live(epochs, || {
-                spawn(Some(effects), flow_pins, None, false, None)
-            }) {
-                Some(worker) => worker,
-                None => return AdminDispatch::BindChanged,
-            },
+            AdminAdmission::Exempt(None) => spawn(None, None, false, None),
+            AdminAdmission::OperatorConfirmed(DirectApproval { effects, .. }, bind, epochs) => {
+                match bind.while_live(epochs, || spawn(Some(effects), None, false, None)) {
+                    Some(worker) => worker,
+                    None => return AdminDispatch::BindChanged,
+                }
+            }
             AdminAdmission::Phone(PhoneApproval {
                 channel,
                 epoch,
@@ -2516,7 +2471,7 @@ impl AdminSurface {
             }) => {
                 // A rebound phone route gets no write and no reply.
                 let live = crate::operator_admission::while_live(epochs, channel, epoch, || {
-                    spawn(Some(effects), None, incarnation, false, None)
+                    spawn(Some(effects), incarnation, false, None)
                 });
                 match live {
                     Some(worker) => worker,
@@ -2527,11 +2482,10 @@ impl AdminSurface {
                 channel,
                 epoch,
                 effects,
-                flow_pins,
                 account_approval,
             }) => {
                 let Some(worker) = self.while_direct(channel, epoch, || {
-                    spawn(Some(effects), flow_pins, None, true, account_approval)
+                    spawn(Some(effects), None, true, account_approval)
                 }) else {
                     return AdminDispatch::Daemon(approval_unavailable("route_closed"));
                 };
@@ -2688,7 +2642,6 @@ impl AdminSurface {
         &self,
         op: AdminOpBody,
         effects: Option<&WideningEffects>,
-        flow_pins: Option<&FlowPinCarryPlan>,
         budget: tokio::time::Instant,
     ) -> AdminOutcome {
         let store = self.engine.store();
@@ -2696,7 +2649,6 @@ impl AdminSurface {
             binds: &self.binds,
             effects,
             op: &op,
-            flow_pins,
         };
         match op.clone() {
             AdminOpBody::FederationSelfSet { member, .. } => {

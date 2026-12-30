@@ -1,7 +1,7 @@
 //! Checks writes that would let more callers use credentials or secrets.
 //! The transaction reads `terminal_widening` before making the change.
 
-use super::{flow_entries::FlowPinCarryPlan, DeclaredGrantSet, EncryptedStore, StoreOpError};
+use super::{DeclaredGrantSet, EncryptedStore, StoreOpError};
 use crate::{
     admin_ops::AdminOpBody,
     admin_widening::{WideningClass, WideningEffects},
@@ -28,14 +28,12 @@ pub enum ApprovalContext<'a> {
 #[derive(Clone, Copy)]
 pub struct ApprovalGuard<'a> {
     widening: Option<(&'a AdminOpBody, ApprovalContext<'a>)>,
-    flow_pins: Option<&'a FlowPinCarryPlan>,
     history: Option<super::terminal_history::Press>,
 }
 
 impl<'a> ApprovalGuard<'a> {
     pub const EXEMPT: Self = Self {
         widening: None,
-        flow_pins: None,
         history: None,
     };
 
@@ -46,7 +44,6 @@ impl<'a> ApprovalGuard<'a> {
         }
         Self {
             widening: Some((op, context)),
-            flow_pins: None,
             history: None,
         }
     }
@@ -61,16 +58,6 @@ impl<'a> ApprovalGuard<'a> {
 
     pub(crate) fn terminal_history(self) -> Option<super::terminal_history::Press> {
         self.history
-    }
-
-    /// Attach the snapshot only after the computer confirms carrying these pins.
-    pub fn with_confirmed_flow_pins(mut self, plan: Option<&'a FlowPinCarryPlan>) -> Self {
-        self.flow_pins = plan;
-        self
-    }
-
-    pub(super) fn confirmed_flow_pins(self) -> Option<&'a FlowPinCarryPlan> {
-        self.flow_pins
     }
 
     pub(super) fn check(

@@ -1,5 +1,11 @@
 use super::*;
+use crate::store::{
+    flow_entries::EntryFlowError, store_agent_secrets::approve_openai_automation, EntryFlowUse,
+    SyncResolve,
+};
+use crate::sync_seal::CREDENTIAL_LINEAGE_CAPABILITY;
 use crate::{store::taxonomy_tests::rig, sync_seal::PublicKey};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
@@ -50,6 +56,242 @@ fn pair() -> (Vault, Vault) {
         vault.sees(peer, &[ACCOUNT_ID_CAPABILITY]);
     }
     (a, b)
+}
+
+fn declare_lineage(vaults: &[&Vault]) {
+    for vault in vaults {
+        let mut features = Vec::new();
+        for peer in vaults.iter().filter(|peer| peer.box_id != vault.box_id) {
+            vault
+                .store
+                .record_verified_sync_target(&peer.target(), None, || true)
+                .unwrap();
+            features.push((
+                peer.box_id.clone(),
+                STREAM.into(),
+                vec![
+                    ACCOUNT_ID_CAPABILITY.into(),
+                    CREDENTIAL_LINEAGE_CAPABILITY.into(),
+                ],
+            ));
+        }
+        vault
+            .store
+            .record_sync_peer_features(features, || true)
+            .unwrap();
+    }
+}
+
+fn replace_openai(vault: &Vault, bytes: &str) -> Value {
+    let items = vault.store.sync_items_for("credential", OTHER).unwrap();
+    let (_, pins) = vault
+        .store
+        .replace_login_key_reviewed(
+            OTHER,
+            &record(bytes, None),
+            "fixture",
+            items.as_deref(),
+            &[],
+        )
+        .unwrap();
+    let mut reply = json!({});
+    pins.report(&mut reply);
+    reply
+}
+
+async fn automation_key(vault: &Vault, flow: &EntryFlowUse) -> Result<Vec<u8>, EntryFlowError> {
+    let reply = vault
+        .store
+        .use_flow_entry(flow, crate::catalog::PROVIDER_CATALOG, || 1_700_000_000_000)
+        .await?;
+    Ok(URL_SAFE_NO_PAD
+        .decode(reply["key_b64url"].as_str().unwrap())
+        .unwrap())
+}
+
+#[tokio::test]
+async fn credential_lineage_carries_on_both_vaults_when_a_peer_replaces_an_imported_key() {
+    let (a, b) = pair();
+    declare_lineage(&[&a, &b]);
+    a.create(OTHER, "original", None);
+    let a_flow = approve_openai_automation(&a.store);
+    let initial = a.send(&b).unwrap();
+    let origin = &initial["items"][0]["item_id"];
+    assert!(value(&initial, OTHER).get("lineage").is_none());
+    let b_flow = approve_openai_automation(&b.store);
+    assert_eq!(automation_key(&a, &a_flow).await.unwrap(), b"original");
+    assert_eq!(automation_key(&b, &b_flow).await.unwrap(), b"original");
+    let incarnation = a.store.credential_incarnation(OTHER).unwrap();
+
+    assert_eq!(
+        replace_openai(&b, "replacement"),
+        json!({"automations_kept":1})
+    );
+    assert_eq!(automation_key(&b, &b_flow).await.unwrap(), b"replacement");
+    let published = b.send(&a).unwrap();
+    assert_ne!(&published["items"][0]["item_id"], origin);
+    assert_eq!(&value(&published, OTHER)["lineage"], origin);
+    assert_eq!(automation_key(&a, &a_flow).await.unwrap(), b"replacement");
+    assert_eq!(a.store.credential_incarnation(OTHER).unwrap(), incarnation);
+    assert_eq!(
+        a.store
+            .read_audit(None)
+            .unwrap()
+            .iter()
+            .filter(|row| row.op == "flow_pins_carried")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn credential_lineage_does_not_carry_for_delete_and_create_in_one_list() {
+    let (a, b) = pair();
+    declare_lineage(&[&a, &b]);
+    a.create(OTHER, "original", None);
+    let a_flow = approve_openai_automation(&a.store);
+    let initial = a.send(&b).unwrap();
+    let b_flow = approve_openai_automation(&b.store);
+    assert_eq!(automation_key(&b, &b_flow).await.unwrap(), b"original");
+
+    let items = b.store.sync_items_for("credential", OTHER).unwrap();
+    b.store
+        .remove_audited_with_review(
+            OTHER,
+            AuditCtx::admin(AuditOp::Remove),
+            SyncChangeReview::Person(items.as_deref()),
+            IncarnationFence::NONE,
+        )
+        .unwrap();
+    b.create(OTHER, "different key", None);
+    assert_eq!(
+        automation_key(&b, &b_flow).await,
+        Err(EntryFlowError::CredentialReplaced)
+    );
+    let published = b.send(&a).unwrap();
+    assert!(published["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|note| note["item_id"] == initial["items"][0]["item_id"]));
+    assert!(value(&published, OTHER).get("lineage").is_none());
+    assert_eq!(
+        a.store.get(OTHER).unwrap().payload.expose(),
+        b"different key"
+    );
+    assert_eq!(
+        automation_key(&a, &a_flow).await,
+        Err(EntryFlowError::CredentialReplaced)
+    );
+}
+
+#[tokio::test]
+async fn credential_lineage_does_not_carry_when_an_independent_key_wins() {
+    let (a, b) = pair();
+    declare_lineage(&[&a, &b]);
+    a.create(OTHER, "first key", None);
+    b.create(OTHER, "independent key", None);
+    let flow = approve_openai_automation(&a.store);
+    let incoming = b.send(&a).unwrap();
+    assert_eq!(automation_key(&a, &flow).await.unwrap(), b"first key");
+    let items = a
+        .store
+        .sync_items_for("credential", OTHER)
+        .unwrap()
+        .unwrap();
+    a.store
+        .resolve_sync_candidate(
+            &SyncResolve {
+                id: format!("credential:{OTHER}"),
+                keep: incoming["items"][0]["item_id"].as_str().unwrap().into(),
+                candidates: Some(items),
+            },
+            "fixture",
+        )
+        .unwrap();
+    assert_eq!(
+        a.store.get(OTHER).unwrap().payload.expose(),
+        b"independent key"
+    );
+    assert_eq!(
+        automation_key(&a, &flow).await,
+        Err(EntryFlowError::CredentialReplaced)
+    );
+}
+
+#[tokio::test]
+async fn credential_lineage_can_skip_an_intermediate_value_but_not_a_deletion() {
+    for successor_first in [true, false] {
+        let (a, b) = pair();
+        let c = vault(63);
+        declare_lineage(&[&a, &b, &c]);
+        a.create(OTHER, "original", None);
+        let flow = approve_openai_automation(&a.store);
+        let first = a.send(&b).unwrap();
+        let origin = &first["items"][0]["item_id"];
+        replace_openai(&b, "intermediate");
+        let second = b.send(&c).unwrap();
+        assert_eq!(&value(&second, OTHER)["lineage"], origin);
+        replace_openai(&c, "successor");
+        c.send(&b).unwrap();
+        assert_eq!(b.store.get(OTHER).unwrap().payload.expose(), b"successor");
+
+        if successor_first {
+            let successor = c.send(&a).unwrap();
+            assert_eq!(&value(&successor, OTHER)["lineage"], origin);
+        }
+        // B has stopped sending its intermediate item. The note for A's item
+        // alone cannot tell A if it should wait for another value.
+        let notes = b.send(&a).unwrap();
+        assert_eq!(notes["items"], json!([]));
+        assert!(notes["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| &note["item_id"] == origin));
+        if successor_first {
+            assert_eq!(automation_key(&a, &flow).await.unwrap(), b"successor");
+        } else {
+            assert!(matches!(a.store.get(OTHER), Err(StoreOpError::NotFound)));
+            c.send(&a).unwrap();
+            assert_eq!(a.store.get(OTHER).unwrap().payload.expose(), b"successor");
+            assert_eq!(
+                automation_key(&a, &flow).await,
+                Err(EntryFlowError::CredentialReplaced)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn credential_lineage_is_omitted_for_older_peers_but_the_same_item_still_carries() {
+    let (a, b) = pair();
+    a.create(OTHER, "original", None);
+    let first = a.send(&b).unwrap();
+    let flow = approve_openai_automation(&b.store);
+    replace_openai(&a, "same item");
+    live::UNREADABLE_MEMBER.set(Some("lineage"));
+    let published = a.send(&b).unwrap();
+    live::UNREADABLE_MEMBER.set(None);
+    assert_eq!(
+        first["items"][0]["item_id"],
+        published["items"][0]["item_id"]
+    );
+    assert!(value(&published, OTHER).get("lineage").is_none());
+    assert_eq!(automation_key(&b, &flow).await.unwrap(), b"same item");
+
+    let a_flow = approve_openai_automation(&a.store);
+    replace_openai(&b, "new item on a peer");
+    let published = b.send(&a).unwrap();
+    assert!(value(&published, OTHER).get("lineage").is_none());
+    assert_eq!(
+        a.store.get(OTHER).unwrap().payload.expose(),
+        b"new item on a peer"
+    );
+    assert_eq!(
+        automation_key(&a, &a_flow).await,
+        Err(EntryFlowError::CredentialReplaced)
+    );
 }
 
 fn record(payload: &str, account_id: Option<&str>) -> VaultRecord {

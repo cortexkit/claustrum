@@ -89,14 +89,13 @@ pub(crate) fn applied_flow_rows(
     Ok(applied)
 }
 
-/// The rows of [`applied_flow_rows`], of every install, that let an automation use the key with
-/// exactly this pin. A row that is held, or whose key was replaced before, is left out: it needs
-/// a new approval, whatever happens to the key next.
+/// The applied rows of every install that still hold this pin, even if a changed
+/// destination prevents their use. Carrying the pin must not clear that hold.
 pub(crate) fn flow_rows_with_pin(
     tx: &FleetRecordTransaction<'_, '_>,
     pin: &EntryPin,
     now: u64,
-) -> rusqlite::Result<Vec<AppliedFlowRow>> {
+) -> rusqlite::Result<Vec<(AppliedFlowRow, bool)>> {
     if !tx.permission_mode_is_fleet()? || tx.computer_was_removed()? {
         return Ok(Vec::new());
     }
@@ -104,9 +103,13 @@ pub(crate) fn flow_rows_with_pin(
     if pinned.is_empty() {
         return Ok(Vec::new());
     }
-    let mut rows = applied_flow_rows(tx, None, None, now)?;
-    rows.retain(|row| pinned.contains(&(row.record_id.clone(), row.row_key.clone())));
-    Ok(rows)
+    Ok(applied_flow_rows(tx, None, None, now)?
+        .into_iter()
+        .filter_map(|row| {
+            let held = pinned.get(&(row.record_id.clone(), row.row_key.clone()))?;
+            Some((row, *held))
+        })
+        .collect())
 }
 
 /// The version and record id of the binding's applied record, if any. Off-target copies are

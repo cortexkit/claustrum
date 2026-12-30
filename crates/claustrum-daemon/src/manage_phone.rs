@@ -1,11 +1,10 @@
 //! `manage.*`: changes to this vault's own sign-ins and keys from a paired phone, or from
 //! the desktop app on another computer that is itself paired with this one.
 //!
-//! Each operation takes its Desktop counterpart's body without `v`, plus the row's
-//! `incarnation` the person acted on. The effect is the counterpart's own code through
-//! `AdminSurface::dispatch`; this layer adds the admission, the guards and one
-//! confirmation on the device that asked. Checks run in this order and the first failure
-//! answers:
+//! Each operation uses its Desktop counterpart's core checks and writes. This layer adds
+//! admission on the device that asked and, when needed, one confirmation on its route.
+//! Website edits are phone-only and use the secret edit checks after route admission.
+//! For the other operations, checks run in this order and the first failure answers:
 //!
 //! 1. the method is a `manage.*` name (the route dispatcher sends it here);
 //! 2. the caller is a paired phone or desktop app. The route dispatcher sends only their
@@ -29,8 +28,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
-use credentials_core::admin_ops::AdminOpBody;
+use credentials_core::admin_ops::{AdminOpBody, SecretEditArgs};
 use credentials_core::admin_widening::WideningEffects;
 use credentials_core::agent_secret::SecretError;
 use credentials_core::charge_basis::ChargeBasis;
@@ -67,6 +67,7 @@ pub(crate) const REVOKE_GRANT: &str = "manage.revoke_grant";
 pub(crate) const SYNC_RESOLVE: &str = "manage.sync_resolve";
 pub(crate) const SET_THIS_COMPUTER_ONLY: &str = "manage.set_this_computer_only";
 pub(crate) const SECRET_SET_THIS_COMPUTER_ONLY: &str = "manage.secret_set_this_computer_only";
+pub(crate) const SECRET_EDIT: &str = "manage.secret_edit";
 pub(crate) const SECRET_PROGRAM_CONFIRM: &str = "manage.secret_program_confirm";
 pub(crate) const SECRET_PROGRAM_REMOVE: &str = "manage.secret_program_remove";
 
@@ -78,6 +79,7 @@ pub(crate) const THIS_COMPUTER_ONLY_CAPABILITY: &str = "manage-this-computer-onl
 /// on that app's `connectors.list` rows. Program place changes are phone-only.
 pub(crate) const DESKTOP_CAPABILITY: &str = "manage-desktop/v1";
 
+/// Operations currently advertised in the manifest.
 pub(crate) const OPS: [&str; 12] = [
     LOGOUT,
     REMOVE,
@@ -93,10 +95,9 @@ pub(crate) const OPS: [&str; 12] = [
     SECRET_PROGRAM_REMOVE,
 ];
 
-/// Whether `method` is one of the paired devices' change operations. Every route that is
-/// not a paired phone or desktop app answers these with the uniform `not_found`.
+/// Whether `method` needs paired-device admission, including phone-only operations.
 pub(crate) fn is_op(method: &str) -> bool {
-    OPS.contains(&method)
+    method == SECRET_EDIT || OPS.contains(&method)
 }
 
 fn is_program_change(method: &str) -> bool {
@@ -205,7 +206,7 @@ pub(crate) fn serve<'a>(
     phone: &'a PhoneCaller,
     header: EnvelopeHeader,
     request: &'a crate::ReadRequest,
-    epochs: &'a RouteEpochMap,
+    epochs: &'a Arc<RouteEpochMap>,
 ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + 'a>> {
     Box::pin(async move {
         let route = Route {
@@ -221,13 +222,13 @@ pub(crate) fn serve<'a>(
 pub(crate) struct Route<'a> {
     pub(crate) channel: u16,
     pub(crate) epoch: u32,
-    pub(crate) epochs: &'a RouteEpochMap,
+    pub(crate) epochs: &'a Arc<RouteEpochMap>,
     /// Whether a phone or a desktop app opened the route.
     pub(crate) class: ApproverClass,
 }
 
 impl Route<'_> {
-    fn live(&self) -> bool {
+    pub(crate) fn live(&self) -> bool {
         while_live(self.epochs, self.channel, self.epoch, || ()).is_some()
     }
 }
@@ -295,7 +296,10 @@ async fn admit(
     params: &Value,
     (lookup, deadline): (impl Future<Output = RosterReply>, tokio::time::Instant),
 ) -> Result<(Change, Roster), Value> {
-    if !is_op(method) || (is_program_change(method) && phone.class != ApproverClass::Phone) {
+    if !is_op(method)
+        || ((is_program_change(method) || method == SECRET_EDIT)
+            && phone.class != ApproverClass::Phone)
+    {
         return Err(not_found());
     }
     let reply = tokio::time::timeout_at(deadline, lookup)
@@ -338,6 +342,7 @@ enum ChangeKind {
         items: Option<Vec<SyncResolveCandidate>>,
     },
     Mark(MarkChange),
+    SecretEdit(SecretEditArgs),
     Program(AdminSecretProgramOp),
     Grant(String),
     Resolve {
@@ -386,7 +391,8 @@ impl NeedsSync {
             | CLEAR_CONDITION
             | REVOKE_GRANT
             | SECRET_PROGRAM_CONFIRM
-            | SECRET_PROGRAM_REMOVE => Self::Never,
+            | SECRET_PROGRAM_REMOVE
+            | SECRET_EDIT => Self::Never,
             REMOVE | SET_PLAN | SET_CHARGE_BASIS => Self::ForSynced,
             SET_THIS_COMPUTER_ONLY | SECRET_SET_THIS_COMPUTER_ONLY => Self::ToShare,
             // The choice between versions of a synced key.
@@ -464,7 +470,11 @@ fn reviewed_set(sent: &Value) -> Option<Vec<SyncResolveCandidate>> {
 
 impl Change {
     fn parse(method: &str, params: &Value) -> Option<Self> {
-        let method = *OPS.iter().find(|op| **op == method)?;
+        let method = if method == SECRET_EDIT {
+            SECRET_EDIT
+        } else {
+            *OPS.iter().find(|op| **op == method)?
+        };
         let object = params.as_object()?;
         if federation::carries_bearer(params)
             || object.contains_key("v")
@@ -475,6 +485,27 @@ impl Change {
         let only = |keys: &[&str]| object.keys().all(|key| keys.contains(&key.as_str()));
         let text = |key: &str| object.get(key)?.as_str().map(str::to_owned);
         let kind = match method {
+            SECRET_EDIT => {
+                if !only(&[
+                    "edit_id",
+                    "name",
+                    "incarnation",
+                    "revision",
+                    "scope",
+                    "items",
+                ]) {
+                    return None;
+                }
+                let mut body = object.clone();
+                body.insert("v".into(), json!(1));
+                let mut edit: SecretEditArgs = decode_bounded(Value::Object(body))?;
+                edit.scope.as_ref()?;
+                // Like the mark operation, accept the set in the order the list shows it.
+                if let Some(items) = &mut edit.items {
+                    items.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
+                }
+                ChangeKind::SecretEdit(edit)
+            }
             SECRET_PROGRAM_CONFIRM | SECRET_PROGRAM_REMOVE => {
                 let mut body = object.clone();
                 let counterpart = if method == SECRET_PROGRAM_CONFIRM {
@@ -607,6 +638,9 @@ impl Change {
         let store = std::sync::Arc::clone(admin.manage_store());
         let actor = format!("operator_device:{}", phone.device().route_id());
         match self.kind {
+            ChangeKind::SecretEdit(edit) => {
+                Box::pin(admin.edit_secret_from_phone(edit, actor, route)).await
+            }
             ChangeKind::Program(op) => {
                 Box::pin(run_program_change(
                     admin,
@@ -1206,7 +1240,7 @@ fn home_elsewhere(home_member: &str) -> Value {
 
 /// Ask the person once, on the device that opened the route. `Err(None)` means the route was
 /// rebound while it waited.
-async fn confirm(
+pub(crate) async fn confirm(
     admin: &AdminSurface,
     route: &Route<'_>,
     method: &'static str,

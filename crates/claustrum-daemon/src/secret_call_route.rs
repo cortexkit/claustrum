@@ -5,7 +5,7 @@ use crate::{
     grant_revoke_wait::{pending_body, Deadline},
     read_surface::ReadSurface,
     secret_ports,
-    secret_use::{sender_call, NeedsCardLifetime, UseAnswer},
+    secret_use::{is_program_input, sender_call, NeedsCardLifetime, UseAnswer},
     supervisor_catalog::declares,
     ModuleError,
 };
@@ -60,6 +60,9 @@ pub(crate) async fn serve_secret_call(
     method: &str,
     params: &Value,
 ) -> Result<UseAnswer, ModuleError> {
+    if method == "secret.use" && is_program_input(params) {
+        return admin.serve_secret_program_input(principal, params).await;
+    }
     let route = match sender_call(method, principal, params) {
         Some(call) => surface.remote().route_secret_call(call).await,
         None => SecretRoute::Local,

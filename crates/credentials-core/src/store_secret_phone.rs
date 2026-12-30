@@ -992,6 +992,22 @@ impl EncryptedStore {
         )
     }
 
+    pub(in crate::store) fn open_replacement_material(
+        &self,
+        conn: &rusqlite::Connection,
+        sender: &[u8],
+        deposit: &PhoneDeposit,
+        aad: &[u8],
+    ) -> Result<agent_secret::SecretMaterial, SecretError> {
+        let record = self
+            .secret_deposit_record_conn(conn)
+            .map_err(deposit_key_error)?;
+        let pem = std::str::from_utf8(record.payload.expose())
+            .map_err(|_| SecretError::SecretSetupIncomplete)?;
+        crate::kem::parse_pkcs8_pem(pem).map_err(|_| SecretError::SecretSetupIncomplete)?;
+        open_deposit_material(pem, sender, deposit, aad)
+    }
+
     fn deposit_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1060,24 +1076,9 @@ impl EncryptedStore {
             return Ok(Err(SecretError::NotFound));
         }
         let pem = std::str::from_utf8(record.payload.expose()).expect("validated stored key");
-        let opened = match crate::kem::open_auth(
-            pem,
-            sender,
-            &d.enc,
-            &d.ciphertext,
-            agent_secret::DEPOSIT_INFO,
-            &aad,
-        ) {
-            Ok(bytes) => crate::secret::Secret::new(bytes),
-            Err(_) => return Ok(Err(SecretError::NotFound)),
-        };
-        let material = match agent_secret::decode_deposit_plaintext(d.scope.kind(), &opened)
-            .and_then(|material| {
-                agent_secret::validate_material_for_scope(&d.scope, &material)?;
-                Ok(material)
-            }) {
+        let material = match open_deposit_material(pem, sender, d, &aad) {
             Ok(m) => m,
-            Err(e) => return Ok(Err(e.into())),
+            Err(e) => return Ok(Err(e)),
         };
         if let Err(error) = agent_secret::validate_new_key(&d.name, &d.scope, &material) {
             return Ok(Err(error));
@@ -1144,6 +1145,27 @@ impl EncryptedStore {
         )?;
         Ok(Ok(json!({"status":"stored","incarnation":incarnation})))
     }
+}
+
+fn open_deposit_material(
+    pem: &str,
+    sender: &[u8],
+    deposit: &PhoneDeposit,
+    aad: &[u8],
+) -> Result<agent_secret::SecretMaterial, SecretError> {
+    let bytes = crate::kem::open_auth(
+        pem,
+        sender,
+        &deposit.enc,
+        &deposit.ciphertext,
+        agent_secret::DEPOSIT_INFO,
+        aad,
+    )
+    .map_err(|_| SecretError::NotFound)?;
+    let opened = crate::secret::Secret::new(bytes);
+    let material = agent_secret::decode_deposit_plaintext(deposit.scope.kind(), &opened)?;
+    agent_secret::validate_material_for_scope(&deposit.scope, &material)?;
+    Ok(material)
 }
 
 /// The deposit and approval keys stored for this device under this pairing.

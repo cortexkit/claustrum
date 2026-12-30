@@ -698,6 +698,30 @@ pub fn deposit_aad(
     Ok(out)
 }
 
+/// Bind a replacement to the same deposit fields as creation and to the reviewed row.
+/// The caller supplies reviewed items in ascending order of item ID.
+pub fn deposit_replace_aad<'a>(
+    deposit_id: &str,
+    member_id: &str,
+    name: &str,
+    scope: &SecretScope,
+    incarnation: &str,
+    revision: u64,
+    items: impl ExactSizeIterator<Item = (&'a str, u64)>,
+) -> Result<Vec<u8>, ValidationError> {
+    let mut out = Vec::new();
+    push_field(&mut out, b"claustrum/secret-deposit-replace/v1");
+    out.extend(deposit_aad(deposit_id, member_id, name, scope)?);
+    push_field(&mut out, incarnation.as_bytes());
+    push_field(&mut out, revision.to_string().as_bytes());
+    push_field(&mut out, items.len().to_string().as_bytes());
+    for (item_id, version) in items {
+        push_field(&mut out, item_id.as_bytes());
+        push_field(&mut out, version.to_string().as_bytes());
+    }
+    Ok(out)
+}
+
 pub fn deposit_plaintext(material: &SecretMaterial) -> Secret<Vec<u8>> {
     let mut out = Secret::new(Vec::new()).into_inner();
     push_field(&mut out, DEPOSIT_PLAINTEXT_TAG);

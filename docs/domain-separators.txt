@@ -37,6 +37,7 @@ crates/claustrum-model/src/agent_secret.rs ck-secret-use-envelope/v1 ck-secret-u
 crates/claustrum-model/src/agent_secret.rs ck-secret-use-statement/v1 ck-secret-use-statement/v1
 crates/claustrum-model/src/agent_secret.rs ck-secret-use-statement/v2 ck-secret-use-statement/v2
 crates/claustrum-model/src/agent_secret.rs ck-secret-use-statement/v3 ck-secret-use-statement/v3
+crates/claustrum-model/src/agent_secret.rs claustrum/secret-deposit-replace/v1 claustrum/secret-deposit-replace/v1
 crates/claustrum-model/src/agent_secret.rs cortexkit/claustrum/secret-deposit/v1 cortexkit/claustrum/secret-deposit/v1
 crates/claustrum-model/src/agent_secret_approval.rs ck-secret-local-use-statement/v1 ck-secret-local-use-statement/v1
 crates/claustrum-model/src/agent_secret_credential_flow.rs ck-secret-flow-connect-statement/v1 ck-secret-flow-connect-statement/v1

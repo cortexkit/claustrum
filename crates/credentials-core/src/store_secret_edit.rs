@@ -5,15 +5,18 @@ use super::secret_edit_init::{canonical_rules, mint_rule_id};
 use super::store_agent_secrets::{end_secret_permissions_tx, phone, serving_home_role_conn};
 use super::sync::{SyncChangeReview, SyncName};
 use super::{now_ms, rusqlite_err, EncryptedStore, StoreOpError, SyncResolveCandidate};
-use crate::agent_secret::{self, SecretMaterial, SecretScope, ValidationError};
+use crate::agent_secret::{self, SecretError, SecretMaterial, SecretScope, ValidationError};
 use crate::audit::{payload_fingerprint, AuditOp};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+#[path = "store_secret_deposit_replace.rs"]
+mod deposit;
 #[path = "store_secret_edit_rules.rs"]
 pub(in crate::store) mod rules;
+pub use deposit::{DepositReplaces, PhoneDepositReplacement};
 
 /// A checked caller's request. The caller identity is supplied separately by the route,
 /// not by the request, and the base64 material is never formatted for diagnostics.
@@ -41,6 +44,7 @@ pub struct SecretEditRow {
 #[derive(Debug)]
 pub enum SecretEditError {
     Store(StoreOpError),
+    Deposit(SecretError),
     InvalidParams,
     LimitExceeded,
     RowChanged { row: Option<Box<SecretEditRow>> },
@@ -50,6 +54,7 @@ impl std::fmt::Display for SecretEditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Store(error) => error.fmt(f),
+            Self::Deposit(error) => f.write_str(error.code()),
             Self::InvalidParams => f.write_str("invalid_params"),
             Self::LimitExceeded => f.write_str("limit_exceeded"),
             Self::RowChanged { .. } => f.write_str("row_changed"),
@@ -143,7 +148,51 @@ enum Checked {
     Pending(Box<CheckedEdit>),
 }
 
+struct EditTarget<'a> {
+    name: &'a str,
+    incarnation: &'a str,
+    revision: u64,
+    items: Option<&'a [SyncResolveCandidate]>,
+}
+
+struct EditReceipt<'a> {
+    caller: &'a str,
+    edit_id: &'a str,
+    request_mac: [u8; 32],
+}
+
+impl EditReceipt<'_> {
+    fn existing(&self, conn: &Connection) -> rusqlite::Result<Option<(bool, SecretEditReply)>> {
+        conn.query_row(
+            "SELECT request_mac, incarnation, revision FROM secret_edit_receipts WHERE caller=?1 AND edit_id=?2",
+            params![self.caller, self.edit_id],
+            |r| Ok((
+                self.request_mac.as_slice().ct_eq(&r.get::<_, Vec<u8>>(0)?).into(),
+                SecretEditReply {
+                    already_edited: true,
+                    incarnation: r.get(1)?,
+                    revision: super::get_sql_uint::<u64>(r, 2)?,
+                },
+            )),
+        ).optional()
+    }
+}
+
+enum EditInput<'a> {
+    Admin(&'a SecretEdit<'a>),
+    Deposit(deposit::DepositValue<'a>),
+}
+
 impl SecretEdit<'_> {
+    fn target(&self) -> EditTarget<'_> {
+        EditTarget {
+            name: self.name,
+            incarnation: self.incarnation,
+            revision: self.revision,
+            items: self.items,
+        }
+    }
+
     fn fingerprint(&self, key: &[u8; 32]) -> rusqlite::Result<[u8; 32]> {
         let fields = serde_json::to_vec(&(
             1,
@@ -232,7 +281,9 @@ impl EncryptedStore {
             match self.check_secret_edit(tx, edit, caller, request_mac, Some(review))? {
                 Err(refusal) => Ok(Err(refusal)),
                 Ok(Checked::Complete(reply)) => Ok(Ok(reply)),
-                Ok(Checked::Pending(checked)) => self.write_secret_edit(tx, edit, caller, *checked),
+                Ok(Checked::Pending(checked)) => {
+                    self.write_secret_edit(tx, &edit.target(), *checked)
+                }
             }
         };
         if review.unchanged() {
@@ -257,13 +308,14 @@ impl EncryptedStore {
         if !super::secret_edit_init::initialized(conn)? {
             return Err(rusqlite_err("secret edit metadata is not initialized"));
         }
-        if let Some((saved_mac, incarnation, revision)) = conn.query_row(
-            "SELECT request_mac, incarnation, revision FROM secret_edit_receipts WHERE caller=?1 AND edit_id=?2",
-            params![caller, edit.edit_id],
-            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get(1)?, super::get_sql_uint::<u64>(r, 2)?)),
-        ).optional()? {
-            return Ok(if request_mac.as_slice().ct_eq(&saved_mac).into() {
-                Ok(Checked::Complete(SecretEditReply { already_edited: true, incarnation, revision }))
+        let receipt = EditReceipt {
+            caller,
+            edit_id: edit.edit_id,
+            request_mac,
+        };
+        if let Some((matches, reply)) = receipt.existing(conn)? {
+            return Ok(if matches {
+                Ok(Checked::Complete(reply))
             } else {
                 Err(SecretEditError::InvalidParams)
             });
@@ -271,25 +323,31 @@ impl EncryptedStore {
         if let Err(refusal) = edit.validate_shape() {
             return Ok(Err(refusal));
         }
-        if review.is_some_and(|review| {
-            review.caller != caller
-                || review.edit_id != edit.edit_id
-                || !bool::from(review.request_mac.ct_eq(&request_mac))
-        }) {
-            return Ok(Err(SecretEditError::InvalidParams));
-        }
-        self.check_secret_edit_row(conn, edit, caller, request_mac, review)
+        self.check_secret_edit_row(
+            conn,
+            &edit.target(),
+            EditInput::Admin(edit),
+            receipt,
+            review,
+        )
     }
 
     fn check_secret_edit_row(
         &self,
         conn: &Connection,
-        edit: &SecretEdit<'_>,
-        caller: &str,
-        request_mac: [u8; 32],
+        target: &EditTarget<'_>,
+        input: EditInput<'_>,
+        receipt: EditReceipt<'_>,
         review: Option<&SecretEditReview>,
     ) -> rusqlite::Result<Result<Checked, SecretEditError>> {
-        let Some((row, old_material)) = self.read_secret_edit_row(conn, edit.name)? else {
+        if review.is_some_and(|review| {
+            review.caller != receipt.caller
+                || review.edit_id != receipt.edit_id
+                || !bool::from(review.request_mac.ct_eq(&receipt.request_mac))
+        }) {
+            return Ok(Err(SecretEditError::InvalidParams));
+        }
+        let Some((row, old_material)) = self.read_secret_edit_row(conn, target.name)? else {
             let error = if review.is_some() {
                 SecretEditError::RowChanged { row: None }
             } else {
@@ -297,25 +355,32 @@ impl EncryptedStore {
             };
             return Ok(Err(error));
         };
-        if row.incarnation != edit.incarnation
-            || row.revision != edit.revision
+        if row.incarnation != target.incarnation
+            || row.revision != target.revision
+            || matches!(&input, EditInput::Deposit(value) if value.scope != row.scope)
             || review.is_some_and(|review| review.row != row)
         {
             return Ok(Err(SecretEditError::RowChanged {
                 row: Some(Box::new(row)),
             }));
         }
-        let name = SyncName::Secret(edit.name);
-        if let Some(refusal) = super::sync::replacement::refusal(conn, edit.name)? {
+        let name = SyncName::Secret(target.name);
+        if let Some(refusal) = super::sync::replacement::refusal(conn, target.name)? {
             return Ok(Err(refusal.into()));
         }
-        if let Err(refusal) = SyncChangeReview::Person(edit.items).check(self, conn, name)? {
+        if let Err(refusal) = SyncChangeReview::Person(target.items).check(self, conn, name)? {
             return Ok(Err(refusal.into()));
         }
         if let Err(refusal) = serving_home_role_conn(conn).local_create_allowed() {
             return Ok(Err(refusal.into()));
         }
-        let (scope, replacement) = match edit_contents(edit, &row.scope) {
+        let contents = match input {
+            EditInput::Admin(edit) => edit_contents(edit, &row.scope),
+            EditInput::Deposit(value) => value
+                .open(self, conn)
+                .map(|material| (value.scope, Some(material))),
+        };
+        let (scope, replacement) = match contents {
             Ok(contents) => contents,
             Err(error) => return Ok(Err(error)),
         };
@@ -325,7 +390,7 @@ impl EncryptedStore {
             (!added.is_empty()).then(|| added.iter().any(SecretScope::names_port_or_address));
         if let Some(refusal) = self.secret_write_scope_refusal(
             conn,
-            edit.name,
+            target.name,
             &scope,
             replacement.as_ref(),
             added_ports,
@@ -339,9 +404,9 @@ impl EncryptedStore {
             removed,
             replaces_value: replacement.is_some(),
             synced: self.has_live_sync_items(conn, name)?,
-            request_mac,
-            caller: caller.to_owned(),
-            edit_id: edit.edit_id.to_owned(),
+            request_mac: receipt.request_mac,
+            caller: receipt.caller.to_owned(),
+            edit_id: receipt.edit_id.to_owned(),
         };
         if review.is_some_and(|review| !review.matches(&current)) {
             return Ok(Err(SecretEditError::RowChanged {
@@ -394,8 +459,7 @@ impl EncryptedStore {
     fn write_secret_edit(
         &self,
         tx: &Transaction<'_>,
-        edit: &SecretEdit<'_>,
-        caller: &str,
+        target: &EditTarget<'_>,
         checked: CheckedEdit,
     ) -> rusqlite::Result<Result<SecretEditReply, SecretEditError>> {
         let unchanged = checked.review.unchanged();
@@ -407,8 +471,8 @@ impl EncryptedStore {
         let (incarnation, revision) = if unchanged {
             (review.row.incarnation, review.row.revision)
         } else {
-            let name = SyncName::Secret(edit.name);
-            if let Err(refusal) = SyncChangeReview::Person(edit.items).prepare(self, tx, name)? {
+            let name = SyncName::Secret(target.name);
+            if let Err(refusal) = SyncChangeReview::Person(target.items).prepare(self, tx, name)? {
                 return Ok(Err(refusal.into()));
             }
             let sync = self.sync_local_before_tx(tx, name)?;
@@ -420,8 +484,8 @@ impl EncryptedStore {
                 tx,
                 &self.audit_key,
                 AuditOp::SecretEdit,
-                Some(format!("secret|{}", edit.name)),
-                caller,
+                Some(format!("secret|{}", target.name)),
+                &review.caller,
                 &[new_incarnation.as_bytes(), &revision.to_le_bytes()],
             )?;
             (new_incarnation, revision)
@@ -430,8 +494,8 @@ impl EncryptedStore {
             "INSERT INTO secret_edit_receipts (caller, edit_id, request_mac, incarnation, revision)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
-                caller,
-                edit.edit_id,
+                review.caller,
+                review.edit_id,
                 &review.request_mac[..],
                 incarnation,
                 super::sql_i64(revision)?

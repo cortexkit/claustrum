@@ -211,6 +211,75 @@ fn a_vault_that_does_not_declare_ports_gets_everything_but_them() {
 }
 
 #[test]
+fn phone_lists_sync_and_waiting_computers_for_a_program_only_key() {
+    use crate::store::store_agent_secrets::PhoneOperation;
+
+    const OLD: &str = "44444444444444444444444444444444";
+    const OLD_STREAM: &str = "5555555555555555555555555555555555555555555555555555555555555555";
+    const PHONE: &str = "66666666666666666666666666666666";
+    const ITEM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let (_root, store, key) = setup("phone-sync-program-only");
+    let target = SyncWriteTarget {
+        fingerprint: OLD,
+        stream_key: OLD_STREAM,
+        box_id: OLD,
+        key: &key,
+    };
+    store
+        .record_verified_sync_target(&target, None, || true)
+        .unwrap();
+    store
+        .record_sync_peer_features(
+            vec![
+                (PEER.into(), STREAM.into(), vec!["program-input/v1".into()]),
+                (OLD.into(), OLD_STREAM.into(), vec![]),
+            ],
+            || true,
+        )
+        .unwrap();
+    assert_eq!(
+        receive(
+            &store,
+            incoming(
+                json!([item(ITEM, "backup", json!({"rules":[]}))]),
+                json!([])
+            ),
+            1
+        ),
+        SyncApplyOutcome::Applied
+    );
+
+    let sender = crate::kem::generate_key().unwrap();
+    let (deposit_pub, _) = crate::kem::public_half(&sender).unwrap();
+    let signer = p256::ecdsa::SigningKey::from_bytes((&[7u8; 32]).into()).unwrap();
+    let approval_pub = signer
+        .verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let run = |op| {
+        store
+            .secret_phone_operation(PHONE, Some("pair-A"), 1_000, &op, || true, || 1_000)
+            .unwrap()
+    };
+    assert_eq!(
+        run(PhoneOperation::Register {
+            deposit_pub,
+            approval_pub
+        }),
+        json!({"status":"stored"})
+    );
+    let reply = run(PhoneOperation::List);
+    let row = &reply["program_secrets"][0];
+    assert_eq!(row["name"], "backup");
+    assert_eq!(row["sync"]["items"][0]["item_id"], ITEM);
+    assert_eq!(
+        row["waiting_computers"],
+        json!([format!("fed-computer:{OLD}")])
+    );
+}
+
+#[test]
 fn program_only_keys_wait_for_program_input_without_syncing_places() {
     let (root, sender, key) = setup("sync-program-input-sender");
     let (_receiver_root, receiver, _) = setup("sync-program-input-receiver");

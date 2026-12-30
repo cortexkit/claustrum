@@ -11,6 +11,9 @@ Each file contains the vault route identity, the request, and the stand-in's rep
 - `removed-overflow.json`: revoking an enrolled plugin ends 66 permissions; the report
   includes the first 64 rows from the permissions list and `more: 2`.
 
+The rows are those of the permissions list, except that `scope_label` names the credential
+or group in place of "this credential", because the text stands alone in the history.
+
 The vault has no terminal operation that gives a secret grant and replaces a narrower
 one; the examples do not invent an operation or record an answer to an Approvals card.
 

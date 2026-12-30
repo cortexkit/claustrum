@@ -43,7 +43,12 @@ fn terminal_history_only_records_transitions_in_the_permissions_list() {
     assert_eq!(command(&store, create()).unwrap()["grant_created"], false);
     let end = store.terminal_history_end().unwrap();
     assert_ne!(end, 0, "offline grant did not queue its history report");
-    let listed = store.secret_permissions_list(None, now_ms()).unwrap()["grants"].clone();
+    let mut listed = store.secret_permissions_list(None, now_ms()).unwrap()["grants"].clone();
+    assert_eq!(
+        listed[0]["scope_label"],
+        "can read the secret of this credential"
+    );
+    listed[0]["scope_label"] = json!("can read the secret of apikey:openai:notes");
     let (seq, given) = store
         .next_terminal_report(Kind::Given, 0, end)
         .unwrap()
@@ -197,4 +202,41 @@ fn terminal_history_caps_rows_and_wire_bytes_and_keeps_scope_of_omissions() {
     let overflow = render(vec![widest(bytes + 1), row()]);
     assert_eq!(overflow["more"], 1);
     assert!(size(overflow) <= 1_310_720);
+}
+
+#[test]
+fn terminal_history_names_what_a_permission_is_about() {
+    let named = |id: &str, subject: &str, label: &str| {
+        let mut row = json!({"id": id, "subject_label": subject, "scope_label": label});
+        name_subject(&mut row);
+        assert_eq!(row["subject_label"], subject);
+        row["scope_label"].as_str().unwrap().to_owned()
+    };
+    for (subject, label, expected) in [
+        (
+            "oauth:anthropic:work",
+            "can see this account and its plan, but not its secret",
+            "can see the account and plan of oauth:anthropic:work, but not its secret",
+        ),
+        (
+            "signing:notes",
+            "can sign with this credential",
+            "can sign with signing:notes",
+        ),
+        (
+            "Web search keys",
+            "can store browser sign-ins in this group, which currently contains 2 credentials",
+            "can store browser sign-ins in “Web search keys”, which currently contains 2 credentials",
+        ),
+        (
+            "github_app:notes",
+            "can get GitHub tokens limited to what you allowed this bot",
+            "can get GitHub tokens limited to what you allowed github_app:notes",
+        ),
+    ] {
+        assert_eq!(named("cg_1", subject, label), expected);
+    }
+    // A saved key's text already names it, and a person can have put any words into that name.
+    let text = "may use “this credential” for sign-ins";
+    assert_eq!(named("sg_1", "this credential", text), text);
 }

@@ -5774,7 +5774,9 @@ It sends `pressed: "command_line"` and `by: {"place":"this_computer"}`. It adds
 One command reports up to 64 rows of each kind with a `more` count for omissions.
 The whole call is limited to 1,310,720 bytes.
 Local given rows come from `permissions.list` after the change, removed rows from
-before it. Narrowing or ending one record behind a permission that remains listed
+before it. Only their `scope_label` differs: for a credential permission it names the
+credential or group where the list says "this credential" or "this group", because the
+text stands alone in the history. Narrowing or ending one record behind a permission that remains listed
 does not report that permission as removed. For a terminal revoke of a remote
 secret grant not listed here, the vault uses the grant id and its known permission
 wording, without naming the other computer. A report with `scope: "all_computers"`

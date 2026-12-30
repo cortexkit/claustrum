@@ -68,17 +68,17 @@ impl Press {
         tx: &Transaction<'_>,
         kind: Kind,
         now: i64,
-        rows: Vec<Value>,
+        mut rows: Vec<Value>,
         remote: bool,
     ) -> rusqlite::Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
+        rows.iter_mut().for_each(name_subject);
         let id = crate::enrollment::mint_hex_32()
             .map_err(|_| super::rusqlite_err("terminal history id unavailable"))?;
         let Some(params) = report_params(&id, kind, now, self.verified, rows, remote) else {
-            // A row that cannot fit even by itself cannot be sent without changing
-            // the text from the permissions list.
+            // Not even one row fits, and a shortened text could say something else.
             return Ok(());
         };
         tx.execute(
@@ -91,6 +91,27 @@ impl Press {
         prune(tx, now)?;
         Ok(())
     }
+}
+
+/// The permissions list shows a credential or group above its permissions, so its texts say
+/// "this credential". In the history that text stands alone, as the title of an entry.
+fn name_subject(row: &mut Value) {
+    if !row["id"].as_str().is_some_and(|id| id.starts_with("cg_")) {
+        return;
+    }
+    let (Some(label), Some(subject)) = (row["scope_label"].as_str(), row["subject_label"].as_str())
+    else {
+        return;
+    };
+    let named = label
+        .replace(
+            "see this account and its plan",
+            &format!("see the account and plan of {subject}"),
+        )
+        .replace("this credential", subject)
+        .replace("in this group", &format!("in “{subject}”"))
+        .replace("this bot", subject);
+    row["scope_label"] = json!(named);
 }
 
 fn report_params(

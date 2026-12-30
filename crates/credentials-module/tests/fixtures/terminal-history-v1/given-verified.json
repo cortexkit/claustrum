@@ -26,7 +26,7 @@
               "id": "cg_d681ac811c86a612db28b920e994bd89b6302caa5d36443ea86f5ecaff964a70",
               "module": "claustrum",
               "scope": "read",
-              "scope_label": "can read the secret of this credential",
+              "scope_label": "can read the secret of apikey:openai:checked-notes",
               "subject_label": "apikey:openai:checked-notes"
             }
           ],

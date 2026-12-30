@@ -36,6 +36,18 @@ async fn admin(rig: &Rig, op: Value) -> Value {
     reply["result"].clone()
 }
 
+/// The listed rows as the history gets them: each text names its credential.
+fn named(mut rows: Value) -> Value {
+    for row in rows.as_array_mut().unwrap() {
+        assert_eq!(row["scope_label"], "can read the secret of this credential");
+        row["scope_label"] = json!(format!(
+            "can read the secret of {}",
+            row["subject_label"].as_str().unwrap()
+        ));
+    }
+    rows
+}
+
 fn catalog(caps: &[&str], complete: bool) -> Value {
     json!({"catalog_complete":complete,
         "modules":[{"module_id":"cingulate", "capabilities":{"provides":caps}}]})
@@ -247,7 +259,7 @@ async fn terminal_history_plugin_approval_records_new_rows_not_grants_it_kept() 
         .iter()
         .find(|row| row["subject_label"] == new)
         .unwrap();
-    assert_eq!(given["rows"], json!([new_row]));
+    assert_eq!(given["rows"], named(json!([new_row])));
     assert_eq!(given["rows"][0]["holder"]["label"], "Notes plugin");
 }
 
@@ -316,6 +328,7 @@ async fn terminal_history_records_the_production_sender_samples() {
         .secret_permissions_list(None, crate::secret_phone::wall_now_ms())
         .unwrap()["grants"]
         .clone();
+    let before = named(before);
     admin(&rig, grant(relaxed, true)).await;
     assert!(confirmer.requests.lock().unwrap().is_empty());
     rig.store
@@ -371,7 +384,7 @@ async fn terminal_history_records_the_production_sender_samples() {
         .filter(|row| row["holder"]["name"] == "notes-plugin")
         .take(64)
         .collect::<Vec<_>>();
-    assert_eq!(params(3)["rows"], json!(rows));
+    assert_eq!(params(3)["rows"], named(json!(rows)));
     assert_eq!(rig.store.terminal_history_end().unwrap(), 0);
 
     check_samples(&[

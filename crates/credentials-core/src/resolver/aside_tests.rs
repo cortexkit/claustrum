@@ -197,6 +197,40 @@ fn a_vault_whose_custody_changes_during_key_copy_stays_and_the_copy_is_removed()
 }
 
 #[test]
+fn a_conflicting_record_in_the_aside_keeps_both_key_copies() {
+    let root = TestTempDir::new("aside-conflicting-record");
+    let source = KeySource::Keychain;
+    let vault = vault(&root, &source);
+    let aside = aside_folder(&vault, DATE);
+    let record = aside.join("key-source");
+    let replacement = b"version:1\nsecret-service\n";
+    let stores = Stores::new(&[]);
+    let current = stores.put(&source, &vault, KeySlot::Current, 1);
+    let next = stores.put(&source, &vault, KeySlot::Next, 2);
+    let backends = |source: &KeySource| -> Box<dyn MasterKeyStore> {
+        Box::new(ChangeOnCopy {
+            inner: stores.backend(source),
+            record: record.clone(),
+            replacement: replacement.to_vec(),
+        })
+    };
+
+    let result = set_key_aside_with(&Custody::read(&vault, &root), DATE, "macos", &backends);
+
+    assert!(
+        matches!(result, Err(MasterKeyError::KeySourceConflict { .. })),
+        "{result:?}"
+    );
+    assert_eq!(fs::read(&record).unwrap(), replacement);
+    for folder in [&vault, &aside] {
+        assert_eq!(
+            key_ids(stores.backend(&source).as_ref(), folder).unwrap(),
+            [current, next]
+        );
+    }
+}
+
+#[test]
 fn a_shut_keyring_does_not_hold_a_vault_that_does_not_use_it() {
     let root = TestTempDir::new("aside-shut-keyring");
     let source = KeySource::SystemCredential;
@@ -208,6 +242,27 @@ fn a_shut_keyring_does_not_hold_a_vault_that_does_not_use_it() {
     let aside =
         set_vault_aside_with(&custody, DATE, lease(&vault), false, "linux", &backends).unwrap();
     assert!(opens(&stores, &aside));
+}
+
+#[test]
+fn the_move_honors_a_backend_recorded_since_the_first_read() {
+    let root = TestTempDir::new("aside-newly-recorded-backend");
+    let vault = vault(&root, &KeySource::SystemCredential);
+    let record = vault.join("key-source");
+    fs::remove_file(&record).unwrap();
+    let custody = Custody::read(&vault, &root);
+    let stores = Stores::new(&[("secret-service", Fails::Load)]);
+    let backends = |source: &KeySource| stores.backend(source);
+    source_record::record_source(&vault, &KeySource::SecretService).unwrap();
+
+    let result = set_vault_aside_with(&custody, DATE, lease(&vault), false, "linux", &backends);
+
+    assert!(
+        matches!(result, Err(MasterKeyError::NativeStoreUnavailable { .. })),
+        "{result:?}"
+    );
+    assert!(vault.join("store.db").is_file());
+    assert_eq!(names(&root), ["claustrum"]);
 }
 
 #[test]
@@ -234,6 +289,46 @@ fn a_move_stopped_before_the_old_key_was_removed_is_finished_later() {
     stores.put(&source, &vault, KeySlot::Current, 7);
     finish_setting_aside_with(&custody, "linux", &backends).unwrap();
     assert_eq!(stores.keys.borrow().len(), 2);
+}
+
+#[test]
+fn clearing_the_original_keys_requires_the_copy_check_for_each_slot() {
+    let root = TestTempDir::new("aside-check-before-clear");
+    let vault = vault(&root, &KeySource::Keychain);
+    let custody = Custody::read(&vault, &root);
+    let stores = Stores::new(&[]);
+    stores.put(&KeySource::Keychain, &vault, KeySlot::Current, 1);
+    let next = stores.put(&KeySource::Keychain, &vault, KeySlot::Next, 2);
+    let backend = stores.backend(&KeySource::Keychain);
+
+    let result = clear(
+        &custody,
+        &[KeySource::Keychain],
+        &|source| stores.backend(source),
+        || {
+            // Simulate the copy check failing after the first original slot is cleared.
+            if backend.load_slot(&vault, KeySlot::Current)?.is_none() {
+                return Err(MasterKeyError::KeySourceInvalid("the copy changed".into()));
+            }
+            Ok(())
+        },
+    );
+
+    assert!(
+        matches!(result, Err(MasterKeyError::KeySourceInvalid(reason)) if reason == "the copy changed")
+    );
+    assert!(backend
+        .load_slot(&vault, KeySlot::Current)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        backend
+            .load_slot(&vault, KeySlot::Next)
+            .unwrap()
+            .unwrap()
+            .key_id(),
+        next
+    );
 }
 
 #[test]

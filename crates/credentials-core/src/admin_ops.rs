@@ -2454,23 +2454,12 @@ pub fn apply_with_deposit_identity(
     actor: &str,
     context: ApprovalContext<'_>,
 ) -> Result<(serde_json::Value, Option<crate::record::RecordIdentity>), StoreOpError> {
-    apply_with_deposit_identity_and_flow_pins(store, op, actor, context, None)
-}
-
-pub fn apply_with_deposit_identity_and_flow_pins(
-    store: &EncryptedStore,
-    op: AdminOpBody,
-    actor: &str,
-    context: ApprovalContext<'_>,
-    confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
-) -> Result<(serde_json::Value, Option<crate::record::RecordIdentity>), StoreOpError> {
     let mut identity = None;
     let result = apply_inner(
         store,
         op,
         actor,
         context,
-        confirmed_flow_pins,
         &mut identity,
         ApplyRuntime::default(),
     )?;
@@ -2492,7 +2481,7 @@ pub fn apply_with_confirmed_account_approval(
         account_approval: Some(&plan),
         ..ApplyRuntime::default()
     };
-    apply_inner(store, op, actor, context, None, &mut None, runtime)
+    apply_inner(store, op, actor, context, &mut None, runtime)
 }
 
 /// Apply a paired-device change: the row ops (`logout`, `remove`, `reactivate`,
@@ -2510,7 +2499,7 @@ pub fn apply_fenced(
         fence,
         ..ApplyRuntime::default()
     };
-    apply_inner(store, op, actor, context, None, &mut None, runtime)
+    apply_inner(store, op, actor, context, &mut None, runtime)
 }
 
 /// Caller context that is not part of the authenticated request body.
@@ -2537,7 +2526,7 @@ pub fn apply_on_machine(
         machine: Some(machine),
         ..ApplyRuntime::default()
     };
-    apply_inner(store, op, actor, context, None, &mut None, runtime)
+    apply_inner(store, op, actor, context, &mut None, runtime)
 }
 
 /// Apply an authenticated terminal command, online or holding the offline write lease.
@@ -2547,7 +2536,6 @@ pub fn apply_terminal(
     op: AdminOpBody,
     actor: &str,
     context: ApprovalContext<'_>,
-    confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
     machine: Option<&str>,
 ) -> Result<serde_json::Value, StoreOpError> {
     let runtime = ApplyRuntime {
@@ -2555,15 +2543,7 @@ pub fn apply_terminal(
         terminal: true,
         ..ApplyRuntime::default()
     };
-    apply_inner(
-        store,
-        op,
-        actor,
-        context,
-        confirmed_flow_pins,
-        &mut None,
-        runtime,
-    )
+    apply_inner(store, op, actor, context, &mut None, runtime)
 }
 
 impl AdminOpBody {
@@ -2929,24 +2909,16 @@ fn apply_inner(
     op: AdminOpBody,
     actor: &str,
     context: ApprovalContext<'_>,
-    confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
     runtime: ApplyRuntime<'_>,
 ) -> Result<serde_json::Value, StoreOpError> {
     let deposited = op.deposited_id().map(str::to_owned);
-    apply_op(
-        store,
-        op,
-        actor,
-        context,
-        confirmed_flow_pins,
-        deposit_identity,
-        runtime,
+    apply_op(store, op, actor, context, deposit_identity, runtime).map_err(
+        |error| match deposited {
+            Some(id) => store.name_shared_copy(&id, error),
+            None => error,
+        },
     )
-    .map_err(|error| match deposited {
-        Some(id) => store.name_shared_copy(&id, error),
-        None => error,
-    })
 }
 
 fn operator_signing_snapshot(
@@ -2980,7 +2952,6 @@ fn apply_op(
     op: AdminOpBody,
     actor: &str,
     context: ApprovalContext<'_>,
-    confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
     deposit_identity: &mut Option<crate::record::RecordIdentity>,
     runtime: ApplyRuntime<'_>,
 ) -> Result<serde_json::Value, StoreOpError> {
@@ -3020,7 +2991,6 @@ fn apply_op(
         .map_or(ApprovalGuard::EXEMPT, |op| {
             ApprovalGuard::for_op(op, context)
         })
-        .with_confirmed_flow_pins(confirmed_flow_pins)
         .with_terminal_history(terminal.then_some(crate::store::terminal_history::Press {
             // Direct admission supplies effects only after the vault checked the person
             // for this operation. An empty plan and an offline lease are not checks.

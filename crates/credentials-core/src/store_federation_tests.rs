@@ -4210,7 +4210,7 @@ fn incarnation_transfer_acceptance_creates_then_preserves_row_identity() {
 }
 
 #[test]
-fn flow_entry_incoming_transfer_replacement_marks_a_pin_in_the_same_transaction() {
+fn flow_entry_incoming_transfer_replacement_carries_the_pin_in_the_same_transaction() {
     let (_root, store) = rig("federation-entry-pin", 231);
     let original = acceptance(TRANSFER_ID, 5, vec![]);
     let id = &original.credential_id;
@@ -4223,16 +4223,26 @@ fn flow_entry_incoming_transfer_replacement_marks_a_pin_in_the_same_transaction(
         tx.execute("INSERT INTO flow_connect_bindings(provider,connect_ref,credential_id,incarnation,fingerprint) VALUES('openai','card',?1,?2,?3)", rusqlite::params![id, pin.incarnation, pin.fingerprint])?;
         Ok(())
     }).unwrap();
-    let is_replaced = || {
+    let binding = || {
         store
             .store
             .with_conn(|conn| {
-                conn.query_row("SELECT replaced FROM flow_connect_bindings", [], |r| {
-                    r.get::<_, bool>(0)
-                })
+                conn.query_row(
+                    "SELECT incarnation, fingerprint, replaced FROM flow_connect_bindings",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, Vec<u8>>(1)?,
+                            r.get::<_, bool>(2)?,
+                        ))
+                    },
+                )
             })
             .unwrap()
     };
+    let original_pin = binding();
+    assert!(!original_pin.2);
 
     let mut same = acceptance(&transfer_id(2), 6, vec![]);
     same.replace = true;
@@ -4240,7 +4250,7 @@ fn flow_entry_incoming_transfer_replacement_marks_a_pin_in_the_same_transaction(
         .insert_incoming_transfer(&new_incoming(HOME, &same.transfer_id, 6))
         .unwrap();
     store.accept_incoming_transfer_audited(&same).unwrap();
-    assert!(!is_replaced());
+    assert_eq!(binding(), original_pin);
 
     let mut changed = acceptance(&transfer_id(3), 7, vec!["invalid provider id".into()]);
     changed.replace = true;
@@ -4257,11 +4267,26 @@ fn flow_entry_incoming_transfer_replacement_marks_a_pin_in_the_same_transaction(
         store.accept_incoming_transfer_audited(&changed),
         Err(StoreOpError::InvalidProviderId { .. })
     ));
-    assert!(!is_replaced());
+    assert_eq!(binding(), original_pin);
 
     changed.provider_ids.clear();
     store.accept_incoming_transfer_audited(&changed).unwrap();
-    assert!(is_replaced());
+    let (pin, _) = store
+        .store
+        .with_conn(|conn| store.local_flow_entry(conn, id, true))
+        .unwrap()
+        .unwrap();
+    assert_ne!(original_pin.1, pin.fingerprint);
+    assert_eq!(binding(), (pin.incarnation, pin.fingerprint, false));
+    assert_eq!(
+        store
+            .read_audit(None)
+            .unwrap()
+            .iter()
+            .filter(|row| row.op == "flow_pins_carried")
+            .count(),
+        1
+    );
 }
 
 #[test]

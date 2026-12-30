@@ -4748,7 +4748,7 @@ versions](#vaults-of-different-versions) is the way for everything else.
 
 * `capabilities` is a sorted array of distinct strings, at most **32**, each at most
   **64 bytes**. A reader ignores the ones it doesn't know. A vault declares
-  `secret-rule-port/v1`, `sync-account-id/v1`, `sync-item-hold/v1` and
+  `secret-rule-port/v1`, `sync-account-id/v1`, `sync-credential-lineage/v1`, `sync-item-hold/v1` and
   `sync-local-program/v1`. `sync-item-hold/v1` says that
   this vault keeps a single item that it can't read and applies the rest of the list; nothing
   reads it yet.
@@ -4772,6 +4772,9 @@ it declares it, the peer stands in the secret's
 A peer that doesn't declare `sync-account-id/v1` gets an API key's item at the same
 version without its [`account_id`](#synced-values-and-local-fields). The item isn't left
 out: a peer that only got the note that its own item was replaced would delete the key.
+
+A peer that doesn't declare `sync-credential-lineage/v1` gets the credential item at
+the same version without [`lineage`](#synced-values-and-local-fields).
 
 A vault never puts a [secret for a local program](#secrets-for-local-programs) into the list
 for a peer that doesn't declare `sync-local-program/v1`, again except for one that the peer
@@ -5178,6 +5181,14 @@ on the others. While the name waits for an update, it is refused with `sync_upda
 When a vault's row has the account id and the item it uses lacks it, the vault publishes
 it by itself: it raises the item if it owns it, and otherwise replaces it, if the owner
 declares `sync-account-id/v1`.
+
+An optional `lineage` is the id of the credential item in which the key began, written
+as 32 lowercase hexadecimal characters. An item without it stands for its own id.
+Replacing the key keeps that identity even when a different computer makes the change.
+Deleting and creating it again starts a new identity, even within one list. A replacement
+note alone does not distinguish an edit from a deletion. When the served item changes,
+the vault records its identity even if the value is the same. An invalid `lineage`
+makes the item [wait](#vaults-of-different-versions).
 
 No OAuth, signing or KEM credential is eligible. Writers omit the
 ineligible-kind fields `refresh_adapter`, `oauth`, `audit_each_signature`,
@@ -8162,42 +8173,39 @@ approval above is a separate route.
 
 #### Keeping automations on a replaced key
 
-For an in-place replacement that changes a key used by live pinned automations,
-the vault asks `operator.confirm` on the replacing route. The summary gives the
-number of installed automations using the key, whether their permission is an entry
-grant or, on a fleet vault, a signed record. An automation with several counts once. If the operation already needs a
-computer check, the same prompt covers both decisions; that operation's existing
-confirmation requirements still apply.
+When a key is replaced in place, the automations that have permission to use it keep
+working without a separate question, even for an offline replacement. If the operation
+already needs a computer check, it still does, and the question names the number of
+automations using the key. An automation with several permissions counts once.
 
-On confirmation, the replacement, the `connect_ref` binding updates, the flow
-grant updates, and one `flow_pins_carried` audit row commit together. Existing flow
-grants and by-provider requests use the new key without changing the client or
-renewing the grants. Outstanding approval requests for the old key do not carry.
-Deleting a key and creating one at the same id never carries pins.
+The new value, the updates to the permissions and connections, and one
+`flow_pins_carried` audit row commit together when pins move. Outstanding approval
+requests for the old key end. Deleting a key and creating one with the same id, or
+changing what kind of key it is, never transfers those permissions.
 
 A signed record names the key by its id, not by its value, so it stays as the person signed
 it. Beside the record the vault keeps a pin: the key's incarnation and a fingerprint of its
-value, which every use compares with the current key. A carry moves only this pin, on this
-computer.
-A permission that is held, removed or already marked replaced isn't counted and isn't
-carried.
+value, which every use compares with the current key. The replacement only moves this
+pin; it doesn't change the permission. A paused permission keeps its pin and stays
+paused. Removed, denied, expired or already replaced permissions never carry.
 
-If the check was only for the carry and is declined or unavailable, the vault
-still replaces the key and marks the pins replaced. Offline CLI writes never carry
-pins. If the pins change while the prompt is open, the vault does not carry them
-on the strength of the earlier confirmation. These automations need fresh approval.
+When a replacement arrives from another computer, automations keep working if the
+item id or the key's [lineage](#synced-values-and-local-fields) is the same. If a
+different key takes over the name or the old value cannot be read, the permissions
+do not carry. If the replacement has the same value as the old key, the permissions stay as they are.
+An item from an older vault can only match by item id.
+If the old key is removed here before its replacement arrives, automations need approval again.
 
 Successful replacement results (including `admin.op`, desktop `key.create`, and
 the key-mode `login.watch` done event) may add exactly one of these members:
 
 | Member | Meaning |
 |---|---|
-| `automations_kept: N` | N automations now use the new key after a confirmed carry. |
-| `automations_waiting: N` | N automations lost their pin and wait for a fresh approval. |
+| `automations_kept: N` | N automations keep using the key with its new value. |
+| `automations_waiting: N` | Older vaults: N automations wait for a fresh approval. |
 
 Both members are absent when no live automation was affected. The CLI reports a
-nonzero count in plain language. See the [replacement samples](../crates/credentials-module/tests/fixtures/connect-flow-v1.2/README.md)
-and the [samples of the `done` event](../crates/credentials-module/tests/fixtures/key-replace-done-v1/README.md).
+nonzero count in plain language. See the [replacement samples](../crates/credentials-module/tests/fixtures/key-replace-kept-v1/README.md).
 
 <a id="removing-a-key-ends-its-permissions"></a>**Permissions of a removed key.** Removing a key
 under Sign-ins & keys, here or by sync, also ends this computer's fleet permissions for it in
@@ -14653,7 +14661,7 @@ A retained ended session sends only the terminal event. Data frames are
 - `{"event":"waiting"}`
 - `{"event":"done","id":…, "identity":{account_id?,person_id?,org_id?,email?,org_name?},"notes":[…]}`,
   after a key replacement also with
-  [`automations_kept` or `automations_waiting`](#keeping-automations-on-a-replaced-key)
+  [`automations_kept` (`automations_waiting` on older vaults)](#keeping-automations-on-a-replaced-key)
 - `{"event":"failed","reason":<code>}`; with reason `scope_not_granted` also
   `"missing_scopes":[…]`, sorted; with reason `account_changed` also `message` and `detail`,
   see **Another account** under [`login.start`](#loginstart); with reason `store_error` also `message` and `detail` when

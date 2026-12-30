@@ -531,6 +531,29 @@ pub(super) fn local_change_tx(
             |r| r.get(0),
         )
         .optional()?;
+    let credential_lineage = match (name, before, next) {
+        (SyncName::Credential(id), RowValue::Eligible { bytes, .. }, Some(next)) => {
+            let old = serde_json::from_slice(bytes)
+                .map_err(|_| rusqlite_err("invalid preceding synced credential"))?;
+            let value = serde_json::from_slice(next)
+                .map_err(|_| rusqlite_err("invalid next synced credential"))?;
+            if !sync::live::kind_changed(&old, &value) {
+                sync::credential_backing(tx, id)?
+                    .map(|(_, lineage)| {
+                        let bytes = sync::with_credential_lineage(value, Some(&lineage))?;
+                        Ok::<_, rusqlite::Error>((lineage, bytes))
+                    })
+                    .transpose()?
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let next = credential_lineage
+        .as_ref()
+        .map(|(_, bytes)| bytes.as_slice())
+        .or(next);
     let owned = {
         let mut stmt = tx.prepare("SELECT item_id, version, recovery_id FROM sync_owned_items WHERE domain = ?1 AND name = ?2")?;
         let rows = stmt.query_map(params![domain, id], |r| {
@@ -568,6 +591,15 @@ pub(super) fn local_change_tx(
             }
         };
         sync::associate_backing_tx(tx, name, &item_id)?;
+        if let SyncName::Credential(id) = name {
+            sync::remember_credential_lineage(
+                tx,
+                id,
+                credential_lineage
+                    .as_ref()
+                    .map(|(lineage, _)| lineage.as_str()),
+            )?;
+        }
     } else {
         tx.execute(
             "DELETE FROM sync_name_backing WHERE domain = ?1 AND name = ?2",

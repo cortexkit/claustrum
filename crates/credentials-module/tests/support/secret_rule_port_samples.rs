@@ -498,31 +498,24 @@ async fn record() -> BTreeMap<&'static str, Value> {
         }),
     );
 
-    // The entry on the hub with which a vault says that it reads these rules.
-    let signer = signing_pem(31);
-    let entry = federation::sync_writer::sign_features_for_sample(PEER, &signer);
-    let public_key =
-        credentials_core::signing::public_key_ed25519(&signer).unwrap().public_key_hex;
-    files.insert(
-        "sync-features.json",
-        json!({
-            "hub_key":format!("{PEER}.features"),
-            "fleet_record_ed25519_hex":public_key,
-            "entry":serde_json::from_slice::<Value>(&entry).unwrap(),
-        }),
-    );
     files
 }
 
-/// The PKCS#8 form of an Ed25519 key made from one repeated byte.
-fn signing_pem(seed: u8) -> String {
+fn check_published_features(recorded: &[u8]) {
     use base64::Engine as _;
-    let mut der = vec![0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20];
-    der.extend_from_slice(&[seed; 32]);
-    format!(
-        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-        base64::engine::general_purpose::STANDARD.encode(der)
-    )
+    use credentials_core::sync_seal::{features_entry_signing_input, FeaturesEntry};
+
+    let sample: Value = serde_json::from_slice(recorded).unwrap();
+    assert_eq!(sample["hub_key"], format!("{PEER}.features"));
+    let entry = &sample["entry"];
+    let body = entry["body"].as_str().unwrap();
+    let public_key = sc_unhex(sample["fleet_record_ed25519_hex"].as_str().unwrap());
+    let signature = base64::engine::general_purpose::STANDARD
+        .decode(entry["signature_b64"].as_str().unwrap()).unwrap();
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(&features_entry_signing_input(body), &signature).unwrap();
+    let features: FeaturesEntry = serde_json::from_str(body).unwrap();
+    assert!(features.capabilities_of(PEER).unwrap().iter().any(|name| name == "secret-rule-port/v1"));
 }
 
 #[tokio::test]
@@ -537,6 +530,10 @@ async fn secret_rule_port_samples_are_recorded_from_the_real_handlers() {
         })
         .collect();
     files.insert("README.md".into(), std::fs::read(dir.join("README.md")).unwrap());
+    // The signed features entry names only what the vault read when this set was published.
+    let features = std::fs::read(dir.join("sync-features.json")).unwrap();
+    check_published_features(&features);
+    files.insert("sync-features.json".into(), features);
     let sums: String = files
         .iter()
         .map(|(name, bytes)| format!("{}  {name}\n", sc_sha256_hex(bytes)))

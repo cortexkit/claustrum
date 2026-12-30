@@ -1558,6 +1558,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::SECRET_SYNC_REPLACEMENT_SCHEMA_VERSION,
         statements: include_str!("secret_sync_replacement.sql"),
     },
+    Migration {
+        version: super::CREDENTIAL_LINEAGE_SCHEMA_VERSION,
+        statements: "ALTER TABLE sync_name_backing ADD COLUMN credential_lineage TEXT;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

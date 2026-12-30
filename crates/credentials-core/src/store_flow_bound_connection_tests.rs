@@ -346,7 +346,14 @@ fn a_request_ends_when_its_key_changes_before_the_approval() {
         }
         assert_eq!(
             status_of(&store, &approved),
-            json!([connection("ended"), credential("ended", &asked[0])]),
+            json!([
+                connection(if label == "replaced" {
+                    "granted"
+                } else {
+                    "ended"
+                }),
+                credential("ended", &asked[0])
+            ]),
             "{label}"
         );
         assert_eq!(
@@ -357,8 +364,8 @@ fn a_request_ends_when_its_key_changes_before_the_approval() {
         assert!(holds_fence(&approved), "{label}: its grant is still there");
         assert!(!holds_fence(&waiting), "{label}");
 
-        // A replaced key is now a saved key, which a signed grant gives. Without a key the
-        // connection waits for a new one.
+        // A replacement keeps the connection. A removal leaves it waiting for a key.
+        // Neither can reuse an approval request for the previous value.
         let again = store
             .request_entry_flow_approval_on_machine(
                 Some("deadbeef100000000000000000000000"),
@@ -370,12 +377,12 @@ fn a_request_ends_when_its_key_changes_before_the_approval() {
             )
             .unwrap();
         assert_ne!(again["request_id"], asked[1]["request_id"], "{label}");
-        assert_eq!(again["grant"].is_object(), label == "replaced");
+        assert!(again["grant"].is_null(), "{label}");
     }
 }
 
 #[tokio::test]
-async fn a_second_approval_ends_with_the_key_it_was_given_for() {
+async fn a_second_approval_follows_replacement_but_not_removal() {
     let removed = |store: &EncryptedStore| {
         remove_key(store);
         // The reference gets a new key, which nobody has approved for the automation.
@@ -399,16 +406,16 @@ async fn a_second_approval_ends_with_the_key_it_was_given_for() {
         );
 
         change(&store);
-        assert_eq!(
-            key_use(&store, &approval).await,
-            Err(EntryFlowError::CredentialReplaced),
-            "{label}"
-        );
-        assert_eq!(
-            status_of(&store, &approval),
-            credential_item("ended"),
-            "{label}"
-        );
+        if label == "replaced" {
+            assert_eq!(key_use(&store, &approval).await, Ok(()));
+            assert_eq!(status_of(&store, &approval), credential_item("granted"));
+        } else {
+            assert_eq!(
+                key_use(&store, &approval).await,
+                Err(EntryFlowError::CredentialReplaced)
+            );
+            assert_eq!(status_of(&store, &approval), credential_item("ended"));
+        }
     }
 }
 

@@ -147,6 +147,18 @@ fn approve(store: &EncryptedStore, reply: &Value) {
     assert_eq!(response["results"][0]["outcome"], "granted");
 }
 
+pub(in crate::store) fn approve_openai_automation(store: &EncryptedStore) -> EntryFlowUse {
+    store
+        .set_federation_self_member_audited(MEMBER, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    store
+        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
+        .unwrap();
+    let approval = call("openai", "/apps");
+    approve(store, &request(store, &approval, &provider("openai", None)));
+    release_call(&approval, "openai", "/apps")
+}
+
 #[test]
 fn flow_entry_batch_rolls_back_if_an_item_becomes_invalid_after_an_earlier_apply() {
     let (_root, store) = setup("flow-entry-batch-rollback");
@@ -774,6 +786,15 @@ async fn flow_entry_release_static_binding_checks_target_and_pin_and_records_use
             AuditCtx::admin(AuditOp::Overwrite),
         )
         .unwrap();
+    let released = store
+        .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW + 3)
+        .await
+        .unwrap();
+    assert_eq!(released["key_b64url"], URL_SAFE_NO_PAD.encode(b"different"));
+    store
+        .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    connect_api_key(&store, id, "card");
     assert_eq!(
         store
             .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
@@ -2044,7 +2065,7 @@ async fn connect_ref_bound_reuses_dead_binding_without_moving_old_grants() {
 }
 
 #[test]
-fn connect_ref_bound_replacement_preserves_only_carried_bindings() {
+fn connect_ref_stays_bound_through_replacement_but_not_deletion() {
     let (_root, store) = setup("connect-ref-replace");
     let key = "openai";
     let id = row(key).default_id;
@@ -2055,9 +2076,8 @@ fn connect_ref_bound_replacement_preserves_only_carried_bindings() {
     );
     connect_api_key(&store, id, "card");
     let next = record(CredentialKind::ApiKey, b"next fixture");
-    let plan = store.plan_flow_pin_carry(id, Some(&next)).unwrap().unwrap();
     store
-        .replace_login_key_reviewed(id, &next, "conn-7", None, &[], Some(&plan))
+        .replace_login_key_reviewed(id, &next, "conn-7", None, &[])
         .unwrap();
     assert!(matches!(
         try_connect_api_key(&store, "apikey:openai:other", "card"),
@@ -2068,9 +2088,8 @@ fn connect_ref_bound_replacement_preserves_only_carried_bindings() {
         "granted"
     );
 
-    let next = record(CredentialKind::ApiKey, b"third fixture");
     store
-        .replace_login_key_reviewed(id, &next, "conn-7", None, &[], None)
+        .remove_audited(id, AuditCtx::admin(AuditOp::Remove))
         .unwrap();
     assert_eq!(
         connect_status(&store, &approval.flow)["items"][0]["state"],
@@ -2088,7 +2107,7 @@ fn connect_ref_bound_replacement_preserves_only_carried_bindings() {
 }
 
 #[test]
-fn flow_entry_approval_overwrites_mark_pins_in_all_three_tables_without_reviving_old_bytes() {
+fn flow_entry_approval_overwrites_end_requests_but_carry_grants_and_bindings() {
     let (_root, store) = setup("flow-entry-overwrites");
     let key = "openai";
     let id = row(key).default_id;
@@ -2124,11 +2143,39 @@ fn flow_entry_approval_overwrites_mark_pins_in_all_three_tables_without_reviving
     store
         .overwrite_cas_audited(id, &b, &payload_hash(a.payload.expose()), overwrite())
         .unwrap();
-    assert_eq!(marks(), [true; 3]);
-    store
-        .overwrite_unconditional_audited(id, &a, overwrite())
-        .unwrap();
-    assert_eq!(marks(), [true; 3]);
+    assert_eq!(marks(), [true, false, false]);
+    assert_eq!(
+        binding(&store, key, "pair").unwrap().fingerprint,
+        store
+            .store
+            .with_conn(
+                |c| c.query_row("SELECT fingerprint FROM flow_entry_grants", [], |r| r
+                    .get::<_, Vec<u8>>(0))
+            )
+            .unwrap()
+    );
+    use crate::admin_approval::ApprovalContext;
+    use crate::admin_ops::{
+        apply_terminal, AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1,
+    };
+    let reply = apply_terminal(
+        &store,
+        AdminOpBody::Store {
+            this_computer_only: None,
+            items: None,
+            v: ADMIN_OP_SCHEMA_V1,
+            id: id.into(),
+            record: Box::new(a),
+            mode: StoreMode::ReplaceUnconditional,
+            audit_op: AdminAuditOp::Overwrite,
+        },
+        "offline-cli",
+        ApprovalContext::Offline,
+        None,
+    )
+    .unwrap();
+    assert_eq!(reply, json!({"stored":true,"automations_kept":1}));
+    assert_eq!(marks(), [true, false, false]);
     assert_eq!(
         store.commit_desktop_approval(pending, || NOW).unwrap(),
         EntryFlowError::CredentialReplaced.body()
@@ -2138,8 +2185,10 @@ fn flow_entry_approval_overwrites_mark_pins_in_all_three_tables_without_reviving
         EntryFlowError::CredentialReplaced.body()
     );
     call.name = "different-name".into();
-    let next = request(&store, &call, &selector);
-    approve(&store, &next);
+    assert_eq!(
+        store.request_entry_flow_approval(&call, &selector, PROVIDER_CATALOG, || NOW),
+        Err(EntryFlowError::GrantConflict)
+    );
     assert_eq!(
         store
             .store
@@ -2179,10 +2228,6 @@ fn flow_pin_carry_audit_failure_rolls_back_cas_replacement_and_pins() {
     }
     let pending = request(&store, &call, &selector);
     let before = binding(&store, key, "card").unwrap();
-    let confirmed = store
-        .plan_flow_pin_carry(id, Some(&replacement))
-        .unwrap()
-        .unwrap();
     let audit_before = store.read_audit(None).unwrap();
     let pins = || {
         store
@@ -2210,7 +2255,7 @@ fn flow_pin_carry_audit_failure_rolls_back_cas_replacement_and_pins() {
             &replacement,
             &payload_hash(original.payload.expose()),
             AuditCtx::admin(AuditOp::Overwrite),
-            ApprovalGuard::EXEMPT.with_confirmed_flow_pins(Some(&confirmed)),
+            ApprovalGuard::EXEMPT,
             SyncChangeReview::Internal,
         )
     };
@@ -2256,7 +2301,7 @@ fn flow_pin_carry_audit_failure_rolls_back_cas_replacement_and_pins() {
 }
 
 #[test]
-fn flow_entry_approval_token_key_replacement_refuses_the_old_incarnation() {
+fn flow_entry_approval_token_key_replacement_carries_grants_but_ends_old_requests() {
     let (_root, store) = setup("flow-entry-token-replacement");
     let key = "appstoreconnect";
     let id = row(key).default_id;
@@ -2309,8 +2354,16 @@ fn flow_entry_approval_token_key_replacement_refuses_the_old_incarnation() {
         refusal(&store, &old),
         EntryFlowError::CredentialReplaced.body()
     );
-    call.name = "updated".into();
-    approve(&store, &request(&store, &call, &selector));
+    let pin = store
+        .with_raw_conn(|conn| {
+            conn.query_row(
+                "SELECT incarnation, replaced FROM flow_entry_grants",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(pin, (next, false));
 }
 
 #[test]

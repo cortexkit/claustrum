@@ -1875,11 +1875,10 @@ cannot cancel a gain from another source. If the vault cannot prove the change i
 narrower, it treats it as widening. Replacing an active key with unchanged groups
 and no new access does not ask for widening approval.
 
-A separate check can keep live automations working when their key changes. If a
-replacement already requires widening approval, one prompt covers both. If the
-check is only for the automations and does not complete, the replacement still
-goes ahead; the automations need fresh approval. Replacing a key offline never
-carries automation pins.
+When you replace a key, the automations that use it keep working with the new key,
+even when you replace it offline. You don't have to approve the automations again.
+If the replacement itself requires approval, the question still names how many
+automations use the key.
 
 **Before a service's first key:** saving a registered provider's hosts and auth
 settings does not ask if no key is saved for that service, not even a switched-off one.

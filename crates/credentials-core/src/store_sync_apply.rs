@@ -1707,6 +1707,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn credential_lineage_survives_retention_and_hand_over() {
+        use crate::store::sync_local::tests::item_value;
+
+        let (_root, store) = rig("sync-credential-lineage-handover", 66);
+        ready(&store);
+        let id = "apikey:openai";
+        let mut item = credential(X, A, id, 1, b"fixture");
+        item["value"]["lineage"] = json!(Y);
+        assert_eq!(
+            current_receive(&store, "pair", 1, &list(1, &[item], &[])).unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        let mut next = list(2, &[], &[]);
+        next["abandon_id"] = json!(B);
+        assert_eq!(
+            current_receive(&store, "pair", 2, &next).unwrap(),
+            Some(SyncApplyOutcome::Applied)
+        );
+        assert_eq!(item_value(&store, SyncName::Credential(id))["lineage"], Y);
+        assert_eq!(
+            text(&store, "SELECT credential_lineage FROM sync_name_backing"),
+            Y
+        );
+    }
+
+    #[test]
+    fn credential_lineage_with_an_invalid_id_is_held_without_installing_it() {
+        let (_root, store) = rig("sync-invalid-credential-lineage", 67);
+        let id = "apikey:openai";
+        let mut item = credential(X, A, id, 1, b"fixture");
+        item["value"]["lineage"] = json!("not-an-item-id");
+        assert_eq!(
+            receive(&store, A, 1, &list(1, &[item], &[])),
+            SyncApplyOutcome::Applied
+        );
+        assert!(matches!(store.get(id), Err(StoreOpError::NotFound)));
+        assert!(store
+            .with_raw_conn(|conn| store.sync_update_needed(conn, SyncName::Credential(id)))
+            .unwrap());
+    }
+
     fn list(generation: u64, items: &[Value], notes: &[Value]) -> Value {
         json!({"kind":"list","generation":generation.to_string(),"items":items,"notes":notes,
            "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}})

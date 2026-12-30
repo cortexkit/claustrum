@@ -326,6 +326,57 @@ pub(super) fn associate_backing_tx(
     Ok(())
 }
 
+/// A credential with no recorded lineage began at its backing item. A sync
+/// note saying the old item is gone does not say whether the key was deleted or replaced.
+pub(super) fn credential_backing(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> rusqlite::Result<Option<(String, String)>> {
+    let lineage = if read_schema_version(conn)? >= CREDENTIAL_LINEAGE_SCHEMA_VERSION {
+        "COALESCE(credential_lineage, item_id)"
+    } else {
+        "item_id"
+    };
+    conn.query_row(
+        &format!("SELECT item_id, {lineage} FROM sync_name_backing WHERE domain='credential' AND name=?1"),
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+pub(super) fn remember_credential_lineage(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    lineage: Option<&str>,
+) -> rusqlite::Result<()> {
+    if read_schema_version(tx)? >= CREDENTIAL_LINEAGE_SCHEMA_VERSION {
+        tx.execute(
+            "UPDATE sync_name_backing SET credential_lineage=?2 WHERE domain='credential' AND name=?1",
+            rusqlite::params![id, lineage],
+        )?;
+    }
+    Ok(())
+}
+
+/// Copies keep the identity of the source even when taking ownership gives them a new item id.
+pub(super) fn with_credential_lineage(
+    mut value: serde_json::Value,
+    lineage: Option<&str>,
+) -> rusqlite::Result<zeroize::Zeroizing<Vec<u8>>> {
+    let fields = value
+        .as_object_mut()
+        .ok_or_else(|| rusqlite_err("invalid synced credential value"))?;
+    if let Some(lineage) = lineage {
+        fields.insert("lineage".into(), lineage.into());
+    } else {
+        fields.remove("lineage");
+    }
+    serde_json::to_vec(&value)
+        .map(zeroize::Zeroizing::new)
+        .map_err(|_| rusqlite_err("could not encode synced credential value"))
+}
+
 pub(super) fn retire_owned_item_tx(
     tx: &rusqlite::Transaction<'_>,
     item_id: &str,
@@ -496,6 +547,40 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn credential_lineage_migration_leaves_existing_backings_intact() {
+        let (_root, store) = sqlite("sync-credential-lineage-ddl", 41);
+        migrate_through_for_test(&store, SECRET_SYNC_REPLACEMENT_SCHEMA_VERSION).unwrap();
+        store.with_conn(|conn| conn.execute(
+            "INSERT INTO sync_name_backing (domain, name, item_id) VALUES ('credential', 'apikey:openai', '00000000000000000000000000000001')",
+            [],
+        )).unwrap();
+        migrate_through_for_test(&store, CREDENTIAL_LINEAGE_SCHEMA_VERSION).unwrap();
+        store
+            .with_conn(|conn| {
+                let columns = conn
+                    .prepare(
+                        "SELECT name FROM pragma_table_info('sync_name_backing') ORDER BY cid",
+                    )?
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert_eq!(columns, ["domain", "name", "item_id", "credential_lineage"]);
+                let lineage: Option<String> = conn.query_row(
+                    "SELECT credential_lineage FROM sync_name_backing",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(lineage, None);
+                let item = "00000000000000000000000000000001".to_owned();
+                assert_eq!(
+                    credential_backing(conn, "apikey:openai")?,
+                    Some((item.clone(), item))
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn rotation_reseals_sync_state_without_changing_versions_and_marks_unreadable_values() {
         let (_root, mut store) = rig("sync-rotate", 42);
         let good = SyncName::Credential("apikey:openai");
@@ -518,7 +603,7 @@ pub(super) mod tests {
             tx.execute_batch("UPDATE sync_owned_items SET envelope = X'00' WHERE name = 'apikey:corrupt-sync-item';
                 INSERT INTO sync_item_writers VALUES ('bad-item', 'bad-writer', 1, 0);
                 INSERT INTO sync_live_peer_refs VALUES ('credential', 'apikey:held-row', 'bad-item', 1, 'bad-box');
-                INSERT INTO sync_name_backing VALUES ('credential', 'apikey:held-row', 'bad-item');")
+                 INSERT INTO sync_name_backing (domain, name, item_id) VALUES ('credential', 'apikey:held-row', 'bad-item');")
         }).unwrap();
         store
             .rotate_master_key(MasterKey::from_bytes([43; 32]))

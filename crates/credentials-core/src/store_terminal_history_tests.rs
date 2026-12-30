@@ -28,14 +28,7 @@ fn grant(selector: &str, remove: bool) -> AdminOpBody {
 }
 
 fn command(store: &EncryptedStore, op: AdminOpBody) -> Result<Value, StoreOpError> {
-    apply_terminal(
-        store,
-        op,
-        "offline-cli",
-        ApprovalContext::Offline,
-        None,
-        None,
-    )
+    apply_terminal(store, op, "offline-cli", ApprovalContext::Offline, None)
 }
 
 #[test]

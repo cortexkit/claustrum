@@ -1,6 +1,6 @@
 //! Dedicated writes for records whose payload is used to mint a provider token.
 
-use super::flow_entries::{FlowPinCarryPlan, FlowPinChange, FlowPinReplacement};
+use super::flow_entries::{FlowPinChange, FlowPinReplacement};
 use super::*;
 use crate::catalog::ProviderCatalog;
 use crate::settings::MediaKeysForNewKeys;
@@ -113,7 +113,7 @@ impl EncryptedStore {
             let mut pins = FlowPinReplacement::default();
             let media_dropped = match mode {
                 TokenKeyWriteMode::Replace | TokenKeyWriteMode::ReplaceReviewed { .. } => {
-                    pins = match self.replace_token_key_in_tx(tx, id, &mut record, now, actor, approval.confirmed_flow_pins())? {
+                    pins = match self.replace_token_key_in_tx(tx, id, &mut record, now, actor)? {
                         Ok(pins) => pins,
                         Err(error) => return Ok(Err(error)),
                     };
@@ -175,7 +175,6 @@ impl EncryptedStore {
         record: &mut VaultRecord,
         now: i64,
         actor: &str,
-        confirmed: Option<&FlowPinCarryPlan>,
     ) -> rusqlite::Result<Result<FlowPinReplacement, StoreOpError>> {
         let current: Option<(i64, String, Vec<u8>)> = tx
             .query_row(
@@ -217,7 +216,6 @@ impl EncryptedStore {
                 next: record,
                 actor,
             },
-            confirmed,
         )?;
         write_token_end_tx(tx, id, record)?;
         clear_intent_tx(tx, id)?;

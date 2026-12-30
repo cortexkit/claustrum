@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cingulate_grant::{GrantPayload, SecretDestination, SecretKind};
 use claustrum_providers::catalog::ProviderCatalog;
@@ -845,19 +845,18 @@ impl FleetRecordTransaction<'_, '_> {
         ids.collect()
     }
 
-    /// The accepted rows, each a grant id and a row key, that hold exactly this pin and that
-    /// neither a replacement of the key nor a change of the destination has stopped.
+    /// The accepted rows that still hold this pin, with their destination hold flags.
     pub(crate) fn uses_with_pin(
         &self,
         pin: &EntryPin,
-    ) -> rusqlite::Result<BTreeSet<(String, String)>> {
+    ) -> rusqlite::Result<BTreeMap<(String, String), bool>> {
         let mut stmt = self.tx.prepare(
-            "SELECT grant_id, row_key FROM fleet_secret_grant_use
+            "SELECT grant_id, row_key, destination_changed FROM fleet_secret_grant_use
              WHERE credential_id = ?1 AND incarnation = ?2 AND entry_fingerprint = ?3
-               AND entry_replaced = 0 AND destination_changed = 0",
+               AND entry_replaced = 0",
         )?;
         let rows = stmt.query_map(params![pin.id, pin.incarnation, pin.fingerprint], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok(((row.get(0)?, row.get(1)?), row.get(2)?))
         })?;
         rows.collect()
     }

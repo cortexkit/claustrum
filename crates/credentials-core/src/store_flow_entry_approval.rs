@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 #[cfg(test)]
 #[path = "store_flow_entry_approval_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(in crate::store) use tests::approve_openai_automation;
 
 #[path = "store_flow_install_grants.rs"]
 mod install_grants;

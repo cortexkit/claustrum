@@ -172,7 +172,7 @@ async fn a_session_that_loses_its_id_to_a_shared_login_says_where_it_lives() {
     };
     share(&rig, "apikey:openai:late", "openai");
     name_the_studio(&rig);
-    let event = commit_locked(store, target("apikey:openai:late"), record(), None, None);
+    let event = commit_locked(store, target("apikey:openai:late"), record(), None);
     let copy = store.shared_copy("apikey:openai:late").unwrap().unwrap();
     assert_eq!(
         event,

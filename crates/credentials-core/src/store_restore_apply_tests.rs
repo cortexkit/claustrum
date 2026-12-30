@@ -654,7 +654,7 @@ fn apply_preserves_live_conflicting_held_and_backing_only_names() {
         conn.execute_batch(
             "INSERT INTO sync_held_rows VALUES ('credential', 'apikey:held', 'peer', 'pair');
             INSERT INTO sync_live_peer_refs VALUES ('credential', 'apikey:live', 'live', 1, 'peer');
-            INSERT INTO sync_name_backing VALUES ('credential', 'apikey:backing', 'unreadable');",
+             INSERT INTO sync_name_backing (domain, name, item_id) VALUES ('credential', 'apikey:backing', 'unreadable');",
         )?;
         for (domain, name, item, peer) in [
             ("credential", CHAT, "conflict-a", "peer-a"),

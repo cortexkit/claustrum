@@ -372,7 +372,6 @@ async fn terminal_history_remote_secret_revokes_keep_only_the_checked_permission
                 "terminal",
                 crate::admin_approval::ApprovalContext::Offline,
                 None,
-                None,
             )
             .unwrap(),
         };

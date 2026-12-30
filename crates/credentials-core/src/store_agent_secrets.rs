@@ -39,6 +39,8 @@ pub(super) use approval::end_secret_permissions_tx;
 pub(super) use approval::revoke_local_permission;
 #[path = "store_flow_entry_approval.rs"]
 mod entry_approval;
+#[cfg(test)]
+pub(super) use entry_approval::approve_openai_automation;
 #[path = "store_fleet_agent_cards.rs"]
 pub(super) mod fleet_agent_cards;
 pub use fleet_agent_cards::{FleetCardMode, OpenCard};

@@ -36,8 +36,8 @@ use credentials_core::secret::SecretString;
 use credentials_core::settings::MediaKeysForNewKeys;
 use credentials_core::shared_copy::SharedCopy;
 use credentials_core::store::{
-    flow_entries::{valid_connect_ref, FlowPinCarryPlan},
-    AccountChange, EncryptedStore, RecordMeta, ReplacementLoginBlock, StoreOpError,
+    flow_entries::valid_connect_ref, AccountChange, EncryptedStore, RecordMeta,
+    ReplacementLoginBlock, StoreOpError,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
@@ -50,7 +50,6 @@ use tokio::time::Instant;
 
 use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
 use crate::app_causes;
-use crate::desktop_confirm::confirm_flow_pin_carry;
 use crate::login_shared::browser_page;
 use crate::login_shared::{
     self, CallbackInput, DepositError, LoginWirePlan, McpTarget, ValidationOutcome,
@@ -2202,7 +2201,7 @@ async fn complete_claimed(routes: Arc<RouteEpochs>, admin: Arc<AdminSurface>, cl
 
     // This task is daemon-owned. Losing the route does not cancel the lock wait
     // or either transaction; the registry discards the outcome on a closed route.
-    let terminal = commit(&routes.3, &admin, session.route, target, prepared).await;
+    let terminal = commit(&routes.3, &admin, target, prepared).await;
     routes.3.registry().finish_commit(&session, terminal);
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     if let Some(finished) = &routes.3.hooks.finished {
@@ -2389,31 +2388,12 @@ async fn prepare_record(
 async fn commit(
     sessions: &LoginSessions,
     admin: &AdminSurface,
-    route: Route,
     target: Target,
     record: PreparedRecord,
 ) -> Value {
     #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
     let _ = sessions;
     let engine = admin.login_engine();
-    let (record, flow_pins) = if target.replace && record.key {
-        let store = Arc::clone(engine.store());
-        let id = target.id.clone();
-        let Ok(Ok((record, plan))) = crate::blocking_task(move || {
-            let plan = store.plan_flow_pin_carry(&id, Some(&record.record))?;
-            Ok::<_, StoreOpError>((record, plan))
-        })
-        .await
-        else {
-            return failure("store_error");
-        };
-        let plan =
-            confirm_flow_pin_carry(admin.desktop_confirmation(), route, "login.complete", plan)
-                .await;
-        (record, plan)
-    } else {
-        (record, None)
-    };
     let lock = engine.acquire_admin_lock(&target.id);
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let lock = async {
@@ -2440,7 +2420,6 @@ async fn commit(
             &store,
             target,
             record,
-            flow_pins.as_ref(),
             #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
             deposited.as_deref(),
         )
@@ -2453,7 +2432,6 @@ fn commit_locked(
     store: &EncryptedStore,
     target: Target,
     prepared: PreparedRecord,
-    flow_pins: Option<&FlowPinCarryPlan>,
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))] deposited: Option<
         &DepositHook,
     >,
@@ -2496,7 +2474,7 @@ fn commit_locked(
         StoreMode::Create
     };
     let mut identity = None;
-    let mut pin_report = [None, None];
+    let mut automations_kept = None;
     let result = (|| {
         identity = if let Some(reference) = connect_ref.as_deref() {
             let (sealed_identity, media_dropped) = store
@@ -2516,14 +2494,11 @@ fn commit_locked(
             Some(sealed_identity)
         } else if key && replace {
             let (sealed_identity, pins) = store
-                .replace_login_key_reviewed(&id, &record, actor, items.as_deref(), &ids, flow_pins)
+                .replace_login_key_reviewed(&id, &record, actor, items.as_deref(), &ids)
                 .map_err(|error| DepositError::Store(AdminApplyError::Store(error)))?;
             let mut result = json!({});
             pins.report(&mut result);
-            pin_report = [
-                result.get("automations_kept").cloned(),
-                result.get("automations_waiting").cloned(),
-            ];
+            automations_kept = result.get("automations_kept").cloned();
             Some(sealed_identity)
         } else {
             let op = match (media, &mode) {
@@ -2547,18 +2522,10 @@ fn commit_locked(
             if replace_account {
                 login_shared::replace_account(&mut op);
             }
-            let (result, sealed_identity) = apply_unlocked_with_deposit_identity(
-                store,
-                op,
-                actor,
-                ApprovalContext::Exempt,
-                flow_pins,
-            )
-            .map_err(DepositError::Store)?;
-            pin_report = [
-                result.get("automations_kept").cloned(),
-                result.get("automations_waiting").cloned(),
-            ];
+            let (result, sealed_identity) =
+                apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt)
+                    .map_err(DepositError::Store)?;
+            automations_kept = result.get("automations_kept").cloned();
             if result["media_dropped"] == true {
                 notes.push("media_dropped");
             }
@@ -2590,7 +2557,7 @@ fn commit_locked(
             return Ok(());
         }
         login_shared::set_deposit_providers(&id, &ids, |op| {
-            apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt, None)
+            apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt)
                 .map(|(result, _)| result)
         })
     })();
@@ -2662,13 +2629,8 @@ fn commit_locked(
         Ok(_) => {}
     }
     let mut reply = json!({"event": "done", "id": id, "identity": identity.unwrap_or_default(), "notes": notes});
-    for (field, value) in ["automations_kept", "automations_waiting"]
-        .into_iter()
-        .zip(pin_report)
-    {
-        if let Some(value) = value {
-            reply[field] = value;
-        }
+    if let Some(count) = automations_kept {
+        reply["automations_kept"] = count;
     }
     reply
 }
@@ -2931,7 +2893,6 @@ mod replacement_tests {
                     notes: Vec::new(),
                 },
                 None,
-                None,
             );
             assert_eq!(event["event"], "done", "{event}");
             assert!(rig.store.get(id).is_ok());
@@ -3085,7 +3046,6 @@ mod replacement_tests {
                 ),
                 "fixture",
                 ApprovalContext::Exempt,
-                None,
             )
         };
         seed_held(&rig);

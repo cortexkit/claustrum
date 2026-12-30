@@ -1287,12 +1287,6 @@ pub(super) async fn write_entry(
 #[path = "sync_mesh_tests.rs"]
 mod mesh_tests;
 
-/// The signed features entry of the vault at `box_id`, for the recorded samples.
-#[cfg(test)]
-pub(crate) fn sign_features_for_sample(box_id: &str, pem: &str) -> Vec<u8> {
-    sign_features(box_id, pem).unwrap()
-}
-
 #[cfg(test)]
 mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -2585,7 +2579,7 @@ mod tests {
             assert_eq!(
                 body,
                 json!({"box":A,"machine_id":A,
-                    "capabilities":["secret-rule-port/v1", "sync-account-id/v1", "sync-item-hold/v1",
+                    "capabilities":["secret-rule-port/v1", "sync-account-id/v1", "sync-credential-lineage/v1", "sync-item-hold/v1",
                         "sync-local-program/v1"]})
             );
             let rounds = rig.rounds();
@@ -2597,7 +2591,7 @@ mod tests {
             // The peer declares nothing yet. Its entry alone starts a round, which reads it.
             let peer = format!("{B}.features");
             let reads = rig.reads(&peer);
-            let declared = crate::federation::sync_writer::sign_features_for_sample(B, &signing_pem(32));
+            let declared = super::super::sign_features(B, &signing_pem(32)).unwrap();
             rig.stand_in.tamper(SYNC_BUCKET, &peer, &declared).unwrap();
             rig.settle().await;
             assert!(rig.rounds() > rounds);

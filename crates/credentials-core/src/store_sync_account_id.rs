@@ -46,26 +46,28 @@ pub(super) fn received_identity(
 /// Vaults from before the member refuse a whole list that has it. They get the item
 /// without it, as before, and not a list without the item: that would delete a key they
 /// hold, or leave them with only the note that it was replaced.
-pub(super) fn leave_out_for_older_vaults(
+pub(super) fn leave_out_credential_member(
     conn: &Connection,
     fingerprint: &str,
     stream_key: &str,
     items: &mut [Item],
+    member: &str,
+    capability: &str,
 ) -> rusqlite::Result<()> {
     let has_member = |item: &Item| {
         item.name
             .as_ref()
             .is_some_and(|name| name.domain == Domain::Credential)
-            && item.value.get("account_id").is_some()
+            && item.value.get(member).is_some()
     };
     if !items.iter().any(has_member)
-        || features::declares(conn, fingerprint, stream_key, ACCOUNT_ID_CAPABILITY)?
+        || features::declares(conn, fingerprint, stream_key, capability)?
     {
         return Ok(());
     }
     for item in items.iter_mut().filter(|item| has_member(item)) {
         if let Some(value) = item.value.as_object_mut() {
-            value.remove("account_id");
+            value.remove(member);
         }
     }
     Ok(())
@@ -207,6 +209,16 @@ impl EncryptedStore {
         if !outdated(used.value.account_id(), account_id) {
             return Ok(false);
         }
+        let lineage = credential_backing(tx, id)?.map(|(_, lineage)| lineage);
+        let projected;
+        let bytes = if let Some(lineage) = lineage.as_deref() {
+            let value = serde_json::from_slice(bytes)
+                .map_err(|_| rusqlite_err("could not read synced credential with account id"))?;
+            projected = with_credential_lineage(value, Some(lineage))?;
+            projected.as_slice()
+        } else {
+            bytes.as_slice()
+        };
         let recovery_id = recovery_id_tx(tx)?;
         if let Some(peer) = used.stream {
             if !may_replace(peer)? {
@@ -249,6 +261,7 @@ impl EncryptedStore {
             bytes,
         )?;
         associate_backing_tx(tx, sync_name, &item)?;
+        remember_credential_lineage(tx, id, lineage.as_deref())?;
         rebuild_live_peer_refs(
             tx,
             sync_name,

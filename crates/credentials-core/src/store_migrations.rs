@@ -1563,6 +1563,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: include_str!("secret_flow_destination.sql"),
     },
     Migration {
+        version: super::CREDENTIAL_LINEAGE_SCHEMA_VERSION,
+        statements: "ALTER TABLE sync_name_backing ADD COLUMN credential_lineage TEXT;",
+    },
+    Migration {
         version: super::FLEET_GUARD_STATE_SCHEMA_VERSION,
         statements: include_str!("fleet_guard_state.sql"),
     },

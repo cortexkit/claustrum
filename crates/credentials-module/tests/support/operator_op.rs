@@ -86,6 +86,10 @@ impl Rig {
     }
 
     pub(super) fn copy_fixture(&self, label: &str) -> Self {
+        self.snapshot_fixture(label)()
+    }
+
+    pub(super) fn snapshot_fixture(&self, label: &str) -> impl FnOnce() -> Self + use<> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let root = TestTempDir::new(format!(
             "operator-op-copy-{}-{label}-{}",
@@ -96,17 +100,19 @@ impl Rig {
         self.db()
             .execute("VACUUM INTO ?1", [db_path.to_str().unwrap()])
             .unwrap();
-        let descriptor = StorageDescriptor {
-            module_id: credentials_core::contract::MODULE_ID.into(),
-            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
-            isolation: cortexkit_store::Isolation::Module,
-            backend: cortexkit_store::StorageBackend::Sqlite {
-                path: db_path.to_str().unwrap().into(),
-            },
-        };
-        let key = MasterKey::from_bytes([SEED; MASTER_KEY_LEN]);
-        let store = EncryptedStore::open(open_sqlite(&descriptor).unwrap(), key).unwrap();
-        Self::from_store(Arc::new(store), db_path, root, vec![])
+        move || {
+            let descriptor = StorageDescriptor {
+                module_id: credentials_core::contract::MODULE_ID.into(),
+                storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+                isolation: cortexkit_store::Isolation::Module,
+                backend: cortexkit_store::StorageBackend::Sqlite {
+                    path: db_path.to_str().unwrap().into(),
+                },
+            };
+            let key = MasterKey::from_bytes([SEED; MASTER_KEY_LEN]);
+            let store = EncryptedStore::open(open_sqlite(&descriptor).unwrap(), key).unwrap();
+            Self::from_store(Arc::new(store), db_path, root, vec![])
+        }
     }
 
     pub(super) fn from_store(

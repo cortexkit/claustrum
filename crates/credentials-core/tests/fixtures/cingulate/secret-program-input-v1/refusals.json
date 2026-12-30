@@ -1,0 +1,1881 @@
+[
+  {
+    "case": "unknown-run-member",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIiwidmVyc2lvbiI6MX0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid run"
+        }
+      }
+    },
+    "memberProblem": "invalid run",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab",
+        "version": 1
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "missing-run",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid run"
+        }
+      }
+    },
+    "memberProblem": "invalid run",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "null-file",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6bnVsbCwicGF0aCI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid run.file"
+        }
+      }
+    },
+    "memberProblem": "invalid run.file",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": null,
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "relative-path",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiJiaW4vcmVzdGljIiwic2hhMjU2IjoiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiJ9LCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYWIiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJyZXN0aWMtcmVwbyJ9LCJ1bmRvYWJsZSI6InVua25vd24iLCJ1c2UiOiJwcm9ncmFtX2lucHV0IiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YyIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.path must be absolute"
+        }
+      }
+    },
+    "memberProblem": "run.path must be absolute",
+    "readerError": "program_path_absolute",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "empty-path",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.path must be 1 to 1024 bytes"
+        }
+      }
+    },
+    "memberProblem": "run.path must be 1 to 1024 bytes",
+    "readerError": "program_path_length",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "overlong-file",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwicGF0aCI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.file must be 1 to 1024 bytes"
+        }
+      }
+    },
+    "memberProblem": "run.file must be 1 to 1024 bytes",
+    "readerError": "program_path_length",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "current-folder-part",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvLi9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement workdir must not contain . or .. parts"
+        }
+      }
+    },
+    "memberProblem": "workdir must not contain . or .. parts",
+    "readerError": "program_path_dot_part",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/./alice"
+    }
+  },
+  {
+    "case": "parent-folder-part",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiJDOlxcYmluLy4uL3Jlc3RpYy5leGUiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.path must not contain . or .. parts"
+        }
+      }
+    },
+    "memberProblem": "run.path must not contain . or .. parts",
+    "readerError": "program_path_dot_part",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "C:\\bin/../restic.exe",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "same-file",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.file must differ from run.path"
+        }
+      }
+    },
+    "memberProblem": "run.file must differ from run.path",
+    "readerError": "program_file_same_path",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "short-checksum",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.sha256 must be 64 lowercase hex digits"
+        }
+      }
+    },
+    "memberProblem": "run.sha256 must be 64 lowercase hex digits",
+    "readerError": "program_sha256",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "uppercase-checksum",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCQUJBQkFCIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.sha256 must be 64 lowercase hex digits"
+        }
+      }
+    },
+    "memberProblem": "run.sha256 must be 64 lowercase hex digits",
+    "readerError": "program_sha256",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "too-many-arguments",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiIsIiJdLCJmaWxlIjoiL29wdC9ob21lYnJldy9DZWxsYXIvcmVzdGljLzAuMjAuMC9iaW4vcmVzdGljIiwicGF0aCI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.args must have at most 64 arguments"
+        }
+      }
+    },
+    "memberProblem": "run.args must have at most 64 arguments",
+    "readerError": "program_arg_count",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "overlong-arguments",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbIsOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpw6nDqcOpIiwiYiJdLCJmaWxlIjoiL29wdC9ob21lYnJldy9DZWxsYXIvcmVzdGljLzAuMjAuMC9iaW4vcmVzdGljIiwicGF0aCI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.args must total at most 2048 bytes"
+        }
+      }
+    },
+    "memberProblem": "run.args must total at most 2048 bytes",
+    "readerError": "program_arg_bytes",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+          "b"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "control-in-path",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvYmluL3Jlc3RpY1xuIiwic2hhMjU2IjoiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiJ9LCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYWIiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJyZXN0aWMtcmVwbyJ9LCJ1bmRvYWJsZSI6InVua25vd24iLCJ1c2UiOiJwcm9ncmFtX2lucHV0IiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YyIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.path contains an invisible character"
+        }
+      }
+    },
+    "memberProblem": "run.path contains an invisible character",
+    "readerError": "program_hidden",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/bin/restic\n",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "direction-mark-in-file",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9iaW4vcmVzdGlj4oCuIiwicGF0aCI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.file contains an invisible character"
+        }
+      }
+    },
+    "memberProblem": "run.file contains an invisible character",
+    "readerError": "program_hidden",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/bin/restic‮",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "zero-width-in-folder",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWzigI1pY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement workdir contains an invisible character"
+        }
+      }
+    },
+    "memberProblem": "workdir contains an invisible character",
+    "readerError": "program_hidden",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/al‍ice"
+    }
+  },
+  {
+    "case": "unusual-space-in-argument",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImdhcmRlbsKgbm90ZXMiXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement run.args contains an invisible character"
+        }
+      }
+    },
+    "memberProblem": "run.args contains an invisible character",
+    "readerError": "program_hidden",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "garden notes"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "wrong-secret-kind",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJsb2NhbF9wcm9ncmFtIiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InByb2dyYW1faW5wdXQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid secret.kind"
+        }
+      }
+    },
+    "memberProblem": "invalid secret.kind",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "local_program",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "wrong-use",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoidW5rbm93biIsInVzZSI6InN1ZG9fcGFzc3dvcmQiLCJ2IjoiY2stc2VjcmV0LWxvY2FsLXVzZS1zdGF0ZW1lbnQvdjIiLCJ3b3JrZGlyIjoiL2hvbWUvYWxpY2UifQ"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid use"
+        }
+      }
+    },
+    "memberProblem": "invalid use",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "sudo_password",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "other-kind-of-asker",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiZXBoZW1lcmFsIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid scope.kind"
+        }
+      }
+    },
+    "memberProblem": "invalid scope.kind",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "ephemeral",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "command-present",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb21tYW5kIjoicmVzdGljIGJhY2t1cCIsImNvdmVyYWdlIjoic2NvcGUiLCJkdXJhdGlvbnMiOlsib25jZSJdLCJleHBlY3RzIjoiQSBuZXcgc25hcHNob3QuIiwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwibW9kZSI6ImZsZWV0IiwicHJvZ3JhbSI6ImZpbGUiLCJwdXJwb3NlIjoiQmFjayB1cCB0aGUgZ2FyZGVuIG5vdGVib29rLiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMTAwIiwicnVuIjp7ImFyZ3MiOlsiYmFja3VwIiwiL2hvbWUvYWxpY2UiLCIiLCJnYXJkZW4gbm90ZXMiLCJzYXkgXCJoaVwiXFxub3ciLCLXqdec15XXnSJdLCJmaWxlIjoiL29wdC9ob21lYnJldy9DZWxsYXIvcmVzdGljLzAuMjAuMC9iaW4vcmVzdGljIiwicGF0aCI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid command"
+        }
+      }
+    },
+    "memberProblem": "invalid command",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "command": "restic backup",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "target-present",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInRhcmdldCI6eyJ1c2VyIjoiYWxpY2UifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid target"
+        }
+      }
+    },
+    "memberProblem": "invalid target",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "target": {
+        "user": "alice"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "key-present",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsImtleSI6bnVsbCwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwibW9kZSI6ImZsZWV0IiwicHJvZ3JhbSI6ImZpbGUiLCJwdXJwb3NlIjoiQmFjayB1cCB0aGUgZ2FyZGVuIG5vdGVib29rLiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMTAwIiwicnVuIjp7ImFyZ3MiOlsiYmFja3VwIiwiL2hvbWUvYWxpY2UiLCIiLCJnYXJkZW4gbm90ZXMiLCJzYXkgXCJoaVwiXFxub3ciLCLXqdec15XXnSJdLCJmaWxlIjoiL29wdC9ob21lYnJldy9DZWxsYXIvcmVzdGljLzAuMjAuMC9iaW4vcmVzdGljIiwicGF0aCI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid key"
+        }
+      }
+    },
+    "memberProblem": "invalid key",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "key": null,
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "empty-purpose",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMTAwIiwicnVuIjp7ImFyZ3MiOlsiYmFja3VwIiwiL2hvbWUvYWxpY2UiLCIiLCJnYXJkZW4gbm90ZXMiLCJzYXkgXCJoaVwiXFxub3ciLCLXqdec15XXnSJdLCJmaWxlIjoiL29wdC9ob21lYnJldy9DZWxsYXIvcmVzdGljLzAuMjAuMC9iaW4vcmVzdGljIiwicGF0aCI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid purpose"
+        }
+      }
+    },
+    "memberProblem": "invalid purpose",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "missing-expects",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwibWVtYmVyX2lkIjoiZmVkLWNvbXB1dGVyOjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwibW9kZSI6ImZsZWV0IiwicHJvZ3JhbSI6ImZpbGUiLCJwdXJwb3NlIjoiQmFjayB1cCB0aGUgZ2FyZGVuIG5vdGVib29rLiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMTAwIiwicnVuIjp7ImFyZ3MiOlsiYmFja3VwIiwiL2hvbWUvYWxpY2UiLCIiLCJnYXJkZW4gbm90ZXMiLCJzYXkgXCJoaVwiXFxub3ciLCLXqdec15XXnSJdLCJmaWxlIjoiL29wdC9ob21lYnJldy9DZWxsYXIvcmVzdGljLzAuMjAuMC9iaW4vcmVzdGljIiwicGF0aCI6Ii9vcHQvaG9tZWJyZXcvYmluL3Jlc3RpYyIsInNoYTI1NiI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIifSwic2NvcGUiOnsiZXBvY2giOjcsImtpbmQiOiJoZWFkIiwib3duZXIiOiJyZXNlcnZlZDpwcmVmcm9udGFsLWNvcmUiLCJyZWYiOiJIIn0sInNlY3JldCI6eyJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMGFiIiwia2luZCI6ImFnZW50X2FwaV9rZXkiLCJuYW1lIjoicmVzdGljLXJlcG8ifSwidW5kb2FibGUiOiJ1bmtub3duIiwidXNlIjoicHJvZ3JhbV9pbnB1dCIsInYiOiJjay1zZWNyZXQtbG9jYWwtdXNlLXN0YXRlbWVudC92MiIsIndvcmtkaXIiOiIvaG9tZS9hbGljZSJ9"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "secret_use.items[0] statement invalid expects"
+        }
+      }
+    },
+    "memberProblem": "invalid expects",
+    "readerError": "program_member",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "unknown-undoable",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiXSwiZXhwZWN0cyI6IkEgbmV3IHNuYXBzaG90LiIsIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSIsIm1vZGUiOiJmbGVldCIsInByb2dyYW0iOiJmaWxlIiwicHVycG9zZSI6IkJhY2sgdXAgdGhlIGdhcmRlbiBub3RlYm9vay4iLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDEwMCIsInJ1biI6eyJhcmdzIjpbImJhY2t1cCIsIi9ob21lL2FsaWNlIiwiIiwiZ2FyZGVuIG5vdGVzIiwic2F5IFwiaGlcIlxcbm93Iiwi16nXnNeV150iXSwiZmlsZSI6Ii9vcHQvaG9tZWJyZXcvQ2VsbGFyL3Jlc3RpYy8wLjIwLjAvYmluL3Jlc3RpYyIsInBhdGgiOiIvb3B0L2hvbWVicmV3L2Jpbi9yZXN0aWMiLCJzaGEyNTYiOiJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiIn0sInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDBhYiIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6InJlc3RpYy1yZXBvIn0sInVuZG9hYmxlIjoibGF0ZXIiLCJ1c2UiOiJwcm9ncmFtX2lucHV0IiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YyIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "invalid secret approval statement or envelope"
+        }
+      }
+    },
+    "memberProblem": "a member of the statement is unknown, missing or of the wrong type",
+    "readerError": "members",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "later",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  },
+  {
+    "case": "lasting-duration",
+    "filing": {
+      "method": "consent.request",
+      "params": {
+        "dedup_key": "01HF7YAT000000000000000100",
+        "kind": "secret_use",
+        "secret_use": {
+          "items": [
+            {
+              "request_id": "01HF7YAT000000000000000100",
+              "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIl0sImV4cGVjdHMiOiJBIG5ldyBzbmFwc2hvdC4iLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJtb2RlIjoiZmxlZXQiLCJwcm9ncmFtIjoiZmlsZSIsInB1cnBvc2UiOiJCYWNrIHVwIHRoZSBnYXJkZW4gbm90ZWJvb2suIiwicmVxdWVzdF9leHBpcmVzX2F0X21zIjoxNzAwMDAwNjAwMDAwLCJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAxMDAiLCJydW4iOnsiYXJncyI6WyJiYWNrdXAiLCIvaG9tZS9hbGljZSIsIiIsImdhcmRlbiBub3RlcyIsInNheSBcImhpXCJcXG5vdyIsItep15zXldedIl0sImZpbGUiOiIvb3B0L2hvbWVicmV3L0NlbGxhci9yZXN0aWMvMC4yMC4wL2Jpbi9yZXN0aWMiLCJwYXRoIjoiL29wdC9ob21lYnJldy9iaW4vcmVzdGljIiwic2hhMjU2IjoiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiJ9LCJzY29wZSI6eyJlcG9jaCI6Nywia2luZCI6ImhlYWQiLCJvd25lciI6InJlc2VydmVkOnByZWZyb250YWwtY29yZSIsInJlZiI6IkgifSwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwYWIiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJyZXN0aWMtcmVwbyJ9LCJ1bmRvYWJsZSI6InVua25vd24iLCJ1c2UiOiJwcm9ncmFtX2lucHV0IiwidiI6ImNrLXNlY3JldC1sb2NhbC11c2Utc3RhdGVtZW50L3YyIiwid29ya2RpciI6Ii9ob21lL2FsaWNlIn0"
+            }
+          ]
+        }
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "invalid secret approval statement or envelope"
+        }
+      }
+    },
+    "memberProblem": "the statement's durations are not allowed",
+    "readerError": "durations",
+    "statement": {
+      "agent_id": "agent-A",
+      "coverage": "scope",
+      "durations": [
+        "once",
+        "hour"
+      ],
+      "expects": "A new snapshot.",
+      "member_id": "fed-computer:11111111111111111111111111111111",
+      "mode": "fleet",
+      "program": "file",
+      "purpose": "Back up the garden notebook.",
+      "request_expires_at_ms": 1700000600000,
+      "request_id": "01HF7YAT000000000000000100",
+      "run": {
+        "args": [
+          "backup",
+          "/home/alice",
+          "",
+          "garden notes",
+          "say \"hi\"\\now",
+          "שלום"
+        ],
+        "file": "/opt/homebrew/Cellar/restic/0.20.0/bin/restic",
+        "path": "/opt/homebrew/bin/restic",
+        "sha256": "abababababababababababababababababababababababababababababababab"
+      },
+      "scope": {
+        "epoch": 7,
+        "kind": "head",
+        "owner": "reserved:prefrontal-core",
+        "ref": "H"
+      },
+      "secret": {
+        "incarnation": "000000000000000000000000000000ab",
+        "kind": "agent_api_key",
+        "name": "restic-repo"
+      },
+      "undoable": "unknown",
+      "use": "program_input",
+      "v": "ck-secret-local-use-statement/v2",
+      "workdir": "/home/alice"
+    }
+  }
+]

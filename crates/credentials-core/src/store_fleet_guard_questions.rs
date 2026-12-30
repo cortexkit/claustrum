@@ -4,7 +4,9 @@ use super::{
     current_fleet, retire_question, BookEpoch, EncryptedStore, HoldAcknowledgment, Live,
     QuestionEpoch, StandingHold, StartupMark, StoreOpError,
 };
-use crate::store::fleet_records::{left_out::KeptBackNotice, FleetRecordTransaction};
+use crate::store::fleet_records::{
+    computer_was_removed, left_out::KeptBackNotice, FleetRecordTransaction,
+};
 
 struct GuardQuestion {
     request: String,
@@ -33,7 +35,12 @@ impl Live {
     }
 
     fn question_fleet(&self, tx: &Transaction<'_>) -> rusqlite::Result<Option<String>> {
-        if !self.can_ask_question() || StandingHold::read(tx)?.is_some() {
+        // A live watch can still carry the old book while the roster says the computer
+        // is out of the account. Do not start or count a catch-up until it is back.
+        if !self.can_ask_question()
+            || StandingHold::read(tx)?.is_some()
+            || computer_was_removed(tx)?
+        {
             return Ok(None);
         }
         Ok(current_fleet(tx)?.filter(|fleet| self.accepted.fleet.named() == Some(fleet)))

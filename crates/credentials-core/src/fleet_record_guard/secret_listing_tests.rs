@@ -1011,6 +1011,12 @@ async fn own_grants_are_held_while_the_computer_is_out_of_the_account() {
     store.record_removal_from_account(true).unwrap();
     assert_eq!(state(), "held");
     store.record_removal_from_account(false).unwrap();
+    assert_eq!(
+        state(),
+        "held",
+        "return still waits for the fleet's records"
+    );
+    store.fleet_records_caught_up(FLEET, 10).unwrap();
     assert_eq!(state(), "live");
     store.record_removal_from_account(true).unwrap();
     store

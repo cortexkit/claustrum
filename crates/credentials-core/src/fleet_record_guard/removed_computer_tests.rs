@@ -119,6 +119,8 @@ async fn a_grant_that_arrives_on_a_removed_computer_counts_after_its_return() {
     f.accept(grant_input(1), 20).await;
     assert_token_refused(&f, &demo_request(), 21, GrantNotInEffect);
     f.store.record_removal_from_account(false).unwrap();
+    assert_token_refused(&f, &demo_request(), 22, GrantPaused);
+    f.store.fleet_records_caught_up(FLEET, 42).unwrap();
     assert_token_allowed(&f, &demo_request(), 22);
 }
 

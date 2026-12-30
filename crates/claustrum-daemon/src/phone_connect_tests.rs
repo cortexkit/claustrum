@@ -233,7 +233,7 @@ fn connect_describe_resource_count_accepts_32_and_refuses_33() {
 }
 
 #[tokio::test]
-async fn phone_key_deposit_binds_and_replays_in_one_write() {
+async fn phone_key_deposit_binds_and_replays_in_one_write_and_refuses_replacement_details() {
     let (rig, stand) = setup(true, true, confirmed()).await;
     let keys = register(&rig).await;
     let row = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
@@ -306,6 +306,16 @@ async fn phone_key_deposit_binds_and_replays_in_one_write() {
     params = sealed(&keys, params, &plaintext, INFO);
     let conn = db(&rig);
     let write_counts = deposit_counts(&conn);
+    let mut with_replacement = params.clone();
+    with_replacement["replaces"] = json!({"incarnation":"1".repeat(32),"revision":1});
+    let refused = paired_phone(&rig, KEY_OP, &with_replacement, NOW).await;
+    assert_eq!(
+        deposit_counts(&conn),
+        write_counts,
+        "a deposit with replacement details must not create or bind a new provider key"
+    );
+    transport(&refused, "invalid_params");
+
     conn.execute_batch("CREATE TRIGGER reject_phone_bind BEFORE INSERT ON audit_log WHEN NEW.op='flow_grant_bind' \
         BEGIN SELECT RAISE(ABORT, 'fixture rejected binding audit'); END;").unwrap();
     let refused = paired_phone(&rig, KEY_OP, &params, NOW + 1).await;

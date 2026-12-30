@@ -329,7 +329,7 @@ async fn a_delivered_deny_or_lift_is_no_kind_of_this_guard_and_changes_nothing()
 }
 
 #[test]
-fn revoke_sign_matches_intent_bytes_and_only_signs_eligible_states() {
+fn revoke_sign_matches_intent_bytes_even_after_queue_completion() {
     let (_dir, _, store) = rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
     fleet(&store, FLEET);
@@ -376,12 +376,11 @@ fn revoke_sign_matches_intent_bytes_and_only_signs_eligible_states() {
                 )
             })
             .unwrap();
-        if state == "signed" {
-            assert_eq!(sign(&record).unwrap_err(), not_requested);
-        } else {
-            verify_computer_signature(&store, &record, MACHINE, &sign(&record).unwrap());
-        }
+        verify_computer_signature(&store, &record, MACHINE, &sign(&record).unwrap());
     }
+    assert_eq!(sign(&different_bytes).unwrap_err(), not_requested);
+    fleet(&store, FLEET_B);
+    assert_eq!(sign(&record).unwrap_err().code, "fleet_mismatch");
 }
 
 #[test]

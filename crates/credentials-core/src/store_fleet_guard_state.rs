@@ -182,6 +182,7 @@ pub(super) struct FleetGuardGate {
 
 #[derive(Debug, Default)]
 struct Live {
+    fleet_epoch: u64,
     initial: Option<Initial>,
     current_change: Option<String>,
     accepted: Observation,
@@ -249,6 +250,7 @@ impl FleetGuardGate {
 
     pub(super) fn fleet_changed(&self, fleet: &str) {
         let mut live = self.live();
+        live.fleet_epoch += 1;
         live.current_change = Some(fleet.into());
         if let Some(initial) = &mut live.initial {
             fleet.clone_into(&mut initial.current);
@@ -257,6 +259,10 @@ impl FleetGuardGate {
         }
         live.retire_live_question();
         live.book_epoch += 1;
+    }
+
+    pub(super) fn fleet_epoch(&self) -> u64 {
+        self.live().fleet_epoch
     }
 }
 

@@ -558,7 +558,7 @@ async fn every_way_to_remove_a_secret_grant_reaches_connected_devices_without_a_
     }
 }
 
-fn fingerprint(bytes: &[u8]) -> String {
+pub(super) fn fingerprint(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()

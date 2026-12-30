@@ -1,8 +1,12 @@
 use std::{
+    collections::{HashMap, HashSet},
+    future::{poll_fn, Future},
+    pin::Pin,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    task::Poll,
     time::Duration,
 };
 
@@ -10,7 +14,7 @@ use credentials_core::{
     fleet_record_guard::{
         note_early_arrival, FleetReport, Recheck, ReportSink, ResultState, WatchedKeyRows,
     },
-    store::fleet_guard_state::{BookEpoch, GuardBook, HoldAcknowledgment},
+    store::fleet_guard_state::{BookEpoch, BookFleet, GuardBook, HoldAcknowledgment, StandingHold},
     store::fleet_records::{DesktopKeyChange, LocalRevokeSubmission, PendingLocalRevoke},
     EncryptedStore, StoreOpError,
 };
@@ -37,6 +41,171 @@ const STARTUP_WAIT_LIMIT: Duration = Duration::from_secs(5);
 /// Shared permissions pause until the watch brings a book, and Connected Devices often starts
 /// or restarts a moment after the vault. The wait doubles up to the usual retry interval.
 const WATCH_REOPEN_WAIT: Duration = Duration::from_secs(1);
+// Bound outstanding calls and their bytes while leaving room for a different request or round
+// to proceed when a reply is slow. The calls are polled by the sender, not spawned as tasks.
+const REVOKE_IN_FLIGHT: usize = 8;
+
+#[derive(Clone, Default)]
+struct RevokeWatch {
+    opening: u64,
+    revision: u64,
+    live: bool,
+    fleet: Option<String>,
+    hold: Option<String>,
+}
+
+impl RevokeWatch {
+    fn open(&mut self) {
+        *self = Self {
+            opening: self.opening + 1,
+            live: true,
+            ..Self::default()
+        };
+    }
+
+    fn end(&mut self) {
+        if self.live {
+            self.live = false;
+            self.revision += 1;
+        }
+    }
+
+    fn book(&mut self, book: &GuardBook) {
+        let hold = book.hold();
+        let fleet = match book.fleet() {
+            BookFleet::Absent if hold.is_none() || hold == self.hold.as_deref() => return,
+            fleet => fleet.named(),
+        };
+        if self.fleet.as_deref() != fleet || self.hold.as_deref() != hold {
+            self.revision += 1;
+            self.fleet = fleet.map(str::to_owned);
+            self.hold = hold.map(str::to_owned);
+        }
+    }
+
+    fn view(&self, (fleet, hold, fleet_epoch): (String, Option<StandingHold>, u64)) -> RevokeView {
+        let matching = hold.as_ref().is_none_or(|hold| {
+            self.live
+                && self.fleet.as_deref() == Some(&fleet)
+                && hold.fleet.as_deref() == Some(&fleet)
+                && self.hold.as_deref() == Some(&hold.id)
+        });
+        RevokeView {
+            round: RevokeRound {
+                opening: self.opening,
+                fleet,
+                hold: hold.map(|h| h.id),
+            },
+            watch_revision: self.revision,
+            fleet_epoch,
+            matching,
+        }
+    }
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct RevokeRound {
+    opening: u64,
+    fleet: String,
+    hold: Option<String>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct RevokeView {
+    round: RevokeRound,
+    watch_revision: u64,
+    fleet_epoch: u64,
+    matching: bool,
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct OfferKey {
+    round: RevokeRound,
+    record: String,
+    request: Option<String>,
+}
+
+impl OfferKey {
+    fn new(round: &RevokeRound, record: &str, request: Option<&str>) -> Self {
+        Self {
+            round: round.clone(),
+            record: record.to_owned(),
+            request: request.map(str::to_owned),
+        }
+    }
+
+    fn same_request(&self, other: &Self) -> bool {
+        self.round.fleet == other.round.fleet
+            && self.record == other.record
+            && self.request == other.request
+    }
+}
+
+type RevokeReply = Pin<Box<dyn Future<Output = Option<LocalRevokeSubmission>> + Send>>;
+
+struct InFlightRevoke {
+    key: OfferKey,
+    view: RevokeView,
+    sequence: u64,
+    superseded: bool,
+    intent: Arc<PendingLocalRevoke>,
+    reply: RevokeReply,
+}
+
+#[derive(Default)]
+struct RevokeLedger {
+    answered: HashSet<OfferKey>,
+    retry: HashMap<OfferKey, Instant>,
+}
+
+impl RevokeLedger {
+    fn keep_opening(&mut self, opening: u64) {
+        self.answered.retain(|key| key.round.opening == opening);
+        self.retry.retain(|key, _| key.round.opening == opening);
+    }
+
+    fn answered(&mut self, key: OfferKey, current: bool) {
+        self.retry.remove(&key);
+        if key.round.hold.is_some() {
+            // A refusal can close the request. Record the round's automatic offer as
+            // answered too, or the row now without a request could be offered again.
+            self.answered.insert(OfferKey {
+                request: None,
+                ..key.clone()
+            });
+        }
+        if current && key.request.is_some() {
+            // An answer in a hold also satisfies the request outside a hold in this opening.
+            let mut outside_hold = key.clone();
+            outside_hold.round.hold = None;
+            self.answered.insert(outside_hold);
+        }
+        if key.round.hold.is_some() || key.request.is_some() {
+            self.answered.insert(key);
+        }
+    }
+}
+
+#[derive(Default)]
+struct RevokeOffers {
+    ledger: RevokeLedger,
+    in_flight: Vec<InFlightRevoke>,
+    sequence: u64,
+}
+
+impl RevokeOffers {
+    fn poll_reply(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<(InFlightRevoke, Option<LocalRevokeSubmission>)> {
+        for (index, offer) in self.in_flight.iter_mut().enumerate() {
+            if let Poll::Ready(reply) = offer.reply.as_mut().poll(cx) {
+                return Poll::Ready((self.in_flight.remove(index), reply));
+            }
+        }
+        Poll::Pending
+    }
+}
 
 async fn revoke_store_work<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, StoreOpError> + Send + 'static,
@@ -44,6 +213,11 @@ async fn revoke_store_work<T: Send + 'static>(
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|_| StoreOpError::Store("fleet revoke store task did not complete".into()))?
+}
+
+async fn take_revoke_notification(signal: impl Future<Output = ()>) -> bool {
+    let mut signal = std::pin::pin!(signal);
+    poll_fn(|cx| Poll::Ready(signal.as_mut().poll(cx).is_ready())).await
 }
 
 #[derive(Default)]
@@ -56,6 +230,8 @@ pub(crate) struct Carrier {
     observing_book: AtomicBool,
     last_delivery: Mutex<Option<Instant>>,
     pub(crate) revoke_wake: Arc<Notify>,
+    revoke_watch_changed: Notify,
+    revoke_watch: Mutex<RevokeWatch>,
     adoption_pending: AtomicBool,
     /// Set at startup until a readable watch book drives a successful recheck.
     startup_read_pending: AtomicBool,
@@ -495,6 +671,12 @@ impl Carrier {
         let rows = WatchedKeyRows::decode(book, machine).unwrap();
         rows.record_left_out(store).unwrap();
         self.replace_rows(Some(rows));
+        let mut watch = self.revoke_watch();
+        if !watch.live {
+            watch.open();
+        }
+        watch.book(&GuardBook::decode(book, machine).unwrap());
+        self.revoke_watch_changed.notify_one();
     }
 
     #[cfg(test)]
@@ -517,6 +699,16 @@ impl Carrier {
             .zip(rows.as_deref())
     }
 
+    fn revoke_watch(&self) -> std::sync::MutexGuard<'_, RevokeWatch> {
+        self.revoke_watch.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    async fn revoke_watch_opened(&self) {
+        let _serial = self.serial.lock().await;
+        self.revoke_watch().open();
+        self.revoke_watch_changed.notify_one();
+    }
+
     async fn run_watch(surface: &Arc<ReadSurface>, callosum: &Callosum, retry_interval: Duration) {
         let carrier = &surface.fleet_carrier;
         let first_wait = WATCH_REOPEN_WAIT.min(retry_interval);
@@ -524,19 +716,21 @@ impl Carrier {
         loop {
             let ended = carrier.watch_once(surface, callosum, retry_interval).await;
             let store = surface.store();
-            match ended {
-                WatchEnd::Lost => store.fleet_guard_watch_ended(false),
-                WatchEnd::Refused => store.fleet_guard_watch_ended(true),
-                WatchEnd::Unsupported => store.fleet_guard_watch_unsupported(),
-            }
-            carrier.resync_changed.notify_one();
             {
                 let _serial = carrier.serial.lock().await;
+                carrier.revoke_watch().end();
+                match ended {
+                    WatchEnd::Lost => store.fleet_guard_watch_ended(false),
+                    WatchEnd::Refused => store.fleet_guard_watch_ended(true),
+                    WatchEnd::Unsupported => store.fleet_guard_watch_unsupported(),
+                }
                 if carrier.rows().is_some() {
                     wait = first_wait;
                 }
                 carrier.replace_rows(None);
             }
+            carrier.resync_changed.notify_one();
+            carrier.revoke_watch_changed.notify_one();
             #[cfg(test)]
             carrier.watch_ended.notify_one();
             sleep(wait).await;
@@ -554,6 +748,7 @@ impl Carrier {
         #[cfg(test)]
         if let Some(stub) = self.watch_stub.get() {
             let mut receiver = stub.lock().await;
+            self.revoke_watch_opened().await;
             while let Some(event) = receiver.recv().await {
                 match event {
                     SubscriptionEvent::Data(book) => {
@@ -577,6 +772,7 @@ impl Carrier {
             // Opening the route does not yet test whether its watch operation exists.
             Err(_) => return WatchEnd::Refused,
         };
+        self.revoke_watch_opened().await;
         loop {
             match stream.next_event().await {
                 Ok(SubscriptionEvent::Data(book)) => {
@@ -610,6 +806,7 @@ impl Carrier {
             .await;
         self.observing_book.store(false, Ordering::Release);
         self.resync_changed.notify_one();
+        self.revoke_watch_changed.notify_one();
         #[cfg(test)]
         self.book_processed.notify_one();
     }
@@ -625,13 +822,17 @@ impl Carrier {
             return;
         };
         let store = surface.store();
+        let book = GuardBook::decode(value, guard.machine_id());
         {
             let _serial = self.serial.lock().await;
             self.replace_rows(None);
             store.fleet_guard_book_unreadable();
+            if let Some(book) = &book {
+                self.revoke_watch().book(book);
+            }
             self.resync_changed.notify_one();
         }
-        let Some(book) = GuardBook::decode(value, guard.machine_id()) else {
+        let Some(book) = book else {
             return;
         };
         let Some(rows) = WatchedKeyRows::decode(value, guard.machine_id()) else {
@@ -856,23 +1057,38 @@ impl Carrier {
         };
         let carrier = &surface.fleet_carrier;
         let callosum = carrier.callosum(client.as_ref());
+        let store = surface.store();
+        let mut offers = RevokeOffers::default();
         loop {
-            let retry = match carrier
-                .send_revokes(surface.store(), guard.machine_id(), &callosum)
+            let retry_at = match carrier
+                .send_revokes(
+                    store,
+                    guard.machine_id(),
+                    &callosum,
+                    &mut offers,
+                    retry_interval,
+                )
                 .await
             {
                 Ok(retry) => retry,
                 Err(_) => {
                     tracing::warn!(target: "ck_claustrum::callosum_fleet::lifecycle", "fleet revoke queue could not be processed");
-                    true
+                    Some(Instant::now() + retry_interval)
                 }
             };
             #[cfg(test)]
             carrier.revoke_pass_completed.notify_one();
             tokio::select! {
-                _ = carrier.revoke_wake.notified() => {},
-                _ = surface.store().local_fleet_revoke_ready() => {},
-                _ = tokio::time::sleep(retry_interval), if retry => {},
+                (offer, result) = poll_fn(|cx| offers.poll_reply(cx)), if !offers.in_flight.is_empty() => {
+                    carrier.finish_revoke_offer(store, &mut offers, offer, result, retry_interval).await;
+                }
+                _ = carrier.revoke_wake.notified() => {
+                    // A route bind is also an immediate retry for the ordinary local queue.
+                    offers.ledger.retry.retain(|key, _| key.round.hold.is_some() || key.request.is_some());
+                }
+                _ = carrier.revoke_watch_changed.notified() => {},
+                _ = store.local_fleet_revoke_ready() => {},
+                _ = sleep_until(retry_at.unwrap_or_else(Instant::now)), if retry_at.is_some() => {},
             }
         }
     }
@@ -882,32 +1098,171 @@ impl Carrier {
         store: &Arc<EncryptedStore>,
         machine: &str,
         callosum: &Callosum,
-    ) -> Result<bool, StoreOpError> {
+        offers: &mut RevokeOffers,
+        retry_interval: Duration,
+    ) -> Result<Option<Instant>, StoreOpError> {
+        // Existing notifications are covered by this pass; later commits can still wake us.
+        take_revoke_notification(self.revoke_watch_changed.notified()).await;
+        take_revoke_notification(store.local_fleet_revoke_ready()).await;
         let stored = store.clone();
         let preparing_machine = machine.to_owned();
         revoke_store_work(move || stored.prepare_local_fleet_revokes(&preparing_machine)).await?;
         let mut after = String::new();
-        let mut retry = false;
-        loop {
-            // Check the current fleet under the same lock as its route-driven changes.
-            // Callosum acknowledges the queue write without waiting for a signature.
-            let _serial = self.serial.lock().await;
+        let mut previous = None;
+        let mut retry_at = None;
+        while offers.in_flight.len() < REVOKE_IN_FLIGHT {
+            // A commit can queue a lower id while the scan is in progress. Start again
+            // from the front; the ledger still skips offers already made this round.
+            if !after.is_empty() && take_revoke_notification(store.local_fleet_revoke_ready()).await
+            {
+                after.clear();
+            }
+            let serial = self.serial.lock().await;
+            if self.observing_book.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            let watch = self.revoke_watch().clone();
+            offers.ledger.keep_opening(watch.opening);
             let stored = store.clone();
             let machine = machine.to_owned();
-            let Some(intent) =
-                revoke_store_work(move || stored.next_local_fleet_revoke(&machine, &after)).await?
-            else {
-                return Ok(retry);
+            let pending: Vec<_> = offers
+                .in_flight
+                .iter()
+                .map(|offer| offer.key.clone())
+                .collect();
+            let ledger = std::mem::take(&mut offers.ledger);
+            let now = Instant::now();
+            let (ledger, next) = revoke_store_work(move || {
+                let next: Result<_, StoreOpError> = (|| {
+                    let view = watch.view(stored.fleet_revoke_scope()?);
+                    let after = if previous.as_ref() == Some(&view) {
+                        &after
+                    } else {
+                        ""
+                    };
+                    let mut retry_at = None;
+                    let intent = if view.matching {
+                        stored.next_revoke_offer(
+                            &machine,
+                            after,
+                            Some((&view.round.fleet, view.round.hold.as_deref())),
+                            |record, request| {
+                                let key = OfferKey::new(&view.round, record, request);
+                                if ledger.answered.contains(&key) || pending.contains(&key) {
+                                    return false;
+                                }
+                                if let Some(at) =
+                                    ledger.retry.get(&key).copied().filter(|at| *at > now)
+                                {
+                                    retry_at = Some(
+                                        retry_at.map_or(at, |earliest: Instant| earliest.min(at)),
+                                    );
+                                    return false;
+                                }
+                                true
+                            },
+                        )?
+                    } else {
+                        None
+                    };
+                    Ok((view, intent, retry_at))
+                })();
+                Ok((ledger, next))
+            })
+            .await?;
+            offers.ledger = ledger;
+            let (view, intent, next_retry) = next?;
+            retry_at = retry_at.into_iter().chain(next_retry).min();
+            let Some(intent) = intent else {
+                return Ok(retry_at);
             };
             after = intent.record_id.clone();
-            if let Some(result) = callosum.submit_revoke(&intent).await {
-                let stored = store.clone();
-                revoke_store_work(move || stored.finish_local_fleet_revoke(&intent, result))
-                    .await?;
-            } else {
-                retry = true;
+            previous = Some(view.clone());
+            let key = OfferKey::new(&view.round, &intent.record_id, intent.request());
+            offers.ledger.retry.remove(&key);
+            let intent = Arc::new(intent);
+            let call_intent = Arc::clone(&intent);
+            let callosum = callosum.clone();
+            let mut reply: RevokeReply = Box::pin(async move {
+                timeout(CALL_BUDGET, callosum.submit_revoke(&call_intent))
+                    .await
+                    .ok()
+                    .flatten()
+            });
+            // Start the call under the same lock as fleet and watch changes. The transport
+            // can still send it later (for example if it needs to open a route first).
+            let first = poll_fn(|cx| Poll::Ready(reply.as_mut().poll(cx))).await;
+            drop(serial);
+            offers.sequence += 1;
+            let offer = InFlightRevoke {
+                key,
+                view,
+                sequence: offers.sequence,
+                superseded: false,
+                intent,
+                reply,
+            };
+            match first {
+                Poll::Ready(result) => {
+                    let retry = self
+                        .finish_revoke_offer(store, offers, offer, result, retry_interval)
+                        .await;
+                    retry_at = retry_at.into_iter().chain(retry).min();
+                }
+                Poll::Pending => offers.in_flight.push(offer),
             }
         }
+        Ok(None)
+    }
+
+    async fn finish_revoke_offer(
+        &self,
+        store: &Arc<EncryptedStore>,
+        offers: &mut RevokeOffers,
+        offer: InFlightRevoke,
+        result: Option<LocalRevokeSubmission>,
+        retry_interval: Duration,
+    ) -> Option<Instant> {
+        if let Some(result) = result {
+            let _serial = self.serial.lock().await;
+            let watch = self.revoke_watch().clone();
+            let stored = Arc::clone(store);
+            let view = offer.view;
+            let superseded = offer.superseded;
+            let committed = revoke_store_work(move || {
+                let current = watch.view(stored.fleet_revoke_scope()?) == view;
+                if current {
+                    stored.finish_local_fleet_revoke(&offer.intent, result)?;
+                    Ok(Some(true))
+                } else if matches!(result, LocalRevokeSubmission::Accepted) {
+                    // A late acceptance says only that Connected Devices queued the removal.
+                    // Keep the result of a newer attempt for the same request if it replied.
+                    if !superseded {
+                        stored.record_late_revoke_acceptance(&offer.intent)?;
+                    }
+                    Ok(Some(false))
+                } else {
+                    // A stale refusal cannot change the intent or close the request.
+                    Ok(None)
+                }
+            })
+            .await;
+            if let Ok(Some(current)) = committed {
+                if current || !superseded {
+                    for pending in &mut offers.in_flight {
+                        if pending.sequence < offer.sequence && pending.key.same_request(&offer.key)
+                        {
+                            pending.superseded = true;
+                        }
+                    }
+                }
+                offers.ledger.answered(offer.key, current);
+                return None;
+            }
+        }
+        let at = Instant::now() + retry_interval;
+        offers.ledger.retry.insert(offer.key, at);
+        Some(at)
     }
 
     pub(crate) async fn run(

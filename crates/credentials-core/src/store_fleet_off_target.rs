@@ -7,7 +7,10 @@ use super::{
 };
 use crate::{
     fleet_record_guard::InertSecretCopy,
-    store::{fleet_guard_state::StandingHold, grant_revoke::record_matches},
+    store::{
+        fleet_guard_state::StandingHold,
+        grant_revoke::{invalid_stored_value, is_invalid_stored_value, record_matches},
+    },
     StoreOpError,
 };
 
@@ -348,11 +351,13 @@ impl FleetRecordTransaction<'_, '_> {
         )
     }
 
-    /// Address the open removals an earlier version queued to the fleet. Those listed only the
-    /// target computer, which Connected Devices refuses. Each gets a new record id, since the
-    /// old one belongs to different bytes, and keeps its time. A row that doesn't match its
-    /// record stays as it is; the queue reports it and never sends it.
-    pub(super) fn readdress_off_target_removals(&self, fleet: &str) -> rusqlite::Result<()> {
+    /// Address older open removals (and, during a hold, all unresolved removals) to the fleet.
+    /// A target-only record gets a new id for the new bytes and keeps the original issue time.
+    pub(super) fn readdress_off_target_removals(
+        &self,
+        fleet: &str,
+        held: bool,
+    ) -> rusqlite::Result<()> {
         struct Open {
             record_id: String,
             digest: String,
@@ -361,24 +366,36 @@ impl FleetRecordTransaction<'_, '_> {
             grant_id: String,
             row_key: Option<String>,
         }
-        let mut stmt = self.tx.prepare(
-            "SELECT record_id, record_digest, record, target_computer_id, grant_id, row_key
-             FROM fleet_secret_off_target_removal_intents
-             WHERE fleet_id = ?1 AND open_request IS NOT NULL AND completed_at_ms IS NULL",
-        )?;
+        let mut stmt = self.tx.prepare(&format!(
+            "SELECT record_id, record_digest, record, target_computer_id, grant_id, row_key, rowid
+             FROM fleet_secret_off_target_removal_intents AS i WHERE fleet_id = :fleet
+                AND (:held OR (open_request IS NOT NULL AND completed_at_ms IS NULL))
+                AND {OWN_REMOVAL_UNRESOLVED}"
+        ))?;
         let open = stmt
-            .query_map([fleet], |r| {
-                Ok(Open {
-                    record_id: r.get(0)?,
+            .query_map(named_params!{":fleet": fleet, ":held": held, ":revoke_kind": super::encode(&Kind::Revoke)?}, |r| {
+                let id = r.get::<_, String>(0);
+                let data = (|| Ok(Open {
+                    record_id: id.as_ref().map_err(|_| invalid_stored_value())?.clone(),
                     digest: r.get(1)?,
                     record: r.get(2)?,
                     target: r.get(3)?,
                     grant_id: r.get(4)?,
                     row_key: r.get(5)?,
-                })
+                }))();
+                Ok((r.get::<_, i64>(6)?, id.ok(), data))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for row in open {
+        for (rowid, id, row) in open {
+            let row = match row {
+                Ok(row) => row,
+                Err(error) if is_invalid_stored_value(&error) => {
+                    self.store
+                        .warn_bad_revoke_intent(true, rowid, id.as_deref());
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let mut issued_at_ms = 0;
             let cancel = Cancel::Grant {
                 grant_id: row.grant_id.clone(),
@@ -395,7 +412,15 @@ impl FleetRecordTransaction<'_, '_> {
                 continue;
             }
             let intent = Intent::new(&row.grant_id, row.row_key.as_deref(), issued_at_ms)?;
-            let (bytes, digest) = intent.build_with_scope(fleet, Computers::Fleet)?;
+            let (bytes, digest) = match intent.build_with_scope(fleet, Computers::Fleet) {
+                Ok(built) => built,
+                Err(rusqlite::Error::InvalidQuery) => {
+                    self.store
+                        .warn_bad_revoke_intent(true, rowid, Some(&row.record_id));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             self.tx.execute(
                 "UPDATE fleet_secret_off_target_removal_intents
                  SET record_id = ?3, record_digest = ?4, record = ?5

@@ -57,6 +57,93 @@ fn sql(store: &EncryptedStore, sql: &str) {
 }
 
 #[test]
+fn reviewed_replay_keeps_review_links_for_offering_and_signing_after_queue_completion() {
+    use crate::{
+        fleet_record_guard::{sign_record, FleetRecordGuard},
+        store::fleet_guard_state::GuardBook,
+    };
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let (_root, store) = rig("grant-revoke-fleet-worker-replay-links", 71);
+    name_fleet(&store);
+    store.ensure_fleet_keys(NOW).unwrap();
+    seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, ROW_KEY);
+    assert_eq!(
+        run(
+            &store,
+            &reviewed_request("completed", GRANT),
+            Some(MACHINE),
+            NOW
+        ),
+        GrantRevokeApplication::AwaitingProof
+    );
+    let first = store.next_local_fleet_revoke(MACHINE, "").unwrap().unwrap();
+    store.record_late_revoke_acceptance(&first).unwrap();
+    let result = || -> (String, Option<String>, String) {
+        store
+            .with_raw_conn(|db| {
+                db.query_row(
+                    "SELECT state, accepted_record_digest, latest_offer_result
+                 FROM fleet_local_revoke_intents WHERE record_id = ?1",
+                    [&first.record_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(result(), ("unsent".into(), None, "accepted".into()));
+    store
+        .finish_local_fleet_revoke(&first, LocalRevokeSubmission::Accepted)
+        .unwrap();
+    assert_eq!(
+        result(),
+        (
+            "accepted".into(),
+            Some(fingerprint(&first.record)),
+            "accepted".into()
+        )
+    );
+    assert!(store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .is_none());
+
+    let book = GuardBook::decode(
+        &json!({"box_id": MACHINE, "fleet_id": FLEET, "devices": [], "computers": [], "hold": "H"}),
+        MACHINE,
+    )
+    .unwrap();
+    store.start_fleet_guard().unwrap();
+    store
+        .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
+        .unwrap();
+    let replay = || {
+        store
+            .next_revoke_offer(MACHINE, "", Some((FLEET, Some("H"))), |_, _| true)
+            .unwrap()
+    };
+    assert_eq!(replay().unwrap().record, first.record);
+    sql(
+        &store,
+        "UPDATE fleet_local_revoke_intents SET state = 'signed'",
+    );
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let sign = || {
+        sign_record(
+            &store,
+            Some(&guard),
+            &URL_SAFE_NO_PAD.encode(&first.record),
+            NOW as u64,
+        )
+    };
+    assert!(sign().is_ok());
+
+    sql(&store, "DELETE FROM grant_revoke_narrowed_pairs");
+    assert!(replay().is_none());
+    assert_eq!(sign().unwrap_err().code, "revoke_not_requested");
+}
+
+#[test]
 fn fleet_worker_skips_corrupt_candidates_and_finalizes_independent_applications() {
     let (root, store) = rig("grant-revoke-fleet-worker-isolation", 71);
     name_fleet(&store);

@@ -508,6 +508,7 @@ impl EncryptedStore {
             |changed| {
                 if *changed {
                     self.fleet_guard_gate.fleet_changed(fleet);
+                    self.local_fleet_revoke_ready.notify_one();
                 }
                 if let Some(mut locked) = projection.borrow_mut().take() {
                     locked.retain_fleet(fleet);

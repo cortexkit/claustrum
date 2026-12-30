@@ -1025,6 +1025,416 @@ async fn a_route_rebound_during_a_confirmed_prompt_changes_nothing_and_sends_not
     }
 }
 
+mod phone_value_deposits {
+    use super::*;
+    use crate::secret_phone::{self, DEPOSIT_OP, PHONE_OP_DEADLINE};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::{
+        agent_secret::{self, SecretMaterial, SecretScope},
+        kem,
+    };
+
+    const DEPOSIT_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAZ";
+    const NEW_VALUE: &[u8] = b"phone-replacement-fixture";
+
+    fn scope() -> SecretScope {
+        SecretScope::ApiKey {
+            host: "x.test".into(),
+            path_prefix: None,
+            location: "authorization_bearer".into(),
+        }
+    }
+
+    fn register(rig: &Rig) -> String {
+        rig.store
+            .set_federation_self_member_audited(
+                &this_computer(),
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        rig.store.ensure_secret_deposit_key().unwrap();
+        let sender = kem::generate_key().unwrap();
+        let (deposit_pub, _) = kem::public_half(&sender).unwrap();
+        let signer = p256::ecdsa::SigningKey::from_bytes((&[7u8; 32]).into()).unwrap();
+        let registered = secret_phone::parse(
+            "secret.phone_keys_register",
+            &json!({
+                "deposit_pub": hex(&deposit_pub),
+                "approval_pub": hex(signer.verifying_key().to_encoded_point(false).as_bytes()),
+            }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            rig.store
+                .secret_phone_operation(
+                    PHONE,
+                    Some("pairing-fixture"),
+                    0,
+                    &registered,
+                    || true,
+                    || 0
+                )
+                .unwrap(),
+            json!({"status":"stored"})
+        );
+        sender
+    }
+
+    fn seal(rig: &Rig, sender: &str, name: &str, replacement: Option<&str>) -> Value {
+        let member = this_computer();
+        let aad = match replacement {
+            Some(incarnation) => agent_secret::deposit_replace_aad(
+                DEPOSIT_ID,
+                &member,
+                name,
+                &scope(),
+                incarnation,
+                1,
+                std::iter::empty(),
+            ),
+            None => agent_secret::deposit_aad(DEPOSIT_ID, &member, name, &scope()),
+        }
+        .unwrap();
+        let material = SecretMaterial::ApiKey(NEW_VALUE.to_vec().into());
+        let (enc, ct) = kem::seal_auth(
+            sender,
+            &rig.store.secret_deposit_public_key().unwrap().public_key,
+            agent_secret::deposit_plaintext(&material).expose(),
+            agent_secret::DEPOSIT_INFO,
+            &aad,
+        )
+        .unwrap();
+        let mut body = json!({
+            "deposit_id": DEPOSIT_ID, "member_id": member, "name": name, "kind": "agent_api_key",
+            "host": "x.test", "location": "authorization_bearer", "enc_b64url": URL_SAFE_NO_PAD.encode(enc),
+            "ciphertext_b64url": URL_SAFE_NO_PAD.encode(ct),
+        });
+        if let Some(incarnation) = replacement {
+            body["replaces"] = json!({"incarnation":incarnation,"revision":1});
+        }
+        body
+    }
+
+    async fn replace(
+        rig: &Rig,
+        phone: &PhoneCaller,
+        pairing: Value,
+        body: &Value,
+    ) -> Option<Value> {
+        let route = Route {
+            channel: CHANNEL,
+            epoch: EPOCH,
+            epochs: &rig.epochs,
+            class: phone.class,
+        };
+        rig.admin
+            .replace_secret_from_phone(
+                phone,
+                &route,
+                body,
+                std::future::ready(federation::ingress::lookup_approver_pairing(
+                    &Ok(pairing),
+                    phone.device(),
+                )),
+                tokio::time::Instant::now() + PHONE_OP_DEADLINE,
+            )
+            .await
+    }
+
+    async fn ordinary(rig: &Rig, method: &str, params: &Value) -> Value {
+        let secret_phone::PhoneAnswer::Reply(reply) = secret_phone::serve_with_lookup(
+            Arc::clone(&rig.store),
+            PHONE,
+            Some("production"),
+            method,
+            params,
+            tokio::time::Instant::now() + PHONE_OP_DEADLINE,
+            std::future::ready(Some(roster())),
+        )
+        .await
+        else {
+            panic!("expected a deposit reply")
+        };
+        reply
+    }
+
+    fn deposit_state(rig: &Rig) -> (i64, i64, i64) {
+        rusqlite::Connection::open(&rig.db)
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT count(*) FROM secret_deposit_tombstones),
+                    (SELECT count(*) FROM secret_edit_receipts),
+                    (SELECT count(*) FROM agent_secrets)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn stores_one_edit_and_returns_the_original_receipt_even_after_deletion() {
+        const SEED: u8 = 196;
+        let rig = rig(SEED);
+        let sender = register(&rig);
+        let incarnation = secret(&rig.store, SECRET);
+        let initial_audit = audit_len(&rig.store);
+        let body = seal(&rig, &sender, SECRET, Some(&incarnation));
+        assert_eq!(
+            replace(&rig, &phone(), roster(), &body).await.unwrap(),
+            json!({
+                "status":"edited","incarnation":incarnation,"revision":2,
+            })
+        );
+        let prompts = requests(&rig);
+        assert_eq!(prompts.len(), 1);
+        assert_one_phone_request(&prompts[0], DEPOSIT_OP);
+        assert!(prompts[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("replace the value"));
+        assert!(prompts[0]["summary"].as_str().unwrap().contains(SECRET));
+        let conn = rusqlite::Connection::open(&rig.db).unwrap();
+        let (blob, revision): (Vec<u8>, i64) = conn
+            .query_row(
+                "SELECT envelope, revision FROM agent_secrets WHERE name=?1",
+                [SECRET],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(revision, 2);
+        let key = MasterKey::from_bytes([SEED; MASTER_KEY_LEN]);
+        let SecretMaterial::ApiKey(value) =
+            agent_secret::open(&key, &incarnation, SECRET, &scope(), &blob).unwrap()
+        else {
+            panic!("expected an API key")
+        };
+        assert!(value.expose() == NEW_VALUE);
+        assert_eq!(deposit_state(&rig), (1, 1, 1));
+        let audit = rig.store.read_audit(None).unwrap();
+        assert_eq!(audit.len(), initial_audit + 1);
+        let last = audit.iter().max_by_key(|row| row.seq).unwrap();
+        assert_eq!(last.op, "secret_edit");
+        assert!(!format!("{last:?}").contains(std::str::from_utf8(NEW_VALUE).unwrap()));
+
+        let different_bytes = seal(&rig, &sender, SECRET, Some(&incarnation));
+        assert_eq!(
+            code(
+                &replace(&rig, &phone(), roster(), &different_bytes)
+                    .await
+                    .unwrap()
+            ),
+            "deposit_conflict"
+        );
+        let mut create = body.clone();
+        create.as_object_mut().unwrap().remove("replaces");
+        assert_eq!(
+            code(&ordinary(&rig, DEPOSIT_OP, &create).await),
+            "deposit_conflict"
+        );
+        let mut provider = json!({"provider":"openai"});
+        for field in ["deposit_id", "member_id", "enc_b64url", "ciphertext_b64url"] {
+            provider[field] = body[field].clone();
+        }
+        assert_eq!(
+            code(&ordinary(&rig, "key.deposit", &provider).await),
+            "deposit_conflict"
+        );
+        rig.store
+            .secret_operator_delete_audited(SECRET, "fixture")
+            .unwrap();
+        let before_retry = audit_len(&rig.store);
+        assert_eq!(
+            replace(&rig, &phone(), roster(), &body).await.unwrap(),
+            json!({
+                "status":"already_edited","incarnation":incarnation,"revision":2,
+            })
+        );
+        assert_eq!(audit_len(&rig.store), before_retry);
+        assert_eq!(requests(&rig).len(), 1);
+        assert_eq!(deposit_state(&rig), (1, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn refuses_before_asking_and_never_treats_replacement_as_create() {
+        let rig = rig(197);
+        let sender = register(&rig);
+        let incarnation = secret(&rig.store, SECRET);
+        let body = seal(&rig, &sender, SECRET, Some(&incarnation));
+        let before = audit_len(&rig.store);
+        let mut caller = phone();
+        caller.class = ApproverClass::App;
+        assert_eq!(
+            code(&replace(&rig, &caller, roster(), &body).await.unwrap()),
+            "not_found"
+        );
+        caller.class = ApproverClass::Phone;
+        caller.peer_build = None;
+        assert_eq!(
+            code(&replace(&rig, &caller, roster(), &body).await.unwrap()),
+            "phone_not_attested"
+        );
+        assert_eq!(
+            code(
+                &replace(&rig, &phone(), json!({"devices": []}), &body)
+                    .await
+                    .unwrap()
+            ),
+            "phone_not_registered"
+        );
+        for invalid in [json!([]), json!(null)] {
+            let mut request = body.clone();
+            request["replaces"]["items"] = invalid;
+            assert_eq!(
+                code(&replace(&rig, &phone(), roster(), &request).await.unwrap()),
+                "invalid_params"
+            );
+        }
+        for (field, different) in [
+            ("path_prefix", json!("/reports")),
+            ("location", json!("header:x-phone-key")),
+            ("replaces", json!({"incarnation":incarnation,"revision":2})),
+        ] {
+            let mut changed = body.clone();
+            changed[field] = different;
+            let reply = replace(&rig, &phone(), roster(), &changed).await.unwrap();
+            assert_eq!(code(&reply), "row_changed", "{field}");
+            assert_eq!(reply["error"]["row"]["incarnation"], incarnation);
+        }
+        let mut login = body.clone();
+        let fields = login.as_object_mut().unwrap();
+        fields.remove("host");
+        fields.remove("location");
+        fields.insert("kind".into(), json!("site_login"));
+        fields.insert("origin".into(), json!("https://x.test"));
+        assert_eq!(
+            code(&replace(&rig, &phone(), roster(), &login).await.unwrap()),
+            "row_changed"
+        );
+        let missing = seal(&rig, &sender, "other-key", Some(&incarnation));
+        assert_eq!(
+            code(&replace(&rig, &phone(), roster(), &missing).await.unwrap()),
+            "not_found"
+        );
+
+        let mut create_aad = seal(&rig, &sender, SECRET, None);
+        create_aad["replaces"] = body["replaces"].clone();
+        assert_eq!(
+            code(
+                &replace(&rig, &phone(), roster(), &create_aad)
+                    .await
+                    .unwrap()
+            ),
+            "not_found"
+        );
+        assert!(requests(&rig).is_empty());
+        assert_eq!(audit_len(&rig.store), before);
+        assert_eq!(deposit_state(&rig), (0, 0, 1));
+
+        let create = seal(&rig, &sender, "other-key", None);
+        assert_eq!(
+            ordinary(&rig, DEPOSIT_OP, &create).await["status"],
+            "stored"
+        );
+        assert_eq!(
+            code(&replace(&rig, &phone(), roster(), &body).await.unwrap()),
+            "deposit_conflict"
+        );
+        assert_eq!(deposit_state(&rig), (1, 0, 2));
+        assert!(requests(&rig).is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_timed_out_confirmation_and_a_rebound_route() {
+        for rebind in [false, true] {
+            let response = if rebind {
+                Ok(confirmed())
+            } else {
+                Err("timeout")
+            };
+            let rig = rig_with(198, Some(response), |_, epochs| {
+                rebind.then(|| {
+                    Box::new(move || {
+                        epochs.lock().unwrap().insert(CHANNEL, EPOCH + 1);
+                    }) as Hook
+                })
+            });
+            let sender = register(&rig);
+            let incarnation = secret(&rig.store, SECRET);
+            let body = seal(&rig, &sender, SECRET, Some(&incarnation));
+            let before = audit_len(&rig.store);
+            let result = replace(&rig, &phone(), roster(), &body).await;
+            if rebind {
+                assert_eq!(result, None);
+            } else {
+                assert_eq!(
+                    result.unwrap(),
+                    json!({"error":{
+                        "code":"approval_unavailable","class":"transient","reason":"timeout",
+                    }})
+                );
+            }
+            assert_eq!(requests(&rig).len(), 1);
+            assert_eq!(audit_len(&rig.store), before);
+            assert_eq!(deposit_state(&rig), (0, 0, 1));
+            assert_eq!(
+                rig.store
+                    .secret_edit_listed_row(SECRET, None)
+                    .unwrap()
+                    .unwrap()["revision"],
+                1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rechecks_the_role_and_deposit_id_in_the_write_transaction() {
+        for provider_race in [false, true] {
+            let db = Arc::new(std::sync::OnceLock::<std::path::PathBuf>::new());
+            let hook_db = Arc::clone(&db);
+            let rig = rig_with(199, Some(Ok(confirmed())), move |_, _| {
+                Some(Box::new(move || {
+                    let conn = rusqlite::Connection::open(hook_db.get().unwrap()).unwrap();
+                    if provider_race {
+                        conn.execute(
+                            "INSERT INTO secret_deposit_tombstones (deposit_id,digest,member_id,incarnation,target)
+                             VALUES (?1,'fixture',?2,'fixture','tokenkey:openai')",
+                            [DEPOSIT_ID, &this_computer()],
+                        ).unwrap();
+                    } else {
+                        conn.execute(
+                            "INSERT INTO settings (name,value,updated_at_ms) VALUES ('secrets.home_member',?1,0)",
+                            [HOME],
+                        ).unwrap();
+                    }
+                }) as Hook)
+            });
+            db.set(rig.db.clone()).unwrap();
+            let sender = register(&rig);
+            let incarnation = secret(&rig.store, SECRET);
+            let body = seal(&rig, &sender, SECRET, Some(&incarnation));
+            let before = audit_len(&rig.store);
+            let reply = replace(&rig, &phone(), roster(), &body).await.unwrap();
+            let expected = if provider_race {
+                "deposit_conflict"
+            } else {
+                "secret_home_elsewhere"
+            };
+            assert_eq!(code(&reply), expected);
+            assert_eq!(audit_len(&rig.store), before);
+            assert_eq!(requests(&rig).len(), 1);
+            assert_eq!(deposit_state(&rig), (i64::from(provider_race), 0, 1));
+            if provider_race {
+                assert_eq!(
+                    code(&replace(&rig, &phone(), roster(), &body).await.unwrap()),
+                    expected
+                );
+                assert_eq!(requests(&rig).len(), 1);
+            }
+        }
+    }
+}
+
 mod phone_website_edits {
     use super::*;
 

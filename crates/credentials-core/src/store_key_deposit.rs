@@ -73,18 +73,20 @@ impl KeyDepositEnvelope {
     }
 }
 
-pub(super) struct DepositTombstone {
+pub(in crate::store) struct DepositTombstone {
     pub digest: String,
     pub member: String,
     pub incarnation: String,
     pub target: String,
 }
 
-pub(super) fn deposit_tombstone(
-    tx: &rusqlite::Transaction<'_>,
+pub(in crate::store) const SECRET_REPLACEMENT_TARGET: &str = "agent_secret_replacement";
+
+pub(in crate::store) fn deposit_tombstone(
+    conn: &rusqlite::Connection,
     deposit_id: &str,
 ) -> rusqlite::Result<Option<DepositTombstone>> {
-    tx.query_row(
+    conn.query_row(
         "SELECT digest, member_id, incarnation, target FROM secret_deposit_tombstones WHERE deposit_id=?1",
         [deposit_id],
         |r| Ok(DepositTombstone { digest: r.get(0)?, member: r.get(1)?, incarnation: r.get(2)?, target: r.get(3)? }),
@@ -203,8 +205,10 @@ impl EncryptedStore {
             &aad,
         ));
         if let Some(tombstone) = deposit_tombstone(tx, &d.deposit_id)? {
-            if tombstone.target == "agent_secret"
-                || tombstone.digest != digest
+            if matches!(
+                tombstone.target.as_str(),
+                "agent_secret" | SECRET_REPLACEMENT_TARGET
+            ) || tombstone.digest != digest
                 || tombstone.member != member
             {
                 return Ok(Err(SecretError::DepositConflict));

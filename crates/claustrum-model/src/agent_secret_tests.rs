@@ -226,6 +226,59 @@ fn asserting_deposit_namespace() {
     assert!(!is_deposit_key("kem:vault-transfer:1"));
 }
 
+#[test]
+fn replacement_deposit_frames_the_create_fields_and_reviewed_version() {
+    let scope = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: Some("/reports".into()),
+        location: "authorization_bearer".into(),
+    };
+    let mut fields = vec![
+        "claustrum/secret-deposit-replace/v1",
+        "ck-secret-deposit-aad/v1",
+        "deposit",
+        "member",
+        "reports-key",
+        "agent_api_key",
+        "x.test",
+        "/reports",
+        "authorization_bearer",
+        "incarnation",
+        "123",
+        "0",
+    ];
+    let frame = |fields: &[&str]| {
+        fields
+            .iter()
+            .flat_map(|field| {
+                (field.len() as u64)
+                    .to_le_bytes()
+                    .into_iter()
+                    .chain(field.bytes())
+            })
+            .collect::<Vec<_>>()
+    };
+    for items in [vec![], vec![("aaa", 7), ("bbb", 128)]] {
+        if !items.is_empty() {
+            fields.pop();
+            fields.extend(["2", "aaa", "7", "bbb", "128"]);
+        }
+        assert_eq!(
+            deposit_replace_aad(
+                "deposit",
+                "member",
+                "reports-key",
+                &scope,
+                "incarnation",
+                123,
+                items.into_iter()
+            )
+            .unwrap(),
+            frame(&fields),
+        );
+    }
+}
+
 fn local_scope(
     program: &str,
     use_name: &str,

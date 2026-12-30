@@ -76,6 +76,23 @@ impl Routes {
             .unwrap()
     }
 
+    async fn close(&self, rig: &ResyncRig, epoch: u32) {
+        self.frame(
+            rig,
+            Frame::build_with_version(
+                subc_protocol::PROTOCOL_VERSION,
+                FrameType::Goodbye,
+                crate::control_flags(),
+                CHANNEL,
+                epoch,
+                0,
+                Vec::new(),
+            )
+            .unwrap(),
+        )
+        .await;
+    }
+
     async fn inventory(&mut self, rig: &ResyncRig, epoch: u32, params: Value) -> Value {
         result(&self.call(rig, epoch, RECOVERY_INVENTORY, params).await)
     }
@@ -203,25 +220,60 @@ async fn recovery_inventory_requires_a_live_exact_self_bind_with_mapping_off_and
 }
 
 #[tokio::test]
-async fn recovery_inventory_rechecks_registration_after_egress_backpressure() {
+async fn recovery_inventory_drops_queued_pages_after_close_or_rebind() {
     let rig = ResyncRig::new(Some(FLEET)).await;
+    for rebind in [false, true] {
+        let mut routes = Routes::new();
+        routes.bind(&rig, 1, SELF, "callosum").await;
+        let header = request(1, RECOVERY_INVENTORY, first_params()).header;
+        let old_nonce = routes.state.inventory_registration(header).unwrap();
+        let page =
+            route_result_frame(header, wrap_result(json!({"containers_b64url":[]}))).unwrap();
+        let writer = routes.egress.route.clone();
+        let permit = writer.reserve().await.unwrap();
+        let state = Arc::clone(&routes.state);
+        let mut handoff = std::pin::pin!(send_inventory_frame(
+            &writer, header, &state, old_nonce, page
+        ));
+        poll_pending(handoff.as_mut()).await;
+        if rebind {
+            routes.bind(&rig, 1, SELF, "callosum").await;
+        } else {
+            routes.close(&rig, 1).await;
+        }
+        drop(permit);
+        handoff.await.unwrap();
+        assert!(
+            matches!(routes.route_rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+            "the old caller's page went out after its channel was closed or rebound (rebind: {rebind})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn recovery_inventory_rejects_null_snapshot_instead_of_starting_a_first_page() {
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    hold(
+        &mut rig,
+        resync_book(Some(json!(FLEET)), "M", Some(HOLD)),
+        HOLD,
+    )
+    .await;
     let mut routes = Routes::new();
     routes.bind(&rig, 1, SELF, "callosum").await;
-    let header = request(1, RECOVERY_INVENTORY, first_params()).header;
-    let old_nonce = routes.state.inventory_registration(header).unwrap();
-    let page = route_result_frame(header, wrap_result(json!({"containers_b64url":[]}))).unwrap();
-    let writer = routes.egress.route.clone();
-    let permit = writer.reserve().await.unwrap();
-    let state = Arc::clone(&routes.state);
-    let mut handoff = std::pin::pin!(send_inventory_frame(
-        &writer, header, &state, old_nonce, page
-    ));
-    poll_pending(handoff.as_mut()).await;
-    routes.bind(&rig, 1, SELF, "callosum").await;
-    assert_ne!(state.inventory_registration(header), Some(old_nonce));
-    drop(permit);
-    handoff.await.unwrap();
-    assert!(routes.route_rx.try_recv().is_err());
+    let mut params = first_params();
+    assert!(routes.inventory(&rig, 1, params.clone()).await["snapshot"].is_string());
+    params["snapshot"] = Value::Null;
+    let refused = routes.call(&rig, 1, RECOVERY_INVENTORY, params).await;
+    assert_eq!(
+        refused.header.ty,
+        FrameType::Error,
+        "an explicit null snapshot must not silently start a first page"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&refused.body).unwrap()["code"],
+        "invalid_params"
+    );
 }
 
 async fn restart(mut rig: ResyncRig) -> ResyncRig {
@@ -629,21 +681,7 @@ async fn recovery_inventory_wire_pages_fit_wrapped_bytes_and_bind_to_registratio
         );
     }
 
-    routes
-        .frame(
-            &rig,
-            Frame::build_with_version(
-                subc_protocol::PROTOCOL_VERSION,
-                FrameType::Goodbye,
-                crate::control_flags(),
-                CHANNEL,
-                1,
-                0,
-                Vec::new(),
-            )
-            .unwrap(),
-        )
-        .await;
+    routes.close(&rig, 1).await;
     assert!(!routes.state.matches(CHANNEL, 1));
     routes.bind(&rig, 2, SELF, "callosum").await;
     assert_error(

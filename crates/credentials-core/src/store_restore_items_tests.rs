@@ -11,9 +11,10 @@ use crate::{
     },
     secret::Secret,
     store::{
+        local_programs::{self, OWN_COMPUTER},
         restore_source::RestoreSourceSnapshot,
         store_agent_secrets::{
-            phone::{columns, BASIC_AUTH_SETTING, MULTI_HOST_SETTING},
+            phone::{columns, BASIC_AUTH_SETTING, LOCAL_PROGRAMS_SETTING, MULTI_HOST_SETTING},
             SecretHomeRole, SECRET_HOME_SELF, SECRET_HOME_SETTING,
         },
         sync::restore_names::RestoreNames,
@@ -108,6 +109,34 @@ fn put_secret(
     });
 }
 
+fn put_sudo_password(store: &EncryptedStore, name: &str, computer: Option<&str>) {
+    put_secret(
+        store,
+        name,
+        &SecretScope::LocalProgram {
+            program: LocalProgram::Sudo,
+            r#use: LocalProgramUse::SudoPassword,
+            targets: vec![LocalProgramTarget::Sudo {
+                user: "root".to_owned(),
+            }],
+        },
+        &SecretMaterial::LocalProgram(Secret::new("fixture-password".to_owned())),
+        true,
+    );
+    if let Some(computer) = computer {
+        store
+            .fenced_write(|tx| {
+                let incarnation: String = tx.query_row(
+                    "SELECT incarnation FROM agent_secrets WHERE name = ?1",
+                    [name],
+                    |row| row.get(0),
+                )?;
+                local_programs::bind_row_tx(tx, &incarnation, computer)
+            })
+            .unwrap();
+    }
+}
+
 fn context(modules: &[(&str, &[&str])]) -> RestoreRunContext {
     RestoreRunContext::new(
         RestoreRunId::new("restore-unit-run").unwrap(),
@@ -137,6 +166,85 @@ fn outcome<T>(preparation: RestoreItemPreparation<T>) -> (RestoreOutcome, Option
         RestoreItemPreparation::AlreadyHere => (RestoreOutcome::AlreadyHere, None),
         RestoreItemPreparation::Skipped(reason) => (RestoreOutcome::Skipped, Some(reason)),
     }
+}
+
+const BACKUP_COMPUTER: &str = "11111111111111111111111111111111";
+const OTHER_COMPUTER: &str = "22222222222222222222222222222222";
+
+fn same_computer_sudo_restore(
+    source: &EncryptedStore,
+    dest: &EncryptedStore,
+) -> (RestoreOutcome, Option<RestoreReason>) {
+    snapshot(source, |source| {
+        let local = RestoreLocalPrograms::read(source, Some(BACKUP_COMPUTER)).unwrap();
+        match reread_restore_saved_secret(source, &local, "sudo-password").unwrap() {
+            RestoreItemRow::Decided {
+                outcome, reason, ..
+            } => (outcome, Some(reason)),
+            RestoreItemRow::Candidate(candidate) => sql(dest, |conn| {
+                let names = RestoreNames::read(conn, &dest.key).unwrap();
+                Ok(outcome(candidate.prepare(dest, &names).unwrap()))
+            }),
+        }
+    })
+}
+
+#[test]
+fn same_computer_restore_rejects_a_sudo_password_owned_by_another_computer_in_the_backup() {
+    let (_source_root, source) = rig("restore-sudo-foreign-owner", 211);
+    let (_dest_root, dest) = rig("restore-sudo-foreign-owner-dest", 212);
+    setting(&dest, OWN_COMPUTER, BACKUP_COMPUTER);
+    setting(&dest, LOCAL_PROGRAMS_SETTING, "true");
+    put_sudo_password(&source, "sudo-password", Some(OTHER_COMPUTER));
+
+    assert_eq!(
+        same_computer_sudo_restore(&source, &dest),
+        (RestoreOutcome::Skipped, Some(RestoreReason::NotPortable)),
+        "having a recorded owner is not enough to restore another computer's sudo password here"
+    );
+}
+
+#[test]
+fn same_computer_restore_does_not_rebind_a_sudo_password_to_another_vault_computer() {
+    let (_source_root, source) = rig("restore-sudo-own-computer", 211);
+    let (_dest_root, dest) = rig("restore-sudo-own-computer-dest", 212);
+    put_sudo_password(&source, "sudo-password", Some(BACKUP_COMPUTER));
+    setting(&dest, LOCAL_PROGRAMS_SETTING, "true");
+    setting(&dest, OWN_COMPUTER, BACKUP_COMPUTER);
+    assert_eq!(
+        same_computer_sudo_restore(&source, &dest),
+        (RestoreOutcome::Restored, None)
+    );
+
+    setting(&dest, OWN_COMPUTER, OTHER_COMPUTER);
+    assert_eq!(
+        same_computer_sudo_restore(&source, &dest),
+        (RestoreOutcome::Skipped, Some(RestoreReason::NotAcceptedHere)),
+        "a same-computer backup cannot give a sudo password to a vault belonging to another computer"
+    );
+}
+
+#[test]
+fn same_computer_restore_skips_a_sudo_password_when_the_person_disabled_local_programs() {
+    let (_source_root, source) = rig("restore-sudo-local-programs", 211);
+    let (_dest_root, dest) = rig("restore-sudo-local-programs-dest", 212);
+    put_sudo_password(&source, "sudo-password", Some(BACKUP_COMPUTER));
+    setting(&dest, OWN_COMPUTER, BACKUP_COMPUTER);
+    setting(&dest, LOCAL_PROGRAMS_SETTING, "true");
+    assert_eq!(
+        same_computer_sudo_restore(&source, &dest),
+        (RestoreOutcome::Restored, None)
+    );
+
+    setting(&dest, LOCAL_PROGRAMS_SETTING, "false");
+    assert_eq!(
+        same_computer_sudo_restore(&source, &dest),
+        (
+            RestoreOutcome::Skipped,
+            Some(RestoreReason::NotAcceptedHere)
+        ),
+        "restoring a sudo password must honor the person's local-programs switch"
+    );
 }
 
 #[test]
@@ -235,19 +343,7 @@ fn remote_roles_do_not_hide_excluded_damaged_or_taken_saved_secrets() {
     for name in ["b-bad-scope", "c-bad-envelope", "d-taken", "e-free"] {
         put_secret(&source, name, &scope, &api_material(), false);
     }
-    put_secret(
-        &source,
-        "a-machine",
-        &SecretScope::LocalProgram {
-            program: LocalProgram::Sudo,
-            r#use: LocalProgramUse::SudoPassword,
-            targets: vec![LocalProgramTarget::Sudo {
-                user: "root".to_owned(),
-            }],
-        },
-        &SecretMaterial::LocalProgram(Secret::new("fixture-password".to_owned())),
-        true,
-    );
+    put_sudo_password(&source, "a-machine", None);
     sql(&source, |conn| {
         conn.execute(
             "UPDATE agent_secrets SET host = '' WHERE name = 'b-bad-scope'",

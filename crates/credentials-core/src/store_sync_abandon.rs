@@ -1028,6 +1028,50 @@ mod tests {
         )).unwrap();
     }
 
+    #[test]
+    fn taking_back_a_key_after_peer_streams_close_preserves_its_history_on_the_next_edit() {
+        let (_root, store) = rig("sync-abandon-closed-streams", 62);
+        enable(&store);
+        wait_for_b_and_c(&store);
+        let original: String = store
+            .with_raw_conn(|conn| {
+                conn.query_row("SELECT item_id FROM sync_retired_items", [], |r| r.get(0))
+            })
+            .unwrap();
+        let public = store.ensure_sync_key().unwrap();
+        for fingerprint in [B, C] {
+            store
+                .record_verified_sync_target(
+                    &SyncWriteTarget {
+                        fingerprint,
+                        stream_key: "new-pair",
+                        box_id: fingerprint,
+                        key: &public,
+                    },
+                    None,
+                    || true,
+                )
+                .unwrap();
+        }
+        assert_eq!(count(&store, "sync_held_rows"), 0);
+        assert_ne!(backing(&store, HELD).0, original);
+        let name = SyncName::Credential(HELD);
+        assert_eq!(item_value(&store, name)["lineage"], original);
+
+        store
+            .overwrite_unconditional_audited(
+                HELD,
+                &record(b"replacement"),
+                AuditCtx::admin(AuditOp::Overwrite),
+            )
+            .unwrap();
+        assert_eq!(
+            item_value(&store, name)["lineage"],
+            original,
+            "peers must recognize the next edit as a replacement of the key they already know"
+        );
+    }
+
     fn applied_floor(store: &EncryptedStore, peer: &str) -> Value {
         serde_json::to_value(store.sync_feedback_for(peer, "pair").unwrap()).unwrap()["floor"]
             .clone()

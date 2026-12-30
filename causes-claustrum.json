@@ -354,7 +354,7 @@
     {
       "code": "transfer_computer_removed",
       "group": "connection",
-      "about": "This computer is no longer connected to the other computer. Reconnect it in Alfonso before trying again."
+      "about": "This computer was removed from your CortexKit account. Sign it in to the account again and then try again."
     },
     {
       "code": "transfer_expired",

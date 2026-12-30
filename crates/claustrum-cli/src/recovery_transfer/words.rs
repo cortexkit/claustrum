@@ -126,7 +126,7 @@ fn local_refusal(code: LocalCode, computer: &str) -> String {
         ApprovalUnavailable => approval_unavailable().into(),
         AccountPasswordMissing => account_password_missing().into(),
         TransferNameUnusable => transfer_name_unusable(computer),
-        TransferComputerRemoved => transfer_computer_removed(computer),
+        TransferComputerRemoved => transfer_computer_removed(),
         TransferReplyInvalid => transfer_reply_invalid(computer),
         TransferSenderChanged => transfer_sender_changed(computer),
         TransferSenderUnavailable => recovery_peer_unreachable(computer),
@@ -226,8 +226,8 @@ fn transfer_name_unusable(computer: &str) -> String {
     format!("The vault couldn't use the computer names supplied by {computer}. Check the names in Connected Devices and try again.")
 }
 
-fn transfer_computer_removed(computer: &str) -> String {
-    format!("This computer is no longer connected to {computer}. Reconnect it in Alfonso before trying again.")
+fn transfer_computer_removed() -> String {
+    "This computer was removed from your CortexKit account. Sign it in to the account again and then try again.".to_owned()
 }
 
 fn transfer_reply_invalid(computer: &str) -> String {

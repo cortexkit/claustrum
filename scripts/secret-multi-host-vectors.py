@@ -479,8 +479,8 @@ def main():
     if args.check:
         mismatched = [name for name, data in files.items()
                       if not (OUTPUT / name).is_file() or (OUTPUT / name).read_bytes() != data]
-        unexpected = sorted(str(path.relative_to(OUTPUT)) for path in OUTPUT.rglob("*")
-                            if path.is_file() and str(path.relative_to(OUTPUT)) not in files)
+        unexpected = sorted(path.relative_to(OUTPUT).as_posix() for path in OUTPUT.rglob("*")
+                            if path.is_file() and path.relative_to(OUTPUT).as_posix() not in files)
         if mismatched or unexpected:
             parser.exit(1, f"multi-host corpus differs: {mismatched}; unexpected: {unexpected}\n")
         print(f"checked {len(files)} byte-identical multi-host files")

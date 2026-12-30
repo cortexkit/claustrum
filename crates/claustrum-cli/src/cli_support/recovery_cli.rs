@@ -283,14 +283,20 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             Stop the vault module before recovering. A vault that is closed\n\
             because its key or password is missing can stay running, and opens by itself.\n\
             Without --data-dir, this is the usual vault of this computer. If\n\
-            that vault opens with its own key, it is left as it is. With --data-dir, it\n\
-            is a vault that you restored to another folder.\n\n\
+            that vault opens with its own key, recovery may report already_recovered.\n\
+            Use --data-dir for a vault you restored to another folder.\n\n\
+            For a scoped vault (Keep both), use the recovery key even if this computer\n\
+            still has the key but the restored folder lost key-source. Recovery keeps\n\
+            the scope and refuses --key-path and CK_MASTER_KEY_PATH. --from-backup\n\
+            into a scoped vault is refused, even if the vault folder is missing.\n\
+            --set-aside exits 54 without moving it. To recover a backup under another\n\
+            master key, use another empty folder.\n\n\
             --from-backup can't finish yet: it needs a stopped vault, and Backup and\n\
             Restore needs a running one. A vault folder that you have, from a disk backup\n\
             or another computer, opens with ck auth recover --data-dir <folder>.\n\n\
             --from-backup needs Backup and Restore with private restore support. It puts the\n\
-            vault into --data-dir or the default vault directory. A vault there that\n\
-            never held anything moves aside by itself. One that holds something stays,\n\
+            vault into --data-dir or the default vault directory. An unscoped vault there\n\
+            that never held anything moves aside by itself. One that holds something stays,\n\
             unless you give --set-aside: then it moves with its key to a folder named\n\
             <vault folder>.aside-<date> beside it, and still opens there. A vault with\n\
             a password doesn't open there: first give its folder and its key's folder\n\

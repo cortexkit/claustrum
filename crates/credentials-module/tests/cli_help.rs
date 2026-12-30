@@ -254,6 +254,39 @@ fn every_command_path_has_its_own_offline_help() {
     }
 }
 
+#[test]
+fn scoped_help_names_the_refusals() {
+    let home = Home::new();
+    for (verb, move_flag) in [("bootstrap", "--replace-empty"), ("recover", "--set-aside")] {
+        let args = [verb, "--help"];
+        let output = home.run(AUTH, &args);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let page = String::from_utf8(output.stdout).unwrap();
+        assert!(page.contains("scoped vault"), "{page}");
+        assert!(
+            page.contains("refuses --key-path and CK_MASTER_KEY_PATH"),
+            "{page}"
+        );
+        assert!(page.contains(&format!("{move_flag} exits 54")), "{page}");
+        if verb == "recover" {
+            assert!(page.contains("into a scoped vault is refused"), "{page}");
+            assert!(page.contains("another empty folder"), "{page}");
+        }
+        home.assert_empty(&args);
+    }
+    let args = ["key", "password", "--help"];
+    let output = home.run(AUTH, &args);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let page = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        page.contains("cannot move its key from another source"),
+        "{page}"
+    );
+    home.assert_empty(&args);
+}
+
 /// A person revokes a permission but removes a thing such as a key.
 #[test]
 fn help_for_ending_a_permission_says_revoke() {

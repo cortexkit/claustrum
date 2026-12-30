@@ -1049,7 +1049,12 @@ async fn secret_flow_grants_list_on_the_phone_and_revoke_one_at_a_time() {
         } else {
             &login_shape
         };
-        assert_eq!(keys(row), keys(shape), "{row}");
+        let mut expected = keys(shape);
+        if row["scope"] == "api_key" {
+            // The approval named one path; the key itself may be used on more.
+            expected.insert("covers".into());
+        }
+        assert_eq!(keys(row), expected, "{row}");
         assert_eq!(keys(&row["holder"]), keys(&shape["holder"]), "{row}");
         assert_eq!(row["holder"]["kind"], "flow");
         assert_eq!(row["holder"]["flow_id"], "daily-fetch");

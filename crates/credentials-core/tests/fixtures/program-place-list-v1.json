@@ -32,6 +32,10 @@
       ],
       "secrets": [
         {
+          "edit_keeps": {
+            "automations": 0,
+            "permissions": 0
+          },
           "flow_grants": [],
           "grants": [],
           "host": "x.test",
@@ -44,6 +48,10 @@
           "state": "active"
         },
         {
+          "edit_keeps": {
+            "automations": 0,
+            "permissions": 0
+          },
           "flow_grants": [],
           "grants": [],
           "incarnation": "00000000000000000000000000000004",
@@ -54,6 +62,10 @@
           "state": "active"
         },
         {
+          "edit_keeps": {
+            "automations": 0,
+            "permissions": 0
+          },
           "flow_grants": [],
           "grants": [],
           "host": "x.test",

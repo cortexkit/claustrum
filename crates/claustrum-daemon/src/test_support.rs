@@ -74,4 +74,6 @@ pub(crate) fn key_deposit_aad(params: &serde_json::Value) -> String {
     format!("{{{aad}}}")
 }
 
-pub(crate) use credentials_core::test_support::secret_page::project_legacy_secret_list;
+pub(crate) use credentials_core::test_support::secret_page::{
+    project_legacy_permissions, project_legacy_secret_list,
+};

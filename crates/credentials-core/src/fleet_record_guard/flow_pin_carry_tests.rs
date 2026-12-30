@@ -542,6 +542,7 @@ async fn a_carried_permission_outlives_a_restart_a_recheck_and_a_recovery() {
         signer,
     } = vault;
     let store = restart(store, &descriptor);
+    submit_test_book(&store, json!({"fleet_id": FLEET, "membership": "test"}));
     recheck(&guard, &store, 4, vec![public(&signer, None)]).await;
     let vault = Vault {
         dir,

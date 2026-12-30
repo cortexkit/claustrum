@@ -79,6 +79,7 @@ impl Vault {
             ),
         );
         keys(&store, SSH_MACHINE);
+        store.fleet_records_caught_up(SAMPLE_FLEET, 0).unwrap();
         seed_secret(
             &store,
             (LOGIN, AGENT_SECRET_INCARNATION),
@@ -95,19 +96,7 @@ impl Vault {
     /// The same vault after its program was stopped and started again.
     fn restarted(self) -> Self {
         let Self { root, store, asks } = self;
-        drop(store);
-        let descriptor = cortexkit_store::StorageDescriptor {
-            module_id: crate::contract::MODULE_ID.into(),
-            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
-            isolation: cortexkit_store::Isolation::Module,
-            backend: cortexkit_store::StorageBackend::Sqlite {
-                path: root.join("store.db").to_string_lossy().into_owned(),
-            },
-        };
-        let sqlite = crate::test_support::open_ready_sqlite(&descriptor).unwrap();
-        // The seed of `setup`.
-        let key = crate::key::MasterKey::from_bytes([71; 32]);
-        let store = EncryptedStore::open(sqlite, key).unwrap();
+        let store = reopen_caught_up(&root, store, SAMPLE_FLEET);
         Self { root, store, asks }
     }
 

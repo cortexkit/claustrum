@@ -226,7 +226,26 @@ fn setup(tag: &str, machine: &str) -> (TestTempDir, EncryptedStore) {
     );
     // Count the approver before any card records the registration generations it accepts.
     keys(&store, machine);
+    store.fleet_records_caught_up(FLEET, 0).unwrap();
     (root, store)
+}
+
+fn reopen_caught_up(root: &TestTempDir, store: EncryptedStore, fleet: &str) -> EncryptedStore {
+    drop(store);
+    let descriptor = cortexkit_store::StorageDescriptor {
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+        isolation: cortexkit_store::Isolation::Module,
+        backend: cortexkit_store::StorageBackend::Sqlite {
+            path: root.join("store.db").to_string_lossy().into_owned(),
+        },
+    };
+    let sqlite = crate::test_support::open_ready_sqlite(&descriptor).unwrap();
+    let store = EncryptedStore::open(sqlite, crate::key::MasterKey::from_bytes([71; 32])).unwrap();
+    // Restart clears in-process admission. These tests stand in for Connected Devices
+    // delivering the same fleet key book before the next credential request.
+    store.fleet_records_caught_up(fleet, 0).unwrap();
+    store
 }
 
 fn keys(store: &EncryptedStore, machine: &str) -> FleetKeyBook {

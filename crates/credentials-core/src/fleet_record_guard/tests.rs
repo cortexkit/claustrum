@@ -87,6 +87,11 @@ fn fleet(store: &EncryptedStore, current: &str) {
         .unwrap();
 }
 
+fn ready_fleet(store: &EncryptedStore, current: &str) {
+    fleet(store, current);
+    store.fleet_records_caught_up(current, 0).unwrap();
+}
+
 fn submit_test_book(store: &EncryptedStore, fields: Value) {
     use crate::store::fleet_guard_state::GuardBook;
 
@@ -2639,7 +2644,7 @@ async fn report_commit_and_enqueue_share_sign_lock_and_ignore_old_completions() 
 #[tokio::test]
 async fn supported_actions_enter_effect_per_action_and_new_mismatch_is_permanent() {
     let (_dir, _, store) = rig();
-    fleet(&store, FLEET);
+    ready_fleet(&store, FLEET);
     app(&store, "demo", "20418", Some(AGENT));
     let mut guard = FleetRecordGuard::new(MACHINE.into());
     let v1_only = Box::leak(Box::new(Vocabulary::new(&[V1])));

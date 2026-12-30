@@ -428,6 +428,7 @@ fn shown_list_checked_cancels_cover_members_not_conflict_groups_and_survive_rese
 
     drop(store);
     let store = reopen();
+    assert!(store.test_fleet_catch_up_question(FLEET).is_none());
     assert!(read(&store).is_empty());
     for bytes in [&a, &b] {
         keep(&store, bytes);

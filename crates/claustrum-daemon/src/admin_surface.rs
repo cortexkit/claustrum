@@ -3875,6 +3875,7 @@ mod tests {
             "INSERT INTO fleet_grant_rows (grant_id, row_key, holder, subject, resource, actions) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![grant_id, row_key, json!(row.holder).to_string(), json!(row.subject).to_string(), json!(row.resource).to_string(), json!(actions).to_string()],
         ).unwrap();
+        r.store.fleet_records_caught_up(&fleet_id, 0).unwrap();
 
         r.admin.record_bind(77, Principal::Direct);
         let body = r#"{"op":"permissions.list","v":1}"#;

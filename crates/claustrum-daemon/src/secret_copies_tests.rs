@@ -163,12 +163,23 @@ fn copies_samples_pin_reply_bytes() {
                 has_gateway: false,
                 provider: Some("openai".into()),
             },
+            CopiesItem::Credential {
+                id: "oauth:anthropic".into(),
+                kind: "account",
+                provider_ids: vec![],
+                has_gateway: false,
+                provider: Some("anthropic".into()),
+            },
         ],
         false,
         &names,
         &Default::default(),
     );
     let cases = [
+        (
+            "taken",
+            taken("0123456789abcdef0123456789abcdef", 1_798_600_000_000),
+        ),
         ("names", mixed),
         ("empty", list_n(0)),
         ("not_paired", unavailable("not_paired")),

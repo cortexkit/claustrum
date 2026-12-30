@@ -118,7 +118,7 @@ impl Checks {
             evidence: Arc::new(evidence),
             expiry_task: None,
         });
-        json!({"check_id": id, "expires_at_ms": expires_at_ms})
+        taken(&id, expires_at_ms)
     }
 
     fn schedule_expiry(self: &Arc<Self>, id: &str) {
@@ -164,6 +164,10 @@ impl Checks {
 
 fn discard_expired(checks: &mut VecDeque<Check>, wall: i64, running: Instant) {
     checks.retain(|entry| wall < entry.expires_at_ms && running < entry.expires_running);
+}
+
+fn taken(id: &str, expires_at_ms: i64) -> Value {
+    json!({"check_id": id, "expires_at_ms": expires_at_ms})
 }
 
 fn unavailable(reason: &str) -> Value {

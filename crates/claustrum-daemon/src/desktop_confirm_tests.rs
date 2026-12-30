@@ -2300,7 +2300,9 @@ async fn desktop_approval_batch_entry_and_extended_flow_are_not_duplicates() {
     });
     let request = rig.store.secret_request_flow_approval(&call, || NOW).unwrap().reply;
     let statement = sc_unb64(request["statement_b64url"].as_str().unwrap());
-    assert_eq!(serde_json::from_slice::<Value>(&statement).unwrap()["v"], "ck-secret-flow-statement/v3");
+    let statement = serde_json::from_slice::<Value>(&statement).unwrap();
+    assert_eq!(statement["v"], "ck-secret-flow-statement/v1");
+    assert_eq!(statement["use"], json!({"host":host,"path_prefix":"/apps","location":"authorization_bearer","methods":["GET"]}));
     let named = batch_flow(pin_request_id(&rig, request, 1));
     let selector = EntryApprovalSelector::Credential(row.default_id.into());
     let entry = |call: &SecretFlowApproval| {

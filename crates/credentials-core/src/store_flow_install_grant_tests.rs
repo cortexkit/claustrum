@@ -250,11 +250,11 @@ fn a_forwarded_vault_answers_a_name_item_with_todays_path() {
 }
 
 #[test]
-fn bindings_list_every_rule_and_a_login_shows_its_origin_without_methods() {
+fn bindings_show_only_the_requested_rule_and_a_login_has_no_methods() {
     let (_root, store) = fleet_setup("fleet-flow-binding-scopes");
     let rules = SecretScope::from_input(
         "agent_api_key",
-        &json!({"rules":[{"host":"first.test","path_prefix":"/v1"},{"host":"*.x.test"}]}),
+        &json!({"rules":[{"host":"first.test"},{"host":"*.x.test"}]}),
         Some("header:X-Api-Key"),
     )
     .unwrap();
@@ -270,12 +270,36 @@ fn bindings_list_every_rule_and_a_login_shows_its_origin_without_methods() {
     };
     let reply = ask_name(&store, Some(MACHINE), &api, true, NOW).unwrap();
     assert!(reader_accepts(&reply), "{reply}");
-    assert_eq!(reply["binding"]["destination"]["use"], rules.use_fields());
     assert_eq!(
-        reply["binding"]["destination"]["use"]["rules"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
+        reply["binding"]["destination"]["use"],
+        json!({"host":"first.test","path_prefix":"/v1","location":"header:X-Api-Key"})
+    );
+    assert_eq!(reply["binding"]["methods"], json!(["GET"]));
+    let target = |path: &str| UseTarget::ApiKey {
+        scheme: "https".into(),
+        query: None,
+        port: 443,
+        host: "first.test".into(),
+        path: path.into(),
+    };
+    api.target = target("/v1/");
+    assert_eq!(
+        ask_name(&store, Some(MACHINE), &api, true, NOW),
+        Err(SecretError::InvalidParams.body())
+    );
+    api.target = target("/");
+    let replacement = ask_name(&store, Some(MACHINE), &api, true, NOW).unwrap();
+    assert_ne!(replacement["request_id"], reply["request_id"]);
+    assert_eq!(
+        replacement["binding"]["destination"]["use"]["path_prefix"],
+        ""
+    );
+    assert_eq!(
+        count(
+            &store,
+            "SELECT COUNT(*) FROM secret_prepared_records WHERE active=1"
+        ),
+        1
     );
 
     let login = SecretScope::SiteLogin {
@@ -570,11 +594,12 @@ fn a_fleet_row_signs_no_port_and_no_address_the_automation_did_not_ask_for() {
     };
     let uncovered = ask("mixed", "other.example", 443).unwrap_err();
     assert_eq!(uncovered["error"]["code"], "not_found");
-    for (name, port) in [("port", 443), ("port", 8443), ("mixed", 8443)] {
+    assert_eq!(ask("port", "x.test", 443).unwrap_err(), uncovered);
+    for name in ["port", "mixed"] {
         assert_eq!(
-            ask(name, "x.test", port).unwrap_err(),
-            uncovered,
-            "{name} {port}"
+            ask(name, "x.test", 8443).unwrap_err(),
+            SecretError::InvalidParams.body(),
+            "{name}"
         );
     }
     let reply = ask("mixed", "x.test", 443).unwrap();

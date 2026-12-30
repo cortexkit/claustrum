@@ -1,7 +1,9 @@
 //! Match a website review against the stable rules of its pinned secret row.
 
 use super::secret_edit_init::{canonical_rules, mint_rule_id};
-use crate::agent_secret::{SecretRule, SecretScope, UseTarget, DEFAULT_SECRET_PORT};
+use crate::agent_secret::{
+    self, SecretRule, SecretScope, UseTarget, ValidationError, DEFAULT_SECRET_PORT,
+};
 use rusqlite::{params, Connection};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +23,51 @@ impl Coverage {
     pub(crate) fn allows_use(self) -> bool {
         matches!(self, Self::Available { allows_use: true })
     }
+}
+
+/// A named API key's flow target describes a prefix to review, not a concrete use URL.
+pub(crate) fn validate_flow_destination(target: &UseTarget) -> Result<(), ValidationError> {
+    if let UseTarget::ApiKey {
+        scheme,
+        port,
+        host,
+        path,
+        query,
+    } = target
+    {
+        if scheme != "https"
+            || *port != DEFAULT_SECRET_PORT
+            || host.contains('*')
+            || query.is_some()
+        {
+            return Err(ValidationError::InvalidParams);
+        }
+        if path != "/" {
+            agent_secret::validate_path_prefix(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Narrow a matching API key to the single host and path prefix the automation asked to review.
+pub(crate) fn flow_destination(live: &SecretScope, target: &UseTarget) -> Option<SecretScope> {
+    let UseTarget::ApiKey { host, path, .. } = target else {
+        return None;
+    };
+    let scope = live
+        .for_automation(target.address())
+        .filter(|scope| target.matches(scope))?;
+    let location = match scope {
+        SecretScope::ApiKey { location, .. } | SecretScope::ApiKeyRules { location, .. } => {
+            location
+        }
+        _ => return None,
+    };
+    Some(SecretScope::ApiKey {
+        host: host.clone(),
+        path_prefix: (path != "/").then(|| path.clone()),
+        location,
+    })
 }
 
 pub(crate) fn seed_rules(

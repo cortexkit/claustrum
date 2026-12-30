@@ -1644,6 +1644,10 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let before = every_table_row(&sqlite);
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
+    for row in after.get_mut("secret_pending_requests").unwrap() {
+        // A pre-existing request did not review a separate flow destination.
+        assert_eq!(row.pop(), Some(rusqlite::types::Value::Null));
+    }
     remove_secret_edit_additions(&mut after);
     // The column binds sudo approvals to a single start; pre-existing rows must stay unbound.
     for table in ["secret_grants", "secret_pending_requests"] {
@@ -3100,6 +3104,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("local_use", "TEXT", false, None, false),
                 column("sudo_start_id", "TEXT", false, None, false),
                 column("covered", "TEXT", false, None, false),
+                column("flow_destination", "TEXT", false, None, false),
             ],
         ),
         (

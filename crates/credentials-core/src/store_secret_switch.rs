@@ -421,6 +421,7 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     fn flow_secret_items(&self, machine: &str) -> rusqlite::Result<Vec<SwitchItem>> {
+        use crate::store::secret_coverage;
         type Row = (
             String,
             String,
@@ -429,12 +430,13 @@ impl FleetRecordTransaction<'_, '_> {
             Option<String>,
             String,
             Option<String>,
+            Option<String>,
         );
         let rows: Vec<Row> = self
             .tx
             .prepare(
                 "SELECT grant_id, secret_name, incarnation, flow_id, flow_version, flow_code_hash,
-                        flow_install_id, methods, asking_member_id, covered
+                        flow_install_id, methods, asking_member_id, covered, destination
                    FROM secret_flow_grants ORDER BY grant_id",
             )?
             .query_map([], |r| {
@@ -450,12 +452,13 @@ impl FleetRecordTransaction<'_, '_> {
                     },
                     r.get(7)?,
                     r.get(8)?,
-                    crate::store::secret_coverage::covered_column(r, 9)?,
+                    secret_coverage::covered_column(r, 9)?,
+                    r.get(10)?,
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
-        for (grant_id, name, incarnation, flow, raw_methods, asking, covered) in rows {
+        for (grant_id, name, incarnation, flow, raw_methods, asking, covered, destination) in rows {
             let methods = parse_methods(raw_methods.as_deref());
             // Automations may use every scope a fleet row can sign; a local program has no
             // derived destination and is left off below.
@@ -464,13 +467,22 @@ impl FleetRecordTransaction<'_, '_> {
                 .as_ref()
                 .filter(|(current, _)| *current == incarnation)
             {
-                Some((_, scope)) => crate::store::secret_coverage::effective_scope(
-                    self.tx,
-                    &incarnation,
-                    scope,
-                    None,
-                    covered.as_deref(),
-                )?,
+                Some((_, scope)) => {
+                    let reviewed = destination.as_deref().and_then(|raw| {
+                        secret_coverage::parse_local_destination(scope.kind(), raw)
+                    });
+                    if destination.is_some() && reviewed.is_none() {
+                        None
+                    } else {
+                        secret_coverage::effective_scope(
+                            self.tx,
+                            &incarnation,
+                            scope,
+                            reviewed.as_ref(),
+                            covered.as_deref(),
+                        )?
+                    }
+                }
                 None => None,
             };
             let destination = effective.as_ref().and_then(derived);

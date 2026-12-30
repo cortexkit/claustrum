@@ -12,10 +12,15 @@ fn identity() -> FlowIdentity {
 }
 
 pub(super) fn install() -> SecretFlowApproval {
+    let mut target = call().target;
+    let UseTarget::ApiKey { path, .. } = &mut target else {
+        unreachable!()
+    };
+    *path = "/repos/a".into();
     SecretFlowApproval {
         name: "key".into(),
         flow: identity(),
-        target: call().target,
+        target,
         methods: Some(vec!["GET".into()]),
     }
 }
@@ -102,7 +107,7 @@ fn grant_rows(store: &EncryptedStore) -> Vec<(String, String, String, u64)> {
 }
 
 #[test]
-fn secret_flow_pending_retries_bind_identity_methods_and_incarnation_not_target() {
+fn secret_flow_pending_retries_bind_identity_methods_incarnation_and_target() {
     let (_root, store) = setup("flow-pending-retry");
     let mut c = install();
     c.methods = Some(vec!["POST".into(), "GET".into()]);
@@ -119,10 +124,13 @@ fn secret_flow_pending_retries_bind_identity_methods_and_incarnation_not_target(
     assert_eq!(statement["flow"], serde_json::to_value(identity()).unwrap());
     assert_eq!(statement["durations"], json!(["version"]));
     c.methods.as_mut().unwrap().reverse();
+    assert_eq!(request(&store, &c, NOW + 1), original);
     if let UseTarget::ApiKey { path, .. } = &mut c.target {
         *path = "/repos/a/other".into();
     }
-    assert_eq!(request(&store, &c, NOW + 1), original);
+    let changed = request(&store, &c, NOW + 1);
+    assert_ne!(changed["request_id"], original["request_id"]);
+    assert_eq!(request(&store, &c, NOW + 1), changed);
     let agent = use_reply(&store, &call(), NOW);
     assert_ne!(agent["request_id"], original["request_id"]);
     assert_eq!(use_reply(&store, &call(), NOW + 1), agent);
@@ -143,7 +151,7 @@ fn secret_flow_pending_retries_bind_identity_methods_and_incarnation_not_target(
     }
     assert_eq!(
         count(&store, "SELECT COUNT(*) FROM secret_pending_requests"),
-        7
+        6
     );
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_pending_requests WHERE flow_id IS NOT NULL AND (mapped_owner IS NOT NULL OR mapped_kind IS NOT NULL OR mapped_ref IS NOT NULL OR mapped_epoch IS NOT NULL OR coverage IS NOT NULL OR agent_id IS NOT NULL)"), 0);
     sql(&store, "DELETE FROM agent_secrets WHERE name='key'");
@@ -182,6 +190,147 @@ fn secret_flow_pending_retries_bind_identity_methods_and_incarnation_not_target(
         1
     );
     assert!(audit_rows(&store, "secret_grant_create").is_empty());
+}
+
+fn api_target(host: &str, path: &str) -> UseTarget {
+    UseTarget::ApiKey {
+        scheme: "https".into(),
+        host: host.into(),
+        port: 443,
+        path: path.into(),
+        query: None,
+    }
+}
+
+#[test]
+fn secret_flow_reviews_one_destination_and_replaces_it_only_on_approval() {
+    let (_root, store) = registered("flow-one-destination");
+    let live = SecretScope::from_input(
+        "agent_api_key",
+        &json!({"rules":[{"host":"x.test"},{"host":"y.test"}]}),
+        Some("header:X-Api-Key"),
+    )
+    .unwrap();
+    sql(
+        &store,
+        "DELETE FROM agent_secrets WHERE name='key'; DELETE FROM agent_secret_rules;",
+    );
+    seed(
+        &store,
+        "key",
+        &live,
+        &SecretMaterial::ApiKey(Secret::new(vec![9])),
+    );
+    let mut ask = install();
+    ask.target = api_target("x.test", "/reports");
+    let first = request(&store, &ask, NOW);
+    let statement: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(first["statement_b64url"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(statement["v"], "ck-secret-flow-statement/v1");
+    assert_eq!(
+        statement["use"],
+        json!({"host":"x.test","path_prefix":"/reports","location":"header:X-Api-Key","methods":["GET"]})
+    );
+    assert_eq!(
+        count(
+            &store,
+            "SELECT json_array_length(covered) FROM secret_pending_requests"
+        ),
+        1
+    );
+    approve(&store, &first);
+    assert_eq!(
+        count(
+            &store,
+            "SELECT json_array_length(covered) FROM secret_flow_grants"
+        ),
+        1
+    );
+    assert_eq!(
+        store.secret_permissions_list(None, NOW).unwrap()["grants"][0]["scope_label"],
+        "use key on x.test/reports"
+    );
+    let release = |host, path, method: &str| {
+        let mut call = run();
+        call.target = api_target(host, path);
+        call.method = Some(method.into());
+        release_flow(&store, &call, NOW)
+    };
+    assert_eq!(release("x.test", "/reports/x", "GET")["status"], "released");
+    for (host, path, method) in [
+        ("x.test", "/reports2", "GET"),
+        ("y.test", "/reports/x", "GET"),
+        ("x.test", "/reports/x", "POST"),
+    ] {
+        assert_eq!(
+            release(host, path, method)["error"]["code"],
+            "not_found",
+            "{method} {host}{path}"
+        );
+    }
+    ask.target = api_target("y.test", "/");
+    let second = request(&store, &ask, NOW);
+    ask.methods = Some(vec!["POST".into()]);
+    let third = request(&store, &ask, NOW);
+    assert_ne!(second["request_id"], third["request_id"]);
+    assert_eq!(request(&store, &ask, NOW), third);
+    let late = signed(&envelope(vec![item(&second)], "version", NOW), false);
+    assert_eq!(
+        phone(&store, &late, NOW).unwrap(),
+        json!({"results":[refused(&second)]})
+    );
+    assert_eq!(release("x.test", "/reports/x", "GET")["status"], "released");
+    assert_eq!(release("y.test", "/", "POST"), SecretError::NotFound.body());
+    approve(&store, &third);
+    assert_eq!(grant_rows(&store).len(), 1);
+    assert_eq!(
+        release("x.test", "/reports/x", "GET"),
+        SecretError::NotFound.body()
+    );
+    assert_eq!(release("y.test", "/new", "POST")["status"], "released");
+}
+
+#[test]
+fn secret_flow_wider_rule_in_same_edit_does_not_replace_reviewed_support() {
+    use crate::store::secret_edit::{SecretEdit, SecretEditOutcome};
+
+    let (_root, store) = registered("flow-removed-support");
+    let mut ask = install();
+    ask.target = api_target("x.test", "/repos/a/reports");
+    let approved = request(&store, &ask, NOW);
+    approve(&store, &approved);
+    let mut usage = run();
+    usage.target = api_target("x.test", "/repos/a/reports/q1");
+    assert_eq!(release_flow(&store, &usage, NOW)["status"], "released");
+    let (_, incarnation, _, _) = grant_rows(&store).pop().unwrap();
+    let edit = SecretEdit {
+        edit_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        name: "key",
+        incarnation: &incarnation,
+        revision: 1,
+        scope: Some(&json!({"host":"x.test"})),
+        material_b64url: None,
+        items: None,
+    };
+    let admit = |_: &rusqlite::Connection| Ok(());
+    let SecretEditOutcome::Confirm(review) =
+        store.review_secret_edit(&edit, "operator", &admit).unwrap()
+    else {
+        panic!("expected a scope change");
+    };
+    store
+        .commit_secret_edit(&edit, "operator", &review, &admit)
+        .unwrap();
+    assert!(grant_rows(&store).is_empty());
+    assert_eq!(
+        release_flow(&store, &usage, NOW),
+        SecretError::NotFound.body()
+    );
+    assert_eq!(request(&store, &ask, NOW)["status"], "approval_required");
 }
 
 #[test]
@@ -730,6 +879,10 @@ fn secret_flow_revoke_selects_install_and_version_cancels_requests_and_audits_ze
     assert_eq!(store.revoke_flow_grants("install-A", Some(7)).unwrap(), 1);
     assert_eq!(store.revoke_flow_grants("install-A", Some(7)).unwrap(), 0);
     assert_eq!(store.revoke_flow_grants("install-B", None).unwrap(), 2);
+    let surviving_ids: Vec<_> = grant_rows(&store)
+        .into_iter()
+        .map(|(id, _, _, _)| id)
+        .collect();
     for (install_id, version, op, r) in outstanding {
         let mut c = run();
         c.flow.install_id = install_id.into();
@@ -756,10 +909,6 @@ fn secret_flow_revoke_selects_install_and_version_cancels_requests_and_audits_ze
     );
     let revoked = audit_rows(&store, "secret_grant_revoke");
     assert_eq!(revoked.len(), 6);
-    let surviving_ids: Vec<_> = grant_rows(&store)
-        .into_iter()
-        .map(|(id, _, _, _)| id)
-        .collect();
     let expected_grants: Vec<_> = rows
         .into_iter()
         .filter(|(id, _, _, _)| !surviving_ids.contains(id))

@@ -464,8 +464,14 @@ fn an_automation_never_gets_a_rule_with_a_port() {
     let uncovered = install(&store, "both", "other.example", 443);
     assert_eq!(uncovered, Err(SecretError::NotFound));
     assert_eq!(install(&store, "port", host, 443), uncovered);
-    assert_eq!(install(&store, "port", host, 8443), uncovered);
-    assert_eq!(install(&store, "both", host, 8443), uncovered);
+    assert_eq!(
+        install(&store, "port", host, 8443),
+        Err(SecretError::InvalidParams)
+    );
+    assert_eq!(
+        install(&store, "both", host, 8443),
+        Err(SecretError::InvalidParams)
+    );
 
     // An older Approvals is enough, because the card shows no port.
     store.set_port_rules_ready(false);
@@ -544,10 +550,12 @@ fn an_automation_on_an_unrecorded_grant_gets_an_address_only_as_the_only_host() 
         install(&store, "address", "192.0.2.10", 443).unwrap()["use"]["host"],
         "192.0.2.10"
     );
+    let address = install(&store, "mixed", "192.0.2.10", 443).unwrap();
     assert_eq!(
-        install(&store, "mixed", "192.0.2.10", 443),
-        Err(SecretError::NotFound)
+        address["use"],
+        json!({"host":"192.0.2.10","path_prefix":"","location":BEARER,"methods":["GET"]})
     );
+    check_grants(&store);
     let named = install(&store, "mixed", "x.test", 443).unwrap();
     assert_eq!(named["use"]["host"], "x.test");
     assert!(named["use"].get("rules").is_none());

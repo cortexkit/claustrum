@@ -57,6 +57,8 @@ impl EncryptedStore {
         declared: bool,
         clock: impl Fn() -> i64,
     ) -> Result<FleetFlowApproval, EntryFlowError> {
+        crate::store::secret_coverage::validate_flow_destination(&call.target)
+            .map_err(SecretError::from)?;
         let fleet = self
             .store
             .with_conn(crate::store::fleet_records::secrets::permission_mode_is_fleet)

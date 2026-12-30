@@ -24,7 +24,7 @@ const SECRET_GRANT_COLUMNS: &str = "grant_id, secret_name, incarnation, scope_ow
 /// The columns `secret_flow_grants` and `retired_secret_flow_grants` share.
 const SECRET_FLOW_GRANT_COLUMNS: &str = "grant_id, secret_name, incarnation, flow_id,
     flow_version, flow_code_hash, flow_install_id, methods, granted_at_ms, envelope_sha256,
-    card_ref, first_released, last_use_ms, asking_member_id, provenance, covered";
+    card_ref, first_released, last_use_ms, asking_member_id, provenance, covered, destination";
 
 /// The columns `flow_entry_grants` and `retired_flow_entry_grants` share.
 const FLOW_ENTRY_GRANT_COLUMNS: &str = "grant_id, provider, name, flow_id, flow_version,

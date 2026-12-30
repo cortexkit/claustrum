@@ -1810,6 +1810,9 @@ fn replay(
             ReceiptGrant::Agent => {
                 "SELECT covered, settlement_destination FROM secret_grants WHERE grant_id = ?1"
             }
+            ReceiptGrant::Flow if read_flow_destination(tx)? => {
+                "SELECT covered, destination FROM secret_flow_grants WHERE grant_id = ?1"
+            }
             ReceiptGrant::Flow => {
                 "SELECT covered, NULL FROM secret_flow_grants WHERE grant_id = ?1"
             }
@@ -1855,6 +1858,10 @@ fn replay(
     Ok(Some(Forwarded::Answer(Ok(ForwardedUse::Sealed(
         SealedRelease { enc, ciphertext },
     )))))
+}
+
+fn read_flow_destination(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    Ok(super::read_schema_version(conn)? >= super::SECRET_FLOW_DESTINATION_SCHEMA_VERSION)
 }
 
 #[allow(clippy::too_many_arguments)]

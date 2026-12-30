@@ -1,5 +1,10 @@
 use super::*;
-use crate::store::{fleet_records::LocalRevokeSubmission, sha256_hex_of_bytes};
+use crate::{
+    store::{
+        fleet_guard_state::GuardBook, fleet_records::LocalRevokeSubmission, sha256_hex_of_bytes,
+    },
+    test_support::log_capture::CapturedLogs,
+};
 
 fn queue_local_offer(
     store: &EncryptedStore,
@@ -33,9 +38,73 @@ fn local_offer_result(
         .unwrap()
 }
 
+fn submit_removal_book(store: &EncryptedStore, hold: Option<&str>) {
+    let mut value = json!({"box_id": MACHINE, "fleet_id": FLEET, "devices": [], "computers": []});
+    if let Some(hold) = hold {
+        value["hold"] = json!(hold);
+    }
+    let book = GuardBook::decode(&value, MACHINE).unwrap();
+    store.start_fleet_guard().unwrap();
+    store
+        .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
+        .unwrap();
+}
+
+#[test]
+fn a_removal_offer_read_rejects_the_hold_that_has_ended() {
+    let (_dir, _, store) = secret_rig();
+    let pending = queue_local_offer(&store, FLEET, &id(41));
+    submit_removal_book(&store, Some("held"));
+    let (fleet, hold, _) = store.fleet_revoke_scope().unwrap();
+    let hold = hold.unwrap();
+    assert_eq!(hold.id, "held");
+    let read = |hold| {
+        store
+            .next_revoke_offer(MACHINE, "", Some((&fleet, hold)), |_, _| true)
+            .unwrap()
+            .map(|offer| offer.record_id)
+    };
+    assert_eq!(
+        read(Some(&hold.id)).as_deref(),
+        Some(pending.record_id.as_str())
+    );
+
+    submit_removal_book(&store, None);
+    assert_eq!(read(Some(&hold.id)), None);
+    assert_eq!(read(None).as_deref(), Some(pending.record_id.as_str()));
+}
+
+#[test]
+fn repeated_offer_reads_warn_only_once_about_the_same_bad_removal() {
+    let (_dir, _, store) = secret_rig();
+    let pending = queue_local_offer(&store, FLEET, &id(41));
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE fleet_local_revoke_intents SET record_digest = 'bad-digest' WHERE record_id = ?1",
+                [&pending.record_id],
+            )
+        })
+        .unwrap();
+
+    let logs = CapturedLogs::new();
+    logs.during(|| {
+        for _ in 0..2 {
+            assert!(store
+                .next_local_fleet_revoke(MACHINE, "")
+                .unwrap()
+                .is_none());
+        }
+    });
+    let warnings = logs.lines_where(|line| {
+        line.message() == "stored fleet revoke intent could not be processed"
+            && line.field("identity") == pending.record_id
+    });
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
 #[tokio::test]
 async fn hold_readdresses_a_completed_off_target_removal_once_until_the_signed_return() {
-    use crate::store::fleet_guard_state::GuardBook;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
     let (_dir, descriptor, store) = secret_rig();
@@ -55,11 +124,7 @@ async fn hold_readdresses_a_completed_off_target_removal_once_until_the_signed_r
         })
         .unwrap();
     let hold = "held";
-    let book = GuardBook::decode(&json!({"box_id": MACHINE, "fleet_id": FLEET, "devices": [], "computers": [], "hold": hold}), MACHINE).unwrap();
-    store.start_fleet_guard().unwrap();
-    store
-        .submit_fleet_guard_book(&book, || store.retry_fleet_guard_mark())
-        .unwrap();
+    submit_removal_book(&store, Some(hold));
     assert_eq!(unresolved(&store), 1);
     store.prepare_local_fleet_revokes(MACHINE).unwrap();
     let offer = |store: &EncryptedStore| {
@@ -111,6 +176,13 @@ async fn hold_readdresses_a_completed_off_target_removal_once_until_the_signed_r
         applied()
     );
     assert_eq!(unresolved(&store), 0);
+    assert!(
+        store
+            .next_revoke_offer(MACHINE, "", Some((FLEET, Some(hold))), |_, _| true)
+            .unwrap()
+            .is_none(),
+        "the signed return stops offers even while the hold is still standing"
+    );
 }
 
 #[test]

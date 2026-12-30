@@ -1224,8 +1224,8 @@ tells the sending module where to put the key (`authorization_bearer`, `header:<
 **How long a question waits.** A worker's question about an API key or a login stays open for 24
 hours, and "once" then ends 10 minutes after the yes. A Fonso's own question, which also offers
 to allow the secret for longer, stays open for 10 minutes: the hour of its choice "For an hour"
-begins with the card. Questions for SSH, `sudo` and the deletion of a secret end after 10 minutes
-too. Before [the move to fleet permissions](#switching-secret-permissions), Agent Foundational Toolkit
+begins with the card. Questions for SSH, `sudo`, a saved key for a program, and the deletion
+of a secret end after 10 minutes too. Before [the move to fleet permissions](#switching-secret-permissions), Agent Foundational Toolkit
 shows the card. Its questions stay open for a day only if it declares `secret-card-day/v1`.
 
 One conversation can have 8 open questions, and the vault 256. After the move the vault takes
@@ -1288,6 +1288,56 @@ to see which keys and passwords to change. Change them or end the sign-in at the
 provider, not just in the vault. Removal does not erase copies. The check lasts at
 most an hour, never prompts to unlock the vault or key store, and may miss keys or
 passwords even when it lists none. Check other computers too.
+
+### Give a saved key to a program on this computer
+
+An API key for a Fonso can have websites, programs, or both. To save one without a website,
+use `ck auth secret put --programs-only` (optionally with `--this-computer-only`) and omit
+website flags. The value must be one line of UTF-8, between 1 and 1,024 bytes with no control
+characters. A website key can have program places too, but its value must meet that same rule
+to add a place or use it for a run. Removing or confirming a place doesn't change any website
+permission. The editor can't turn a website key into a program-only key, or add a website
+to a program-only key. Make a new key instead.
+
+On the computer that has the program, use:
+
+```sh
+ck auth secret program add backup-key /opt/homebrew/bin/restic
+ck auth secret program list backup-key
+ck auth secret program confirm backup-key /opt/homebrew/bin/restic
+ck auth secret program remove backup-key /opt/homebrew/bin/restic
+```
+
+The list shows the path you chose, the file it resolved to when you confirmed it, and the last
+state: `ok`, `changed`, `missing` or `refused`. A running vault refreshes the state in the
+background; list again to see the result. A stopped vault only shows the last reading. A new
+file after an update, or a link that now points to a different file even with the same bytes,
+must be confirmed before a run can ask for the key. `ok` means the file matches the
+confirmation and meets the file rule; it doesn't tell you what the program will do with the key.
+
+Add and confirm need the running vault and ask **Verify it's you** even at Open. Check the key,
+the entire chosen path, the resolved path if shown, and the computer. If the file changed during
+the question, look again. If the question is too long, choose a shorter path; for a confirm,
+remove the old place and add the shorter one. List and remove work with the vault stopped. On a
+paired phone you can confirm or remove a place, not add one; a paired desktop can only list.
+
+Every run asks for **Allow once**. Review the program paths, each argument and the folder.
+Code Tools asks with `secret.use` and `use: "program_input"` and gives the program the key on
+standard input, not in an argument. CortexKit can't check what the program does with it. If you
+stop the run before the key is released, Code Tools can send `secret.cancel` with the same
+`start_id` and `stamp`. This closes the open request or unused approval (`cancelled`); a repeat
+reports `not_open`. The cancelled start can't use the key (`start_used`). Cancellation doesn't
+recall a value already released. A new run needs a fresh start and a new question.
+The vault files nothing unless Approvals and at least one connected app support this
+card. Update Approvals and the app where you answer requests before trying the run again.
+
+Places are only for this computer. They don't sync, even when the key itself syncs. A key
+without a website waits for older paired vaults to update before it syncs to them. You can list
+and remove places with `secret.local_programs` off (`ck auth secret local-programs off`); the
+switch blocks adding and confirming places, creating program-only keys, and approving or
+releasing a key for a run. Runs aren't supported on Windows or forwarded
+to a secret home on another computer. A forwarded vault whose home is elsewhere lets you list
+and remove leftover places from the terminal only. See the [wire contract](wire-contract-v1.md#program-input).
 
 ### Delete a saved password for another computer
 
@@ -3670,6 +3720,13 @@ computer until the Connected Devices watch answers. This is not the portable rec
 for a [replaced computer](#this-computer-was-replaced). Revoke the handles that should stay
 dead rather than deleting rows, and re-check keys other machines remember
 ([section 11](#keys-other-machines-see-rotate-with---replace)).
+
+On the same computer, also run `ck auth secret program list` and remove any program places
+that should stay removed. The restore brings back the places and their confirmations from the
+backup, including ones removed since. Another computer can't use or list those places. Each
+time the vault opens the store, it ends every open program run request and unused approval,
+including after a restore or when a closed vault opens without restarting. No old yes can
+release a key; every run still asks.
 
 A whole-database snapshot also contains any `recovery.transfer_withdrawals` and
 `recovery.transfer_progress` settings. They contain only public bookkeeping, never key

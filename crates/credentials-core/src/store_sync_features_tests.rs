@@ -10,7 +10,7 @@ use crate::{
         secret_program_places::{SecretProgramFile, SecretProgramPlaceOwner},
         taxonomy_tests::rig,
     },
-    sync_seal::PublicKey,
+    sync_seal::{FeaturesEntry, PublicKey},
 };
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -303,7 +303,11 @@ fn only_peers_without_program_input_wait_for_a_program_only_key() {
     store
         .record_sync_peer_features(
             vec![
-                (PEER.into(), STREAM.into(), vec!["program-input/v1".into()]),
+                (
+                    PEER.into(),
+                    STREAM.into(),
+                    FeaturesEntry::own(PEER).capabilities,
+                ),
                 (OTHER_PEER.into(), OTHER_STREAM.into(), Vec::new()),
             ],
             || true,
@@ -325,6 +329,9 @@ fn program_only_keys_wait_for_program_input_without_syncing_places() {
     let (_receiver_root, receiver, _) = setup("sync-program-input-receiver");
     sender
         .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
+        .unwrap();
+    receiver
+        .set_secret_local_programs_audited(false, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
         .unwrap();
     let created = save_program_only(&sender, "backup", None);
     save_program_only(&sender, "local-backup", Some(true));
@@ -391,9 +398,18 @@ fn program_only_keys_wait_for_program_input_without_syncing_places() {
     assert_eq!(programs[1]["name"], "local-backup");
     assert!(programs[1].get("waiting_computers").is_none());
 
-    declare(&sender, &["program-input/v1"]);
+    sender
+        .record_sync_peer_features(
+            vec![(
+                PEER.into(),
+                STREAM.into(),
+                FeaturesEntry::own(PEER).capabilities,
+            )],
+            || true,
+        )
+        .unwrap();
     let with_programs = prepare(&sender, &key).unwrap();
-    assert_eq!(names(&with_programs), ["backup", "website"]);
+    assert_eq!(names(&with_programs), ["backup", "port", "website"]);
     let payload: Value = serde_json::from_slice(with_programs.plaintext()).unwrap();
     let backup = payload["items"]
         .as_array()
@@ -406,7 +422,7 @@ fn program_only_keys_wait_for_program_input_without_syncing_places() {
     assert!(list["program_secrets"][0]
         .get("waiting_computers")
         .is_none());
-    assert!(waiting(&sender, "port").is_some());
+    assert!(waiting(&sender, "port").is_none());
 
     receive_write(&with_programs);
     let list = receiver.secret_desktop_list(|| 1_000).unwrap();

@@ -3687,26 +3687,29 @@ mod tests {
         use credentials_core::program_place_reading::ProgramRefusal;
         use credentials_core::store::secret_program_places::SecretProgramPlaceError as E;
         use ProgramPlaceOperationError as O;
+        let samples: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-module/tests/fixtures/program-input-v1/refusals.json"
+        ))
+        .unwrap();
+        let admin = |case: &str| {
+            samples["admin_transport_errors"][case]["message"]
+                .as_str()
+                .unwrap()
+        };
         const HOME: &str = "fed-computer:22222222222222222222222222222222";
         for (error, expected) in [
-            (E::InvalidParams.into(), "invalid_params/permanent"),
-            (E::WrongKind.into(), "invalid_params/permanent"),
+            (E::InvalidParams.into(), admin("invalid_params")),
+            (E::WrongKind.into(), admin("invalid_params")),
             (E::NotFound.into(), "not_found/permanent"),
-            (E::RowChanged.into(), "row_changed/permanent"),
+            (E::RowChanged.into(), admin("row_changed")),
             (E::ProgramChanged.into(), "program_changed/permanent"),
-            (
-                E::TooManyPrograms.into(),
-                "limit_exceeded/permanent: reason=too_many_programs",
-            ),
+            (E::TooManyPrograms.into(), admin("too_many_programs")),
             (
                 E::SetupIncomplete.into(),
                 "secret_setup_incomplete/permanent",
             ),
             (E::Store.into(), "store_error/transient"),
-            (
-                O::Refused(ProgramRefusal::Missing),
-                "program_refused/permanent: reason=missing",
-            ),
+            (O::Refused(ProgramRefusal::Missing), admin("file_refused")),
             (
                 O::Refused(ProgramRefusal::Unreadable),
                 "program_refused/permanent: reason=unreadable",
@@ -3722,21 +3725,13 @@ mod tests {
             (O::ValueUnusable, "program_value_unusable/permanent"),
             (O::UnsupportedPlatform, "unsupported_platform/permanent"),
             (O::Disabled, "secret_local_programs_disabled/permanent"),
-            (
-                O::RouteClosed,
-                "approval_unavailable/transient: reason=route_closed",
-            ),
+            (O::RouteClosed, admin("route_closed")),
             (
                 O::RemoteSetupIncomplete(None),
                 "remote_setup_incomplete/permanent",
             ),
-            (
-                O::HomeElsewhere(HOME.into()),
-                concat!(
-                    "secret_home_elsewhere/permanent: remedy_member=",
-                    "fed-computer:22222222222222222222222222222222"
-                ),
-            ),
+            (O::HomeElsewhere(HOME.into()), admin("home_elsewhere")),
+            (O::QuestionTooLong, admin("question_too_long")),
         ] {
             assert_eq!(approval_refusal(program_place_refusal(error)), expected);
         }
@@ -3787,6 +3782,13 @@ mod tests {
             approval_refusal(rig.admin.execute(5, check_body.as_bytes(), &tag).await),
             "secret_local_programs_disabled/permanent"
         );
+        let manifest = crate::manifest("claustrum", None);
+        assert!(manifest
+            .capabilities
+            .unwrap()
+            .provides
+            .iter()
+            .any(|cap| cap == "program-input/v1"));
 
         rig.store
             .set_federation_self_member_audited(
@@ -3912,6 +3914,27 @@ mod tests {
             panic!("expected the changed program to be confirmed");
         };
         assert_eq!(updated["program"]["sha256"], new["sha256"]);
+        let samples: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-module/tests/fixtures/program-input-v1/places.json"
+        ))
+        .unwrap();
+        let normalize = |body: &serde_json::Value| -> serde_json::Value {
+            let canonical = path.canonicalize().unwrap();
+            let text = body
+                .to_string()
+                .replace(canonical.to_str().unwrap(), "/opt/archive/bin/archive-tool")
+                .replace(path.to_str().unwrap(), "/opt/archive/bin/archive-tool")
+                .replace(checked["sha256"].as_str().unwrap(), &"ab".repeat(32))
+                .replace(new["sha256"].as_str().unwrap(), &"cd".repeat(32))
+                .replace(
+                    added["program"]["place_id"].as_str().unwrap(),
+                    &"f".repeat(32),
+                );
+            serde_json::from_str(&text).unwrap()
+        };
+        assert_eq!(normalize(&checked), samples["check"]);
+        assert_eq!(normalize(&added), samples["add"]);
+        assert_eq!(normalize(&updated), samples["confirm"]);
         assert_eq!(confirmer.requests.lock().unwrap().len(), 5);
         rig.store
             .set_secret_local_programs_audited(
@@ -3949,9 +3972,9 @@ mod tests {
                 if member == HOME));
         assert_eq!(rig.store.audit_tip().unwrap(), before);
         // A signed removal request from the terminal can still clean up this computer's place.
-        for expected in [true, false] {
+        for sample in ["remove", "remove_again"] {
             assert!(
-                matches!(send(remove.clone()).await, AdminOutcome::Ok(reply) if reply == json!({"removed":expected}))
+                matches!(send(remove.clone()).await, AdminOutcome::Ok(reply) if reply == samples[sample])
             );
         }
     }

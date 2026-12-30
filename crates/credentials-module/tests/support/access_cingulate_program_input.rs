@@ -288,6 +288,94 @@ impl Run {
 }
 
 #[tokio::test]
+async fn program_input_reader_samples_cover_approval_release_and_cancel() {
+    let now = 1_000;
+    let mut cases = Vec::new();
+    for (mode, fleet) in [("forwarded", false), ("fleet", true)] {
+        let run = Run::new(fleet, now).await;
+        let alias = run.path.with_file_name("linked-archive-tool");
+        symlink(&run.path, &alias).unwrap();
+        let mut call = run.call.clone();
+        if fleet {
+            call["target"]["written"] = json!(alias);
+        }
+        let normalize = |text: &str| {
+            text.replace(alias.to_str().unwrap(), "/usr/local/bin/archive-tool")
+                .replace(run.path.to_str().unwrap(), "/opt/archive/bin/archive-tool")
+                .replace(&run.file.sha256, &"ab".repeat(32))
+                .replace(&run.incarnation, &"1".repeat(32))
+        };
+        let normalized_call: Value = serde_json::from_str(&normalize(&call.to_string())).unwrap();
+        let f = &run.fixture;
+        f.answer(APP_FEATURES, apps(&[]));
+        let unfiled = run.ask(&call, now).await;
+        run.ready();
+        let mut pending = run.ask(&call, now).await;
+        let id = pending["request_id"].as_str().unwrap().to_owned();
+        let sample_id = "01HF7YAT000000000000000100";
+        pending["request_id"] = json!(sample_id);
+        if !fleet {
+            let bytes = BASE64_URL_SAFE_NO_PAD
+                .decode(pending["statement_b64url"].as_str().unwrap())
+                .unwrap();
+            let statement = normalize(std::str::from_utf8(&bytes).unwrap()).replace(&id, sample_id);
+            pending["statement_b64url"] = json!(BASE64_URL_SAFE_NO_PAD.encode(statement));
+        }
+
+        let cancel = |call: &Value| run.cancel(call, &call["stamp"], now);
+        let cancelled_open = cancel(&call);
+        let repeated_cancel = cancel(&call);
+        let use_after_cancel = run.ask(&call, now).await;
+        let mut approved = call.clone();
+        approved["target"]["start_id"] = json!("b".repeat(32));
+        let question = run.ask(&approved, now).await;
+        run.approve(question["request_id"].as_str().unwrap(), now);
+        let cancelled_yes = cancel(&approved);
+        approved["target"]["start_id"] = json!("c".repeat(32));
+        let question = run.ask(&approved, now).await;
+        run.approve(question["request_id"].as_str().unwrap(), now);
+        let released = run.ask(&approved, now).await;
+
+        cases.push(json!({
+            "mode": mode,
+            "use_params": normalized_call,
+            "without_reader": unfiled,
+            "pending": pending,
+            "cancel_open": {
+                "params": {"stamp": call["stamp"], "start_id": call["target"]["start_id"]},
+                "reply": cancelled_open,
+            },
+            "cancel_unused_yes": {
+                "params": {"stamp": call["stamp"], "start_id": "b".repeat(32)},
+                "reply": cancelled_yes,
+            },
+            "repeat_cancel_open": repeated_cancel,
+            "use_after_cancel": use_after_cancel,
+            "release": released,
+        }));
+    }
+    const FILE: &str = "../fixtures/program-input-v1/use.json";
+    let mut bytes = serde_json::to_string_pretty(&cases).unwrap();
+    bytes.push('\n');
+    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+        fs::write(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../credentials-module/tests/fixtures/program-input-v1/use.json"
+            ),
+            bytes,
+        )
+        .unwrap();
+    } else {
+        assert_eq!(
+            include_str!("../fixtures/program-input-v1/use.json"),
+            bytes,
+            "{FILE}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn program_input_files_only_when_one_app_and_approvals_support_it_in_both_modes() {
     for fleet in [false, true] {
         let now = 1_000;

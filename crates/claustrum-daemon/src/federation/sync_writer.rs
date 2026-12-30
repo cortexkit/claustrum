@@ -2579,7 +2579,7 @@ mod tests {
             assert_eq!(
                 body,
                 json!({"box":A,"machine_id":A,
-                    "capabilities":["secret-rule-port/v1", "sync-account-id/v1", "sync-credential-lineage/v1", "sync-item-hold/v1",
+                    "capabilities":["program-input/v1", "secret-rule-port/v1", "sync-account-id/v1", "sync-credential-lineage/v1", "sync-item-hold/v1",
                         "sync-local-program/v1"]})
             );
             let rounds = rig.rounds();

@@ -4261,10 +4261,8 @@ fn sqlite_data_dir(descriptor: &StorageDescriptor) -> Result<PathBuf, ModuleErro
     }
 }
 
-/// The module's capability manifest: a ManagementSurface exposing its read
-/// and authenticated operator operations. Storage is `owns_schema: true` (the vault owns its schema). The
-/// `reserved: true` binding lives in the daemon's subc.jsonc config, not here; the
-/// module proves its reserved identity by echoing the launch nonce in HELLO.
+/// Manifest for vault reads, authenticated operator operations and vault-owned schema.
+/// The daemon's `subc.jsonc` sets `reserved: true`; HELLO echoes the launch nonce.
 fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> ModuleManifest {
     // BUILT THROUGH THE BUILDER, NOT A STRUCT LITERAL, because subc-protocol 0.16.0
     // made `ModuleManifest` `#[non_exhaustive]`. That migration was compile-loud -- a
@@ -4359,6 +4357,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "secret-use-query/v1".to_owned(),
             "secret-use-credential/v1".to_owned(),
             secret_use::SUDO_START_CAPABILITY.to_owned(),
+            credentials_core::sync_seal::PROGRAM_INPUT_CAPABILITY.to_owned(),
             "token-key-local-create/v1".to_owned(),
             "connect-ref-bound/v1".to_owned(),
             "login-move/v1".to_owned(),
@@ -5370,6 +5369,7 @@ mod tests {
                 "secret-use-query/v1",
                 "secret-use-credential/v1",
                 "sudo-start/v1",
+                "program-input/v1",
                 "token-key-local-create/v1",
                 "connect-ref-bound/v1",
                 "login-move/v1",

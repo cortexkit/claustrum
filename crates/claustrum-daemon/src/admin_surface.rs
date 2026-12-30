@@ -723,6 +723,15 @@ impl AdminSurface {
             principal,
             params,
             || chrono::Utc::now().timestamp_millis(),
+            async {
+                if let Some(outbound) = self.home.outbound() {
+                    crate::access_cingulate::Cingulate::new(outbound)
+                        .program_input_ready()
+                        .await
+                } else {
+                    false
+                }
+            },
         )
         .await
     }

@@ -66,6 +66,9 @@ mod fleet_ssh;
 mod hour_sending;
 #[path = "access_cingulate_lost_cards.rs"]
 mod lost_cards;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "access_cingulate_program_input.rs"]
+mod program_input;
 #[path = "access_cingulate_recovery_transfer.rs"]
 mod recovery_transfer;
 #[path = "access_cingulate_secret_switch.rs"]

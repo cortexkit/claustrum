@@ -930,7 +930,10 @@ fn program_input_reports_a_start_already_bound_to_different_arguments_as_used() 
     )
     .unwrap();
     db.execute(
-        "INSERT INTO secret_program_open_starts VALUES (?1,?2,?3,?4,?5,'filed',?6,zeroblob(32))",
+        "INSERT INTO secret_program_open_starts (asking_owner,asking_kind,asking_ref,asking_epoch,
+            start_id,request_id,call_digest,binding_digest,machine_id,place_id,confirmation_id,
+            inspected_identity)
+         VALUES (?1,?2,?3,?4,?5,'filed',?6,zeroblob(32),'machine','place','confirmed',x'00')",
         rusqlite::params![
             scope.owner,
             scope.kind,
@@ -971,7 +974,7 @@ async fn program_input_ask(
     call: Value,
 ) -> Value {
     body(
-        serve_program_input(store, machine, Some(aft), &call, || 1000)
+        serve_program_input(store, machine, Some(aft), &call, || 1000, async { false })
             .await
             .unwrap(),
     )

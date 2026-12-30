@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 
 #[path = "store_fleet_agent_answers.rs"]
 mod answers;
+pub(in crate::store) use answers::declined_just_now;
 pub(in crate::store) use answers::CardItem;
 #[path = "store_fleet_agent_card_asks.rs"]
 mod asks;
@@ -717,6 +718,7 @@ pub struct AgentCardFilingCandidate {
     pub attempts: u64,
     pub has_hour: bool,
     pub unsent_login: bool,
+    pub program_input: bool,
 }
 
 fn store_error(_: impl std::error::Error) -> SecretError {
@@ -778,10 +780,16 @@ impl EncryptedStore {
                     ",
                         c.attempts=0 AND c.local_program=0 AND EXISTS(
                           SELECT 1 FROM agent_secrets s WHERE s.name=c.secret_name
-                            AND s.incarnation=c.incarnation AND s.kind='site_login')
-                   FROM secret_agent_cards c WHERE expires_at_ms>?1 AND card_id IS NULL
+                            AND s.incarnation=c.incarnation AND s.kind='site_login'),
+                         CASE WHEN c.local_program=1 AND json_valid(CAST(f.statement_bytes AS TEXT))
+                              THEN json_extract(CAST(f.statement_bytes AS TEXT),'$.program') IS 'file'
+                              ELSE 0 END AS program_input
+                    FROM secret_agent_cards c JOIN secret_filed_requests f USING(request_id)
+                    WHERE expires_at_ms>?1 AND card_id IS NULL
                     AND settled_card_id IS NULL AND answer_until_ms IS NULL
                     AND (active=1 OR (attempts>0 AND recovery_attempted=0))
+                     AND (NOT program_input OR (active=1 AND EXISTS(SELECT 1 FROM secret_program_open_starts b
+                               WHERE b.request_id=c.request_id AND b.approved_at_ms IS NULL)))
                  ORDER BY active, request_id",
                 ))?;
                 let candidates = rows
@@ -791,6 +799,7 @@ impl EncryptedStore {
                             attempts: get_sql_uint(r, 1)?,
                             has_hour: r.get(2)?,
                             unsent_login: r.get(3)?,
+                            program_input: r.get(4)?,
                         })
                     })?
                     .collect();

@@ -5,28 +5,28 @@ use crate::store::{taxonomy_tests::rig, AuditCtx};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::json;
 
-const NAME: &str = "reports";
-const CALLER: &str = "operator";
-const FIRST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-const NEXT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+pub(super) const NAME: &str = "reports";
+pub(super) const CALLER: &str = "operator";
+pub(super) const FIRST: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+pub(super) const NEXT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const HOUSE: &str = "header:X-Api-Key";
 
-fn api(fields: Value) -> SecretScope {
+pub(super) fn api(fields: Value) -> SecretScope {
     SecretScope::from_input("agent_api_key", &fields, Some(HOUSE))
         .unwrap()
         .canonicalized()
         .unwrap()
 }
 
-fn encoded(material: &SecretMaterial) -> String {
+pub(super) fn encoded(material: &SecretMaterial) -> String {
     URL_SAFE_NO_PAD.encode(agent_secret::deposit_plaintext(material).expose())
 }
 
-fn new_material() -> SecretMaterial {
+pub(super) fn new_material() -> SecretMaterial {
     SecretMaterial::ApiKey(Secret::new(b"fixture-replacement-token-f731".to_vec()))
 }
 
-fn put(
+pub(super) fn put(
     store: &EncryptedStore,
     scope: &SecretScope,
     material: &SecretMaterial,
@@ -46,11 +46,11 @@ fn put(
         .unwrap()
 }
 
-fn admit(_: &Connection) -> Result<(), StoreOpError> {
+pub(super) fn admit(_: &Connection) -> Result<(), StoreOpError> {
     Ok(())
 }
 
-fn question(store: &EncryptedStore, edit: &SecretEdit<'_>) -> Box<SecretEditReview> {
+pub(super) fn question(store: &EncryptedStore, edit: &SecretEdit<'_>) -> Box<SecretEditReview> {
     match store.review_secret_edit(edit, CALLER, &admit).unwrap() {
         SecretEditOutcome::Confirm(review) => review,
         SecretEditOutcome::Complete(_) => panic!("a changed secret needs confirmation"),
@@ -64,7 +64,7 @@ fn complete(store: &EncryptedStore, edit: &SecretEdit<'_>) -> SecretEditReply {
     }
 }
 
-fn metadata(store: &EncryptedStore) -> (String, i64, i64, i64, bool) {
+pub(super) fn metadata(store: &EncryptedStore) -> (String, i64, i64, i64, bool) {
     store.with_raw_conn(|conn| conn.query_row(
         "SELECT incarnation, revision, record_version, created_at_ms, this_computer_only FROM agent_secrets WHERE name=?1",
         [NAME], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
@@ -263,7 +263,12 @@ fn multi_host(store: &EncryptedStore, enabled: bool) {
         .unwrap();
 }
 
-fn local_grant(store: &EncryptedStore, id: &str, incarnation: &str, covered: Option<&str>) {
+pub(super) fn local_grant(
+    store: &EncryptedStore,
+    id: &str,
+    incarnation: &str,
+    covered: Option<&str>,
+) {
     store.fenced_write(|tx| tx.execute(
         "INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,
           coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,covered)

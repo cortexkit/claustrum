@@ -3760,11 +3760,12 @@ don't have the words of the named id, run `ck auth recovery-key create --replace
 words and take a fresh backup.
 
 `create --replace` changes the words, not the master key. After `Saved`, the old words
-and old exports no longer open the live folder or a complete backup taken after the
-change. They still open earlier backups. They also open Engram's recovery copy until
-Engram encrypts it again with a key derived from the new words. Engram looks for a new key
-at its start and once a day, so keep the old words for one more day if you use the cloud
-backup. A mixed restore with
+and old exports no longer open the live folder or a complete copy of it taken after the
+change. They still open a copy that you made yourself before it. They also open the cloud
+backup's one recovery copy until Backup and Restore encrypts it again with a key derived from
+the new words. From then on the new words open every backup of the account, older ones too,
+and the old words open none. Backup and Restore looks for a new key at its start and once a
+day, so keep the old words for one more day if you use the cloud backup. A mixed restore with
 `store.db` from after the replacement and `recovery/` from before it can bring the old
 words back: `recover` adopts them if they open that wrap.
 `recover` reports the adopted id and warns if the restored store records that those words

@@ -49,11 +49,14 @@ const PHONE_APPROVAL: &str =
     "Approve on your phone: Make a recovery passkey file for this computer";
 const VAULT_NOT_RUNNING: &str = "refused: vault_not_running: the vault module must be running; start it and run the command again";
 /// Shown after every replacement. Backup and Restore looks for a new recovery key when it
-/// starts and once a day, so its copy opens only with the old one until then.
+/// starts and once a day, so its copy opens only with the old one until then. After that its
+/// one copy, which holds the keys of every backup, is locked with the new key.
 const OLD_WORDS_NOTE: &str =
     "If you use the cloud backup, keep the old words for one more day: it\n\
-     opens with them until it has taken the new key.\n\
-     Backups made before this change always open with the old words.";
+     opens with them until it has taken the new key. Then the new words open\n\
+     all of its backups, the older ones too.\n\
+     A copy of the vault that you made yourself before this change still\n\
+     opens with the old words.";
 const LOST_VAULT: &str = "Lost the vault while waiting; the phone may still save the file";
 
 /// Stable CLI statuses, independent of the order in which commands use them.

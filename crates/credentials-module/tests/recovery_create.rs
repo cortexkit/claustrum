@@ -279,10 +279,16 @@ fn recovery_output(
             lines.next()
                 == Some("If you use the cloud backup, keep the old words for one more day: it")
         );
-        assert!(lines.next() == Some("opens with them until it has taken the new key."));
         assert!(
-            lines.next() == Some("Backups made before this change always open with the old words.")
+            lines.next()
+                == Some("opens with them until it has taken the new key. Then the new words open")
         );
+        assert!(lines.next() == Some("all of its backups, the older ones too."));
+        assert!(
+            lines.next()
+                == Some("A copy of the vault that you made yourself before this change still")
+        );
+        assert!(lines.next() == Some("opens with the old words."));
     }
     assert!(lines
         .next()
@@ -1005,8 +1011,10 @@ fn recovery_create_person_form_shows_numbered_words_then_saved() {
     assert!(lines.next() == Some("Saved. These words replace your old recovery key."));
     assert!(lines.eq([
         "If you use the cloud backup, keep the old words for one more day: it",
-        "opens with them until it has taken the new key.",
-        "Backups made before this change always open with the old words.",
+        "opens with them until it has taken the new key. Then the new words open",
+        "all of its backups, the older ones too.",
+        "A copy of the vault that you made yourself before this change still",
+        "opens with the old words.",
     ]));
     assert_ne!(id, old_id);
     vault.assert_keeps(&new, &id);

@@ -143,6 +143,7 @@ impl LockEntryLink {
 /// It does not by itself prove what the account should accept.
 #[derive(Clone, Debug)]
 pub struct VerifiedLockEntry {
+    entry: LockEntry,
     account_id: String,
     recovery_key_id: String,
     halves: LockPublicHalves,
@@ -152,6 +153,10 @@ pub struct VerifiedLockEntry {
 }
 
 impl VerifiedLockEntry {
+    pub fn entry(&self) -> &LockEntry {
+        &self.entry
+    }
+
     pub fn account_id(&self) -> &str {
         &self.account_id
     }
@@ -227,6 +232,7 @@ impl LockEntry {
             .transpose()?;
         halves.check_recipient()?;
         Ok(VerifiedLockEntry {
+            entry: self.clone(),
             account_id: parsed.account_id,
             recovery_key_id: parsed.recovery_key_id,
             halves,

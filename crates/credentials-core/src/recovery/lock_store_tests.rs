@@ -1,0 +1,462 @@
+use super::*;
+use crate::audit::AuditEntry;
+use crate::recovery::lock_entry::LockEntry;
+use crate::recovery::lock_file::LockFile;
+use crate::recovery::lock_row::{LockVerdict, LockVerdictReason};
+use crate::recovery::{recovery_key_id, write_wrap_file, RecoveryKey};
+use crate::test_support::{open_ready_sqlite, TestTempDir};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+const ACCOUNT: &str = "01K00000000000000000000080";
+const OTHER_ACCOUNT: &str = "01K00000000000000000000081";
+
+struct Fixture {
+    root: TestTempDir,
+    key: MasterKey,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            root: TestTempDir::new("recovery-lock-store"),
+            key: MasterKey::from_bytes([41; 32]),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.root.path()
+    }
+
+    fn open(&self) -> EncryptedStore {
+        let sqlite = open_ready_sqlite(&StorageDescriptor {
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: self.root.join("store.db").to_string_lossy().into_owned(),
+            },
+        })
+        .unwrap();
+        EncryptedStore::migrate(&sqlite).unwrap();
+        EncryptedStore::open(sqlite, MasterKey::from_bytes(*self.key.as_bytes())).unwrap()
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.root.join(format!(
+            "recovery/master-key.{}.locked",
+            self.key.key_id().to_hex()
+        ))
+    }
+
+    fn lock_temp(&self) -> PathBuf {
+        self.root.join(format!(
+            "recovery/.master-key.{}.locked.tmp",
+            self.key.key_id().to_hex()
+        ))
+    }
+
+    fn own_files(&self) -> [(PathBuf, Vec<u8>); 2] {
+        write_wrap_file(self.path(), &RecoveryKey::new([42; 32]), &self.key).unwrap();
+        let dir = self.root.join("recovery");
+        let id = self.key.key_id().to_hex();
+        let wrap = dir.join(format!("master-key.{id}.wrapped"));
+        let temp = dir.join(format!(".master-key.{id}.wrapped.tmp"));
+        let bytes = fs::read(&wrap).unwrap();
+        fs::write(&temp, &bytes).unwrap();
+        [(wrap, bytes.clone()), (temp, bytes)]
+    }
+
+    fn assert_opens(&self, store: &EncryptedStore, key: &RecoveryKey) -> LockFile {
+        let LockRead::Present(file) = read_lock_file(self.path(), self.key.key_id()).unwrap()
+        else {
+            panic!("expected a published lock file");
+        };
+        assert_eq!(file.open(key).unwrap().as_bytes(), self.key.as_bytes());
+        let row = store.read_recovery_lock().unwrap().unwrap();
+        let accepted = row.accepted.unwrap();
+        assert_eq!(accepted.recovery_key_id, recovery_key_id(key));
+        assert_eq!(accepted.file_sha256, file.sha256());
+        file
+    }
+}
+
+fn entry(key: u8) -> (RecoveryKey, VerifiedLockEntry) {
+    let key = RecoveryKey::new([key; 32]);
+    let entry = LockEntry::build(ACCOUNT, &key, None, None)
+        .unwrap()
+        .validate(ACCOUNT)
+        .unwrap();
+    (key, entry)
+}
+
+fn wait_for_entry(store: &EncryptedStore, entry: &VerifiedLockEntry) -> RecoveryLockRow {
+    let mut row = store
+        .read_recovery_lock()
+        .unwrap()
+        .unwrap_or_else(|| RecoveryLockRow::new(ACCOUNT));
+    row.waiting = Some(entry.entry().clone());
+    row.verdict = Some(LockVerdict {
+        entry_sha256: entry.link().body_sha256,
+        reason: LockVerdictReason::EntryWaits,
+    });
+    store.write_recovery_lock(&row).unwrap();
+    row
+}
+
+fn lock_audits(store: &EncryptedStore) -> Vec<AuditEntry> {
+    store
+        .read_audit(None)
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.op == "recovery_lock_set")
+        .collect()
+}
+
+fn assert_unchanged_files(files: [(PathBuf, Vec<u8>); 2]) {
+    for (path, expected) in files {
+        assert_eq!(fs::read(path).unwrap(), expected);
+    }
+}
+
+#[test]
+fn acceptance_clears_the_question_and_audits_once() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (key, accepted) = entry(1);
+    let (_, prepared) = entry(2);
+    let mut row = wait_for_entry(&store, &accepted);
+    row.prepared = Some(prepared.entry().clone());
+    store.write_recovery_lock(&row).unwrap();
+
+    store
+        .accept_recovery_lock(
+            fixture.path(),
+            &accepted,
+            LockSetActor::Person("operator_app:alfonso-desktop"),
+        )
+        .unwrap();
+    fixture.assert_opens(&store, &key);
+    let mut row = store.read_recovery_lock().unwrap().unwrap();
+    assert!(row.waiting.is_none());
+    assert!(row.verdict.is_none());
+    assert!(row.prepared.is_none());
+    let audit = lock_audits(&store);
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].actor, "operator_app:alfonso-desktop");
+    assert_eq!(
+        audit[0].payload_hash.as_deref(),
+        Some(accepted.recovery_key_id())
+    );
+
+    row.prepared = Some(prepared.entry().clone());
+    store.write_recovery_lock(&row).unwrap();
+    let before = fs::read(fixture.lock_path()).unwrap();
+    let writes = store.subscribe_writes();
+    store
+        .accept_recovery_lock(fixture.path(), &accepted, LockSetActor::Engram)
+        .unwrap();
+    assert_eq!(store.read_recovery_lock().unwrap(), Some(row));
+    assert_eq!(fs::read(fixture.lock_path()).unwrap(), before);
+    assert_eq!(lock_audits(&store), audit);
+    assert!(!writes.has_changed().unwrap());
+}
+
+#[test]
+fn self_signed_replacement_does_not_authenticate_the_row() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (_, accepted) = entry(3);
+    let (_, foreign) = entry(4);
+    store
+        .accept_recovery_lock(fixture.path(), &accepted, LockSetActor::Engram)
+        .unwrap();
+    let forged = AcceptedLockEntry {
+        entry: foreign.entry().clone(),
+        recovery_key_id: foreign.recovery_key_id().to_owned(),
+        entry_sha256: foreign.link().body_sha256,
+        file_sha256: [0; 32],
+    };
+    assert!(forged.verified(ACCOUNT).is_ok());
+    store
+        .with_raw_writer_mut(|conn| {
+            conn.execute(
+                "UPDATE recovery_lock SET accepted_entry = ?1",
+                [serde_json::to_string(&forged).unwrap()],
+            )
+        })
+        .unwrap();
+    assert!(store.read_recovery_lock().unwrap().is_none());
+    store.repair_recovery_lock(fixture.path()).unwrap();
+    assert!(!fixture.lock_path().exists());
+    assert_eq!(lock_audits(&store).len(), 1);
+}
+
+#[test]
+fn failure_after_publication_repairs_the_committed_state_before_returning() {
+    for replacing in [false, true] {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        let (old_key, old) = entry(5);
+        let (new_key, new) = entry(6);
+        if replacing {
+            store
+                .accept_recovery_lock(fixture.path(), &old, LockSetActor::Engram)
+                .unwrap();
+        }
+        let expected = wait_for_entry(&store, &new);
+        let audit = lock_audits(&store);
+        let err = store
+            .accept_recovery_lock_with(
+                fixture.path(),
+                &new,
+                LockSetActor::Engram,
+                |dir, entry, master| {
+                    write_lock_file(dir, entry, master)?;
+                    let LockRead::Present(file) = read_lock_file(dir, master.key_id())? else {
+                        panic!("the new file has to be visible before the error");
+                    };
+                    assert!(file.open(&new_key).is_ok());
+                    Err(io::Error::other("parent sync failed after rename"))
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, RecoveryLockError::File(_)));
+        let mut row = store.read_recovery_lock().unwrap().unwrap();
+        if replacing {
+            let file = fixture.assert_opens(&store, &old_key);
+            assert!(file.open(&new_key).is_err());
+            row.accepted.as_mut().unwrap().file_sha256 =
+                expected.accepted.as_ref().unwrap().file_sha256;
+        } else {
+            assert!(!fixture.lock_path().exists());
+        }
+        assert_eq!(row, expected);
+        assert_eq!(lock_audits(&store), audit);
+    }
+}
+
+#[test]
+fn failed_sqlite_commit_leaves_the_question_and_repairs_the_previous_lock() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (old_key, old) = entry(7);
+    let (new_key, new) = entry(8);
+    store
+        .accept_recovery_lock(fixture.path(), &old, LockSetActor::Engram)
+        .unwrap();
+    let expected = wait_for_entry(&store, &new);
+    let audit = lock_audits(&store);
+    let armed = Arc::new(AtomicBool::new(false));
+    let observed_audit = Arc::new(AtomicBool::new(false));
+    store
+        .with_raw_writer_mut(|conn| {
+            let observed_audit = Arc::clone(&observed_audit);
+            conn.update_hook(Some(move |_, _db: &str, table: &str, _| {
+                if table == "audit_log" {
+                    observed_audit.store(true, Ordering::SeqCst);
+                }
+            }))?;
+            let armed = Arc::clone(&armed);
+            conn.commit_hook(Some(move || armed.swap(false, Ordering::SeqCst)))
+        })
+        .unwrap();
+    let err = store
+        .accept_recovery_lock_with(
+            fixture.path(),
+            &new,
+            LockSetActor::Person("route-admin"),
+            |dir, entry, master| {
+                let digest = write_lock_file(dir, entry, master)?;
+                armed.store(true, Ordering::SeqCst);
+                Ok(digest)
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(err, RecoveryLockError::Store(_)), "{err:?}");
+    assert!(!armed.load(Ordering::SeqCst));
+    assert!(observed_audit.load(Ordering::SeqCst));
+    assert!(fixture
+        .assert_opens(&store, &old_key)
+        .open(&new_key)
+        .is_err());
+    let row = store.read_recovery_lock().unwrap().unwrap();
+    assert_eq!(row.waiting, expected.waiting);
+    assert_eq!(row.verdict, expected.verdict);
+    assert_eq!(lock_audits(&store), audit);
+}
+
+#[test]
+fn restart_repairs_uncommitted_publication_but_keeps_a_committed_replacement() {
+    let fixture = Fixture::new();
+    let (old_key, old) = entry(9);
+    let (new_key, new) = entry(10);
+    let store = fixture.open();
+    let own_files = fixture.own_files();
+    drop(store);
+    write_lock_file(fixture.path(), &old, &fixture.key).unwrap();
+    fs::copy(fixture.lock_path(), fixture.lock_temp()).unwrap();
+    let store = fixture.open();
+    store.repair_recovery_lock(fixture.path()).unwrap();
+    assert!(!fixture.lock_path().exists());
+    assert!(!fixture.lock_temp().exists());
+    assert!(store.read_recovery_lock().unwrap().is_none());
+    assert!(lock_audits(&store).is_empty());
+
+    store
+        .accept_recovery_lock(fixture.path(), &old, LockSetActor::Engram)
+        .unwrap();
+    drop(store);
+    write_lock_file(fixture.path(), &new, &fixture.key).unwrap();
+    fs::copy(fixture.lock_path(), fixture.lock_temp()).unwrap();
+    let store = fixture.open();
+    store.repair_recovery_lock(fixture.path()).unwrap();
+    fixture.assert_opens(&store, &old_key);
+    assert!(!fixture.lock_temp().exists());
+    assert_eq!(lock_audits(&store).len(), 1);
+
+    store
+        .accept_recovery_lock(fixture.path(), &new, LockSetActor::Engram)
+        .unwrap();
+    let before = fs::read(fixture.lock_path()).unwrap();
+    drop(store);
+    let store = fixture.open();
+    store.repair_recovery_lock(fixture.path()).unwrap();
+    assert_eq!(fs::read(fixture.lock_path()).unwrap(), before);
+    fixture.assert_opens(&store, &new_key);
+    let audit = lock_audits(&store);
+    assert_eq!(audit.len(), 2);
+    assert!(audit.iter().all(|entry| entry.actor == "reserved:engram"));
+    assert_unchanged_files(own_files);
+}
+
+#[test]
+fn repair_reseals_a_missing_lock_and_a_flipped_ciphertext_byte() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (key, entry) = entry(11);
+    store
+        .accept_recovery_lock(fixture.path(), &entry, LockSetActor::Engram)
+        .unwrap();
+    fs::remove_file(fixture.lock_path()).unwrap();
+    store.repair_recovery_lock(fixture.path()).unwrap();
+    fixture.assert_opens(&store, &key);
+    let mut damaged = fs::read(fixture.lock_path()).unwrap();
+    let final_ciphertext_byte = damaged.len() - 17;
+    damaged[final_ciphertext_byte] ^= 1;
+    fs::write(fixture.lock_path(), &damaged).unwrap();
+    let LockRead::Present(file) = read_lock_file(fixture.path(), fixture.key.key_id()).unwrap()
+    else {
+        panic!("damage should not change the file's structure");
+    };
+    assert!(file.open(&key).is_err());
+    store.repair_recovery_lock(fixture.path()).unwrap();
+    fixture.assert_opens(&store, &key);
+    assert_eq!(lock_audits(&store).len(), 1);
+}
+
+#[test]
+fn database_failure_never_cleans_up_lock_files() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (_, entry) = entry(12);
+    store
+        .accept_recovery_lock(fixture.path(), &entry, LockSetActor::Engram)
+        .unwrap();
+    let bytes = fs::read(fixture.lock_path()).unwrap();
+    fs::write(fixture.lock_temp(), &bytes).unwrap();
+    store.clear_writer_authorizer().unwrap();
+    store
+        .with_raw_writer_mut(|conn| conn.execute_batch("DROP TABLE recovery_lock"))
+        .unwrap();
+    assert!(matches!(
+        store.repair_recovery_lock(fixture.path()),
+        Err(RecoveryLockError::Sqlite(_))
+    ));
+    assert!(matches!(
+        store.drop_recovery_lock_for_other_account(fixture.path(), OTHER_ACCOUNT),
+        Err(RecoveryLockError::Sqlite(_))
+    ));
+    assert_eq!(fs::read(fixture.lock_path()).unwrap(), bytes);
+    assert_eq!(fs::read(fixture.lock_temp()).unwrap(), bytes);
+}
+
+#[test]
+fn account_drop_retries_partial_cleanup_before_deleting_the_row() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (_, accepted) = entry(13);
+    let (_, waiting) = entry(14);
+    let own_files = fixture.own_files();
+    store
+        .accept_recovery_lock(fixture.path(), &accepted, LockSetActor::Engram)
+        .unwrap();
+    let mut row = wait_for_entry(&store, &waiting);
+    row.prepared = Some(waiting.entry().clone());
+    row.peer_contradicts_accepted = true;
+    store.write_recovery_lock(&row).unwrap();
+    fs::copy(fixture.lock_path(), fixture.lock_temp()).unwrap();
+    store
+        .drop_recovery_lock_for_other_account(fixture.path(), ACCOUNT)
+        .unwrap();
+    assert!(fixture.lock_temp().exists());
+
+    // Model a cleanup interrupted after removing the current lock, with another
+    // lock path that still cannot be removed as a file.
+    fs::remove_file(fixture.lock_path()).unwrap();
+    let previous_master = MasterKey::from_bytes([43; 32]);
+    let blocked = fixture.root.join(format!(
+        "recovery/master-key.{}.locked",
+        previous_master.key_id().to_hex()
+    ));
+    fs::create_dir(&blocked).unwrap();
+    assert!(matches!(
+        store.drop_recovery_lock_for_other_account(fixture.path(), OTHER_ACCOUNT),
+        Err(RecoveryLockError::File(_))
+    ));
+    assert_eq!(store.read_recovery_lock().unwrap(), Some(row));
+    drop(store);
+
+    fs::remove_dir(&blocked).unwrap();
+    write_lock_file(fixture.path(), &accepted, &previous_master).unwrap();
+    let store = fixture.open();
+    store
+        .drop_recovery_lock_for_other_account(fixture.path(), OTHER_ACCOUNT)
+        .unwrap();
+    store.repair_recovery_lock(fixture.path()).unwrap();
+    assert!(store.read_recovery_lock().unwrap().is_none());
+    assert!(!blocked.exists());
+    assert!(!fixture.lock_path().exists());
+    assert!(!fixture.lock_temp().exists());
+    assert_eq!(lock_audits(&store).len(), 1);
+    assert_unchanged_files(own_files);
+}
+
+#[test]
+fn account_drop_clears_a_waiting_only_or_prepared_only_row() {
+    for prepared in [false, true] {
+        let fixture = Fixture::new();
+        let store = fixture.open();
+        let (_, entry) = entry(15);
+        let mut row = RecoveryLockRow::new(ACCOUNT);
+        *if prepared {
+            &mut row.prepared
+        } else {
+            &mut row.waiting
+        } = Some(entry.entry().clone());
+        store.write_recovery_lock(&row).unwrap();
+        assert_eq!(store.read_recovery_lock().unwrap(), Some(row));
+        store
+            .drop_recovery_lock_for_other_account(fixture.path(), OTHER_ACCOUNT)
+            .unwrap();
+        assert!(store.read_recovery_lock().unwrap().is_none());
+        assert!(lock_audits(&store).is_empty());
+    }
+}

@@ -190,6 +190,8 @@ pub enum AuditOp {
     RecoveryUsed,
     /// The vault served Engram's derived recovery key.
     RecoveryDerivedKeyServed,
+    /// The vault accepted a recovery key that can open its locked master key.
+    RecoveryLockSet,
     /// The vault served an entered key for one restore operation.
     RestoreKeyServed,
     /// A vault-owned refresh that committed new tokens.
@@ -461,6 +463,7 @@ impl AuditOp {
             AuditOp::RecoveryKeyImported => "recovery_key_imported",
             AuditOp::RecoveryUsed => "recovery_used",
             AuditOp::RecoveryDerivedKeyServed => "recovery_derived_key_served",
+            AuditOp::RecoveryLockSet => "recovery_lock_set",
             AuditOp::RestoreKeyServed => "restore_key_served",
             AuditOp::RefreshCommit => "refresh_commit",
             AuditOp::TokenKeyMint => "token_key_mint",
@@ -1182,6 +1185,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::RecoveryKeyImported => AuditOp::RecoveryKeyImported.as_str(),
                 AuditOp::RecoveryUsed => AuditOp::RecoveryUsed.as_str(),
                 AuditOp::RecoveryDerivedKeyServed => AuditOp::RecoveryDerivedKeyServed.as_str(),
+                AuditOp::RecoveryLockSet => AuditOp::RecoveryLockSet.as_str(),
                 AuditOp::RestoreKeyServed => AuditOp::RestoreKeyServed.as_str(),
                 AuditOp::RefreshCommit => AuditOp::RefreshCommit.as_str(),
                 AuditOp::TokenKeyMint => AuditOp::TokenKeyMint.as_str(),

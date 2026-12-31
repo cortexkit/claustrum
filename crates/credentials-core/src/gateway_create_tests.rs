@@ -727,6 +727,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
     for table in [
         "agent_secret_rules",
         "fleet_secret_covered",
+        "recovery_lock",
         "secret_edit_initialization",
         "secret_edit_receipts",
         "secret_switch_card_withdrawals",

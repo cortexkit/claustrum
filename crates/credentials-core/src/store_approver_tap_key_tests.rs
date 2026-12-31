@@ -449,6 +449,7 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
         "fleet_secret_covered",
         "fleet_waiting_containers",
         "login_moves",
+        "recovery_lock",
         "replacement_ledger",
         "replacement_sign_in_fence",
         "replacement_token_fence",

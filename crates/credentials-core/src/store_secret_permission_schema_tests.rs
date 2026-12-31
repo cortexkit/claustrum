@@ -448,6 +448,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "grant_revoke_confirmations",
                 "grant_revoke_narrowed_pairs",
                 "login_moves",
+                "recovery_lock",
                 "replacement_ledger",
                 "replacement_sign_in_fence",
                 "replacement_token_fence",
@@ -486,6 +487,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                         reading_state reading_reason";
         assert_eq!(names, expected.split_whitespace().map(|name| vec![Value::Text(name.into())]).collect::<Vec<_>>());
         for (table, expected) in [
+            ("recovery_lock", "singleton account_id accepted_entry waiting_entry prepared_entry verdict peer_contradicts_accepted sealed_digest"),
             ("secret_program_open_starts", "asking_owner asking_kind asking_ref asking_epoch start_id request_id call_digest binding_digest machine_id place_id confirmation_id inspected_identity approved_at_ms"),
             ("secret_program_spent_starts", "asking_owner asking_kind asking_ref asking_epoch start_id forget_at_ms"),
         ] {

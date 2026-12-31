@@ -1,5 +1,5 @@
 use super::{
-    earlier_key, read_pending_recovery_key, read_recovery_key, read_wrap_file, recovery_key_id,
+    earlier_key, read_own_wrap_file, read_pending_recovery_key, read_recovery_key, recovery_key_id,
     write_wrap_file, RecoveryChangeActor, RecoveryFileKind, RecoveryKey, RecoveryRowError,
     WrapOpenError, WrapRead,
 };
@@ -77,7 +77,7 @@ pub(crate) fn heal_recovery_with_files(
     };
     let key_id = master_key.key_id();
     let made_for_another =
-        match read_wrap_file(data_dir, key_id).map_err(|_| RecoveryHealError::Io)? {
+        match read_own_wrap_file(data_dir, key_id).map_err(|_| RecoveryHealError::Io)? {
             WrapRead::Absent | WrapRead::Invalid => false,
             WrapRead::Present(file) => match file.open(&kept) {
                 Ok(_) => return Ok(()),
@@ -134,7 +134,7 @@ fn classify_row_error(error: RecoveryRowError, unreadable: RecoveryHealError) ->
 }
 
 fn wrap_opens(data_dir: &Path, key_id: KeyId, key: &RecoveryKey) -> io::Result<bool> {
-    Ok(match read_wrap_file(data_dir, key_id)? {
+    Ok(match read_own_wrap_file(data_dir, key_id)? {
         WrapRead::Absent | WrapRead::Invalid => false,
         WrapRead::Present(file) => file.open(key).is_ok(),
     })

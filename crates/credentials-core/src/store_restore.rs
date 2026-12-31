@@ -132,8 +132,7 @@ impl EncryptedStore {
     /// vault. The caller must prevent concurrent source writes. This operation verifies
     /// the copy before clearing the previous writer's `cortexkit_fence` rows under the
     /// copy's own lease. It may migrate the copy; it does not verify the caller's
-    /// authority. The caller supplies the wrap read using the key id in its authenticated
-    /// filename.
+    /// authority. The caller supplies the recovery files read for the source's master key id.
     pub fn restore_running_vault(
         &self,
         source: &StorageDescriptor,

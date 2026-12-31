@@ -543,7 +543,7 @@ mod daemon_tests {
         key::MasterKey,
         recovery::{
             encode_words, inject_wrap_file_fault, overwrite_confirmed_recovery_envelope_for_test,
-            read_status, read_wrap_file, seal_export_file, seal_passkey_file, write_wrap_file,
+            read_own_wrap_file, read_status, seal_export_file, seal_passkey_file, write_wrap_file,
             RecoveryChangeActor, RecoveryHealError, WrapFileFault, WrapRead,
         },
         test_support::{log_capture::CapturedLogs, TestTempDir},
@@ -884,7 +884,8 @@ mod daemon_tests {
         }
 
         fn assert_wrap_opens(&self, key: &RecoveryKey) {
-            let WrapRead::Present(wrap) = read_wrap_file(self.dir(), self.store.key_id()).unwrap()
+            let WrapRead::Present(wrap) =
+                read_own_wrap_file(self.dir(), self.store.key_id()).unwrap()
             else {
                 panic!("expected a current wrap");
             };

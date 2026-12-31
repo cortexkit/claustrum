@@ -463,8 +463,8 @@ impl StoreFacts {
             } else {
                 None
             };
-            // A copy of the key that a recovery key opens is enough to recover the vault, even
-            // if the store doesn't list the recovery key.
+            // Either recovery file can make the vault recoverable, even if the store
+            // doesn't list a recovery key of its own.
             let has_copy = sealed_under.is_some()
                 && std::fs::read_dir(data_dir.join("recovery")).is_ok_and(|entries| {
                     entries

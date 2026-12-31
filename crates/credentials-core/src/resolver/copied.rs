@@ -173,7 +173,7 @@ fn check_with_custody(
     }
     let recovery_key = matches!(
         read_wrap_file(data_dir, expected).map_err(|_| E::RecoveryUnreadable)?,
-        WrapRead::Present(file) if file.header_id() == expected
+        WrapRead::Present(files) if files.has_header_id(expected)
     );
     let config = ResolverConfig {
         data_dir: data_dir.to_owned(),

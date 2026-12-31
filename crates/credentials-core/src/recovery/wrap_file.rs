@@ -1,6 +1,10 @@
 //! One authenticated recovery wrap per master-key id.
 
-use super::{derive_wrap_key, open_secret, seal_secret, RecoveryKey, NONCE_BYTES, SEALED_BYTES};
+use super::{
+    derive_wrap_key,
+    lock_file::{lock_file_key_id, read_lock_file, LockFile, LockRead},
+    open_secret, seal_secret, RecoveryKey, NONCE_BYTES, SEALED_BYTES,
+};
 use claustrum_model::key::{KeyId, MasterKey, KEY_ID_LEN};
 use std::{
     ffi::OsStr,
@@ -22,8 +26,12 @@ fn file_name(key_id: KeyId) -> String {
     format!("{FILE_PREFIX}{}{FILE_SUFFIX}", key_id.to_hex())
 }
 
-/// Recognize a canonical wrap file name, not a path or a temporary file name.
+/// Recognize either canonical recovery file name, not a path or a temporary file name.
 pub fn wrap_file_key_id(name: &OsStr) -> Option<KeyId> {
+    own_wrap_file_key_id(name).or_else(|| lock_file_key_id(name))
+}
+
+fn own_wrap_file_key_id(name: &OsStr) -> Option<KeyId> {
     let hex = name
         .to_str()?
         .strip_prefix(FILE_PREFIX)?
@@ -67,11 +75,76 @@ pub(super) fn seal_wrap_file_with_nonce(
     bytes
 }
 
-/// Password-free outcomes of looking up an exact wrap file name.
-pub enum WrapRead {
+/// Structural outcomes of looking up recovery files, without authenticating them.
+pub enum WrapRead<T = RecoveryFiles> {
     Absent,
     Invalid,
-    Present(WrapFile),
+    Present(T),
+}
+
+/// The structurally valid files found for one master key id.
+pub struct RecoveryFiles {
+    own: Option<WrapFile>,
+    lock: Option<LockFile>,
+}
+
+/// Which file opened the backup. Only a lock-only opening needs a new own wrap.
+pub(super) enum OpenedWith {
+    OwnWrap,
+    LockFile,
+}
+
+/// Look for both files. A usable candidate is more informative than a failure to
+/// read the other one, but an I/O error by itself is not evidence of absence.
+pub fn read_wrap_file(data_dir: &Path, key_id: KeyId) -> io::Result<WrapRead> {
+    let (own, lock) = match (
+        read_own_wrap_file(data_dir, key_id),
+        read_lock_file(data_dir, key_id),
+    ) {
+        (Ok(WrapRead::Present(own)), Ok(LockRead::Present(lock))) => (Some(own), Some(lock)),
+        (Ok(WrapRead::Present(own)), _) => (Some(own), None),
+        (_, Ok(LockRead::Present(lock))) => (None, Some(lock)),
+        (Err(error), _) | (_, Err(error)) => return Err(error),
+        (Ok(WrapRead::Invalid), _) | (_, Ok(LockRead::Invalid)) => return Ok(WrapRead::Invalid),
+        (Ok(WrapRead::Absent), Ok(LockRead::Absent)) => return Ok(WrapRead::Absent),
+    };
+    Ok(WrapRead::Present(RecoveryFiles { own, lock }))
+}
+
+impl RecoveryFiles {
+    /// Check whether either public header identifies this key, without authenticating it.
+    pub fn has_header_id(&self, key_id: KeyId) -> bool {
+        self.own
+            .as_ref()
+            .is_some_and(|file| file.header_id() == key_id)
+            || self
+                .lock
+                .as_ref()
+                .is_some_and(|file| file.header_id() == key_id)
+    }
+
+    pub fn open(&self, key: &RecoveryKey) -> Result<MasterKey, WrapOpenError> {
+        self.open_with_source(key).map(|(master_key, _)| master_key)
+    }
+
+    pub(super) fn open_with_source(
+        &self,
+        key: &RecoveryKey,
+    ) -> Result<(MasterKey, OpenedWith), WrapOpenError> {
+        use WrapOpenError::{Authentication, Stale};
+
+        // Prefer the own wrap when both open, so recovering never rewrites an already good wrap.
+        let own_error = match self.own.as_ref().map(|file| file.open(key)) {
+            Some(Ok(master_key)) => return Ok((master_key, OpenedWith::OwnWrap)),
+            Some(Err(error)) => error,
+            None => Authentication,
+        };
+        match self.lock.as_ref().map(|file| file.open(key)) {
+            Some(Ok(master_key)) => Ok((master_key, OpenedWith::LockFile)),
+            Some(Err(Stale)) => Err(Stale),
+            Some(Err(Authentication)) | None => Err(own_error),
+        }
+    }
 }
 
 /// A structurally valid wrap, bound to the key id in the file name used to read it.
@@ -83,7 +156,7 @@ pub struct WrapFile {
 
 /// Read only `recovery/master-key.<key_id>.wrapped`. An I/O error is inconclusive,
 /// not evidence that the wrap is absent or invalid.
-pub fn read_wrap_file(data_dir: &Path, key_id: KeyId) -> io::Result<WrapRead> {
+pub fn read_own_wrap_file(data_dir: &Path, key_id: KeyId) -> io::Result<WrapRead<WrapFile>> {
     #[cfg(feature = "test-support")]
     faults::check(data_dir, WrapFileFault::Read)?;
     let path = data_dir.join(DIRECTORY).join(file_name(key_id));
@@ -104,7 +177,7 @@ pub fn read_wrap_file(data_dir: &Path, key_id: KeyId) -> io::Result<WrapRead> {
     read_wrap(key_id, file)
 }
 
-fn read_wrap(key_id: KeyId, file: impl Read) -> io::Result<WrapRead> {
+fn read_wrap(key_id: KeyId, file: impl Read) -> io::Result<WrapRead<WrapFile>> {
     let mut bytes = Vec::with_capacity(FILE_BYTES + 1);
     file.take((FILE_BYTES + 1) as u64).read_to_end(&mut bytes)?;
     let Ok(bytes) = <[u8; FILE_BYTES]>::try_from(bytes) else {
@@ -387,7 +460,10 @@ fn create_temporary(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TestTempDir;
+    use crate::{
+        recovery::{lock_entry::LockEntry, lock_file::seal_lock_file},
+        test_support::TestTempDir,
+    };
 
     fn temp_dir(label: &str) -> TestTempDir {
         TestTempDir::new(format!("recovery-wrap-{label}-{}", std::process::id()))
@@ -398,10 +474,126 @@ mod tests {
     }
 
     fn present(dir: &Path, id: KeyId) -> WrapFile {
-        let WrapRead::Present(file) = read_wrap_file(dir, id).unwrap() else {
+        let WrapRead::Present(file) = read_own_wrap_file(dir, id).unwrap() else {
             panic!("expected a structurally valid wrap");
         };
         file
+    }
+
+    fn lock_bytes(key: &RecoveryKey, master: &MasterKey) -> Vec<u8> {
+        let account = "01K00000000000000000000080";
+        let entry = LockEntry::build(account, key, None, None)
+            .unwrap()
+            .validate(account)
+            .unwrap();
+        seal_lock_file(&entry, master).unwrap().to_vec()
+    }
+
+    #[test]
+    fn prune_removes_both_obsolete_names_but_keeps_current_and_unrelated_files() {
+        let dir = temp_dir("prune-two");
+        let folder = dir.join(DIRECTORY);
+        fs::create_dir(&folder).unwrap();
+        let keep = KeyId::from_bytes([1; KEY_ID_LEN]);
+        let obsolete = KeyId::from_bytes([2; KEY_ID_LEN]);
+        for id in [keep, obsolete] {
+            fs::write(folder.join(file_name(id)), []).unwrap();
+            let lock = format!("master-key.{}.locked", id.to_hex());
+            assert_eq!(wrap_file_key_id(OsStr::new(&lock)), Some(id));
+            fs::write(folder.join(&lock), []).unwrap();
+            fs::write(folder.join(format!(".{lock}.tmp")), []).unwrap();
+        }
+
+        crate::recovery::prune_other_wraps(dir.path(), keep).unwrap();
+        for id in [keep, obsolete] {
+            assert_eq!(folder.join(file_name(id)).is_file(), id == keep);
+            let lock = format!("master-key.{}.locked", id.to_hex());
+            assert_eq!(folder.join(&lock).is_file(), id == keep);
+            assert!(folder.join(format!(".{lock}.tmp")).is_file());
+        }
+    }
+
+    #[test]
+    fn two_recovery_file_reads_prefers_present_then_error_then_invalid() {
+        let (words, master) = key_pair();
+        let id = master.key_id();
+        let own_bytes = seal_wrap_file(&words, &master).unwrap();
+        let lock_bytes = lock_bytes(&words, &master);
+        let lock_name = format!("master-key.{}.locked", id.to_hex());
+
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        enum Outcome {
+            Absent,
+            Invalid,
+            Unreadable,
+            Present,
+        }
+        use Outcome::*;
+        let make = |path: &Path, bytes: &[u8], outcome| match outcome {
+            Absent => {}
+            Invalid => fs::write(path, b"truncated").unwrap(),
+            Unreadable => fs::create_dir(path).unwrap(),
+            Present => fs::write(path, bytes).unwrap(),
+        };
+        for own in [Absent, Invalid, Unreadable, Present] {
+            for lock in [Absent, Invalid, Unreadable, Present] {
+                let dir = temp_dir("read-two");
+                let folder = dir.join(DIRECTORY);
+                fs::create_dir(&folder).unwrap();
+                make(&folder.join(file_name(id)), &own_bytes, own);
+                make(&folder.join(&lock_name), &lock_bytes, lock);
+
+                let actual = match read_wrap_file(dir.path(), id) {
+                    Ok(WrapRead::Absent) => Absent,
+                    Ok(WrapRead::Invalid) => Invalid,
+                    Err(error) => {
+                        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+                        Unreadable
+                    }
+                    Ok(WrapRead::Present(files)) => {
+                        assert_eq!(files.open(&words).unwrap().key_id(), id);
+                        Present
+                    }
+                };
+                assert_eq!(actual, own.max(lock), "own: {own:?}, lock: {lock:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_recovery_file_opens_prefers_success_then_authenticated_stale() {
+        let (words, master) = key_pair();
+        let wrong_words = RecoveryKey::new([9; 32]);
+        let wrong_master = MasterKey::from_bytes([8; 32]);
+        let dir = temp_dir("open-two");
+        let folder = dir.join(DIRECTORY);
+        fs::create_dir(&folder).unwrap();
+        let id = master.key_id();
+        let own_path = folder.join(file_name(id));
+        let lock_path = folder.join(format!("master-key.{}.locked", id.to_hex()));
+        let open = || {
+            let WrapRead::Present(files) = read_wrap_file(dir.path(), id).unwrap() else {
+                panic!("expected both files to be structurally valid");
+            };
+            files.open(&words).map(|key| key.key_id())
+        };
+
+        let own_for_other_words = seal_wrap_file(&wrong_words, &master).unwrap();
+        let lock_for_other_words = lock_bytes(&wrong_words, &master);
+        fs::write(&own_path, own_for_other_words).unwrap();
+        fs::write(&lock_path, &lock_for_other_words).unwrap();
+        assert_eq!(open(), Err(WrapOpenError::Authentication));
+
+        fs::write(&own_path, seal_wrap_file(&words, &wrong_master).unwrap()).unwrap();
+        assert_eq!(open(), Err(WrapOpenError::Stale));
+        fs::write(&lock_path, lock_bytes(&words, &master)).unwrap();
+        assert_eq!(open(), Ok(id));
+
+        fs::write(&lock_path, lock_bytes(&words, &wrong_master)).unwrap();
+        fs::write(&own_path, own_for_other_words).unwrap();
+        assert_eq!(open(), Err(WrapOpenError::Stale));
+        fs::write(&own_path, seal_wrap_file(&words, &master).unwrap()).unwrap();
+        assert_eq!(open(), Ok(id));
     }
 
     #[cfg(feature = "test-support")]

@@ -51,6 +51,24 @@ pub fn seal_lock_file(
 ) -> io::Result<[u8; LOCK_FILE_BYTES]> {
     let id = decode_hex::<RECOVERY_ID_LEN>(entry.recovery_key_id())
         .expect("verified entry has a canonical recovery key id");
+    seal_for_recipient(entry, master_key, id)
+}
+
+/// Build a fixture whose header authenticates but names a different recovery key.
+#[cfg(feature = "test-support")]
+pub fn seal_lock_file_with_id_for_test(
+    entry: &VerifiedLockEntry,
+    master_key: &MasterKey,
+    id: [u8; RECOVERY_ID_LEN],
+) -> io::Result<[u8; LOCK_FILE_BYTES]> {
+    seal_for_recipient(entry, master_key, id)
+}
+
+fn seal_for_recipient(
+    entry: &VerifiedLockEntry,
+    master_key: &MasterKey,
+    id: [u8; RECOVERY_ID_LEN],
+) -> io::Result<[u8; LOCK_FILE_BYTES]> {
     let mut bytes = [0; LOCK_FILE_BYTES];
     bytes[..TAG.len()].copy_from_slice(TAG);
     bytes[TAG.len()..RECOVERY_ID_START].copy_from_slice(master_key.key_id().as_bytes());

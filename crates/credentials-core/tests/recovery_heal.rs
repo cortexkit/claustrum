@@ -4,10 +4,11 @@ use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     recovery::{
-        earlier_key_health_detail, heal_recovery, inject_wrap_file_fault, read_recovery_key,
-        read_status, read_wrap_file, recovery_key_id, seal_wrap_file, write_wrap_file,
-        RecoveryChange, RecoveryChangeActor, RecoveryFileKind, RecoveryHealError, RecoveryKey,
-        RecoveryRowError, WrapFileFault, WrapRead,
+        earlier_key_health_detail, heal_recovery, inject_wrap_file_fault, lock_entry::LockEntry,
+        lock_file::write_lock_file, read_own_wrap_file, read_recovery_key, read_status,
+        recovery_key_id, seal_wrap_file, write_wrap_file, RecoveryChange, RecoveryChangeActor,
+        RecoveryFileKind, RecoveryHealError, RecoveryKey, RecoveryRowError, WrapFileFault,
+        WrapRead,
     },
     store::EncryptedStore,
     test_support::TestTempDir,
@@ -19,6 +20,32 @@ use std::{fs, path::PathBuf};
 
 const KEPT: &str = "recovery_key";
 const PENDING: &str = "recovery_key_pending";
+
+#[test]
+fn a_lock_for_the_pending_key_does_not_count_as_the_own_wrap() {
+    let vault = Vault::new("lock-not-own");
+    let kept = RecoveryKey::new([2; 32]);
+    let pending = RecoveryKey::new([3; 32]);
+    vault.keep(&kept);
+    vault.stage(RecoveryChange::Replaced, &pending);
+    fs::remove_file(vault.wrap_path()).unwrap();
+    let account = "01K00000000000000000000080";
+    let entry = LockEntry::build(account, &pending, None, None)
+        .unwrap()
+        .validate(account)
+        .unwrap();
+    write_lock_file(&vault.dir, &entry, &vault.master).unwrap();
+
+    let status = read_status(&vault.dir).unwrap();
+    assert!(status.change_pending);
+    assert_eq!(status.wrap.unwrap().as_str(), "missing");
+
+    vault.heal().unwrap();
+    vault.assert_keeps(&kept);
+    vault.assert_wrap_opens(&kept);
+    assert!(!read_status(&vault.dir).unwrap().earlier_key_counts);
+    assert!(!vault.dir.join("recovery/earlier-key-counts").exists());
+}
 
 struct Vault {
     store: EncryptedStore,
@@ -85,7 +112,7 @@ impl Vault {
     }
 
     fn assert_wrap_opens(&self, key: &RecoveryKey) {
-        let WrapRead::Present(file) = read_wrap_file(&self.dir, self.master.key_id()).unwrap()
+        let WrapRead::Present(file) = read_own_wrap_file(&self.dir, self.master.key_id()).unwrap()
         else {
             panic!("expected a structurally valid wrap");
         };

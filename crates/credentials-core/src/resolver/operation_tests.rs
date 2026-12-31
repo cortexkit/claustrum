@@ -368,7 +368,9 @@ fn key_source_invalid_from_a_slot_ends_resolution_and_healing() {
 #[test]
 fn rotation_rechecks_custody_after_staging_before_publishing_a_wrap() {
     use crate::{
-        recovery::{read_wrap_file, rotate_prepared, RecoveryKey, RecoveryRotationError, WrapRead},
+        recovery::{
+            read_own_wrap_file, rotate_prepared, RecoveryKey, RecoveryRotationError, WrapRead,
+        },
         store::EncryptedStore,
         test_support::open_ready_sqlite,
     };
@@ -402,7 +404,7 @@ fn rotation_rechecks_custody_after_staging_before_publishing_a_wrap() {
     ));
     assert_eq!(store.key_id(), old_id);
     assert!(matches!(
-        read_wrap_file(dir, next_id).unwrap(),
+        read_own_wrap_file(dir, next_id).unwrap(),
         WrapRead::Absent
     ));
     assert_eq!(fs::read(&record).unwrap(), new_record);
@@ -424,5 +426,43 @@ fn rotation_rechecks_custody_after_staging_before_publishing_a_wrap() {
             .unwrap()
             .key_id(),
         next_id
+    );
+}
+
+#[test]
+fn a_closed_or_copied_vault_with_only_a_lock_file_is_recoverable() {
+    use crate::{
+        recovery::{lock_entry::LockEntry, lock_file::write_lock_file, RecoveryKey},
+        store::EncryptedStore,
+        test_support::open_ready_sqlite,
+    };
+
+    let vault = Vault::new("closed-beside-lock");
+    let dir = &vault.config.data_dir;
+    let path = vault.home.join("missing.key");
+    let source = KeySource::OperatorPath { path: path.clone() };
+    super::super::source_record::record_source(dir, &source).unwrap();
+    let sqlite = open_ready_sqlite(&super::super::memory_stores::descriptor(dir)).unwrap();
+    let master = MasterKey::from_bytes([2; 32]);
+    let store = EncryptedStore::open(sqlite, MasterKey::from_bytes(*master.as_bytes())).unwrap();
+    let account = "01K00000000000000000000080";
+    let entry = LockEntry::build(account, &RecoveryKey::new([3; 32]), None, None)
+        .unwrap()
+        .validate(account)
+        .unwrap();
+    write_lock_file(dir, &entry, &master).unwrap();
+    drop(store);
+
+    let StartLook::Closed(closed, _) = super::super::look_before_start(dir, Some(&path)).unwrap()
+    else {
+        panic!("expected a closed vault");
+    };
+    assert_eq!(closed.advice(false).0, "key_file_recoverable");
+    assert_eq!(
+        super::super::check_copied_vault(dir).unwrap(),
+        super::super::CopiedVault::Closed {
+            state: ClosedState::KeyMissing,
+            recovery_key: true,
+        },
     );
 }

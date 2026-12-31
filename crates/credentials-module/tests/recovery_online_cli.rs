@@ -640,8 +640,7 @@ async fn a_second_recovery_key_is_made_only_after_a_no_to_the_same_key() {
         assert!(output.saw(&format!(
             "Your other computers have a recovery key (ID {fleet})."
         )));
-        assert!(output
-            .saw("With a second key you have two papers, and each opens only its own computer."));
+        assert!(output.saw("With a second key you have two papers, and you need to keep both."));
         assert!(output.saw("No new key was made."));
         assert!(output.saw(&import));
         assert!(!output.saw(WAITING));

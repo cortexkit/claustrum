@@ -694,13 +694,20 @@ fn recovery_write_discards_unopenable_pending_and_same_words_still_work_after_ro
 fn recovery_write_migrates_under_the_held_lease_and_refuses_a_migration_failure() {
     let vault = Vault::new("old-schema");
     let newest = newest_migration_version();
-    let master = MasterKey::from_bytes([0x61; 32]);
-    let master_id = master.key_id();
+    let master = [0x61; 32];
+    let master_id = MasterKey::from_bytes(master).key_id();
     let key = RecoveryKey::new([0x43; 32]);
     let words = Secret::new(format!("{}\n", recovery::encode_words(&key).expose()));
     let sqlite = open_sqlite(&vault.descriptor()).unwrap();
     migrate_through_for_test(&sqlite, newest - 1).unwrap();
-    let store = EncryptedStore::open(sqlite, master).unwrap();
+    drop(EncryptedStore::open(sqlite, MasterKey::from_bytes(master)).unwrap());
+
+    // This version can keep a recovery key only in a database that has its newest tables. The
+    // older one gets the rows and the wrap from there.
+    let current = Vault::new("current-schema");
+    let sqlite = open_sqlite(&current.descriptor()).unwrap();
+    migrate_through_for_test(&sqlite, newest).unwrap();
+    let store = EncryptedStore::open(sqlite, MasterKey::from_bytes(master)).unwrap();
     store
         .stage_recovery_key(RecoveryChange::Created, &key)
         .unwrap();
@@ -709,6 +716,21 @@ fn recovery_write_migrates_under_the_held_lease_and_refuses_a_migration_failure(
         .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
         .unwrap();
     drop(store);
+    let conn = Connection::open(vault.db()).unwrap();
+    conn.execute(
+        "ATTACH DATABASE ?1 AS current",
+        [current.db().to_str().unwrap()],
+    )
+    .unwrap();
+    let copied = conn
+        .execute(
+            "INSERT INTO main.vault_secrets SELECT * FROM current.vault_secrets
+             WHERE name LIKE 'recovery_key%'",
+            [],
+        )
+        .unwrap();
+    assert!(copied > 0);
+    drop(conn);
 
     let version = |vault: &Vault| -> u32 {
         open_store_read_only(&vault.db())

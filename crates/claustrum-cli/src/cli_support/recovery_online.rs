@@ -405,7 +405,7 @@ fn wants_second_key(fleet: &str) -> io::Result<bool> {
         stderr,
         "Your other computers have a recovery key (ID {fleet}).\n\
          With the same key here, one paper opens all your computers.\n\
-         With a second key you have two papers, and each opens only its own computer.\n\
+         With a second key you have two papers, and you need to keep both.\n\
          Use the same key? [Y/n] "
     )?;
     stderr.flush()?;
@@ -436,7 +436,7 @@ fn other_key_note(replaced: bool, fleet: &str, new: &str) -> String {
     } else {
         format!(
             "Your other computers have another recovery key (ID {fleet}).\n\
-             You have two keys now, and each opens only its own computer.\n\
+             You have two keys now. Keep both.\n\
              To use the other one here, too, stop the vault and run:\n    \
              ck auth recovery-key import --replace --expect-id {fleet}"
         )

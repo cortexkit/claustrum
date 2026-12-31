@@ -1,0 +1,461 @@
+use super::*;
+use crate::recovery::{lock_row::AcceptedLockEntry, lock_vectors_test::self_signed_body};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use serde_json::{json, Value};
+
+const ACCOUNT: &str = "01K00000000000000000000080";
+const FOREIGN_ACCOUNT: &str = "01K00000000000000000000081";
+
+fn key(seed: u8) -> RecoveryKey {
+    RecoveryKey::new([seed; 32])
+}
+
+fn root(key: &RecoveryKey) -> LockEntry {
+    LockEntry::build(ACCOUNT, key, None, None).unwrap()
+}
+
+fn child(key: &RecoveryKey, previous: &LockEntry, previous_key: &RecoveryKey) -> LockEntry {
+    let previous = previous.validate(ACCOUNT).unwrap();
+    LockEntry::build(ACCOUNT, key, Some(&previous), Some(previous_key)).unwrap()
+}
+
+fn accepted(entry: &LockEntry) -> RecoveryLockRow {
+    let verified = entry.validate(ACCOUNT).unwrap();
+    RecoveryLockRow {
+        accepted: Some(AcceptedLockEntry {
+            entry: entry.clone(),
+            recovery_key_id: verified.recovery_key_id().to_owned(),
+            entry_sha256: verified.link().body_sha256,
+            file_sha256: [0; 32],
+        }),
+        ..RecoveryLockRow::new(ACCOUNT)
+    }
+}
+
+fn no_peers() -> LockPeerSnapshot<'static> {
+    LockPeerSnapshot {
+        paired_computers: Some(0),
+        ..Default::default()
+    }
+}
+
+fn snapshot<'a>(peers: &'a [LockPeer<'a>], complete: bool) -> LockPeerSnapshot<'a> {
+    LockPeerSnapshot {
+        paired_computers: Some(peers.len()),
+        complete,
+        peers,
+    }
+}
+
+fn decide(
+    history: &[LockEntry],
+    own: Option<&RecoveryKey>,
+    row: Option<&RecoveryLockRow>,
+    peers: &LockPeerSnapshot<'_>,
+) -> LockSyncPlan {
+    plan_lock_sync(ACCOUNT, history, own, row, peers).unwrap()
+}
+
+fn assert_accepts(plan: LockSyncPlan, entry: &LockEntry) {
+    assert_eq!(plan.action, LockAction::AcceptNewest);
+    assert_eq!(plan.newest.unwrap().entry(), entry);
+    assert_eq!(plan.verdict, None);
+}
+
+fn assert_waits(plan: LockSyncPlan, entry: &LockEntry) {
+    assert_eq!(plan.action, LockAction::Wait(entry.clone()));
+    assert_eq!(plan.newest.as_ref().unwrap().entry(), entry);
+    assert_verdict(&plan, LockVerdictReason::EntryWaits);
+}
+
+fn assert_verdict(plan: &LockSyncPlan, reason: LockVerdictReason) {
+    assert_eq!(
+        plan.verdict,
+        Some(LockVerdict {
+            entry_sha256: plan.newest.as_ref().unwrap().link().body_sha256,
+            reason
+        })
+    );
+}
+
+fn change_body(entry: &LockEntry, signer: &RecoveryKey, member: &str, value: Value) -> LockEntry {
+    let mut body: Value = serde_json::from_slice(&entry.body_bytes()).unwrap();
+    body[member] = value;
+    self_signed_body(signer, &serde_jcs::to_vec(&body).unwrap())
+}
+
+fn change_envelope(entry: &LockEntry, member: &str, value: Value) -> LockEntry {
+    let mut envelope = serde_json::to_value(entry).unwrap();
+    envelope[member] = value;
+    serde_json::from_value(envelope).unwrap()
+}
+
+#[test]
+fn leaves_out_unusable_entries_before_between_and_after_a_chain() {
+    let (a_key, b_key, c_key, noise_key) = (key(1), key(2), key(3), key(4));
+    let a = root(&a_key);
+    let b = child(&b_key, &a, &a_key);
+    let c = child(&c_key, &b, &b_key);
+    let noise = root(&noise_key);
+    let row = accepted(&a);
+    let mut noncanonical = noise.body_bytes();
+    noncanonical.push(b' ');
+    let rubbish = [
+        self_signed_body(&noise_key, b"not JSON"),
+        self_signed_body(&noise_key, &noncanonical),
+        change_body(&noise, &noise_key, "number", json!(1)),
+        LockEntry::build(FOREIGN_ACCOUNT, &noise_key, None, None).unwrap(),
+        change_body(&noise, &noise_key, "sign_ed25519", json!("AA")),
+        change_body(
+            &noise,
+            &noise_key,
+            "lock_x25519",
+            json!(URL_SAFE_NO_PAD.encode([0; 32])),
+        ),
+        change_body(
+            &noise,
+            &noise_key,
+            "lock_ml_kem_768",
+            json!(URL_SAFE_NO_PAD.encode([255; 1184])),
+        ),
+        change_envelope(&noise, "signature_b64url", json!("")),
+        change_envelope(
+            &noise,
+            "signature_b64url",
+            json!(URL_SAFE_NO_PAD.encode([0; 64])),
+        ),
+        change_envelope(
+            &noise,
+            "body_b64url",
+            json!(URL_SAFE_NO_PAD.encode([0; 8193])),
+        ),
+    ];
+    for bad in &rubbish {
+        assert!(bad.validate(ACCOUNT).is_err());
+        let history = [
+            bad.clone(),
+            a.clone(),
+            b.clone(),
+            bad.clone(),
+            c.clone(),
+            bad.clone(),
+        ];
+        assert_accepts(decide(&history, None, Some(&row), &no_peers()), &c);
+    }
+    for row in [None, Some(&row)] {
+        let plan = decide(&rubbish, None, row, &no_peers());
+        assert_eq!(plan.action, LockAction::Neither);
+        assert!(plan.newest.is_none());
+        assert!(plan.verdict.is_none());
+    }
+}
+
+#[test]
+fn duplicate_bodies_keep_their_first_usable_place() {
+    let (a_key, b_key, c_key) = (key(5), key(6), key(7));
+    let a = root(&a_key);
+    let b = child(&b_key, &a, &a_key);
+    let c = child(&c_key, &b, &b_key);
+    let bad_b = change_envelope(&b, "signature_b64url", json!(""));
+    let history = [bad_b, a.clone(), b.clone(), c.clone(), b, a.clone()];
+    assert_accepts(decide(&history, None, Some(&accepted(&a)), &no_peers()), &c);
+}
+
+#[test]
+fn accepts_a_full_window_with_any_trusted_anchor_or_no_accepted_entry() {
+    let start_key = key(8);
+    let start = root(&start_key);
+    let mut history = vec![start.clone()];
+    let mut previous_key = start_key;
+    for seed in 9..=72 {
+        let next = key(seed);
+        history.push(child(&next, history.last().unwrap(), &previous_key));
+        previous_key = next;
+    }
+    let window = &history[1..];
+    assert_eq!(window.len(), 64);
+    for row in [None, Some(accepted(&history[32])), Some(accepted(&start))] {
+        assert_accepts(
+            decide(window, None, row.as_ref(), &no_peers()),
+            window.last().unwrap(),
+        );
+    }
+    let gap = &history[2..];
+    assert_waits(
+        decide(gap, None, Some(&accepted(&start)), &no_peers()),
+        gap.last().unwrap(),
+    );
+}
+
+#[test]
+fn follows_links_by_digest_even_when_parents_are_out_of_order() {
+    let (a_key, b_key, c_key, d_key) = (key(73), key(74), key(75), key(76));
+    let a = root(&a_key);
+    let b = child(&b_key, &a, &a_key);
+    let c = child(&c_key, &b, &b_key);
+    let d = child(&d_key, &c, &c_key);
+    let row = accepted(&a);
+    let history = [c, b, d.clone()];
+    assert_accepts(decide(&history, None, Some(&row), &no_peers()), &d);
+}
+
+#[test]
+fn demands_both_signatures_on_the_path_but_not_before_the_accepted_entry() {
+    let (older_key, a_key, b_key, c_key) = (key(77), key(78), key(79), key(80));
+    let older = root(&older_key);
+    let a = child(&a_key, &older, &older_key);
+    let b = child(&b_key, &a, &a_key);
+    let c = child(&c_key, &b, &b_key);
+    let row = accepted(&a);
+    let broken = json!(URL_SAFE_NO_PAD.encode([0; 64]));
+    let bad_older = change_envelope(&older, "signature_b64url", broken.clone());
+    let bad_b = change_envelope(&b, "signature_b64url", broken.clone());
+    let broken_link = change_envelope(&b, "previous_signature_b64url", broken);
+    assert_accepts(
+        decide(
+            &[bad_older, a.clone(), b, c.clone()],
+            None,
+            Some(&row),
+            &no_peers(),
+        ),
+        &c,
+    );
+    for intermediate in [bad_b, broken_link] {
+        assert_waits(
+            decide(
+                &[a.clone(), intermediate, c.clone()],
+                None,
+                Some(&row),
+                &no_peers(),
+            ),
+            &c,
+        );
+        assert!(check_lock_confirmation_entry(ACCOUNT, &c, None, &row, &no_peers()).is_ok());
+    }
+}
+
+#[test]
+fn accepts_the_kept_body_or_equal_halves_but_does_not_follow_a_cut_or_fork() {
+    let (a_key, b_key, c_key) = (key(81), key(82), key(83));
+    let a = root(&a_key);
+    let b = child(&b_key, &a, &a_key);
+    let restart = root(&b_key);
+    let fork = child(&c_key, &a, &a_key);
+    let row = accepted(&b);
+    for next in [&b, &restart] {
+        assert_accepts(
+            decide(std::slice::from_ref(next), None, Some(&row), &no_peers()),
+            next,
+        );
+    }
+    for next in [&a, &fork] {
+        assert_waits(
+            decide(std::slice::from_ref(next), None, Some(&row), &no_peers()),
+            next,
+        );
+    }
+}
+
+#[test]
+fn self_signed_foreign_tip_waits_but_a_new_tip_signed_by_the_kept_key_is_accepted() {
+    let (own, foreign) = (key(84), key(85));
+    let right = root(&own);
+    let foreign = root(&foreign);
+    let row = accepted(&right);
+    let mut history = vec![right.clone(), foreign.clone()];
+    assert_waits(decide(&history, None, Some(&row), &no_peers()), &foreign);
+
+    // The correction names the trusted body, not the unrelated tip before it.
+    let correction = child(&own, &right, &own);
+    history.push(correction.clone());
+    assert_accepts(decide(&history, None, Some(&row), &no_peers()), &correction);
+}
+
+#[test]
+fn own_key_has_priority_over_peer_reports_and_confirmation() {
+    let (own, other) = (key(86), key(87));
+    let right = root(&own);
+    let id = recovery_key_id(&own);
+    let wrong = change_body(&root(&other), &other, "recovery_key_id", json!(id));
+    let digest = wrong.validate(ACCOUNT).unwrap().halves().halves_sha256();
+    let reports = [LockPeer {
+        recovery_key_id: Some(&id),
+        halves_sha256: Some(&digest),
+    }];
+    let peers = snapshot(&reports, true);
+
+    assert_accepts(
+        decide(
+            std::slice::from_ref(&right),
+            Some(&own),
+            Some(&accepted(&wrong)),
+            &peers,
+        ),
+        &right,
+    );
+    let plan = decide(std::slice::from_ref(&wrong), Some(&own), None, &peers);
+    assert_eq!(plan.action, LockAction::Neither);
+    assert_verdict(&plan, LockVerdictReason::OwnKeyDiffers);
+
+    let row = RecoveryLockRow::new(ACCOUNT);
+    assert!(check_lock_confirmation_entry(ACCOUNT, &wrong, Some(&own), &row, &peers).is_err());
+    assert!(check_lock_confirmation_entry(ACCOUNT, &right, Some(&own), &row, &peers).is_ok());
+}
+
+#[test]
+fn a_familiar_id_with_other_halves_needs_an_unopposed_voucher_to_wait() {
+    let (own, other) = (key(88), key(89));
+    let right = root(&own);
+    let id = recovery_key_id(&own);
+    let wrong = change_body(&root(&other), &other, "recovery_key_id", json!(id));
+    let wrong_digest = wrong.validate(ACCOUNT).unwrap().halves().halves_sha256();
+    let right_digest = right.validate(ACCOUNT).unwrap().halves().halves_sha256();
+    let reports = [
+        LockPeer {
+            recovery_key_id: Some(&id),
+            halves_sha256: Some(&right_digest),
+        },
+        LockPeer {
+            recovery_key_id: Some(&id),
+            halves_sha256: Some(&wrong_digest),
+        },
+    ];
+    let row = accepted(&wrong);
+    let history = [right.clone()];
+    for peers in [
+        no_peers(),
+        snapshot(&reports[..1], false),
+        snapshot(&reports, true),
+    ] {
+        let plan = decide(&history, None, Some(&row), &peers);
+        assert_eq!(plan.action, LockAction::Neither);
+        assert_verdict(&plan, LockVerdictReason::KnownIdOtherHalves);
+        assert!(check_lock_confirmation_entry(ACCOUNT, &right, None, &row, &peers).is_err());
+    }
+
+    let vouched = snapshot(&reports[..1], true);
+    assert_waits(decide(&history, None, Some(&row), &vouched), &right);
+    assert!(check_lock_confirmation_entry(ACCOUNT, &right, None, &row, &vouched).is_ok());
+}
+
+#[test]
+fn first_entry_depends_only_on_the_complete_current_peer_snapshot() {
+    let (own, other) = (key(90), key(91));
+    let id = recovery_key_id(&own);
+    let other_id = recovery_key_id(&other);
+    let wrong_digest = LockPublicHalves::derive(&other).unwrap().halves_sha256();
+    let entry = root(&own);
+    let history = [entry.clone()];
+    let reports = [
+        LockPeer {
+            recovery_key_id: None,
+            halves_sha256: Some(&wrong_digest),
+        },
+        LockPeer {
+            recovery_key_id: Some(&id),
+            halves_sha256: Some("not hex"),
+        },
+        LockPeer {
+            recovery_key_id: Some(&other_id),
+            halves_sha256: Some(&wrong_digest),
+        },
+        LockPeer {
+            recovery_key_id: Some(&id),
+            halves_sha256: Some(&wrong_digest),
+        },
+    ];
+    for peers in [LockPeerSnapshot::default(), snapshot(&reports, false)] {
+        let plan = decide(&history, None, None, &peers);
+        assert_eq!(plan.action, LockAction::Neither);
+        assert_eq!(plan.verdict, None);
+    }
+    for peers in [no_peers(), snapshot(&reports[..2], true)] {
+        assert_accepts(decide(&history, None, None, &peers), &entry);
+    }
+    assert_waits(
+        decide(&history, None, None, &snapshot(&reports[..3], true)),
+        &entry,
+    );
+    let plan = decide(&history, None, None, &snapshot(&reports, true));
+    assert_eq!(plan.action, LockAction::Neither);
+    assert_verdict(&plan, LockVerdictReason::KnownIdOtherHalves);
+    assert!(check_lock_confirmation_entry(
+        ACCOUNT,
+        &entry,
+        None,
+        &RecoveryLockRow::new(ACCOUNT),
+        &snapshot(&reports, true)
+    )
+    .is_err());
+}
+
+#[test]
+fn an_incomplete_snapshot_keeps_the_wait_and_verdict_only_for_the_same_tip() {
+    let (a_key, b_key) = (key(92), key(93));
+    let a = root(&a_key);
+    let b = root(&b_key);
+    let id = recovery_key_id(&b_key);
+    let reports = [LockPeer {
+        recovery_key_id: Some(&id),
+        halves_sha256: None,
+    }];
+    let present = snapshot(&reports, true);
+    let partial = snapshot(&reports, false);
+
+    let first = decide(std::slice::from_ref(&a), None, None, &present);
+    assert_eq!(first.action, LockAction::Wait(a.clone()));
+    assert_verdict(&first, LockVerdictReason::EntryWaits);
+    let row = RecoveryLockRow {
+        waiting: Some(a.clone()),
+        verdict: first.verdict,
+        ..RecoveryLockRow::new(ACCOUNT)
+    };
+    assert_waits(
+        decide(std::slice::from_ref(&a), None, Some(&row), &partial),
+        &a,
+    );
+    for history in [std::slice::from_ref(&b), &[]] {
+        let plan = decide(history, None, Some(&row), &partial);
+        assert_eq!(plan.action, LockAction::Neither);
+        assert_eq!(plan.verdict, None);
+    }
+    assert_accepts(
+        decide(std::slice::from_ref(&b), None, Some(&row), &present),
+        &b,
+    );
+    assert_accepts(
+        decide(std::slice::from_ref(&a), Some(&a_key), Some(&row), &partial),
+        &a,
+    );
+}
+
+#[test]
+fn an_incomplete_snapshot_cannot_turn_a_known_conflict_into_acceptance() {
+    let (a_key, b_key, other) = (key(94), key(95), key(96));
+    let a = root(&a_key);
+    let b = child(&b_key, &a, &a_key);
+    let mut row = accepted(&a);
+    let id = recovery_key_id(&b_key);
+    let wrong_digest = LockPublicHalves::derive(&other).unwrap().halves_sha256();
+    let reports = [LockPeer {
+        recovery_key_id: Some(&id),
+        halves_sha256: Some(&wrong_digest),
+    }];
+    let history = std::slice::from_ref(&b);
+    let with_report = decide(history, None, Some(&row), &snapshot(&reports, true));
+    assert_eq!(with_report.action, LockAction::Neither);
+    assert_verdict(&with_report, LockVerdictReason::KnownIdOtherHalves);
+    row.verdict = with_report.verdict;
+
+    let after_disconnect = decide(history, None, Some(&row), &LockPeerSnapshot::default());
+    assert_eq!(after_disconnect.action, LockAction::Neither);
+    assert_eq!(after_disconnect.verdict, row.verdict);
+    let no_report = [LockPeer {
+        recovery_key_id: Some(&id),
+        halves_sha256: None,
+    }];
+    assert_accepts(
+        decide(history, None, Some(&row), &snapshot(&no_report, true)),
+        &b,
+    );
+}

@@ -53,6 +53,7 @@ impl Rig {
     async fn step(&self, phase: Phase, key: bool, replies: Vec<Option<RestoreRunReply>>) -> Answer {
         let held = key.then(|| Material {
             key: RecoveryKey::new([63; 32]),
+            earlier: None,
             device: BACKUP_DEVICE.into(),
             manifest_id: MANIFEST_ID.into(),
             commit_hash: COMMIT_HASH.into(),
@@ -84,7 +85,7 @@ impl Rig {
             vault,
             params.into_call(),
             Arc::new(Replies(Mutex::new(replies))),
-            |_, _| material,
+            move |_, _| material,
         )
         .await
         .unwrap();

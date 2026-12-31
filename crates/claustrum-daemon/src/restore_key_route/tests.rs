@@ -4,13 +4,13 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        Mutex, Weak,
     },
 };
 
-use cortexkit_restore::plan::Plan;
+use cortexkit_restore::{answer::Answer, plan::Plan, run::Phase};
 use credentials_core::{
-    recovery::{encode_words, RestoreKeyAudit},
+    recovery::{encode_words, recovery_key_id, RestoreKeyAudit},
     store::EncryptedStore,
     test_support::TestTempDir,
 };
@@ -19,6 +19,8 @@ use subc_protocol::{
     Flags, FrameType, Priority,
 };
 use tokio::{sync::oneshot, task::JoinHandle};
+
+use crate::managed_restore::test_support::{EarlierFixture, ACCOUNT as RESTORE_ACCOUNT, MACHINE};
 
 const ACCOUNT: &str = "01JTESTACCT00000000000000Q";
 const OTHER_ACCOUNT: &str = "01JTESTACCT00000000000000R";
@@ -45,6 +47,7 @@ impl Trying {
 
 struct TestServices {
     store: Arc<EncryptedStore>,
+    restore_store: Option<Weak<EncryptedStore>>,
     account: Mutex<Option<String>>,
     after_audit: Mutex<Option<String>>,
     tries: mpsc::UnboundedSender<Trying>,
@@ -70,6 +73,12 @@ impl Services for TestServices {
             .unwrap()
             .clone()
             .ok_or(CandidateError::NoMachineKey)
+    }
+    fn machine(&self) -> Option<String> {
+        Some(MACHINE.into())
+    }
+    fn store(&self) -> Option<Arc<EncryptedStore>> {
+        self.restore_store.as_ref()?.upgrade()
     }
     fn audit(&self, event: RestoreKeyAudit) -> Result<(), Refusal> {
         self.store
@@ -197,6 +206,7 @@ impl Rig {
         let (queries_tx, queries) = mpsc::unbounded_channel();
         let services = Arc::new(TestServices {
             store,
+            restore_store: None,
             account: Mutex::new(Some(ACCOUNT.into())),
             after_audit: Mutex::new(None),
             tries: tries_tx,
@@ -211,6 +221,38 @@ impl Rig {
             tries,
             queries,
         }
+    }
+
+    fn earlier(fixture: &EarlierFixture) -> Self {
+        let mut rig = Self::new();
+        Arc::get_mut(&mut rig.handler.services)
+            .unwrap()
+            .restore_store = Some(fixture.store());
+        rig.set_account(Some(RESTORE_ACCOUNT));
+        rig
+    }
+
+    fn serve_run(&self, reply: &RestoreRunReply) {
+        self.set_run(Some(serde_json::to_value(reply).unwrap()));
+    }
+
+    async fn enter_earlier(&self, run: &str, words: &str) -> EntryAnswer {
+        let body = json!({"method":ENTER,"params":{"words":words,"run":run}});
+        self.handler
+            .enter(
+                header(71),
+                SecretBytes::new(serde_json::to_vec(&body).unwrap()),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn skip_earlier(&self, run: &str) -> EntryAnswer {
+        let body = json!({"method":SKIP,"params":{"run":run}});
+        self.handler
+            .skip(header(71), body.to_string().as_bytes())
+            .await
+            .unwrap()
     }
 
     fn start(&self) -> JoinHandle<EntryAnswer> {
@@ -926,6 +968,461 @@ async fn restore_key_stdin_v1_1_recordings() {
     );
 }
 
+fn earlier_entry_record(case: &str, reply: EntryAnswer, exit: u8) -> Value {
+    let mut stdout = Vec::new();
+    let wire = wrap_result(reply.body()).to_string();
+    let reply = EntryAnswer::from_route(wire.as_bytes());
+    assert_eq!(
+        crate::restore_key_command::write_line(&reply, &mut stdout),
+        std::process::ExitCode::from(exit)
+    );
+    json!({"case":case, "exit":exit, "reply_utf8":wire, "stdout":String::from_utf8(stdout).unwrap()})
+}
+
+fn earlier_step_record(
+    case: &str,
+    call: &cortexkit_restore::call::Call,
+    answer: &Answer,
+    exit: i32,
+) -> Value {
+    let mut stdout = Vec::new();
+    assert_eq!(answer.write_to(&mut stdout).unwrap(), exit);
+    assert_eq!(
+        cortexkit_restore::answer::read_lines(stdout.as_slice(), call, exit)
+            .unwrap()
+            .answer,
+        *answer
+    );
+    json!({"case":case, "exit":exit, "stdout":String::from_utf8(stdout).unwrap()})
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_key_earlier_v1_recordings() {
+    let earlier_key = EarlierFixture::source_key();
+    let needed = recovery_key_id(&earlier_key);
+    let mut cases = Vec::new();
+    for (case, listed) in [
+        ("earlier_with_id", Some(&earlier_key)),
+        ("earlier_without_id", None),
+    ] {
+        let fixture = EarlierFixture::new(listed);
+        let mut rig = Rig::earlier(&fixture);
+        rig.accepted().await;
+        let check = fixture.reply(Phase::Check);
+        let run = &check.run;
+        rig.serve_run(&check);
+        let state = &rig.handler.routes;
+        let (call, refusal) = fixture.step(state, check.clone()).await;
+        assert_eq!(refusal.code, "recovery_key_earlier");
+        let (_, place) = fixture.step(state, fixture.reply(Phase::Place)).await;
+        assert_eq!(place, refusal);
+        cases.push(earlier_step_record(case, &call, &refusal, 1));
+        if listed.is_none() {
+            assert_eq!(
+                refusal.sentence,
+                "The sign-ins and keys in this backup open with an earlier recovery key."
+            );
+            continue;
+        }
+        assert_eq!(refusal.sentence, format!("The sign-ins and keys in this backup open with an earlier recovery key (ID {needed})."));
+        let wrong = rig
+            .enter_earlier(run, encode_words(&synthetic_key()).expose())
+            .await;
+        assert_eq!(
+            wrong.body(),
+            json!({"result":"refused","code":"recovery_other_key","needs_key_id":needed})
+        );
+        cases.push(earlier_entry_record("wrong_second_key", wrong, 1));
+        let accepted = rig
+            .enter_earlier(run, encode_words(&earlier_key).expose())
+            .await;
+        assert_eq!(accepted.body(), json!({"result":"accepted"}));
+        cases.push(earlier_entry_record("accepted_second_key", accepted, 0));
+        let skip = rig.skip_earlier(run).await;
+        assert_eq!(skip.body(), json!({"result":"accepted"}));
+        cases.push(earlier_entry_record("skip", skip, 0));
+        let (call, skipped) = fixture.step(state, check).await;
+        assert_eq!(
+            skipped.result,
+            cortexkit_restore::answer::AnswerResult::Nothing
+        );
+        assert_eq!(skipped.sentence, format!("The sign-ins and keys in this backup weren't brought back, because they open with an earlier recovery key (ID {needed})."));
+        assert!(skipped.comes_back.is_empty());
+        cases.push(earlier_step_record(
+            "nothing_after_skip",
+            &call,
+            &skipped,
+            0,
+        ));
+    }
+    crate::phone_sample_pin::pin(
+        "restore-key-earlier-v1",
+        "CK_EMIT_SECRET_VECTORS",
+        &json!(cases),
+    );
+}
+
+fn restore_key_earlier_audits(fixture: &EarlierFixture) -> Vec<(String, Option<String>)> {
+    let conn = fixture.inspect();
+    let mut statement = conn.prepare(
+        "SELECT credential_id, payload_hash FROM audit_log WHERE op='restore_key_served' AND actor='vault' ORDER BY seq",
+    ).unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_key_earlier_stays_private_and_only_the_matching_second_key_works() {
+    let earlier_key = EarlierFixture::source_key();
+    let words = encode_words(&earlier_key);
+    let fixture = EarlierFixture::new(Some(&earlier_key));
+    let mut rig = Rig::earlier(&fixture);
+    rig.accepted().await;
+    let state = &rig.handler.routes;
+    let check = fixture.reply(Phase::Check);
+    let run = &check.run;
+    rig.serve_run(&check);
+    assert_eq!(
+        rig.enter_earlier(run, words.expose()).await.body()["code"],
+        "recovery_unavailable"
+    );
+    let fetch_run = json!({"purpose":PURPOSE,"run":run});
+    let account_release = rig.fetch(fetch_run.clone()).await;
+    assert_eq!(code(&account_release), "served");
+    assert_eq!(
+        rig.enter_earlier(run, words.expose()).await.body()["code"],
+        "recovery_unavailable"
+    );
+    assert_eq!(
+        fixture.step(state, check.clone()).await.1.code,
+        "recovery_key_earlier"
+    );
+    assert_eq!(
+        rig.enter_earlier(RUN, words.expose()).await.body()["code"],
+        "recovery_unavailable"
+    );
+    assert_eq!(
+        rig.enter_earlier(run, "broken words").await.body()["code"],
+        "recovery_key_wrong"
+    );
+    assert_eq!(
+        rig.enter_earlier(run, words.expose()).await.body()["result"],
+        "accepted"
+    );
+    assert_eq!(
+        rig.enter_earlier(run, encode_words(&synthetic_key()).expose())
+            .await
+            .body()["code"],
+        "recovery_other_key"
+    );
+    assert!(matches!(
+        rig.tries.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    assert!(restore_key_earlier_audits(&fixture).is_empty());
+
+    let fetched = rig.fetch(fetch_run).await;
+    assert!(fetched["result"]["key_b64url"] == account_release["result"]["key_b64url"]);
+    assert_eq!(
+        fetched["result"]["recovery_key_id"],
+        recovery_key_id(&synthetic_key())
+    );
+    assert_ne!(
+        fetched["result"]["recovery_key_id"],
+        recovery_key_id(&earlier_key)
+    );
+    for (params, refused) in [
+        (json!({"purpose":PURPOSE}), "plan_changed"),
+        (
+            json!({"purpose":PURPOSE,"backup":backup(BACKUP)}),
+            "plan_changed",
+        ),
+        (
+            json!({"purpose":PURPOSE,"try":"00000000000000000000000000000001"}),
+            "needs_recovery_key",
+        ),
+    ] {
+        assert_eq!(code(&rig.fetch(params).await), refused);
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            rig.enter_earlier(run, words.expose()).await.body()["result"],
+            "accepted"
+        );
+        assert_eq!(
+            fixture.step(state, check.clone()).await.1.result,
+            cortexkit_restore::answer::AnswerResult::WouldPlace
+        );
+    }
+    assert_eq!(
+        fixture
+            .step(state, fixture.reply(Phase::Place))
+            .await
+            .1
+            .result,
+        cortexkit_restore::answer::AnswerResult::Placed
+    );
+    assert_eq!(
+        rig.skip_earlier(run).await.body()["code"],
+        "recovery_unavailable"
+    );
+    assert_eq!(
+        restore_key_earlier_audits(&fixture),
+        [(
+            "restore-key-use:earlier".into(),
+            Some(recovery_key_id(&earlier_key))
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_key_earlier_is_forgotten_when_the_run_ends_or_stays_stopped() {
+    let earlier_key = EarlierFixture::source_key();
+    let words = encode_words(&earlier_key);
+    let fixture = EarlierFixture::new(Some(&earlier_key));
+    for (status, wait) in [(RunState::Expired, false), (RunState::Stopped, true)] {
+        let mut rig = Rig::earlier(&fixture);
+        rig.accepted().await;
+        let state = &rig.handler.routes;
+        let check = fixture.reply(Phase::Check);
+        let run = &check.run;
+        rig.serve_run(&check);
+        assert_eq!(
+            fixture.step(state, check.clone()).await.1.code,
+            "recovery_key_earlier"
+        );
+        assert_eq!(
+            rig.enter_earlier(run, words.expose()).await.body()["result"],
+            "accepted"
+        );
+        let mut inactive = check.clone();
+        inactive.state = status;
+        rig.serve_run(&inactive);
+        assert_eq!(
+            rig.enter_earlier(run, words.expose()).await.body()["code"],
+            "recovery_unavailable"
+        );
+        if wait {
+            tokio::time::advance(state::PREVIEW_TIME).await;
+        }
+        // Even if the service starts giving a running reply, the expired key isn't held.
+        rig.serve_run(&check);
+        assert_eq!(
+            rig.enter_earlier(run, words.expose()).await.body()["code"],
+            "recovery_unavailable"
+        );
+        assert_eq!(
+            fixture.step(state, check).await.1.code,
+            "needs_recovery_key"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_key_earlier_unknown_id_defers_verification_to_the_step_but_same_id_means_damage() {
+    let fixture = EarlierFixture::new(None);
+    let mut rig = Rig::earlier(&fixture);
+    rig.accepted().await;
+    let state = &rig.handler.routes;
+    let check = fixture.reply(Phase::Check);
+    let run = &check.run;
+    rig.serve_run(&check);
+    assert_eq!(
+        fixture.step(state, check.clone()).await.1.code,
+        "recovery_key_earlier"
+    );
+    assert_eq!(
+        rig.enter_earlier(run, encode_words(&synthetic_key()).expose())
+            .await
+            .body()["result"],
+        "accepted"
+    );
+    assert_eq!(
+        fixture.step(state, check.clone()).await.1.code,
+        "recovery_key_earlier"
+    );
+    assert_eq!(
+        rig.enter_earlier(run, encode_words(&EarlierFixture::source_key()).expose())
+            .await
+            .body()["result"],
+        "accepted"
+    );
+    assert_eq!(
+        fixture.step(state, check).await.1.result,
+        cortexkit_restore::answer::AnswerResult::WouldPlace
+    );
+
+    let fixture = EarlierFixture::new(Some(&synthetic_key()));
+    let mut rig = Rig::earlier(&fixture);
+    rig.accepted().await;
+    let check = fixture.reply(Phase::Check);
+    rig.serve_run(&check);
+    assert_eq!(
+        fixture
+            .step(&rig.handler.routes, check.clone())
+            .await
+            .1
+            .code,
+        "recovery_key_wrong"
+    );
+    assert_eq!(
+        rig.skip_earlier(&check.run).await.body()["code"],
+        "recovery_unavailable"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_key_earlier_skip_needs_the_current_run_and_remembered_refusal() {
+    let mut fixture = EarlierFixture::new(Some(&EarlierFixture::source_key()));
+    let mut rig = Rig::earlier(&fixture);
+    rig.accepted().await;
+    let check = fixture.reply(Phase::Check);
+    let run = &check.run;
+    rig.serve_run(&check);
+    assert_eq!(
+        rig.skip_earlier(run).await.body()["code"],
+        "recovery_unavailable"
+    );
+    assert_eq!(
+        fixture
+            .step(&rig.handler.routes, check.clone())
+            .await
+            .1
+            .code,
+        "recovery_key_earlier"
+    );
+
+    let mut stopped = check.clone();
+    stopped.state = RunState::Stopped;
+    let mut other_machine = check.clone();
+    let plan = other_machine.plan.as_mut().unwrap();
+    plan.here.machine_id = "other-machine".into();
+    other_machine.plan_sha256 = Some(plan.canonical_digest().unwrap());
+    let mut other_plan = check.clone();
+    let plan = other_plan.plan.as_mut().unwrap();
+    plan.secrets.clear();
+    other_plan.plan_sha256 = Some(plan.canonical_digest().unwrap());
+    for reply in [stopped, other_machine, other_plan] {
+        rig.serve_run(&reply);
+        assert_eq!(
+            rig.skip_earlier(run).await.body()["code"],
+            "recovery_unavailable"
+        );
+    }
+    rig.set_run(None);
+    assert_eq!(
+        rig.skip_earlier(run).await.body()["code"],
+        "recovery_unavailable"
+    );
+    rig.serve_run(&check);
+    rig.set_account(Some(OTHER_ACCOUNT));
+    assert_eq!(
+        rig.skip_earlier(run).await.body()["code"],
+        "recovery_unavailable"
+    );
+
+    fixture.reopen(false);
+    let mut restarted = Rig::earlier(&fixture);
+    restarted.serve_run(&check);
+    assert_eq!(
+        restarted.skip_earlier(run).await.body()["code"],
+        "recovery_unavailable"
+    );
+    assert!(restore_key_earlier_audits(&fixture).is_empty());
+    restarted.accepted().await;
+    assert_eq!(
+        fixture
+            .step(&restarted.handler.routes, check.clone())
+            .await
+            .1
+            .code,
+        "recovery_key_earlier"
+    );
+
+    let mut between_steps = check.clone();
+    between_steps.step = None;
+    restarted.serve_run(&between_steps);
+    let unexpected = json!({"method":SKIP,"params":{"run":run,"extra":true}});
+    assert_eq!(
+        restarted
+            .handler
+            .skip(header(71), unexpected.to_string().as_bytes())
+            .await
+            .unwrap()
+            .body()["code"],
+        "recovery_unavailable"
+    );
+    assert!(restore_key_earlier_audits(&fixture).is_empty());
+    assert_eq!(
+        restarted.skip_earlier(run).await.body()["result"],
+        "accepted"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_key_earlier_skip_replays_without_source_after_reopen_and_only_for_its_plan() {
+    let needed = EarlierFixture::source_key();
+    for listed in [Some(&needed), None] {
+        let mut fixture = EarlierFixture::new(listed);
+        let mut rig = Rig::earlier(&fixture);
+        rig.accepted().await;
+        let check = fixture.reply(Phase::Check);
+        let (_, refusal) = fixture.step(&rig.handler.routes, check.clone()).await;
+        assert_eq!(refusal.code, "recovery_key_earlier");
+        rig.serve_run(&check);
+        for _ in 0..2 {
+            assert_eq!(
+                rig.skip_earlier(&check.run).await.body()["result"],
+                "accepted"
+            );
+        }
+        let (_, before) = fixture.step(&rig.handler.routes, check.clone()).await;
+        assert_eq!(
+            before.result,
+            cortexkit_restore::answer::AnswerResult::Nothing
+        );
+        assert_eq!(
+            restore_key_earlier_audits(&fixture),
+            [("restore-key-use:skip".into(), listed.map(recovery_key_id))]
+        );
+
+        fixture.reopen(true);
+        let mut restarted = Rig::earlier(&fixture);
+        let state = &restarted.handler.routes;
+        for phase in [Phase::Check, Phase::Place] {
+            let mut reply = fixture.reply(phase);
+            reply.step.as_mut().unwrap().document_sha256 = Some("ab".repeat(32));
+            let (_, after) = fixture.step(state, reply.clone()).await;
+            assert_eq!(after, before);
+            reply.run = RUN.into();
+            let (_, other) = fixture.step(state, reply).await;
+            assert_eq!(other.code, "needs_recovery_key");
+        }
+        let mut changed_plan = check.clone();
+        let plan = changed_plan.plan.as_mut().unwrap();
+        plan.secrets.clear();
+        changed_plan.plan_sha256 = Some(plan.canonical_digest().unwrap());
+        let (_, refused) = fixture.step(state, changed_plan).await;
+        assert_eq!(refused.code, "plan_changed");
+        assert_eq!(
+            restore_key_earlier_audits(&fixture),
+            [("restore-key-use:skip".into(), listed.map(recovery_key_id))]
+        );
+        restarted.accepted().await;
+        assert_eq!(
+            fixture.step(&restarted.handler.routes, check).await.1,
+            before
+        );
+        assert_eq!(
+            code(&restarted.fetch(json!({"purpose":PURPOSE})).await),
+            "served"
+        );
+    }
+}
+
 #[test]
 fn restore_key_entry_only_accepts_unscoped_direct_binds_and_redacts_words() {
     assert!(entry_bind(&Principal::Direct, false, "ck"));
@@ -957,6 +1454,41 @@ fn restore_key_entry_only_accepts_unscoped_direct_binds_and_redacts_words() {
         )
         .body(),
         json!({"result":"refused","code":"recovery_other_key"})
+    );
+}
+
+#[tokio::test]
+async fn restore_key_skip_uses_the_same_closed_route_admission_as_entry() {
+    let (surface, _, _, _root) = crate::tests::tmp_surface_with_store(0xed);
+    let routes = Arc::new(RouteEpochs::default());
+    let (writer, mut reader) = mpsc::channel(1);
+    for (admitted, expected) in [
+        (false, uniform_not_found()),
+        (true, wrap_result(EntryAnswer::unavailable().body())),
+    ] {
+        serve_skip(
+            header(71),
+            &writer,
+            &routes,
+            &surface,
+            None,
+            admitted,
+            b"not JSON",
+        )
+        .await
+        .unwrap();
+        let frame = reader.try_recv().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame.body).unwrap(),
+            expected
+        );
+        assert_eq!(locked_entry(b"not JSON", admitted, true), expected);
+    }
+    let tagged =
+        br#"{"method":"recovery.restore_key_enter","params":{"run":"r","words":"synthetic"}}"#;
+    assert_eq!(
+        locked_entry(tagged, true, false),
+        wrap_result(EntryAnswer::unavailable().body())
     );
 }
 

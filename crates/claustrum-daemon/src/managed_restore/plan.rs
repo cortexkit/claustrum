@@ -1,6 +1,6 @@
 use std::{collections::HashSet, fmt};
 
-use cortexkit_restore::manifest::How;
+use cortexkit_restore::{manifest::How, plan::Plan};
 use credentials_core::{
     contract::MODULE_ID,
     recovery::restore_context::{
@@ -31,6 +31,12 @@ impl<'a> BackupSelection<'a> {
             commit_hash,
         }
     }
+
+    pub(super) fn matches(&self, plan: &Plan) -> bool {
+        plan.backup.device == self.device
+            && plan.backup.manifest_id == self.manifest_id
+            && plan.backup.commit_hash == self.commit_hash
+    }
 }
 
 /// The service step after checking the vault's inventory, destination and backup.
@@ -57,9 +63,7 @@ impl<'a> AdmittedPlan<'a> {
         // Account membership of the lost computer is separate from the backup identity.
         if plan.here.machine_id != destination.machine_id()
             || plan.backup.account_id != destination.account_id()
-            || plan.backup.device != selection.device
-            || plan.backup.manifest_id != selection.manifest_id
-            || plan.backup.commit_hash != selection.commit_hash
+            || !selection.matches(plan)
         {
             return Err(Refusal::binding_changed());
         }
@@ -123,6 +127,10 @@ impl<'a> AdmittedPlan<'a> {
 
     pub(super) fn context(&self) -> &RestoreRunContext {
         &self.context
+    }
+
+    pub(super) fn into_context(self) -> RestoreRunContext {
+        self.context
     }
 
     pub(super) fn source_machine(&self) -> Option<&str> {

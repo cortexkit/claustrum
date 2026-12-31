@@ -59,11 +59,19 @@ fn read_receipt(
         .map_err(|_| RestoreReceiptError::Damaged)?;
     let summary = RestoreSummary::decode_receipt_summary(blob(1)?)
         .map_err(|_| RestoreReceiptError::Damaged)?;
-    if !bool::from(binding.ct_eq(context.receipt_binding())) {
+    if !bool::from(binding.ct_eq(receipt_binding(context, &summary))) {
         return Err(RestoreReceiptError::BindingMismatch);
     }
     check_details(context, &summary)?;
     Ok(RestoreReplay(summary))
+}
+
+fn receipt_binding<'a>(context: &'a RestoreRunContext, summary: &RestoreSummary) -> &'a [u8; 32] {
+    if summary.skipped().is_some() {
+        context.skip_binding()
+    } else {
+        context.receipt_binding()
+    }
 }
 
 fn check_details(
@@ -94,7 +102,7 @@ pub(crate) fn insert(
             "INSERT INTO restore_receipts (restore_run_id, binding, summary) VALUES (?1, ?2, ?3)",
             params![
                 context.restore_run_id(),
-                context.receipt_binding().as_slice(),
+                receipt_binding(context, summary).as_slice(),
                 summary.encode_receipt_summary()
             ],
         )

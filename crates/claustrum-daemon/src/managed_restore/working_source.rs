@@ -1,9 +1,9 @@
-use std::marker::PhantomData;
-
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
-    recovery::{read_wrap_file, restore_context::RestoreRunContext, RecoveryKey, WrapRead},
+    recovery::{
+        listed_key_id, read_wrap_file, restore_context::RestoreRunContext, RecoveryKey, WrapRead,
+    },
     store::{RestoreError, RestoreMode, RestoreReport},
     usable::{open_store_read_only, read_db_key_id_read_only},
 };
@@ -14,7 +14,7 @@ use super::{destination::Destination, refusal::Refusal, scratch::VerifiedCopy};
 pub(super) struct WorkingSource<'copy> {
     descriptor: StorageDescriptor,
     wrap: WrapRead,
-    _copy: PhantomData<&'copy VerifiedCopy>,
+    copy: &'copy VerifiedCopy,
 }
 
 impl<'copy> WorkingSource<'copy> {
@@ -42,8 +42,15 @@ impl<'copy> WorkingSource<'copy> {
         Ok(Self {
             descriptor,
             wrap,
-            _copy: PhantomData,
+            copy,
         })
+    }
+
+    pub(super) fn listed_recovery_key_id(&self) -> Option<String> {
+        // The handoff's digests were verified before making this copy. The listed
+        // key ID is a hint, not proof that the key opens the backup.
+        let reader = open_store_read_only(self.copy.database()).ok()?;
+        listed_key_id(&reader)
     }
 
     pub(super) fn restore(

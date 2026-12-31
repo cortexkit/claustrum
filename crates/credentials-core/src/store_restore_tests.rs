@@ -662,3 +662,41 @@ fn restore_check_validates_context_then_checks_receipts_even_without_the_source(
         assert!(!watch.has_changed().unwrap());
     }
 }
+
+#[test]
+fn restore_skip_refuses_placed_runs_and_rolls_back_if_its_audit_cannot_commit() {
+    let (_root, dest) = rig("restore-skip-receipt", 179);
+    let original = context(34, BTreeMap::new()).unwrap();
+    let placed = RestoreSummaryBuilder::default().finish().unwrap();
+    sql(&dest, |conn| {
+        let tx = conn.unchecked_transaction()?;
+        restore_receipt::insert(&tx, &original, &placed).unwrap();
+        tx.commit()
+    });
+    let before = destination_rows(&dest);
+    assert!(!dest.skip_restore_earlier_key(&original, None).unwrap());
+    assert_eq!(
+        dest.replay_restore_receipt(&original).unwrap(),
+        Some(placed)
+    );
+    assert_eq!(destination_rows(&dest), before);
+
+    sql(&dest, |conn| {
+        conn.execute_batch(
+            "DELETE FROM restore_receipts;
+         CREATE TRIGGER reject_skip BEFORE INSERT ON audit_log
+         WHEN NEW.credential_id = 'restore-key-use:skip'
+         BEGIN SELECT RAISE(ABORT, 'synthetic audit failure'); END;",
+        )
+    });
+    // SQLite counts attempted writes even after rollback. Compare persisted rows.
+    let before = destination_rows(&dest);
+    let writes = dest.subscribe_writes();
+    assert_eq!(
+        dest.skip_restore_earlier_key(&original, None),
+        Err(RestoreError::Storage)
+    );
+    assert_eq!(dest.replay_restore_receipt(&original).unwrap(), None);
+    assert_eq!(destination_rows(&dest), before);
+    assert!(!writes.has_changed().unwrap());
+}

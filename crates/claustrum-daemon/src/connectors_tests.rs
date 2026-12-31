@@ -1465,6 +1465,7 @@ mod connectors_contract {
                 name if crate::push_keys::is_sender_op(name) => None,
                 crate::recovery_route::DERIVED_KEY
                 | crate::restore_key_route::ENTER
+                | crate::restore_key_route::SKIP
                 | crate::restore_key_route::FETCH
                 | crate::managed_restore::STEP => None,
                 // Only the Message Bus, with its exact grant for the one key; no request names it.

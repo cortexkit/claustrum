@@ -4,9 +4,18 @@ use super::*;
 use crate::store::module_secrets::MODULE_SECRET_MAX_MODULE_ID_BYTES;
 
 const VERSION: u8 = 2;
+// Old readers must stop on this tag, not mistake a skip for an empty placement.
+const SKIP_VERSION: u8 = 3;
 
 impl RestoreSummary {
     pub(in crate::recovery) fn encode_receipt_summary(&self) -> Vec<u8> {
+        if let Some(skip) = self.skipped() {
+            let mut bytes = vec![SKIP_VERSION];
+            if let Some(id) = skip.needs_key_id() {
+                bytes.extend(id.as_bytes());
+            }
+            return bytes;
+        }
         let mut bytes = vec![VERSION];
         for row in self.counts {
             for count in row {
@@ -37,8 +46,14 @@ impl RestoreSummary {
     pub(in crate::recovery) fn decode_receipt_summary(
         mut bytes: &[u8],
     ) -> Result<Self, RestoreSummaryError> {
-        if read::<1>(&mut bytes)? != [VERSION] {
-            return Err(RestoreSummaryError);
+        match read::<1>(&mut bytes)? {
+            [SKIP_VERSION] if bytes.is_empty() => return Self::skip_earlier_key(None),
+            [SKIP_VERSION] => {
+                let id = std::str::from_utf8(bytes).map_err(|_| RestoreSummaryError)?;
+                return Self::skip_earlier_key(Some(id));
+            }
+            [VERSION] => (),
+            _ => return Err(RestoreSummaryError),
         }
         let mut counts = Counts::default();
         for row in &mut counts {
@@ -55,6 +70,7 @@ impl RestoreSummary {
             counts,
             entries: Vec::new(),
             omitted,
+            skipped: None,
         };
         let (table_counts, listable) = summary.tally()?;
         summary.entries.reserve_exact(len);

@@ -3,7 +3,12 @@
 //! `ck-claustrum restore` only passes the call on. The serving vault asks the service about
 //! the run itself, so neither the caller nor its arguments authorize anything.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use claustrum_outbound::outbound::OutboundClient;
 use cortexkit_restore::{
@@ -12,14 +17,17 @@ use cortexkit_restore::{
     run::RestoreRunRequest,
 };
 use cortexkit_store::StorageDescriptor;
-use credentials_core::{recovery::RecoveryKey, store::EncryptedStore};
+use credentials_core::{
+    recovery::RecoveryKey,
+    store::{EncryptedStore, RestoreError},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_protocol::{EnvelopeHeader, Frame};
 use tokio::sync::mpsc;
 
 use super::{
-    check::{self, CheckedBinding},
+    check::{self, CheckedBinding, EarlierRefusal, StepKey},
     destination::Destination,
     place::PlaceInputs,
     plan::BackupSelection,
@@ -34,9 +42,56 @@ use crate::{
 pub(crate) const STEP: &str = "recovery.restore_step";
 const RUN_QUERY_TIME: Duration = Duration::from_secs(15);
 
-/// Runs one restore step at a time and remembers the last successful check.
+/// Runs one restore step at a time; retains successful checks and earlier-key refusals.
 #[derive(Clone, Default)]
-pub(crate) struct Steps(Arc<tokio::sync::Mutex<Option<CheckedBinding>>>);
+pub(crate) struct Steps(Arc<tokio::sync::Mutex<StepState>>);
+
+#[derive(Default)]
+struct StepState {
+    checked: Option<CheckedBinding>,
+    earlier: HashMap<String, Arc<EarlierRefusal>>,
+}
+
+impl Steps {
+    pub(crate) async fn begin_skip(&self) -> PendingSkip {
+        PendingSkip(Arc::clone(&self.0).lock_owned().await)
+    }
+
+    pub(crate) async fn earlier(
+        &self,
+        run: &str,
+        plan: &str,
+        account: &str,
+        machine: &str,
+    ) -> Option<Arc<EarlierRefusal>> {
+        self.0
+            .lock()
+            .await
+            .earlier
+            .get(run)
+            .filter(|earlier| earlier.matches_plan(run, plan, account, machine))
+            .cloned()
+    }
+}
+
+/// A skip and a place cannot act on the same step at once.
+pub(crate) struct PendingSkip(tokio::sync::OwnedMutexGuard<StepState>);
+
+impl PendingSkip {
+    pub(crate) fn earlier(
+        &self,
+        run: &str,
+        plan: &str,
+        account: &str,
+        machine: &str,
+    ) -> Option<&EarlierRefusal> {
+        self.0
+            .earlier
+            .get(run)
+            .map(Arc::as_ref)
+            .filter(|earlier| earlier.matches_plan(run, plan, account, machine))
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -107,9 +162,53 @@ pub(super) struct Vault {
 /// The entered recovery key and the backup that it is bound to.
 pub(crate) struct Material {
     pub(crate) key: RecoveryKey,
+    pub(crate) earlier: Option<EarlierKey>,
     pub(crate) device: String,
     pub(crate) manifest_id: String,
     pub(crate) commit_hash: String,
+}
+
+impl Material {
+    pub(super) fn step_key(&self) -> &RecoveryKey {
+        self.earlier
+            .as_ref()
+            .map_or(&self.key, |earlier| &earlier.key)
+    }
+
+    pub(super) fn selection(&self) -> BackupSelection<'_> {
+        BackupSelection::new(&self.device, &self.manifest_id, &self.commit_hash)
+    }
+}
+
+/// Key bytes cloned for a step share one audit flag with the retained key.
+pub(crate) struct EarlierKey {
+    pub(crate) key: RecoveryKey,
+    audited: Arc<Mutex<bool>>,
+}
+
+impl EarlierKey {
+    pub(crate) fn new(key: RecoveryKey) -> Self {
+        Self {
+            key,
+            audited: Arc::default(),
+        }
+    }
+
+    pub(crate) fn for_step(&self) -> Self {
+        Self {
+            key: RecoveryKey::new(*self.key.expose()),
+            audited: Arc::clone(&self.audited),
+        }
+    }
+
+    pub(super) fn audit_use(&self, store: &EncryptedStore) -> Result<(), RestoreError> {
+        let mut audited = self.audited.lock().unwrap();
+        if !*audited {
+            store.audit_earlier_restore_key(&self.key)?;
+            *audited = true;
+        }
+        Ok(())
+    }
 }
 
 pub(super) async fn run(
@@ -117,32 +216,23 @@ pub(super) async fn run(
     vault: Vault,
     call: Call,
     service: Arc<impl Service>,
-    material: impl FnOnce(&str, Option<&[u8]>) -> Result<Option<Material>, Refusal>,
+    material: impl FnOnce(&str, Option<&[u8]>) -> Result<Option<Material>, Refusal> + Send + 'static,
 ) -> Result<Answer, ModuleError> {
     // The lock goes along into the blocking task, which also runs on when the caller leaves.
-    let mut checked = Arc::clone(&steps.0).lock_owned().await;
+    let mut step_state = Arc::clone(&steps.0).lock_owned().await;
     let id = call.run.clone().unwrap_or_default();
     let reply = service.ask(&id).await;
-    let material = match material(&id, reply.as_deref()) {
-        Ok(material) => material,
-        Err(refusal) => return Ok(refusal.into_answer()),
-    };
     let handle = tokio::runtime::Handle::current();
     blocking_task(move || {
         let asked = reply.as_deref().and_then(|body| decode_run_reply(body).ok());
-        // Without an entered key only an already finished restore can be answered, and that
-        // answer needs no selection of its own.
-        let planned = asked.as_ref().and_then(|reply| reply.plan.as_ref());
-        let selection = match (&material, planned) {
-            (Some(held), _) => {
-                BackupSelection::new(&held.device, &held.manifest_id, &held.commit_hash)
-            }
-            (None, Some(plan)) => BackupSelection::new(
+        // Verify the step before binding any held key. A skip needs no key at all.
+        let selection = match asked.as_ref().and_then(|reply| reply.plan.as_ref()) {
+            Some(plan) => BackupSelection::new(
                 &plan.backup.device,
                 &plan.backup.manifest_id,
                 &plan.backup.commit_hash,
             ),
-            (None, None) => BackupSelection::new("", "", ""),
+            None => BackupSelection::new("", "", ""),
         };
         // The service made this empty private folder for the step, on the vault's own disk and
         // outside its data folder. A vault that keeps running puts nothing else there.
@@ -158,15 +248,15 @@ pub(super) async fn run(
         let mut fresh = || handle.block_on(service.ask(&id));
         // A vault that restarted since the check remembers none. The service gives out the
         // place only after a successful check of the same plan.
-        let earlier = checked.take();
-        let place = PlaceInputs::new(earlier.as_ref(), &mut fresh);
-        let outcome = check::run(
+        let checked = step_state.checked.take();
+        let place = PlaceInputs::new(checked.as_ref(), &mut fresh);
+        let outcome = check::run_keyed(
             &call,
             &destination,
             &selection,
             reply.as_deref(),
             scratch,
-            material.as_ref().map(|held| &held.key),
+            StepKey::Route(Box::new(|| material(&id, reply.as_deref()))),
             Some(place),
         );
         let Ok(outcome) = outcome else {
@@ -175,7 +265,12 @@ pub(super) async fn run(
         if outcome.cleanup_failed {
             tracing::warn!(target: "claustrum.restore", "could not delete the restore's working copy");
         }
-        *checked = outcome.checked.or(earlier);
+        step_state.checked = outcome.checked.or(checked);
+        if let Some(earlier) = outcome.earlier {
+            step_state.earlier.insert(id, Arc::new(earlier));
+        } else if outcome.answer.result == cortexkit_restore::answer::AnswerResult::Placed {
+            step_state.earlier.remove(&id);
+        }
         outcome.answer
     })
     .await
@@ -215,13 +310,14 @@ pub(crate) async fn serve(
         account_id: account_id.clone(),
     };
     let keys = routes.restore_keys();
+    let key_routes = Arc::clone(routes);
     let answer = run(
         keys.steps(),
         vault,
         params.into_call(),
         Arc::new(outbound.cloned()),
-        |run, reply| {
-            restore_key_route::material_for_step(keys, &account_id, run, reply)
+        move |run, reply| {
+            restore_key_route::material_for_step(key_routes.restore_keys(), &account_id, run, reply)
                 .map_err(|()| Refusal::binding_changed())
         },
     )

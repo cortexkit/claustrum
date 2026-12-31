@@ -8,9 +8,9 @@ use credentials_core::{
 use serde::Serialize;
 use tokio::{sync::watch, time::Instant};
 
-use crate::managed_restore::Steps;
+use crate::managed_restore::{EarlierKey, Steps};
 
-use super::{Backup, Fetch, Refusal, RunStatus, TRY_TIME};
+use super::{Backup, EntryAnswer, Fetch, Refusal, RunStatus, TRY_TIME};
 
 pub(super) const PREVIEW_TIME: Duration = Duration::from_secs(30 * 60);
 
@@ -42,6 +42,7 @@ pub(super) struct Binding {
 
 struct Key {
     key: RecoveryKey,
+    earlier: Option<(String, EarlierKey)>,
     account: String,
     preview_end: Instant,
     forget_at_ms: i64,
@@ -174,6 +175,10 @@ impl State {
         slot.entry = None;
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
     pub(crate) fn steps(&self) -> &Steps {
         &self.steps
     }
@@ -184,7 +189,8 @@ impl State {
         &self,
         account: &str,
         active: &Binding,
-    ) -> Result<RecoveryKey, Refusal> {
+        plan: &str,
+    ) -> Result<(RecoveryKey, Option<EarlierKey>), Refusal> {
         let mut slot = self.lock();
         let key = slot.key(Some(account))?;
         key.admit_fetch(&Fetch::Run(active.run.clone()), Some(active))?;
@@ -192,7 +198,47 @@ impl State {
             *binding = Some(active.clone());
         }
         key.stopped_end = None;
-        Ok(RecoveryKey::new(*key.key.expose()))
+        let earlier = key
+            .earlier
+            .as_ref()
+            .and_then(|(digest, earlier)| (digest == plan).then(|| earlier.for_step()));
+        Ok((RecoveryKey::new(*key.key.expose()), earlier))
+    }
+
+    pub(super) fn accept_earlier(
+        &self,
+        snapshot: &Snapshot,
+        account: Option<&str>,
+        plan: String,
+        needs_key_id: Option<&str>,
+        words: Secret<String>,
+    ) -> EntryAnswer {
+        let mut slot = self.lock();
+        if slot.revision != snapshot.revision {
+            return EntryAnswer::unavailable();
+        }
+        let Ok(key) = slot.key(account) else {
+            return EntryAnswer::unavailable();
+        };
+        if !matches!(&key.phase, Phase::Accepted { binding, .. } if binding.is_some() && binding == &snapshot.binding)
+        {
+            return EntryAnswer::unavailable();
+        }
+        let Some(entered) = super::decode_words(words) else {
+            return EntryAnswer::refused("recovery_key_wrong");
+        };
+        let id = recovery_key_id(&entered);
+        if let Some(needed) = needs_key_id.filter(|needed| *needed != id) {
+            return EntryAnswer::Refused("recovery_other_key", Some(needed.into()));
+        }
+        if !key
+            .earlier
+            .as_ref()
+            .is_some_and(|(digest, earlier)| digest == &plan && recovery_key_id(&earlier.key) == id)
+        {
+            key.earlier = Some((plan, EarlierKey::new(entered)));
+        }
+        EntryAnswer::Accepted
     }
 
     pub(super) fn begin(&self, source: (u16, u32)) -> Option<Ticket> {
@@ -253,6 +299,7 @@ impl State {
         };
         entry.data = Some(Key {
             key,
+            earlier: None,
             account,
             preview_end: now + PREVIEW_TIME,
             forget_at_ms: now_ms.saturating_add(PREVIEW_TIME.as_millis() as i64),

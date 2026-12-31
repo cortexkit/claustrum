@@ -1,4 +1,4 @@
-use cortexkit_causes::Value;
+use cortexkit_causes::{Cause, Value};
 use cortexkit_restore::{
     answer::{Answer, AnswerResult, CountRow},
     What,
@@ -9,13 +9,16 @@ use credentials_core::{
 };
 
 use super::refusal::Refusal;
-use crate::causes::{code, fact};
+use crate::causes::{code, fact, Code};
 
 #[cfg(test)]
 #[path = "answer_tests.rs"]
 mod tests;
 
 pub(super) fn would_place(summary: &RestoreSummary, needs_bytes: u64) -> Answer {
+    if let Some(skip) = summary.skipped() {
+        return skipped_earlier_key(skip.needs_key_id()).unwrap_or_else(Refusal::into_answer);
+    }
     let totals = summary.totals();
     let restored = totals.restored;
     let (result, mut sentence) = match restored {
@@ -44,6 +47,9 @@ pub(super) fn would_place(summary: &RestoreSummary, needs_bytes: u64) -> Answer 
 
 /// An already committed run uses its stored summary, not a new preview.
 pub(super) fn placed(summary: &RestoreSummary) -> Result<Answer, Refusal> {
+    if let Some(skip) = summary.skipped() {
+        return skipped_earlier_key(skip.needs_key_id());
+    }
     placed_from_totals(summary.totals())
 }
 
@@ -91,6 +97,33 @@ pub(super) fn cannot_be_opened() -> Result<Answer, Refusal> {
             .to_owned(),
     )
     .with_todo(fact(code!("restore_no_recovery_key")))
+    .map_err(|_| Refusal::from(RestoreError::InvalidSummary))
+}
+
+pub(super) fn key_sentence(prefix: &str, id: Option<&str>) -> String {
+    match id {
+        Some(id) => format!("{prefix} (ID {id})."),
+        None => format!("{prefix}."),
+    }
+}
+
+pub(super) fn key_fact(code: Code, id: Option<&str>) -> Cause {
+    let cause = fact(code);
+    match id {
+        Some(id) => cause.with_value("needs_key_id", Value::thing(id)),
+        None => cause,
+    }
+}
+
+pub(super) fn skipped_earlier_key(id: Option<&str>) -> Result<Answer, Refusal> {
+    Answer::new(
+        AnswerResult::Nothing,
+        key_sentence(
+            "The sign-ins and keys in this backup weren't brought back, because they open with an earlier recovery key",
+            id,
+        ),
+    )
+    .with_todo(key_fact(code!("restore_earlier_recovery_key"), id))
     .map_err(|_| Refusal::from(RestoreError::InvalidSummary))
 }
 

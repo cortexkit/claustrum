@@ -1,4 +1,4 @@
-//! Hand recovery words from a private stdin pipe to the running vault.
+//! Give the running vault recovery words from stdin, or continue without its items.
 
 use std::{
     ffi::OsString,
@@ -12,20 +12,26 @@ use claustrum_outbound::outbound::{management_surface, OutboundClient, RouteCall
 use credentials_core::{contract::MODULE_ID, secret::SecretBytes};
 use serde::Serialize;
 
-use crate::restore_key_route::{words_line, EntryAnswer, ENTER, WORDS_MAX_BYTES};
+use crate::{
+    launch_args::{restore_key_args, RestoreKeyArgs},
+    restore_key_route::{words_line, EntryAnswer, ENTER, SKIP, WORDS_MAX_BYTES},
+};
 
 pub(super) fn run(args: &[OsString]) -> ExitCode {
-    if args.len() != 1 || args[0] != "--stdin" {
+    let Some(args) = restore_key_args(args) else {
         return ExitCode::from(2);
-    }
+    };
     let answer = std::env::var_os("SUBC_CONNECTION_FILE")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .map_or_else(EntryAnswer::unavailable, invoke);
+        .map_or_else(EntryAnswer::unavailable, |path| match args {
+            RestoreKeyArgs::Stdin { run } => invoke(path, run),
+            RestoreKeyArgs::Skip { run } => invoke_skip(path, run),
+        });
     write_line(&answer, io::stdout().lock())
 }
 
-fn invoke(path: PathBuf) -> EntryAnswer {
+fn invoke(path: PathBuf, run: Option<&str>) -> EntryAnswer {
     if io::stdin().is_terminal()
         || subc_os::protect_current_thread().is_err()
         || credentials_core::harden_process().is_err()
@@ -35,10 +41,7 @@ fn invoke(path: PathBuf) -> EntryAnswer {
     let Ok(stdin) = stdin_file() else {
         return EntryAnswer::unavailable();
     };
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
+    let Ok(runtime) = runtime() else {
         return EntryAnswer::unavailable();
     };
     let Ok(input) = bounded_input(stdin) else {
@@ -50,7 +53,20 @@ fn invoke(path: PathBuf) -> EntryAnswer {
     else {
         return EntryAnswer::refused("recovery_key_wrong");
     };
-    runtime.block_on(submit(&path, words))
+    runtime.block_on(submit(&path, ENTER, run, Some(words)))
+}
+
+fn invoke_skip(path: PathBuf, run: &str) -> EntryAnswer {
+    runtime().map_or_else(
+        |_| EntryAnswer::unavailable(),
+        |runtime| runtime.block_on(submit(&path, SKIP, Some(run), None)),
+    )
+}
+
+fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
 }
 
 // Duplicate stdin instead of reading through std's process-wide buffered stdin.
@@ -90,7 +106,12 @@ fn bounded_input(mut source: impl Read) -> Result<SecretBytes, ()> {
     Ok(SecretBytes::new(std::mem::take(&mut *buffer)))
 }
 
-async fn submit(path: &Path, words: &str) -> EntryAnswer {
+async fn submit(
+    path: &Path,
+    method: &'static str,
+    run: Option<&str>,
+    words: Option<&str>,
+) -> EntryAnswer {
     #[derive(Serialize)]
     struct Request<'a> {
         method: &'static str,
@@ -98,7 +119,10 @@ async fn submit(path: &Path, words: &str) -> EntryAnswer {
     }
     #[derive(Serialize)]
     struct Params<'a> {
-        words: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        words: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run: Option<&'a str>,
     }
     // The helper is a direct local client, even when its parent's environment
     // still carries a supervised module's identity.
@@ -107,8 +131,8 @@ async fn submit(path: &Path, words: &str) -> EntryAnswer {
         target: management_surface(MODULE_ID),
         prelude: None,
         request: Request {
-            method: ENTER,
-            params: Params { words },
+            method,
+            params: Params { words, run },
         },
     };
     client

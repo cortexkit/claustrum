@@ -4,6 +4,7 @@
 mod writer;
 
 use super::{
+    audit_store::append_audit_tx,
     restore_items::{
         module_items::{visit_restore_module_items, RestoreModulePlaces},
         saved_secrets::{visit_restore_saved_secrets, RestoreLocalPrograms},
@@ -14,7 +15,9 @@ use super::{
     sync::restore_names::RestoreNames,
     EncryptedStore, RestoreSourceError,
 };
+use crate::audit::{AuditOp, AuditRecord};
 use crate::recovery::{
+    recovery_key_id,
     restore_context::RestoreRunContext,
     restore_receipt::{self, RestoreReceiptError, RestoreReplay},
     restore_summary::{
@@ -109,6 +112,66 @@ impl From<RestoreSummaryError> for RestoreError {
 }
 
 impl EncryptedStore {
+    /// Record the choice to continue without this vault's items. The caller must
+    /// authorize the run and have a verified step that needed the earlier key.
+    /// Returns false if the run has already placed its items.
+    pub fn skip_restore_earlier_key(
+        &self,
+        context: &RestoreRunContext,
+        needs_key_id: Option<&str>,
+    ) -> Result<bool, RestoreError> {
+        let summary = RestoreSummary::skip_earlier_key(needs_key_id)?;
+        let mut no_commit = None;
+        let committed = self.epoch_fenced_transaction(|tx| {
+            match restore_receipt::lookup(tx, context) {
+                Ok(None) => (),
+                replay => {
+                    no_commit = Some(replay.map(|receipt| {
+                        receipt.is_some_and(|RestoreReplay(summary)| summary.skipped().is_some())
+                    }));
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+            }
+            if let Err(error) = restore_receipt::insert(tx, context, &summary) {
+                no_commit = Some(Err(error));
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            self.audit_restore_key_use(tx, "restore-key-use:skip", needs_key_id.map(str::to_owned))
+        });
+        if let Some(result) = no_commit {
+            return result.map_err(RestoreError::from);
+        }
+        committed.map(|()| true).map_err(|_| RestoreError::Storage)
+    }
+
+    /// Record the first use of an earlier key by the vault, not a release to another module.
+    pub fn audit_earlier_restore_key(&self, key: &RecoveryKey) -> Result<(), RestoreError> {
+        self.epoch_fenced_transaction(|tx| {
+            self.audit_restore_key_use(tx, "restore-key-use:earlier", Some(recovery_key_id(key)))
+        })
+        .map_err(|_| RestoreError::Storage)
+    }
+
+    fn audit_restore_key_use(
+        &self,
+        tx: &Transaction<'_>,
+        selector: &str,
+        id: Option<String>,
+    ) -> rusqlite::Result<()> {
+        append_audit_tx(
+            tx,
+            &self.audit_key,
+            &AuditRecord {
+                op: AuditOp::RestoreKeyServed,
+                credential_id: Some(selector.into()),
+                payload_hash: id,
+                actor: "vault".into(),
+                alarm: None,
+            },
+        )?;
+        Ok(())
+    }
+
     /// Read the committed summary without opening the source or modifying this vault.
     /// Only an absent receipt returns `None`; a damaged or mismatched receipt is an error.
     /// The caller must freshly authorize the run and use its verified context.

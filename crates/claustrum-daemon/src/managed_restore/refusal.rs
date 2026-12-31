@@ -13,6 +13,8 @@ use credentials_core::{
 
 use crate::causes::{code, fact};
 
+use super::answer::{key_fact, key_sentence};
+
 /// A refused operation that retains neither its inputs nor its underlying errors.
 #[derive(Debug)]
 pub(super) struct Refusal(Kind);
@@ -26,6 +28,7 @@ enum Kind {
     NewerBackup,
     MissingRecoveryKey,
     WrongRecoveryKey,
+    EarlierRecoveryKey(Option<String>),
     UnusableDestination,
     UnsuitableScratchParent,
     InsufficientRoom {
@@ -55,6 +58,17 @@ impl Refusal {
 
     pub(super) fn missing_recovery_key() -> Self {
         Self(Kind::MissingRecoveryKey)
+    }
+
+    pub(super) fn earlier_recovery_key(id: Option<String>) -> Self {
+        Self(Kind::EarlierRecoveryKey(id))
+    }
+
+    pub(super) fn earlier_key_id(&self) -> Option<Option<&str>> {
+        match &self.0 {
+            Kind::EarlierRecoveryKey(id) => Some(id.as_deref()),
+            _ => None,
+        }
     }
 
     pub(super) fn unsuitable_scratch_parent() -> Self {
@@ -117,6 +131,16 @@ impl Refusal {
                 "recovery_key_wrong",
                 "The recovery key does not open this backup.",
             ),
+            Kind::EarlierRecoveryKey(id) => {
+                let id = id.as_deref();
+                let sentence = key_sentence(
+                    "The sign-ins and keys in this backup open with an earlier recovery key",
+                    id,
+                );
+                let causes = Causes::new(vec![key_fact(code!("recovery_key_earlier"), id)])
+                    .expect("fixed vault restore cause");
+                return Answer::refused("recovery_key_earlier", &sentence).with_causes(&causes);
+            }
             Kind::UnusableDestination => (
                 codes::HERE_UNREADABLE,
                 "The current vault could not be read or updated.",

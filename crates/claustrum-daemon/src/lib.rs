@@ -274,7 +274,8 @@ const DAEMON_HELP: &str = "usage: ck-claustrum --subc <connection-file>\n\n\
     \x20 --manifest               print the module manifest as JSON and exit\n\
     \x20 --causes                 print the list of causes as JSON and exit\n\
     \x20 --help, -h               show this usage and exit\n\n\
-    usage: ck-claustrum restore-key --stdin\n\
+    usage: ck-claustrum restore-key --stdin [--run <run>]\n\
+    usage: ck-claustrum restore-key --skip --run <run>\n\
     \x20      ck-claustrum restore <folder> [--check] --run <id> --json";
 
 /// The version of the package that ships the program, given to [`main`]. This library's
@@ -2311,7 +2312,10 @@ impl RouteRequest {
                     || r.method == approver_key::TRANSFER_ALLOW
                     || transfer_peer::is_op(&r.method)
                     || transfer_local::is_op(&r.method)
-                    || r.method == restore_key_route::FETCH
+                    || matches!(
+                        r.method.as_str(),
+                        restore_key_route::FETCH | restore_key_route::SKIP
+                    )
             })
             .then(|| std::mem::take(&mut *raw).into_boxed_slice());
         Self {
@@ -2359,6 +2363,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_status_route::STATUS
                 | recovery_status_route::DISCARD
                 | restore_key_route::ENTER
+                | restore_key_route::SKIP
                 | managed_restore::STEP
                 | federation::sync_resolve::OP
                 | approver_key::SIGN
@@ -2470,6 +2475,22 @@ async fn dispatch_request(
             admin.home().outbound(),
             decoded.restore_entry_admitted,
             raw,
+        )
+        .await;
+    }
+    if decoded
+        .body
+        .as_ref()
+        .is_ok_and(|request| request.method == restore_key_route::SKIP)
+    {
+        return restore_key_route::serve_skip(
+            header,
+            writer,
+            routes,
+            surface,
+            admin.home().outbound(),
+            decoded.restore_entry_admitted,
+            decoded.strict_body.as_deref().unwrap_or_default(),
         )
         .await;
     }
@@ -4890,6 +4911,7 @@ mod tests {
             push_keys::SENDER_KEY_NEXT,
             push_keys::SENDER_KEY_RETIRE,
             restore_key_route::ENTER,
+            restore_key_route::SKIP,
             restore_key_route::FETCH,
             managed_restore::STEP,
         ]) {
@@ -5161,6 +5183,10 @@ mod tests {
             (
                 "recovery.restore_key_enter",
                 "Check recovery words for restore",
+            ),
+            (
+                "recovery.restore_key_skip",
+                "Restore without sign-ins and keys",
             ),
             ("recovery.restore_step", "Bring back items from a backup"),
             (

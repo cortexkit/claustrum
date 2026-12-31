@@ -192,7 +192,10 @@ fn ck_auth_hardens_immediately_after_tls_setup() {
 #[test]
 fn the_restore_key_command_protects_the_process_before_reading_the_words() {
     let source = include_str!("../../claustrum-daemon/src/restore_key_command.rs");
-    let body = main_body(source, "fn invoke(path: PathBuf) -> EntryAnswer {");
+    let body = main_body(
+        source,
+        "fn invoke(path: PathBuf, run: Option<&str>) -> EntryAnswer {",
+    );
     let (checks, _) = body
         .split_once("return EntryAnswer::unavailable();")
         .unwrap();

@@ -1,4 +1,4 @@
-//! Release entered recovery material only for one attested Backup and Restore use.
+//! Keep restore keys for a run and release only the account key to Backup and Restore.
 
 mod state;
 
@@ -11,6 +11,7 @@ use cortexkit_restore::run::{RestoreRunReply, RestoreRunRequest, RunState};
 use credentials_core::{
     recovery::{read_words, restore_context::RestoreRunId, RecoveryAudit, RecoveryKey},
     secret::{Secret, SecretBytes},
+    store::EncryptedStore,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,6 +29,7 @@ pub(crate) use self::state::State;
 use self::state::{Binding, Snapshot, Ticket};
 
 pub(crate) const ENTER: &str = "recovery.restore_key_enter";
+pub(crate) const SKIP: &str = "recovery.restore_key_skip";
 pub(crate) const FETCH: &str = "recovery.restore_key";
 const TRY: &str = "engram.restore_key_try";
 pub(crate) const WORDS_MAX_BYTES: usize = 4096;
@@ -154,10 +156,38 @@ pub(crate) fn locked_fetch(body: &[u8], caller: Option<&RouteCaller>) -> Value {
     wrap_result(refusal.body())
 }
 
+pub(crate) fn locked_entry(body: &[u8], admitted: bool, skip: bool) -> Value {
+    if !admitted {
+        return uniform_not_found();
+    }
+    #[derive(Deserialize)]
+    struct Selector {
+        #[serde(default, deserialize_with = "present")]
+        run: Option<serde::de::IgnoredAny>,
+    }
+    let earlier = skip
+        || serde_json::from_slice::<Request<Selector>>(body)
+            .is_ok_and(|request| request.params.run.is_some());
+    let answer = if earlier {
+        EntryAnswer::unavailable()
+    } else {
+        EntryAnswer::refused("vault_locked")
+    };
+    wrap_result(answer.body())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EnterParams {
     words: Secret<String>,
+    #[serde(default, deserialize_with = "present")]
+    run: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkipParams {
+    run: String,
 }
 
 pub(crate) fn words_line(text: &str) -> Option<&str> {
@@ -170,9 +200,8 @@ pub(crate) fn words_line(text: &str) -> Option<&str> {
     (!text.contains(['\n', '\r'])).then_some(text)
 }
 
-fn decode_words(raw: SecretBytes) -> Option<RecoveryKey> {
-    let Request { params } = serde_json::from_slice::<Request<EnterParams>>(raw.expose()).ok()?;
-    let mut words = params.words.into_inner();
+fn decode_words(words: Secret<String>) -> Option<RecoveryKey> {
+    let mut words = words.into_inner();
     words_line(&words)?;
     read_words(|line| {
         std::mem::swap(line, &mut *words);
@@ -285,6 +314,8 @@ enum RunStatus {
     Active {
         account: String,
         binding: Binding,
+        machine: String,
+        plan: String,
     },
     /// Not running now, but the person can continue it.
     Stopped,
@@ -345,6 +376,8 @@ fn run_status(run: &str, body: &[u8]) -> RunStatus {
     }
     RunStatus::Active {
         account: plan.backup.account_id,
+        machine: plan.here.machine_id,
+        plan: digest,
         binding: Binding {
             run: run.into(),
             backup,
@@ -361,6 +394,8 @@ trait Services: Send + Sync + 'static {
         crate::read_surface::now_ms()
     }
     fn account(&self) -> Result<String, CandidateError>;
+    fn machine(&self) -> Option<String>;
+    fn store(&self) -> Option<Arc<EncryptedStore>>;
     fn audit(&self, event: credentials_core::recovery::RestoreKeyAudit) -> Result<(), Refusal>;
     async fn try_key(&self, id: &str) -> EntryAnswer;
     async fn run(&self, run: &str) -> RunStatus;
@@ -375,6 +410,16 @@ struct Live {
 impl Services for Live {
     fn account(&self) -> Result<String, CandidateError> {
         self.surface.verified_local_account()
+    }
+
+    fn machine(&self) -> Option<String> {
+        self.surface
+            .fleet_record_guard()
+            .map(|guard| guard.machine_id().to_owned())
+    }
+
+    fn store(&self) -> Option<Arc<EncryptedStore>> {
+        Some(Arc::clone(self.surface.store()))
     }
 
     fn audit(&self, event: credentials_core::recovery::RestoreKeyAudit) -> Result<(), Refusal> {
@@ -425,6 +470,8 @@ pub(crate) fn material_for_step(
     let Some(RunStatus::Active {
         account: planned,
         binding,
+        plan,
+        ..
     }) = reply.map(|body| run_status(run, body))
     else {
         return Ok(None);
@@ -432,9 +479,10 @@ pub(crate) fn material_for_step(
     if planned != account {
         return Ok(None);
     }
-    match state.key_for_step(account, &binding) {
-        Ok(key) => Ok(Some(Material {
+    match state.key_for_step(account, &binding, &plan) {
+        Ok((key, earlier)) => Ok(Some(Material {
             key,
+            earlier,
             device: binding.backup.device,
             manifest_id: binding.backup.manifest_id,
             commit_hash: binding.backup.commit_hash,
@@ -462,6 +510,58 @@ impl Handler<Live> {
                 outbound: outbound.cloned(),
             }),
         }
+    }
+}
+
+impl<S: Services> Handler<S> {
+    async fn skip(&self, header: EnvelopeHeader, raw: &[u8]) -> Result<EntryAnswer, ModuleError> {
+        let Ok(Request {
+            params: SkipParams { run },
+        }) = serde_json::from_slice(raw)
+        else {
+            return Ok(EntryAnswer::unavailable());
+        };
+        if RestoreRunId::new(&run).is_err() {
+            return Ok(EntryAnswer::unavailable());
+        }
+        let pending = self.routes.restore_keys().steps().begin_skip().await;
+        let RunStatus::Active {
+            account,
+            machine,
+            plan,
+            ..
+        } = self.services.run(&run).await
+        else {
+            return Ok(EntryAnswer::unavailable());
+        };
+        let routes = Arc::clone(&self.routes);
+        let services = Arc::clone(&self.services);
+        blocking_task(move || {
+            let Some(earlier) = pending.earlier(&run, &plan, &account, &machine) else {
+                return EntryAnswer::unavailable();
+            };
+            if services.machine().as_deref() != Some(&machine)
+                || services.account().as_deref().ok() != Some(account.as_str())
+            {
+                return EntryAnswer::unavailable();
+            }
+            let Some(store) = services.store() else {
+                return EntryAnswer::unavailable();
+            };
+            let live =
+                operator_admission::while_live(&routes.0, header.channel, header.epoch, || {
+                    !routes.restore_keys().is_closed()
+                });
+            if live != Some(true) {
+                return EntryAnswer::unavailable();
+            }
+            match store.skip_restore_earlier_key(&earlier.context, earlier.needs_key_id.as_deref())
+            {
+                Ok(true) => EntryAnswer::Accepted,
+                _ => EntryAnswer::unavailable(),
+            }
+        })
+        .await
     }
 }
 
@@ -497,6 +597,80 @@ impl<S: Services> Handler<S> {
         header: EnvelopeHeader,
         raw: SecretBytes,
     ) -> Result<EntryAnswer, ModuleError> {
+        let Ok(Request { params }) = serde_json::from_slice::<Request<EnterParams>>(raw.expose())
+        else {
+            return Ok(EntryAnswer::refused("recovery_key_wrong"));
+        };
+        drop(raw);
+        if let Some(run) = params.run {
+            return self.enter_earlier(header, run, params.words).await;
+        }
+        self.enter_account(header, params.words).await
+    }
+
+    async fn enter_earlier(
+        &self,
+        header: EnvelopeHeader,
+        run: String,
+        words: Secret<String>,
+    ) -> Result<EntryAnswer, ModuleError> {
+        if RestoreRunId::new(&run).is_err() {
+            return Ok(EntryAnswer::unavailable());
+        }
+        let state = self.routes.restore_keys();
+        let revision = state.revision();
+        let account = self.account().await?.ok();
+        let Ok(snapshot) = state.snapshot(revision, account.as_deref(), None) else {
+            return Ok(EntryAnswer::unavailable());
+        };
+        if snapshot
+            .binding
+            .as_ref()
+            .is_none_or(|bound| bound.run != run)
+        {
+            return Ok(EntryAnswer::unavailable());
+        }
+        let status = self.services.run(&run).await;
+        state.apply_run_status(&snapshot, &status);
+        let RunStatus::Active {
+            account,
+            binding,
+            machine,
+            plan,
+        } = status
+        else {
+            return Ok(EntryAnswer::unavailable());
+        };
+        if snapshot.binding.as_ref() != Some(&binding) {
+            return Ok(EntryAnswer::unavailable());
+        }
+        let Some(earlier) = state.steps().earlier(&run, &plan, &account, &machine).await else {
+            return Ok(EntryAnswer::unavailable());
+        };
+        let current = self.account().await?.ok();
+        if current.as_deref() != Some(&account) {
+            let _ = state.snapshot(revision, current.as_deref(), None);
+            return Ok(EntryAnswer::unavailable());
+        }
+        Ok(
+            operator_admission::while_live(&self.routes.0, header.channel, header.epoch, || {
+                state.accept_earlier(
+                    &snapshot,
+                    current.as_deref(),
+                    plan,
+                    earlier.needs_key_id.as_deref(),
+                    words,
+                )
+            })
+            .unwrap_or_else(EntryAnswer::unavailable),
+        )
+    }
+
+    async fn enter_account(
+        &self,
+        header: EnvelopeHeader,
+        words: Secret<String>,
+    ) -> Result<EntryAnswer, ModuleError> {
         let state = self.routes.restore_keys();
         let source = (header.channel, header.epoch);
         let Some(Ticket {
@@ -516,7 +690,7 @@ impl<S: Services> Handler<S> {
         };
         let now = Instant::now();
         let now_ms = self.services.now_ms();
-        let Some(key) = decode_words(raw) else {
+        let Some(key) = decode_words(words) else {
             return Ok(EntryAnswer::refused("recovery_key_wrong"));
         };
         let account = match self.account().await? {
@@ -625,6 +799,7 @@ impl<S: Services> Handler<S> {
             RunStatus::Active {
                 account: plan_account,
                 binding,
+                ..
             } if current.as_deref() == Some(&plan_account) => Ok((snapshot, Some(binding))),
             RunStatus::Active { .. } => Err(Refusal::PlanChanged),
             RunStatus::Stopped | RunStatus::Ended | RunStatus::Inactive => {
@@ -737,6 +912,24 @@ pub(crate) async fn serve_enter(
     }
     let answer = Handler::live(routes, surface, outbound)
         .enter(header, raw)
+        .await?;
+    send_route_result(writer, header, wrap_result(answer.body())).await
+}
+
+pub(crate) async fn serve_skip(
+    header: EnvelopeHeader,
+    writer: &mpsc::Sender<Frame>,
+    routes: &Arc<RouteEpochs>,
+    surface: &Arc<ReadSurface>,
+    outbound: Option<&OutboundClient>,
+    admitted: bool,
+    raw: &[u8],
+) -> Result<(), ModuleError> {
+    if !admitted {
+        return send_route_result(writer, header, uniform_not_found()).await;
+    }
+    let answer = Handler::live(routes, surface, outbound)
+        .skip(header, raw)
         .await?;
     send_route_result(writer, header, wrap_result(answer.body())).await
 }

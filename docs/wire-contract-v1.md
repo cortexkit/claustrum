@@ -4731,6 +4731,10 @@ call for the old process is refused with `transfer_process_changed`, and the
 reopened giver uses its saved cleanup obligations to find and withdraw pending
 orphan cards. A restart does not undo a key already kept by the receiver.
 
+With `--json`, a refusal of `ck auth recovery-key import --from-other-computer` has
+`error.message` from vault 0.13.0 on: the sentence that the terminal prints, in
+English and without the code. Show it to a person, and decide by `code` and `cause`.
+
 See `crates/credentials-module/tests/fixtures/recovery-transfer-v1/` for written
 peer message and time samples. They do not establish that recovery transfer is
 enabled or that any phone is eligible to approve it.

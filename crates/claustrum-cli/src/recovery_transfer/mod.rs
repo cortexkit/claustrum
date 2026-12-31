@@ -454,6 +454,13 @@ fn failure_json(failure: &Failure, request_id: Option<&str>) -> Value {
     value
 }
 
+/// The sentence for a program that shows it to a person. The terminal names the code after it.
+fn without_code<'a>(refusal: &'a str, code: &str) -> &'a str {
+    refusal
+        .strip_suffix(&format!(" ({code})"))
+        .unwrap_or(refusal)
+}
+
 fn success_receipt(attempt: &Attempt) -> (&'static str, &str, &str) {
     let state = match attempt.state {
         Phase::Waiting => "waiting",
@@ -521,9 +528,6 @@ fn render(outcome: Outcome, json_output: bool, globals: &ParsedOptions) -> Resul
             }
         }
         Err((failure, request_id)) => {
-            if json_output {
-                requiredln!("{}", failure_json(&failure, request_id.as_deref()))?;
-            }
             let retry = failure.retry_at_ms.and_then(words::deadline);
             let advice = if failure.code() == "vault_locked" {
                 resolve_data_dir(globals).ok().map(|(dir, _)| {
@@ -535,14 +539,19 @@ fn render(outcome: Outcome, json_output: bool, globals: &ParsedOptions) -> Resul
             } else {
                 None
             };
-            eprintln!(
-                "{}",
-                advice.unwrap_or_else(|| words::refusal(
+            let refusal = advice.unwrap_or_else(|| {
+                words::refusal(
                     failure.code(),
                     failure.other_computer.as_deref(),
-                    retry.as_deref()
-                ))
-            );
+                    retry.as_deref(),
+                )
+            });
+            if json_output {
+                let mut reply = failure_json(&failure, request_id.as_deref());
+                reply["error"]["message"] = json!(without_code(&refusal, failure.code()));
+                requiredln!("{reply}")?;
+            }
+            eprintln!("{refusal}");
             if words::offers_other_import(failure.code()) {
                 eprintln!("You can also import from recovery words or a recovery file.");
             }

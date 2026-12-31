@@ -529,8 +529,15 @@ fn recovery_import_peer_form_never_takes_material_or_uses_an_offline_vault() {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|sample| sample["case"] == "vault_not_running")
         .unwrap();
-    let expected_stdout = format!("{}\n", sample["stdout"]);
-    assert_eq!(output.stdout, expected_stdout.as_bytes());
+    let mut reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    // Setup shows this sentence; only the terminal puts the code after it.
+    let message = reply["error"].as_object_mut().unwrap().remove("message");
+    assert_eq!(
+        message.unwrap(),
+        "The vault isn't running on this computer. Run `ck module start claustrum` and try again."
+    );
+    assert_eq!(reply, sample["stdout"]);
+    assert!(output.stdout.ends_with(b"}\n"));
     let expected = "The vault isn't running on this computer. Run `ck module start claustrum` and try again. (vault_not_running)\n";
     assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
 

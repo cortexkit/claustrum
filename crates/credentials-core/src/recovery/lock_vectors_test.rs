@@ -109,6 +109,7 @@ fn lock_entry_rejects_self_signed_bad_bodies_and_unusable_recipients() {
         .validate(ACCOUNT)
         .is_err());
     for (field, bad) in [
+        ("v", json!("ck-recovery-lock/v2")),
         ("number", json!(1)),
         ("account_id", json!("01K00000000000000000000081")),
         ("recovery_key_id", json!("ec6a224f51624fcb0da9f4f8cb2fd9dD")),

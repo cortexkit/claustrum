@@ -27,74 +27,185 @@ impl LockPeerSnapshot<'_> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub enum LockAction {
+pub(crate) enum LockAction {
     AcceptNewest,
     Wait(LockEntry),
     Neither,
 }
 
-/// What to accept or retain for a person's decision. The caller applies the plan
-/// under the recovery change lock; computing it changes neither the row nor files.
+pub struct LockSyncInput<'a> {
+    pub account_id: &'a str,
+    pub entries: &'a [LockEntry],
+    pub copy_recovery_key_id: Option<&'a str>,
+    pub can_add: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LockSyncState {
+    WrongEntry,
+    NeedsPerson,
+    Waiting,
+    Covered,
+}
+
+impl LockSyncState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WrongEntry => "wrong_entry",
+            Self::NeedsPerson => "needs_person",
+            Self::Waiting => "waiting",
+            Self::Covered => "covered",
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct LockSyncResult {
+    pub state: LockSyncState,
+    pub opens_with: Vec<String>,
+    pub add: Option<LockEntry>,
+}
+
+/// A decision over one snapshot. Planning does not change the row or files.
 #[derive(Debug)]
-pub struct LockSyncPlan {
+pub(crate) struct LockSyncPlan {
     pub newest: Option<VerifiedLockEntry>,
     pub action: LockAction,
     pub verdict: Option<LockVerdict>,
+    pub peer_contradicts_accepted: bool,
+    pub prepared: Option<LockEntry>,
+    pub add: Option<LockEntry>,
+    accepted_contradicted: bool,
+    copy_needs_entry: bool,
 }
 
-pub fn plan_lock_sync(
-    account_id: &str,
-    entries: &[LockEntry],
+impl LockSyncPlan {
+    pub fn state(&self, good_lock_file: bool) -> LockSyncState {
+        use LockSyncState::*;
+
+        match self.verdict.as_ref().map(|verdict| verdict.reason) {
+            Some(LockVerdictReason::OwnKeyDiffers | LockVerdictReason::PeerDiffers) => WrongEntry,
+            _ if self.accepted_contradicted && !matches!(self.action, LockAction::Wait(_)) => {
+                WrongEntry
+            }
+            Some(LockVerdictReason::EntryWaits | LockVerdictReason::KnownIdOtherHalves) => {
+                NeedsPerson
+            }
+            None if self.action == LockAction::AcceptNewest
+                && !self.copy_needs_entry
+                && good_lock_file =>
+            {
+                Covered
+            }
+            None => Waiting,
+        }
+    }
+}
+
+pub(crate) fn plan_lock_sync(
+    input: &LockSyncInput<'_>,
     own_key: Option<&RecoveryKey>,
     row: Option<&RecoveryLockRow>,
     peers: &LockPeerSnapshot<'_>,
 ) -> Result<LockSyncPlan, InvalidLockEntry> {
-    let accepted = verified_accepted(account_id, row)?;
-    let mut history = UsableHistory::new(account_id, entries);
-    let Some(newest) = history.entries.last() else {
-        return Ok(LockSyncPlan {
-            newest: None,
-            action: LockAction::Neither,
-            verdict: None,
-        });
+    let accepted = verified_accepted(input.account_id, row)?;
+    let own = own_key.map(OwnLockKey::new).transpose()?;
+    let mut history = UsableHistory::new(input.account_id, input.entries);
+    let newest = history.entries.last();
+    let (contradiction, peer_contradicts) =
+        accepted_contradiction(accepted.as_ref(), own.as_ref(), row, peers);
+    let (action, mut verdict) = match newest {
+        Some(newest) => match own.as_ref().and_then(|own| own.matches(newest)) {
+            Some(true) => (LockAction::AcceptNewest, None),
+            Some(false) => (
+                LockAction::Neither,
+                Some(verdict_for(newest, LockVerdictReason::OwnKeyDiffers)),
+            ),
+            None => assess_history(
+                newest,
+                &history,
+                accepted.as_ref(),
+                own.as_ref(),
+                row,
+                peers,
+                contradiction,
+            ),
+        },
+        None => (LockAction::Neither, None),
     };
-
-    let digest = newest.link().body_sha256;
-    let (action, verdict) = match matches_own_key(newest, own_key)? {
-        Some(true) => (LockAction::AcceptNewest, None),
-        Some(false) => (LockAction::Neither, Some(LockVerdictReason::OwnKeyDiffers)),
-        None => assess_history(newest, &history, accepted.as_ref(), row, peers),
-    };
+    let accepts = action == LockAction::AcceptNewest;
+    let replacing = accepts
+        && newest.map(|entry| entry.link().body_sha256)
+            != accepted.as_ref().map(|entry| entry.link().body_sha256);
+    if matches!(action, LockAction::Neither) && verdict.is_none() {
+        verdict = accepted
+            .as_ref()
+            .zip(contradiction)
+            .map(|(entry, reason)| verdict_for(entry, reason));
+    }
+    let kept = if accepts { newest } else { accepted.as_ref() };
+    let prepared = own
+        .as_ref()
+        .map(|own| history.prepare_offer(input.account_id, own, kept, row.filter(|_| !replacing)))
+        .transpose()?
+        .flatten();
+    let add = prepared
+        .as_ref()
+        .filter(|_| {
+            input.can_add
+                && own
+                    .as_ref()
+                    .is_some_and(|own| Some(own.id.as_str()) == input.copy_recovery_key_id)
+        })
+        .cloned();
+    let copy_needs_entry = input
+        .copy_recovery_key_id
+        .is_some_and(|id| newest.is_none_or(|entry| entry.recovery_key_id() != id));
     Ok(LockSyncPlan {
         newest: history.entries.pop(),
         action,
-        verdict: verdict.map(|reason| LockVerdict {
-            entry_sha256: digest,
-            reason,
-        }),
+        verdict,
+        peer_contradicts_accepted: !accepts && peer_contradicts,
+        prepared,
+        add,
+        accepted_contradicted: !accepts && contradiction.is_some(),
+        copy_needs_entry,
     })
+}
+
+fn verdict_for(entry: &VerifiedLockEntry, reason: LockVerdictReason) -> LockVerdict {
+    LockVerdict {
+        entry_sha256: entry.link().body_sha256,
+        reason,
+    }
 }
 
 fn assess_history(
     newest: &VerifiedLockEntry,
     history: &UsableHistory,
     accepted: Option<&VerifiedLockEntry>,
+    own: Option<&OwnLockKey<'_>>,
     row: Option<&RecoveryLockRow>,
     peers: &LockPeerSnapshot<'_>,
-) -> (LockAction, Option<LockVerdictReason>) {
+    contradiction: Option<LockVerdictReason>,
+) -> (LockAction, Option<LockVerdict>) {
     if !peers.is_complete() {
         if let Some((row, verdict)) = row
             .and_then(|row| row.verdict.as_ref().map(|verdict| (row, verdict)))
             .filter(|(_, verdict)| verdict.entry_sha256 == newest.link().body_sha256)
         {
-            // A partial view cannot undo a decision made with the peers' reports.
+            // Keep the earlier decision for this body. Confirmation still needs
+            // to check the current evidence, including any new contradiction.
             let action = row
                 .waiting
                 .clone()
                 .map_or(LockAction::Neither, LockAction::Wait);
-            return (action, Some(verdict.reason));
+            return (action, Some(verdict.clone()));
         }
-        if accepted.is_none() && peers.paired_computers != Some(0) {
+        if accepted.is_none()
+            && peers.paired_computers != Some(0)
+            && !history.proves_descent(newest, None, own)
+        {
             return (LockAction::Neither, None);
         }
     }
@@ -104,16 +215,27 @@ fn assess_history(
         if !reports.vouches(peers) {
             return (
                 LockAction::Neither,
-                Some(LockVerdictReason::KnownIdOtherHalves),
+                contradiction
+                    .is_none()
+                    .then(|| verdict_for(newest, LockVerdictReason::KnownIdOtherHalves)),
             );
         }
         // A peer report matching these halves allows confirmation, not automatic
         // acceptance, even when the entry has a signed link.
         false
     } else if let Some(accepted) = accepted {
-        (newest.recovery_key_id() == accepted.recovery_key_id()
-            && newest.halves() == accepted.halves())
-            || history.proves_descent(newest, accepted)
+        let trusted = contradiction.is_none().then_some(accepted);
+        let proves_descent = history.proves_descent(newest, trusted, own);
+        if !proves_descent && contradiction.is_some() && !reports.vouches(peers) {
+            return (LockAction::Neither, None);
+        }
+        proves_descent
+            || trusted.is_some_and(|accepted| {
+                newest.recovery_key_id() == accepted.recovery_key_id()
+                    && newest.halves() == accepted.halves()
+            })
+    } else if history.proves_descent(newest, None, own) {
+        true
     } else {
         !reports.differs_id
     };
@@ -122,7 +244,7 @@ fn assess_history(
     } else {
         (
             LockAction::Wait(newest.entry().clone()),
-            Some(LockVerdictReason::EntryWaits),
+            Some(verdict_for(newest, LockVerdictReason::EntryWaits)),
         )
     }
 }
@@ -138,11 +260,15 @@ pub fn check_lock_confirmation_entry(
 ) -> Result<VerifiedLockEntry, InvalidLockEntry> {
     let entry = entry.validate(account_id)?;
     let accepted = verified_accepted(account_id, Some(row))?;
-    let matches = if let Some(matches) = matches_own_key(&entry, own_key)? {
+    let own = own_key.map(OwnLockKey::new).transpose()?;
+    let matches = if let Some(matches) = own.as_ref().and_then(|own| own.matches(&entry)) {
         matches
     } else {
         let reports = PeerReports::for_entry(&entry, peers);
-        !reports.needs_vouch(&entry, accepted.as_ref()) || reports.vouches(peers)
+        let (contradiction, _) =
+            accepted_contradiction(accepted.as_ref(), own.as_ref(), Some(row), peers);
+        (!reports.needs_vouch(&entry, accepted.as_ref()) && contradiction.is_none())
+            || reports.vouches(peers)
     };
     matches.then_some(entry).ok_or(InvalidLockEntry)
 }
@@ -159,14 +285,47 @@ fn verified_accepted(
         .transpose()
 }
 
-fn matches_own_key(
-    entry: &VerifiedLockEntry,
-    own_key: Option<&RecoveryKey>,
-) -> Result<Option<bool>, InvalidLockEntry> {
-    own_key
-        .filter(|key| recovery_key_id(key) == entry.recovery_key_id())
-        .map(|key| LockPublicHalves::derive(key).map(|halves| halves == *entry.halves()))
-        .transpose()
+fn accepted_contradiction(
+    accepted: Option<&VerifiedLockEntry>,
+    own: Option<&OwnLockKey<'_>>,
+    row: Option<&RecoveryLockRow>,
+    peers: &LockPeerSnapshot<'_>,
+) -> (Option<LockVerdictReason>, bool) {
+    let Some(accepted) = accepted else {
+        return (None, false);
+    };
+    let own_match = own.and_then(|own| own.matches(accepted));
+    if own_match == Some(true) {
+        return (None, false);
+    }
+    let peer = PeerReports::for_entry(accepted, peers).differs_halves
+        || (!peers.is_complete() && row.is_some_and(|row| row.peer_contradicts_accepted));
+    let reason = if own_match == Some(false) {
+        Some(LockVerdictReason::OwnKeyDiffers)
+    } else {
+        peer.then_some(LockVerdictReason::PeerDiffers)
+    };
+    (reason, peer)
+}
+
+struct OwnLockKey<'a> {
+    key: &'a RecoveryKey,
+    id: String,
+    halves: LockPublicHalves,
+}
+
+impl<'a> OwnLockKey<'a> {
+    fn new(key: &'a RecoveryKey) -> Result<Self, InvalidLockEntry> {
+        Ok(Self {
+            key,
+            id: recovery_key_id(key),
+            halves: LockPublicHalves::derive(key)?,
+        })
+    }
+
+    fn matches(&self, entry: &VerifiedLockEntry) -> Option<bool> {
+        (self.id == entry.recovery_key_id()).then(|| self.halves == *entry.halves())
+    }
 }
 
 #[derive(Default)]
@@ -237,7 +396,8 @@ impl UsableHistory {
     fn proves_descent<'a>(
         &'a self,
         mut entry: &'a VerifiedLockEntry,
-        accepted: &VerifiedLockEntry,
+        accepted: Option<&VerifiedLockEntry>,
+        own: Option<&OwnLockKey<'_>>,
     ) -> bool {
         // A walk that keeps going past the number of usable entries cannot reach
         // the accepted body. Do not rely on the order of the list to stop it.
@@ -245,7 +405,7 @@ impl UsableHistory {
             let Some(previous) = entry.link().previous_sha256 else {
                 return false;
             };
-            if previous == accepted.link().body_sha256 {
+            if let Some(accepted) = accepted.filter(|entry| entry.link().body_sha256 == previous) {
                 return entry.verify_previous(accepted);
             }
             let Some(&index) = self.by_digest.get(&previous) else {
@@ -255,9 +415,57 @@ impl UsableHistory {
             if !entry.verify_previous(parent) {
                 return false;
             }
+            if own.is_some_and(|own| own.matches(parent) == Some(true)) {
+                return true;
+            }
             entry = parent;
         }
         false
+    }
+
+    fn prepare_offer(
+        &self,
+        account_id: &str,
+        own: &OwnLockKey<'_>,
+        accepted: Option<&VerifiedLockEntry>,
+        row: Option<&RecoveryLockRow>,
+    ) -> Result<Option<LockEntry>, InvalidLockEntry> {
+        if self
+            .entries
+            .last()
+            .is_some_and(|newest| own.matches(newest) == Some(true))
+        {
+            return Ok(None);
+        }
+        if let Some(prepared) = row.and_then(|row| row.prepared.as_ref()) {
+            if let Ok(verified) = prepared.validate(account_id) {
+                if own.matches(&verified) == Some(true)
+                    && !self.by_digest.contains_key(&verified.link().body_sha256)
+                {
+                    // This may contain a signature made just before the old key was replaced.
+                    return Ok(Some(prepared.clone()));
+                }
+            }
+        }
+        let predecessors = accepted
+            .filter(|entry| entry.held_by(own.key))
+            .into_iter()
+            .chain(
+                self.entries
+                    .iter()
+                    .rev()
+                    .filter(|entry| own.matches(entry) == Some(true)),
+            );
+        for previous in predecessors.map(Some).chain(std::iter::once(None)) {
+            let entry = LockEntry::build(account_id, own.key, previous, previous.map(|_| own.key))?;
+            let digest = entry.validate(account_id)?.link().body_sha256;
+            // A reoffered body would be ignored at its new position. If the preferred
+            // link would repeat one, try extending the latest usable entry for our key.
+            if !self.by_digest.contains_key(&digest) {
+                return Ok(Some(entry));
+            }
+        }
+        Ok(None)
     }
 }
 

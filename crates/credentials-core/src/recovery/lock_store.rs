@@ -2,12 +2,17 @@
 
 use super::{append_audit_tx, EncryptedStore};
 use crate::audit::{AlarmReason, AuditOp, AuditRecord};
+use crate::recovery::lock_acceptance::{
+    plan_lock_sync, LockAction, LockPeerSnapshot, LockSyncInput, LockSyncPlan, LockSyncResult,
+};
+use crate::recovery::lock_coverage::open_recovery_files;
 use crate::recovery::lock_entry::VerifiedLockEntry;
 use crate::recovery::lock_file::{read_lock_file, write_lock_file, LockRead};
 use crate::recovery::lock_row::{
     delete_row_tx, read_row, remove_lock_files, write_row_tx, AcceptedLockEntry, LockSetActor,
     RecoveryLockError, RecoveryLockRow,
 };
+use crate::recovery::RecoveryKey;
 use crate::MasterKey;
 use claustrum_model::key::KeyId;
 use rusqlite::Transaction;
@@ -52,6 +57,53 @@ impl EncryptedStore {
         })
     }
 
+    /// Synchronize after admission, the account drop/check and the pending/own-key checks.
+    /// The caller holds the recovery change lock until the reply has been computed.
+    pub fn sync_recovery_lock(
+        &self,
+        data_dir: &Path,
+        input: LockSyncInput<'_>,
+        own_key: Option<&RecoveryKey>,
+        peers: &LockPeerSnapshot<'_>,
+    ) -> Result<LockSyncResult, RecoveryLockError> {
+        if !crate::valid_ulid(input.account_id) {
+            return Err(RecoveryLockError::InvalidState);
+        }
+        let old = self.repair_recovery_lock_row(data_dir, Some(input.account_id))?;
+        let plan = plan_lock_sync(&input, own_key, old.as_ref(), peers)
+            .map_err(|_| RecoveryLockError::InvalidState)?;
+        let row = if plan.action == LockAction::AcceptNewest {
+            let entry = plan
+                .newest
+                .as_ref()
+                .ok_or(RecoveryLockError::InvalidState)?;
+            self.commit_recovery_lock_with(
+                data_dir,
+                entry,
+                LockSetActor::Engram,
+                Some(&plan),
+                write_lock_file,
+            )?
+        } else {
+            let mut row = old.unwrap_or_else(|| RecoveryLockRow::new(input.account_id));
+            row.waiting = match &plan.action {
+                LockAction::Wait(entry) => Some(entry.clone()),
+                _ => None,
+            };
+            row.verdict.clone_from(&plan.verdict);
+            row.prepared.clone_from(&plan.prepared);
+            row.peer_contradicts_accepted = plan.peer_contradicts_accepted;
+            self.write_recovery_lock(&row)?;
+            row
+        };
+        let files = open_recovery_files(data_dir, self.key_id(), own_key, false, Some(&row));
+        Ok(LockSyncResult {
+            state: plan.state(files.lock.is_some()),
+            opens_with: files.opens_with(),
+            add: plan.add,
+        })
+    }
+
     /// Publish for a validated entry the caller has decided to accept. Do not call
     /// this for an entry that still needs a decision. Serialize recovery changes
     /// until any repair after a failed commit has also finished.
@@ -71,6 +123,18 @@ impl EncryptedStore {
         actor: LockSetActor<'_>,
         publish: impl FnOnce(&Path, &VerifiedLockEntry, &MasterKey) -> io::Result<[u8; 32]>,
     ) -> Result<(), RecoveryLockError> {
+        self.commit_recovery_lock_with(data_dir, entry, actor, None, publish)
+            .map(drop)
+    }
+
+    fn commit_recovery_lock_with(
+        &self,
+        data_dir: &Path,
+        entry: &VerifiedLockEntry,
+        actor: LockSetActor<'_>,
+        sync_plan: Option<&LockSyncPlan>,
+        publish: impl FnOnce(&Path, &VerifiedLockEntry, &MasterKey) -> io::Result<[u8; 32]>,
+    ) -> Result<RecoveryLockRow, RecoveryLockError> {
         let mut publishing = false;
         let result = self.fenced_recovery_lock(|tx| {
             let old = read_row(tx, &self.key)?;
@@ -106,6 +170,9 @@ impl EncryptedStore {
             row.waiting = None;
             row.verdict = None;
             row.peer_contradicts_accepted = false;
+            if let Some(plan) = sync_plan {
+                row.prepared.clone_from(&plan.prepared);
+            }
             if old.as_ref() != Some(&row) {
                 write_row_tx(tx, &self.key, &row)?;
             }
@@ -126,7 +193,7 @@ impl EncryptedStore {
                     },
                 )?;
             }
-            Ok(())
+            Ok(row)
         });
         if result.is_err() && publishing {
             // Read the committed state again. It, not the failed attempt, decides
@@ -139,22 +206,36 @@ impl EncryptedStore {
     /// Bring the lock files back into agreement with the committed row, without
     /// changing the decision about which recovery key can open the vault.
     pub fn repair_recovery_lock(&self, data_dir: &Path) -> Result<(), RecoveryLockError> {
+        self.repair_recovery_lock_row(data_dir, None).map(drop)
+    }
+
+    fn repair_recovery_lock_row(
+        &self,
+        data_dir: &Path,
+        account_id: Option<&str>,
+    ) -> Result<Option<RecoveryLockRow>, RecoveryLockError> {
         self.fenced_recovery_lock(|tx| {
             let Some(mut row) = read_row(tx, &self.key)? else {
-                return Ok(remove_lock_files(data_dir, true)?);
+                remove_lock_files(data_dir, true)?;
+                return Ok(None);
             };
+            if account_id.is_some_and(|id| id != row.account_id) {
+                return Err(RecoveryLockError::InvalidState);
+            }
             let Some(accepted) = row.accepted.as_mut() else {
-                return Ok(remove_lock_files(data_dir, true)?);
+                remove_lock_files(data_dir, true)?;
+                return Ok(Some(row));
             };
             remove_lock_files(data_dir, false)?;
             if matches_digest(data_dir, self.key_id(), &accepted.file_sha256)? {
-                return Ok(());
+                return Ok(Some(row));
             }
             let entry = accepted
                 .verified(&row.account_id)
                 .map_err(|_| RecoveryLockError::InvalidState)?;
             accepted.file_sha256 = write_lock_file(data_dir, &entry, &self.key)?;
-            write_row_tx(tx, &self.key, &row)
+            write_row_tx(tx, &self.key, &row)?;
+            Ok(Some(row))
         })
     }
 

@@ -10,6 +10,7 @@ pub(crate) mod earlier_key;
 mod export_file;
 mod heal;
 pub mod lock_acceptance;
+pub(crate) mod lock_coverage;
 pub mod lock_entry;
 pub mod lock_file;
 pub mod lock_row;

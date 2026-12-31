@@ -1,9 +1,12 @@
 use super::*;
 use crate::audit::AuditEntry;
-use crate::recovery::lock_entry::LockEntry;
+use crate::recovery::lock_acceptance::LockSyncState;
+use crate::recovery::lock_entry::{LockEntry, LockPublicHalves};
 use crate::recovery::lock_file::LockFile;
 use crate::recovery::lock_row::{LockVerdict, LockVerdictReason};
-use crate::recovery::{recovery_key_id, write_wrap_file, RecoveryKey};
+use crate::recovery::{
+    recovery_key_id, write_wrap_file, RecoveryChange, RecoveryChangeActor, RecoveryKey,
+};
 use crate::test_support::{open_ready_sqlite, TestTempDir};
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use std::{
@@ -118,6 +121,234 @@ fn lock_audits(store: &EncryptedStore) -> Vec<AuditEntry> {
         .into_iter()
         .filter(|entry| entry.op == "recovery_lock_set")
         .collect()
+}
+
+fn sync_input<'a>(
+    entries: &'a [LockEntry],
+    copy: Option<&'a str>,
+    can_add: bool,
+) -> LockSyncInput<'a> {
+    LockSyncInput {
+        account_id: ACCOUNT,
+        entries,
+        copy_recovery_key_id: copy,
+        can_add,
+    }
+}
+
+#[test]
+fn lock_sync_accepts_before_reporting_copy_mismatch_and_repairs_without_a_new_audit() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (own, _) = entry(111);
+    let (recovery, remote) = entry(112);
+    write_wrap_file(fixture.path(), &own, &fixture.key).unwrap();
+    let history = std::slice::from_ref(remote.entry());
+    let peers = LockPeerSnapshot {
+        paired_computers: Some(0),
+        complete: true,
+        peers: &[],
+    };
+    let own_id = recovery_key_id(&own);
+    let expected_ids = vec![own_id.clone(), recovery_key_id(&recovery)];
+    let sync = |history, copy| {
+        store
+            .sync_recovery_lock(
+                fixture.path(),
+                sync_input(history, copy, false),
+                Some(&own),
+                &peers,
+            )
+            .unwrap()
+    };
+    let first = sync(history, Some(&own_id));
+    assert_eq!(first.state, LockSyncState::Waiting);
+    assert_eq!(first.opens_with, expected_ids);
+    assert!(first.add.is_none());
+    let covered = sync(history, None);
+    assert_eq!(covered.state, LockSyncState::Covered);
+    let path = fixture.lock_path();
+    let original = fs::read(&path).unwrap();
+    let row = store.read_recovery_lock().unwrap().unwrap();
+    assert_eq!(sync(history, None), covered);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(store.read_recovery_lock().unwrap().as_ref(), Some(&row));
+
+    let empty = sync(&[], None);
+    assert_eq!(empty.state, LockSyncState::Waiting);
+    assert_eq!(empty.opens_with, expected_ids);
+    assert_eq!(
+        store.read_recovery_lock().unwrap().unwrap().accepted,
+        row.accepted
+    );
+    let mut damaged = original;
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&path, &damaged).unwrap();
+    let files = open_recovery_files(
+        fixture.path(),
+        fixture.key.key_id(),
+        Some(&own),
+        false,
+        Some(&row),
+    );
+    assert_eq!(files.opens_with().as_slice(), std::slice::from_ref(&own_id));
+    assert_eq!(sync(history, None), covered);
+    fixture.assert_opens(&store, &recovery);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(sync(history, None), covered);
+    fixture.assert_opens(&store, &recovery);
+    assert_eq!(lock_audits(&store).len(), 1);
+}
+
+#[test]
+fn lock_sync_keeps_contradicted_files_but_does_not_count_them() {
+    use crate::recovery::lock_acceptance::LockPeer;
+
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (key, entry) = entry(113);
+    let id = recovery_key_id(&key);
+    store
+        .accept_recovery_lock(fixture.path(), &entry, LockSetActor::Engram)
+        .unwrap();
+    let bytes = fs::read(fixture.lock_path()).unwrap();
+    let other_digest = LockPublicHalves::derive(&RecoveryKey::new([114; 32]))
+        .unwrap()
+        .halves_sha256();
+    let peers = [LockPeer {
+        recovery_key_id: Some(&id),
+        halves_sha256: Some(&other_digest),
+    }];
+    let ready = LockPeerSnapshot {
+        paired_computers: Some(1),
+        complete: true,
+        peers: &peers,
+    };
+    let history = std::slice::from_ref(entry.entry());
+    let wrong = store
+        .sync_recovery_lock(
+            fixture.path(),
+            sync_input(history, None, false),
+            None,
+            &ready,
+        )
+        .unwrap();
+    assert_eq!(wrong.state, LockSyncState::WrongEntry);
+    assert!(wrong.opens_with.is_empty());
+    assert_eq!(fs::read(fixture.lock_path()).unwrap(), bytes);
+    assert_eq!(
+        store
+            .read_recovery_lock()
+            .unwrap()
+            .unwrap()
+            .accepted
+            .unwrap()
+            .entry,
+        *entry.entry()
+    );
+    drop(store);
+
+    let store = fixture.open();
+    let partial = LockPeerSnapshot::default();
+    assert_eq!(
+        store
+            .sync_recovery_lock(fixture.path(), sync_input(&[], None, false), None, &partial)
+            .unwrap(),
+        wrong
+    );
+    write_wrap_file(fixture.path(), &key, &fixture.key).unwrap();
+    let result = store
+        .sync_recovery_lock(
+            fixture.path(),
+            sync_input(history, None, false),
+            Some(&key),
+            &ready,
+        )
+        .unwrap();
+    assert_eq!(result.state, LockSyncState::Covered);
+    assert_eq!(result.opens_with, [id]);
+    assert_eq!(fs::read(fixture.lock_path()).unwrap(), bytes);
+    assert_eq!(lock_audits(&store).len(), 1);
+}
+
+#[test]
+fn lock_sync_saves_the_rotation_signature_until_both_offer_gates_fit() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (a_key, a) = entry(115);
+    let b_key = RecoveryKey::new([116; 32]);
+    let c_key = RecoveryKey::new([117; 32]);
+    let history = std::slice::from_ref(a.entry());
+    let a_id = recovery_key_id(&a_key);
+    let b_id = recovery_key_id(&b_key);
+    let c_id = recovery_key_id(&c_key);
+    let peers = LockPeerSnapshot {
+        paired_computers: Some(0),
+        complete: true,
+        peers: &[],
+    };
+    let keep = |change, key| {
+        store.stage_recovery_key(change, key).unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::Vault)
+            .unwrap();
+    };
+    let sync = |own, history, copy, can_add| {
+        store
+            .sync_recovery_lock(
+                fixture.path(),
+                sync_input(history, copy, can_add),
+                Some(own),
+                &peers,
+            )
+            .unwrap()
+    };
+    let prepared = || store.read_recovery_lock().unwrap().unwrap().prepared;
+
+    keep(RecoveryChange::Created, &a_key);
+    assert_eq!(
+        sync(&a_key, history, Some(&a_id), false).state,
+        LockSyncState::Covered
+    );
+    keep(RecoveryChange::Replaced, &b_key);
+    let signed = prepared().unwrap();
+    assert!(signed.validate(ACCOUNT).unwrap().verify_previous(&a));
+    for (copy, can_add) in [
+        (Some(b_id.as_str()), false),
+        (Some(a_id.as_str()), true),
+        (None, true),
+    ] {
+        assert!(sync(&b_key, history, copy, can_add).add.is_none());
+        assert_eq!(prepared().as_ref(), Some(&signed));
+    }
+    let (_, noise) = entry(118);
+    let unrelated = [a.entry().clone(), noise.entry().clone()];
+    assert!(sync(&b_key, &unrelated, Some(&b_id), false).add.is_none());
+    assert_eq!(prepared().as_ref(), Some(&signed));
+    assert_eq!(
+        sync(&b_key, &unrelated, Some(&b_id), true).add.as_ref(),
+        Some(&signed)
+    );
+
+    keep(RecoveryChange::Imported, &a_key);
+    assert!(prepared().is_none());
+    assert!(sync(&a_key, history, Some(&a_id), true).add.is_none());
+    keep(RecoveryChange::Replaced, &b_key);
+    assert!(sync(&b_key, history, Some(&b_id), false).add.is_none());
+    keep(RecoveryChange::Replaced, &c_key);
+    assert!(sync(&c_key, history, Some(&c_id), false).add.is_none());
+    let offer = sync(&c_key, history, Some(&c_id), true).add.unwrap();
+    assert_ne!(offer, signed);
+    let replacement = offer.validate(ACCOUNT).unwrap();
+    assert_eq!(replacement.recovery_key_id(), c_id);
+    assert_eq!(replacement.link().previous_sha256, None);
+    assert_eq!(prepared().as_ref(), Some(&offer));
+    let published = [a.entry().clone(), offer];
+    let result = sync(&c_key, &published, Some(&c_id), true);
+    assert_eq!(result.state, LockSyncState::Covered);
+    assert!(result.add.is_none());
+    assert!(prepared().is_none());
+    assert_eq!(lock_audits(&store).len(), 2);
 }
 
 fn assert_unchanged_files(files: [(PathBuf, Vec<u8>); 2]) {

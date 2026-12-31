@@ -53,7 +53,18 @@ fn decide(
     row: Option<&RecoveryLockRow>,
     peers: &LockPeerSnapshot<'_>,
 ) -> LockSyncPlan {
-    plan_lock_sync(ACCOUNT, history, own, row, peers).unwrap()
+    plan_lock_sync(
+        &LockSyncInput {
+            account_id: ACCOUNT,
+            entries: history,
+            copy_recovery_key_id: None,
+            can_add: false,
+        },
+        own,
+        row,
+        peers,
+    )
+    .unwrap()
 }
 
 fn assert_accepts(plan: LockSyncPlan, entry: &LockEntry) {
@@ -235,6 +246,42 @@ fn demands_both_signatures_on_the_path_but_not_before_the_accepted_entry() {
 }
 
 #[test]
+fn a_bad_previous_signature_in_the_middle_of_a_chain_makes_the_tip_wait() {
+    let (a_key, b_key, c_key, d_key) = (key(120), key(121), key(122), key(123));
+    let a = root(&a_key);
+    let b = child(&b_key, &a, &a_key);
+    let c = child(&c_key, &b, &b_key);
+    let d = child(&d_key, &c, &c_key);
+    let row = accepted(&a);
+    let broken_c = change_envelope(
+        &c,
+        "previous_signature_b64url",
+        json!(URL_SAFE_NO_PAD.encode([0; 64])),
+    );
+    assert!(broken_c.validate(ACCOUNT).is_ok());
+    assert_accepts(
+        decide(&[b.clone(), c, d.clone()], None, Some(&row), &no_peers()),
+        &d,
+    );
+    assert_waits(
+        decide(&[b, broken_c, d.clone()], None, Some(&row), &no_peers()),
+        &d,
+    );
+}
+
+#[test]
+fn rejects_a_row_from_another_account_even_without_an_accepted_entry() {
+    let input = LockSyncInput {
+        account_id: ACCOUNT,
+        entries: &[],
+        copy_recovery_key_id: None,
+        can_add: false,
+    };
+    let row = RecoveryLockRow::new(FOREIGN_ACCOUNT);
+    assert!(plan_lock_sync(&input, None, Some(&row), &no_peers()).is_err());
+}
+
+#[test]
 fn accepts_the_kept_body_or_equal_halves_but_does_not_follow_a_cut_or_fork() {
     let (a_key, b_key, c_key) = (key(81), key(82), key(83));
     let a = root(&a_key);
@@ -322,14 +369,25 @@ fn a_familiar_id_with_other_halves_needs_an_unopposed_voucher_to_wait() {
     ];
     let row = accepted(&wrong);
     let history = [right.clone()];
-    for peers in [
-        no_peers(),
-        snapshot(&reports[..1], false),
-        snapshot(&reports, true),
-    ] {
+    for peers in [no_peers(), snapshot(&reports[1..], true)] {
         let plan = decide(&history, None, Some(&row), &peers);
         assert_eq!(plan.action, LockAction::Neither);
         assert_verdict(&plan, LockVerdictReason::KnownIdOtherHalves);
+        assert!(check_lock_confirmation_entry(ACCOUNT, &right, None, &row, &peers).is_err());
+    }
+
+    for peers in [snapshot(&reports[..1], false), snapshot(&reports, true)] {
+        let plan = decide(&history, None, Some(&row), &peers);
+        assert_eq!(plan.action, LockAction::Neither);
+        assert_eq!(plan.state(true), LockSyncState::WrongEntry);
+        assert!(plan.peer_contradicts_accepted);
+        assert_eq!(
+            plan.verdict,
+            Some(verdict_for(
+                &wrong.validate(ACCOUNT).unwrap(),
+                LockVerdictReason::PeerDiffers
+            ))
+        );
         assert!(check_lock_confirmation_entry(ACCOUNT, &right, None, &row, &peers).is_err());
     }
 
@@ -458,4 +516,158 @@ fn an_incomplete_snapshot_cannot_turn_a_known_conflict_into_acceptance() {
         decide(history, None, Some(&row), &snapshot(&no_report, true)),
         &b,
     );
+}
+
+#[test]
+fn a_contradicted_entry_is_not_an_anchor_and_only_a_vouched_entry_can_wait() {
+    let (a_key, b_key, correct) = (key(97), key(98), key(99));
+    let a = root(&a_key);
+    let b = child(&b_key, &a, &a_key);
+    let a_id = recovery_key_id(&a_key);
+    let b_id = recovery_key_id(&b_key);
+    let other_digest = LockPublicHalves::derive(&correct).unwrap().halves_sha256();
+    let b_digest = LockPublicHalves::derive(&b_key).unwrap().halves_sha256();
+    let reports = [
+        LockPeer {
+            recovery_key_id: Some(&a_id),
+            halves_sha256: Some(&other_digest),
+        },
+        LockPeer {
+            recovery_key_id: Some(&b_id),
+            halves_sha256: Some(&b_digest),
+        },
+    ];
+    let history = std::slice::from_ref(&b);
+    let mut row = accepted(&a);
+    let opposed = snapshot(&reports[..1], true);
+    let plan = decide(history, None, Some(&row), &opposed);
+    assert_eq!(plan.action, LockAction::Neither);
+    assert_eq!(plan.state(true), LockSyncState::WrongEntry);
+    assert!(plan.peer_contradicts_accepted);
+    assert!(check_lock_confirmation_entry(ACCOUNT, &b, None, &row, &opposed).is_err());
+
+    let c = root(&b_key);
+    let unlinked = std::slice::from_ref(&c);
+    let ordinary_wait = decide(unlinked, None, Some(&row), &no_peers());
+    assert_eq!(ordinary_wait.action, LockAction::Wait(c.clone()));
+    row.waiting = Some(c.clone());
+    row.verdict = ordinary_wait.verdict;
+    let new_partial_report = snapshot(&reports[..1], false);
+    let retained = decide(unlinked, None, Some(&row), &new_partial_report);
+    assert_eq!(retained.action, LockAction::Wait(c.clone()));
+    assert_eq!(retained.verdict, row.verdict);
+    assert!(retained.peer_contradicts_accepted);
+    assert!(check_lock_confirmation_entry(ACCOUNT, &c, None, &row, &new_partial_report).is_err());
+
+    let vouched = snapshot(&reports, true);
+    let wait = decide(history, None, Some(&row), &vouched);
+    assert_eq!(wait.state(true), LockSyncState::NeedsPerson);
+    assert_eq!(wait.action, LockAction::Wait(b.clone()));
+    assert!(wait.peer_contradicts_accepted);
+    row.peer_contradicts_accepted = true;
+    row.waiting = Some(b.clone());
+    row.verdict = wait.verdict;
+    let partial = snapshot(&reports[1..], false);
+    assert!(check_lock_confirmation_entry(ACCOUNT, &b, None, &row, &partial).is_err());
+    assert!(check_lock_confirmation_entry(ACCOUNT, &b, None, &row, &vouched).is_ok());
+    let resumed = decide(history, None, Some(&row), &partial);
+    assert_eq!(resumed.action, LockAction::Wait(b));
+    assert_eq!(resumed.verdict, row.verdict);
+    assert!(resumed.peer_contradicts_accepted);
+    for history in [std::slice::from_ref(&a), &[]] {
+        let next = decide(history, None, Some(&row), &partial);
+        assert_eq!(next.action, LockAction::Neither);
+        assert_eq!(next.state(true), LockSyncState::WrongEntry);
+        assert!(next.peer_contradicts_accepted);
+    }
+    let own = decide(std::slice::from_ref(&a), Some(&a_key), Some(&row), &opposed);
+    assert!(!own.peer_contradicts_accepted);
+    assert_accepts(own, &a);
+}
+
+#[test]
+fn a_link_to_the_own_key_can_replace_a_bad_accepted_anchor() {
+    let (own, impostor, newer) = (key(100), key(101), key(102));
+    let wrong = change_body(
+        &root(&impostor),
+        &impostor,
+        "recovery_key_id",
+        json!(recovery_key_id(&own)),
+    );
+    let row = accepted(&wrong);
+    let right = root(&own);
+    for newest in [root(&newer), child(&newer, &wrong, &impostor)] {
+        let plan = decide(
+            &[right.clone(), newest],
+            Some(&own),
+            Some(&row),
+            &no_peers(),
+        );
+        assert_eq!(plan.action, LockAction::Neither);
+        assert_eq!(plan.state(true), LockSyncState::WrongEntry);
+        assert_eq!(
+            plan.verdict,
+            Some(verdict_for(
+                &wrong.validate(ACCOUNT).unwrap(),
+                LockVerdictReason::OwnKeyDiffers
+            ))
+        );
+    }
+    let next = child(&newer, &right, &own);
+    assert_accepts(
+        decide(&[right, next.clone()], Some(&own), Some(&row), &no_peers()),
+        &next,
+    );
+}
+
+#[test]
+fn each_foreign_tip_gets_a_new_offer_linked_to_the_kept_key() {
+    let own = key(103);
+    let own_id = recovery_key_id(&own);
+    let right = root(&own);
+    let mut row = accepted(&right);
+    let mut history = vec![right.clone()];
+    let mut previous = right.validate(ACCOUNT).unwrap();
+    for foreign in 104..107 {
+        history.push(root(&key(foreign)));
+        let input = LockSyncInput {
+            account_id: ACCOUNT,
+            entries: &history,
+            copy_recovery_key_id: Some(&own_id),
+            can_add: true,
+        };
+        let plan = plan_lock_sync(&input, Some(&own), Some(&row), &no_peers()).unwrap();
+        assert_eq!(plan.state(true), LockSyncState::NeedsPerson);
+        let offer = plan.add.unwrap();
+        assert!(!history
+            .iter()
+            .any(|entry| entry.body_bytes() == offer.body_bytes()));
+        let verified = offer.validate(ACCOUNT).unwrap();
+        assert!(verified.verify_previous(&previous));
+        previous = verified;
+        row.prepared = plan.prepared;
+        history.push(offer.clone());
+        assert_accepts(decide(&history, None, Some(&row), &no_peers()), &offer);
+    }
+}
+
+#[test]
+fn usable_history_and_file_availability_determine_coverage_independently_of_offers() {
+    let own = key(107);
+    let id = recovery_key_id(&own);
+    let entry = root(&own);
+    let plan = decide(std::slice::from_ref(&entry), Some(&own), None, &no_peers());
+    assert_eq!(plan.state(true), LockSyncState::Covered);
+    assert_eq!(plan.state(false), LockSyncState::Waiting);
+
+    let rubbish = [change_envelope(&entry, "signature_b64url", json!(""))];
+    let input = LockSyncInput {
+        account_id: ACCOUNT,
+        entries: &rubbish,
+        copy_recovery_key_id: Some(&id),
+        can_add: true,
+    };
+    let plan = plan_lock_sync(&input, Some(&own), None, &no_peers()).unwrap();
+    assert_eq!(plan.state(false), LockSyncState::Waiting);
+    assert_eq!(plan.add, Some(entry));
 }

@@ -1681,6 +1681,7 @@ fn help_verb(verb: &str) -> String {
         "recover"
             | "recovery-key"
             | "recovery-key create"
+            | "recovery-key cover"
             | "recovery-key export"
             | "recovery-key import"
             | "recovery-key passkey-file"

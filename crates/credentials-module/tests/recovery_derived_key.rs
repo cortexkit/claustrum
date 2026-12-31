@@ -3,6 +3,8 @@
 mod common;
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[path = "support/recovery_lock_cover_cli.rs"]
+mod recovery_lock_cover_cli;
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
 
@@ -383,13 +385,29 @@ impl Daemon {
     }
 
     async fn lock_question(&mut self, route: Route, pair: &Value) -> u64 {
+        self.lock_question_for(
+            route,
+            pair,
+            json!({"method":LOCK_CONFIRM, "params":pair}),
+            true,
+        )
+        .await
+    }
+
+    async fn lock_question_for(
+        &mut self,
+        route: Route,
+        pair: &Value,
+        request: Value,
+        desktop: bool,
+    ) -> u64 {
         let request = Frame::build(
             FrameType::Request,
             Flags::new(false, Priority::Interactive, false),
             route.channel,
             route.epoch,
             LOCK_QUESTION_CORR,
-            serde_json::to_vec(&json!({"method":LOCK_CONFIRM, "params":pair})).unwrap(),
+            serde_json::to_vec(&request).unwrap(),
         )
         .unwrap();
         write_frame(&mut self.peer, &request).await.unwrap();
@@ -402,16 +420,44 @@ impl Daemon {
         );
         assert_eq!((prompt.header.channel, prompt.header.epoch), (0, 0));
         let id = pair["recovery_key_id"].as_str().unwrap();
+        let mut expected = json!({
+            "op":"operator.confirm",
+            "summary":format!("Let your account's recovery key ({id}) open this computer's backup, too?"),
+            "route_channel":route.channel, "route_epoch":route.epoch,
+        });
+        if desktop {
+            expected["answer_at"] = json!("this_computer");
+        }
         assert_eq!(
             serde_json::from_slice::<Value>(&prompt.body).unwrap(),
-            json!({
-                "op":"operator.confirm",
-                "summary":format!("Let your account's recovery key ({id}) open this computer's backup, too?"),
-                "route_channel":route.channel, "route_epoch":route.epoch,
-                "answer_at":"this_computer",
-            })
+            expected
         );
         prompt.header.corr
+    }
+
+    async fn signed_admin(&mut self, route: Route, vault: &Vault, op: &Value) -> Value {
+        use credentials_core::{
+            admin_auth::{AdminMacKey, TranscriptParts},
+            enrollment::decode_lower_hex_32,
+        };
+
+        let challenge = self
+            .call_body(route, json!({"method":"admin.challenge"}))
+            .await;
+        let challenge = &serde_json::from_slice::<Value>(&challenge).unwrap()["result"];
+        let nonce = decode_lower_hex_32(challenge["nonce_hex"].as_str().unwrap()).unwrap();
+        let vault_id = decode_lower_hex_32(challenge["vault_id_hex"].as_str().unwrap()).unwrap();
+        let key = vault.master();
+        assert_eq!(challenge["key_id_hex"], key.key_id().to_hex());
+        let op_body = op.to_string();
+        let tag = AdminMacKey::derive(&key).sign(&TranscriptParts {
+            vault_id: &vault_id,
+            key_id: key.key_id(),
+            nonce: &nonce,
+            op_body: op_body.as_bytes(),
+        });
+        let tag_hex: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+        json!({"method":"admin.op", "params":{"op_body":op_body, "tag_hex":tag_hex}})
     }
 
     async fn answer_lock_question(
@@ -569,6 +615,136 @@ impl Vault {
 
 fn lock_entry(account: &str, key: &RecoveryKey) -> Value {
     json!(recovery::lock_entry::LockEntry::build(account, key, None, None).unwrap())
+}
+
+fn lock_confirm_admin(pair: &Value) -> Value {
+    json!({
+        "op":"admin.recovery_lock_confirm", "v":1,
+        "recovery_key_id":pair["recovery_key_id"], "entry_sha256":pair["entry_sha256"],
+    })
+}
+
+fn foreign_lock_halves(claimed_id: &str, key: &RecoveryKey) -> Value {
+    use base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine as _,
+    };
+    use credentials_core::{enrollment::decode_lower_hex_32, signing};
+
+    let entry = recovery::lock_entry::LockEntry::build(LOCK_ACCOUNT, key, None, None).unwrap();
+    let mut body: Value = serde_json::from_slice(&entry.body_bytes()).unwrap();
+    let pem = credentials_core::test_support::secret_page::ed25519_pem([0x45; 32]);
+    let public = signing::public_key_ed25519(&pem).unwrap().public_key_hex;
+    body["sign_ed25519"] = json!(URL_SAFE_NO_PAD.encode(decode_lower_hex_32(&public).unwrap()));
+    body["recovery_key_id"] = json!(claimed_id);
+    // The test body has only ASCII strings and null, so sorted compact JSON is canonical.
+    let body = serde_json::to_vec(&body).unwrap();
+    let input = [b"claustrum/recovery-lock/v1\0".as_slice(), &body].concat();
+    let signature = signing::sign_ed25519(&pem, &input).unwrap();
+    let signature = STANDARD.decode(signature.signature_b64).unwrap();
+    json!({
+        "body_b64url":URL_SAFE_NO_PAD.encode(body),
+        "signature_b64url":URL_SAFE_NO_PAD.encode(signature),
+        "previous_signature_b64url":null,
+    })
+}
+
+fn coverage_members(mut status: Value) -> Value {
+    status.as_object_mut().unwrap().retain(|member, _| {
+        matches!(
+            member.as_str(),
+            "recovery_opens_with" | "recovery_lock" | "recovery_lock_waiting"
+        )
+    });
+    status
+}
+
+#[tokio::test]
+async fn recovery_lock_wire_samples_match_the_live_daemon() {
+    let vault = Vault::new("lock-wire-samples");
+    let own = RecoveryKey::new([0x42; 32]);
+    let other = RecoveryKey::new([0x43; 32]);
+    let own_id = recovery::recovery_key_id(&own);
+    let other_id = recovery::recovery_key_id(&other);
+    vault.keep(&own);
+    vault.sign_in(LOCK_ACCOUNT);
+    let mut daemon = vault.start().await;
+    let engram = daemon.engram().await;
+    let desktop = daemon.desktop(8).await;
+    let direct = daemon.bind(9, Principal::Direct, None).await;
+    let mut sync_samples = Vec::new();
+    for (state, entries, can_add) in [
+        ("waiting", vec![], false),
+        ("waiting", vec![], true),
+        ("covered", vec![lock_entry(LOCK_ACCOUNT, &own)], false),
+        (
+            "wrong_entry",
+            vec![foreign_lock_halves(&own_id, &other)],
+            false,
+        ),
+        (
+            "needs_person",
+            vec![lock_entry(LOCK_ACCOUNT, &other)],
+            false,
+        ),
+    ] {
+        let mut params = lock_params(LOCK_ACCOUNT, entries);
+        let mut expected = json!({"result":{"state":state,"opens_with":[own_id]}});
+        if can_add {
+            params["can_add"] = json!(true);
+            params["copy_recovery_key_id"] = json!(own_id);
+            expected["result"]["add"] = lock_entry(LOCK_ACCOUNT, &own);
+        }
+        let reply = daemon.sync_lock(engram, params.clone()).await;
+        assert_eq!(reply, expected);
+        let status = coverage_members(daemon.lock_status(desktop).await);
+        let admin = daemon
+            .signed_admin(direct, &vault, &json!({"op":"admin.status","v":1}))
+            .await;
+        let bytes = daemon.call_body(direct, admin).await;
+        let admin = &serde_json::from_slice::<Value>(&bytes).unwrap()["result"];
+        assert_eq!(status, coverage_members(admin.clone()));
+        sync_samples.push(json!({
+            "request":{"method":"recovery.lock_sync","params":params},
+            "response":reply, "status":status,
+        }));
+    }
+    let pair = sync_samples.last().unwrap()["status"]["recovery_lock_waiting"].clone();
+    assert_eq!(pair["recovery_key_id"], other_id);
+    let op = lock_confirm_admin(&pair);
+    let admin = daemon.signed_admin(direct, &vault, &op).await;
+    let prompt = daemon.lock_question_for(direct, &pair, admin, false).await;
+    let response = daemon
+        .answer_lock_question(direct, prompt, FrameType::Response, yes_here())
+        .await;
+    assert_eq!(response, json!({"result":{"recovery_key_id":other_id}}));
+    let status = coverage_members(daemon.lock_status(desktop).await);
+    assert_eq!(status, json!({"recovery_opens_with":[own_id,other_id]}));
+    daemon.finish().await;
+
+    let samples = json!({
+        "recovery.lock_sync":sync_samples,
+        "admin.recovery_lock_confirm":{"op_body":op,"response":response,"status":status},
+    });
+    let mut bytes = serde_json::to_vec_pretty(&samples).unwrap();
+    bytes.push(b'\n');
+    let sums = format!("{:x}  samples.json\n", Sha256::digest(&bytes));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-lock-v1");
+    for (file, output) in [
+        ("samples.json", bytes.as_slice()),
+        ("SHA256SUMS", sums.as_bytes()),
+    ] {
+        let path = dir.join(file);
+        if std::env::var("CK_EMIT_RECOVERY_LOCK_FIXTURES").as_deref() == Ok("1") {
+            fs::write(&path, output).unwrap();
+        } else {
+            assert_eq!(
+                fs::read(path).unwrap(),
+                output,
+                "fixture bytes changed: {file}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

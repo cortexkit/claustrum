@@ -317,6 +317,38 @@ pub(super) fn commit_recovery_password_file(
     ))
 }
 
+pub(super) fn confirm_recovery_lock(
+    config: &ResolverConfig,
+    custody: &resolver::Custody,
+    conn_path: &std::path::Path,
+    recovery_key_id: &str,
+    entry_sha256: &str,
+) -> RouteCommit {
+    if let Err(error) = custody.recheck(&config.data_dir) {
+        return signing_key_failure(error);
+    }
+    let request = PreparedOp {
+        bytes: Secret::new(
+            json!({
+                "op": "admin.recovery_lock_confirm", "v": 1,
+                "recovery_key_id": recovery_key_id, "entry_sha256": entry_sha256,
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+        preview: None,
+        timeout: APPROVAL_RPC_MAX_WAIT,
+    };
+    run_async(commit_prepared(
+        &config.data_dir,
+        conn_path,
+        Ok(request),
+        None,
+        &mut None,
+        |key_id| resolve_signing_key(config, custody, key_id),
+    ))
+}
+
 fn recovery_approval_wait(op: &AdminOpBody) -> bool {
     matches!(
         op,

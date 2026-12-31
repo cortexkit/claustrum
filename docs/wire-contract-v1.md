@@ -13264,6 +13264,23 @@ app-readable cause may be added under `error.detail.causes`.
 | `approval_unavailable` | `transient` | The vault could not ask for or verify the answer on this computer. |
 | `store_error` | `transient` | The vault could not read or update its store or recovery lock files. |
 
+`ck auth recovery-key cover` reads the waiting pair from the running vault's
+`admin.status`. It sends the closed body below through `admin.challenge` and
+`admin.op`, with the usual master-key proof on a direct route. It is not available
+through the unsigned operator admin surface or offline.
+
+```json
+{"op":"admin.recovery_lock_confirm","v":1,"recovery_key_id":"…","entry_sha256":"…"}
+```
+
+The terminal uses the same question, at every safety level, and the same checks
+and success body as the desktop. The audit actor is `route-admin`. The operation
+refusals are the ones in the table above. The admin carrier also has its usual
+transport refusals for admission, challenge and proof failures.
+
+Pinned request, reply and status samples:
+[recovery-lock-v1](../crates/credentials-module/tests/fixtures/recovery-lock-v1/).
+
 ### Entering and using a recovery key for restore
 
 `recovery.restore_key_enter` is a `Mutate` operation on an unscoped, direct
@@ -13704,6 +13721,14 @@ recovery import or discard.
 | `fleet_recovery_key_id` | 32 lowercase hex characters when the verified peers agree on a key id, or `null`. |
 | `fleet_recovery_key_conflict` | Boolean: verified peers report different key ids. |
 | `vault_opened_at_ms` | Unix milliseconds when this daemon opened its store; stable until the vault reopens. |
+
+The three recovery coverage members (`recovery_opens_with`, `recovery_lock`, and
+`recovery_lock_waiting`) are also present under the same names in `admin.status`
+and `ck auth status --json`. A closed vault checks its recovery files structurally
+and omits the verdict and waiting pair because it cannot verify the stored row.
+An open vault lists only usable recovery files. An unfinished change excludes
+the kept key's own wrap from the list, but does not exclude a usable lock file.
+These members do not change the meaning of `recovery_wrap`.
 
 Both file times are read from the same snapshot. They record that a file was
 sealed for the kept key, not that it was saved. The desktop's `recovery_key_id`

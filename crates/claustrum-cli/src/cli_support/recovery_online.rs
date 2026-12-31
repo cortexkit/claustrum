@@ -59,6 +59,14 @@ impl Vault {
         let conn = resolve_subc_connection(globals, explicit).ok_or(CliError::DaemonRunning {
             route_path_exists: true,
         })?;
+        Self::with_connection(data_dir, globals, conn)
+    }
+
+    fn with_connection(
+        data_dir: PathBuf,
+        globals: &ParsedOptions,
+        conn: PathBuf,
+    ) -> Result<Self, CliError> {
         let key_path = globals.optional("--key-path").map(PathBuf::from);
         let custody = crate::custody_for(&data_dir);
         let source = custody
@@ -69,6 +77,40 @@ impl Vault {
             config: ResolverConfig { data_dir, source },
             custody,
         })
+    }
+
+    pub(super) fn cover(
+        data_dir: PathBuf,
+        explicit: bool,
+        globals: &ParsedOptions,
+    ) -> Result<(), CliError> {
+        let conn = resolve_subc_connection(globals, explicit).ok_or_else(cover_needs_vault)?;
+        let vault = Self::with_connection(data_dir, globals, conn)?;
+        let status = cover_reply(vault.send(&AdminOpBody::Status {
+            v: ADMIN_OP_SCHEMA_V1,
+        }))?;
+        let Some(pair) = status.get("recovery_lock_waiting") else {
+            return Err(CliError::LocalFailure(
+                "No recovery key is waiting for your approval.".into(),
+            ));
+        };
+        let id = checked_id(&pair["recovery_key_id"]).ok_or_else(cover_invalid_reply)?;
+        let digest = pair["entry_sha256"]
+            .as_str()
+            .filter(|digest| credentials_core::federation::is_lower_hex_sha256(digest))
+            .ok_or_else(cover_invalid_reply)?;
+        let done = cover_reply(admin_client::confirm_recovery_lock(
+            &vault.config,
+            &vault.custody,
+            &vault.conn,
+            id,
+            digest,
+        ))?;
+        if checked_id(&done["recovery_key_id"]) != Some(id) {
+            return Err(cover_invalid_reply());
+        }
+        println!("Your account's recovery key ({id}) now opens this computer's backup, too.");
+        Ok(())
     }
 
     fn send(&self, op: &AdminOpBody) -> RouteCommit {
@@ -306,6 +348,52 @@ impl Vault {
         }
         let error = refused.ok_or_else(|| keep_copy(id, path))?;
         Err(copy_not_kept(error, path))
+    }
+}
+
+fn cover_needs_vault() -> CliError {
+    CliError::LocalFailure("Start the vault module before running this command.".into())
+}
+
+fn cover_invalid_reply() -> CliError {
+    CliError::Io("The vault sent a reply this command could not read. Run ck auth status.".into())
+}
+
+fn cover_reply(outcome: RouteCommit) -> Result<Value, CliError> {
+    match outcome {
+        RouteCommit::Committed(body) if !body.is_object() => Err(cover_invalid_reply()),
+        RouteCommit::Committed(body) if body.get("error").is_none() => Ok(body),
+        RouteCommit::Committed(body) => {
+            let error = &body["error"];
+            let message = match error["code"].as_str() {
+                Some("lock_entry_changed") => "The request changed. Run ck auth status.",
+                Some("account_unknown") => "Sign in to your account, then run this command again.",
+                Some("recovery_change_unfinished") => {
+                    return Err(RecoveryRefusal::RecoveryChangeUnfinished.into())
+                }
+                Some("store_error") => "The vault could not save the change. Run ck auth status.",
+                Some("approval_declined") => {
+                    return Err(CliError::route_refused(
+                        "approval_declined/permanent".into(),
+                    ))
+                }
+                Some("approval_unavailable") => {
+                    return Err(CliError::route_refused(
+                        "approval_unavailable/transient".into(),
+                    ))
+                }
+                _ => "The vault did not accept the request. Run ck auth status.",
+            };
+            Err(CliError::LocalFailure(message.into()))
+        }
+        RouteCommit::Refused(message) => Err(CliError::route_refused(message)),
+        RouteCommit::NoLiveModule(_) => Err(cover_needs_vault()),
+        RouteCommit::VaultRestarting(message) => Err(CliError::VaultRestarting(message)),
+        RouteCommit::VaultClosed(message) => Err(CliError::VaultClosed(message)),
+        RouteCommit::LocalFailure(message) => Err(CliError::LocalFailure(message)),
+        RouteCommit::Indeterminate(_) => Err(CliError::LocalFailure(
+            "The vault did not confirm the change. Run ck auth status before trying again.".into(),
+        )),
     }
 }
 

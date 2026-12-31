@@ -35,6 +35,7 @@ use crate::{
 
 pub(crate) const SYNC: &str = "recovery.lock_sync";
 pub(crate) const CONFIRM: &str = "recovery.lock_confirm";
+pub(crate) const ADMIN_CONFIRM: &str = "admin.recovery_lock_confirm";
 pub(crate) const CAPABILITY: &str = "recovery-lock/v1";
 const PURPOSE: &str = "engram/recovery-lock/v1";
 // THRESHOLD: limit the number of carried entries in the history window.
@@ -83,7 +84,7 @@ impl Params {
     }
 }
 
-enum Refusal {
+pub(crate) enum Refusal {
     InvalidParams,
     Unfinished,
     AccountUnknown,
@@ -96,7 +97,7 @@ enum Refusal {
 }
 
 impl Refusal {
-    fn body(self) -> Value {
+    pub(crate) fn body(self) -> Value {
         let (code, class) = match self {
             Self::InvalidParams => ("invalid_params", "permanent"),
             Self::Unfinished => ("recovery_change_unfinished", "transient"),
@@ -224,13 +225,13 @@ fn with_lock_peers<T>(
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ConfirmParams {
+pub(crate) struct ConfirmParams {
     recovery_key_id: String,
     entry_sha256: String,
 }
 
 impl ConfirmParams {
-    fn parse(value: &Value) -> Result<Self, Refusal> {
+    pub(crate) fn parse(value: &Value) -> Result<Self, Refusal> {
         let pair = Self::deserialize(value).map_err(|_| Refusal::InvalidParams)?;
         if !is_key_id(&pair.recovery_key_id) || !is_lower_hex_sha256(&pair.entry_sha256) {
             return Err(Refusal::InvalidParams);
@@ -240,7 +241,7 @@ impl ConfirmParams {
 }
 
 #[derive(Clone)]
-struct Confirmation {
+pub(crate) struct Confirmation {
     surface: Arc<ReadSurface>,
     data_dir: Option<PathBuf>,
     fleet: Arc<FleetRecovery>,
@@ -248,6 +249,42 @@ struct Confirmation {
 }
 
 impl Confirmation {
+    pub(crate) fn new(
+        surface: &Arc<ReadSurface>,
+        admin: &AdminSurface,
+        pair: ConfirmParams,
+    ) -> Self {
+        Self {
+            surface: Arc::clone(surface),
+            data_dir: admin.login_data_dir().map(Path::to_path_buf),
+            fleet: admin.fleet_recovery(),
+            pair,
+        }
+    }
+
+    pub(crate) async fn precheck(&self, routes: &Arc<RouteEpochs>) -> Result<(), Refusal> {
+        let confirmation = self.clone();
+        let routes = Arc::clone(routes);
+        blocking_task(move || {
+            let _guard = routes
+                .recovery_change_lock()
+                .lock()
+                .map_err(|_| Refusal::Store)?;
+            confirmation.check().map(drop)
+        })
+        .await
+        .unwrap_or(Err(Refusal::Store))
+    }
+
+    pub(crate) fn question(&self, channel: u16, epoch: u32) -> OperatorConfirmRequest {
+        let summary = format!(
+            "Let your account's recovery key ({}) open this computer's backup, too?",
+            self.pair.recovery_key_id
+        );
+        // Leave the kind unset so no safety level can bypass the person's answer.
+        OperatorConfirmRequest::new(summary, channel, epoch)
+    }
+
     fn check(&self) -> Result<(RecoveryLockRow, VerifiedLockEntry), Refusal> {
         let store = self.surface.store();
         if store
@@ -287,7 +324,7 @@ impl Confirmation {
         Ok((row, entry))
     }
 
-    fn accept(&self, actor: &str) -> Result<Value, Refusal> {
+    pub(crate) fn accept(&self, actor: &str) -> Result<Value, Refusal> {
         let (row, entry) = self.check()?;
         let data_dir = self.data_dir.as_deref().ok_or(Refusal::Store)?;
         self.surface
@@ -314,34 +351,13 @@ pub(crate) async fn serve_confirm(
         Ok(pair) => pair,
         Err(refusal) => return Some(refusal.body()),
     };
-    let confirmation = Confirmation {
-        surface: Arc::clone(surface),
-        data_dir: admin.login_data_dir().map(Path::to_path_buf),
-        fleet: admin.fleet_recovery(),
-        pair,
-    };
-    let check = confirmation.clone();
-    let check_routes = Arc::clone(routes);
-    let checked = blocking_task(move || {
-        let _guard = check_routes
-            .recovery_change_lock()
-            .lock()
-            .map_err(|_| Refusal::Store)?;
-        check.check().map(drop)
-    })
-    .await
-    .unwrap_or(Err(Refusal::Store));
-    if let Err(refusal) = checked {
+    let confirmation = Confirmation::new(surface, admin, pair);
+    if let Err(refusal) = confirmation.precheck(routes).await {
         return Some(refusal.body());
     }
 
     bind.while_live(&routes.0, || ())?;
-    let summary = format!(
-        "Let your account's recovery key ({}) open this computer's backup, too?",
-        confirmation.pair.recovery_key_id
-    );
-    // Leave the kind unset so no safety level can bypass the person's answer.
-    let question = OperatorConfirmRequest::new(summary, header.channel, header.epoch);
+    let question = confirmation.question(header.channel, header.epoch);
     match confirm_here(admin.desktop_confirmation(), question, CONFIRM).await {
         Ok(()) => (),
         Err(HereRefusal::Declined(_)) => return Some(Refusal::Declined.body()),

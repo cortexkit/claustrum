@@ -572,7 +572,7 @@ impl FleetRecovery {
     pub(crate) fn with_lock_peer_for_test<T>(
         id: &str,
         digest: Option<&str>,
-        run: impl FnOnce(&Self) -> T,
+        run: impl FnOnce(&Arc<Self>) -> T,
     ) -> T {
         let pem = signing_pem(20);
         let (_pairings, paired) =
@@ -584,7 +584,7 @@ impl FleetRecovery {
             connections,
             state: None,
         };
-        let fleet = Self::default();
+        let fleet = Arc::new(Self::default());
         fleet.observe_lock_pairings(paired);
         {
             let mut observed = fleet.observations();

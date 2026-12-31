@@ -417,6 +417,25 @@ pub(crate) mod tests {
         sync(surface, Some(data_dir), fleet, &params).unwrap_or_else(Refusal::body)
     }
 
+    /// Whether a yes to `entry` would be accepted now. Accepts nothing.
+    pub(crate) fn confirmable_for_test(
+        surface: &Arc<ReadSurface>,
+        data_dir: &Path,
+        fleet: &Arc<FleetRecovery>,
+        entry: &VerifiedLockEntry,
+    ) -> bool {
+        let confirmation = Confirmation {
+            surface: Arc::clone(surface),
+            data_dir: Some(data_dir.to_path_buf()),
+            fleet: Arc::clone(fleet),
+            pair: ConfirmParams {
+                recovery_key_id: entry.recovery_key_id().to_owned(),
+                entry_sha256: entry.link().body_sha256_hex(),
+            },
+        };
+        confirmation.check().is_ok()
+    }
+
     fn empty_entry() -> Value {
         json!({"body_b64url": "", "signature_b64url": "", "previous_signature_b64url": null})
     }

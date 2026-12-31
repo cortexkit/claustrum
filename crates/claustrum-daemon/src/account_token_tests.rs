@@ -258,6 +258,54 @@ fn recovery_lock_sync_uses_paired_computers_halves_and_completeness() {
     );
 }
 
+#[test]
+fn a_waiting_recovery_lock_cannot_be_confirmed_once_a_paired_computer_contradicts_it() {
+    use crate::{
+        federation::hub_recovery_key::FleetRecovery,
+        recovery_lock_route::tests::{confirmable_for_test, sync_for_test},
+    };
+    use credentials_core::recovery::{
+        lock_entry::{LockEntry, LockPublicHalves},
+        RecoveryKey,
+    };
+
+    let rig = Rig::new(vec![]);
+    let [accepted, waiting] = [43, 44]
+        .map(|seed| LockEntry::build(ACCOUNT, &RecoveryKey::new([seed; 32]), None, None).unwrap());
+    let [first, second] = [&accepted, &waiting].map(|entry| entry.validate(ACCOUNT).unwrap());
+    let digest = first.halves().halves_sha256();
+    FleetRecovery::with_lock_peer_for_test(first.recovery_key_id(), Some(&digest), |fleet| {
+        for (entry, state) in [(&accepted, "covered"), (&waiting, "needs_person")] {
+            assert_eq!(
+                sync_for_test(&rig.surface, &rig.root, fleet, entry)["state"],
+                state
+            );
+        }
+        assert!(confirmable_for_test(
+            &rig.surface,
+            &rig.root,
+            fleet,
+            &second
+        ));
+    });
+
+    let other_digest = LockPublicHalves::derive(&RecoveryKey::new([45; 32]))
+        .unwrap()
+        .halves_sha256();
+    FleetRecovery::with_lock_peer_for_test(
+        second.recovery_key_id(),
+        Some(&other_digest),
+        |fleet| {
+            assert!(!confirmable_for_test(
+                &rig.surface,
+                &rig.root,
+                fleet,
+                &second
+            ))
+        },
+    );
+}
+
 const IDENTITY_MODULE: &str = "wernicke";
 const IDENTITY_CHANNEL: u16 = 171;
 

@@ -25,6 +25,34 @@ const OTHER_PEER: &str = "44444444444444444444444444444444";
 const OTHER_STREAM: &str = "5555555555555555555555555555555555555555555555555555555555555555";
 const BEARER: &str = "authorization_bearer";
 
+#[test]
+fn recovery_lock_feature_is_optional_and_does_not_change_capabilities() {
+    let mut body = serde_json::to_value(FeaturesEntry::own(OWN)).unwrap();
+    let capabilities = FeaturesEntry::own(OWN).capabilities;
+    assert!(body.get("recovery_lock").is_none());
+    for malformed in [
+        Value::Null,
+        json!([]),
+        json!({"recovery_key_id": OWN}),
+        json!({"recovery_key_id": "A".repeat(32), "halves_sha256": "a".repeat(64)}),
+        json!({"recovery_key_id": OWN, "halves_sha256": "A".repeat(64)}),
+        json!({"recovery_key_id": OWN, "halves_sha256": "a".repeat(63)}),
+    ] {
+        body["recovery_lock"] = malformed;
+        let entry: FeaturesEntry = serde_json::from_value(body.clone()).unwrap();
+        assert!(entry.recovery_lock.is_none());
+        assert_eq!(entry.capabilities_of(OWN), Some(capabilities.clone()));
+    }
+    body["recovery_lock"] = json!({"recovery_key_id": OWN, "halves_sha256": "a".repeat(64)});
+    let entry: FeaturesEntry = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(entry.recovery_lock.as_ref().unwrap().recovery_key_id, OWN);
+    assert_eq!(
+        entry.recovery_lock.as_ref().unwrap().halves_sha256,
+        "a".repeat(64)
+    );
+    assert_eq!(serde_json::to_value(entry).unwrap(), body);
+}
+
 fn setup(label: &str) -> (crate::test_support::TestTempDir, EncryptedStore, PublicKey) {
     let (root, store) = rig(label, 53);
     let public = store.ensure_sync_key().unwrap();

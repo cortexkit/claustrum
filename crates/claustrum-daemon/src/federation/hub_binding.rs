@@ -43,7 +43,7 @@ pub(crate) enum HubMember<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HubBindings {
     present: BTreeSet<String>,
-    paired_computer_count: usize,
+    paired_computers: BTreeMap<String, String>,
     by_fingerprint: BTreeMap<String, HubBinding>,
     by_box: BTreeMap<String, String>,
     claimed_boxes: BTreeSet<String>,
@@ -81,7 +81,7 @@ impl HubBindings {
                 .map(|(fingerprint, _)| fingerprint.clone())
                 .chain(peers.keys().map(|fp| (*fp).to_string()))
                 .collect(),
-            paired_computer_count: paired.computers.len(),
+            paired_computers: paired.computers.iter().cloned().collect(),
             by_fingerprint: BTreeMap::new(),
             by_box: BTreeMap::new(),
             claimed_boxes: boxes.keys().map(|box_id| (*box_id).to_string()).collect(),
@@ -145,7 +145,14 @@ impl HubBindings {
     }
 
     pub(super) fn paired_computer_count(&self) -> usize {
-        self.paired_computer_count
+        self.paired_computers.len()
+    }
+
+    pub(super) fn matches_pairings(&self, pairings: &VaultSharingSnapshot) -> bool {
+        self.paired_computers.len() == pairings.computers.len()
+            && pairings.computers.iter().all(|(fingerprint, pairing)| {
+                self.paired_computers.get(fingerprint) == Some(pairing)
+            })
     }
 
     pub(super) fn box_is_ambiguous(&self, box_id: &str) -> bool {

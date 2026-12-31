@@ -97,13 +97,24 @@ pub(super) fn sign_key(
     )
 }
 
-/// Sign what this vault declares it can read, for the other computers' vaults.
-pub(super) fn sign_features(box_id: &str, pem: &str) -> Result<Vec<u8>, StoreOpError> {
-    sign(
-        &FeaturesEntry::own(box_id),
-        sync_seal::features_entry_signing_input,
-        pem,
-    )
+pub(super) fn features_key(box_id: &str) -> String {
+    format!("{box_id}.features")
+}
+
+pub(super) fn sign_features(body: &FeaturesEntry, pem: &str) -> Result<Vec<u8>, StoreOpError> {
+    sign(body, sync_seal::features_entry_signing_input, pem)
+}
+
+pub(super) fn verified_features(binding: &HubBinding, entry: &HubEntry) -> Option<FeaturesEntry> {
+    read_features(&binding.box_id, binding.fleet_record_ed25519.as_ref()?, entry)
+}
+
+fn read_features(box_id: &str, fleet_key: &[u8; 32], entry: &HubEntry) -> Option<FeaturesEntry> {
+    if entry.key != features_key(box_id) {
+        return None;
+    }
+    let body: FeaturesEntry = verify(entry, sync_seal::features_entry_signing_input, fleet_key)?;
+    (body.box_id == box_id && body.machine_id == box_id).then_some(body)
 }
 
 /// Sign an arbitrary features body, for a test that plays a vault this build is not.
@@ -155,14 +166,7 @@ impl VerifiedPeer {
     /// verify under the peer's own key or names another computer.
     pub(super) fn capabilities(&self, entry: Option<&HubEntry>) -> Vec<String> {
         entry
-            .filter(|entry| entry.key == format!("{}.features", self.box_id))
-            .and_then(|entry| {
-                verify::<FeaturesEntry>(
-                    entry,
-                    sync_seal::features_entry_signing_input,
-                    &self.fleet_key,
-                )
-            })
+            .and_then(|entry| read_features(&self.box_id, &self.fleet_key, entry))
             .and_then(|entry| entry.capabilities_of(&self.box_id))
             .unwrap_or_default()
     }

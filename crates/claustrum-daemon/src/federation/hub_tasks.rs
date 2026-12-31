@@ -140,6 +140,7 @@ pub(crate) fn start_observing(
 ) -> [AbortOnDrop; 2] {
     // Pairing reconciliation serves paths that don't use the hub, so start it immediately.
     let (pairings_tx, pairings_rx) = watch::channel(None);
+    fleet_recovery.observe_lock_pairings(pairings_rx.clone());
     let sharing = tokio::spawn(sharing::run_observing(
         Arc::clone(&store),
         outbound.clone(),
@@ -184,6 +185,11 @@ pub(crate) fn start_observing(
                 pairings_rx.clone(),
             ),
             hub_recovery_key::publish(Arc::clone(&store), Arc::clone(&hub), recovery_reset_rx),
+            hub_recovery_key::collect_features(
+                Arc::clone(&hub),
+                joined_rx.clone(),
+                Arc::clone(&fleet_recovery),
+            ),
             hub_recovery_key::collect_observing(
                 Arc::clone(&hub),
                 joined_rx.clone(),

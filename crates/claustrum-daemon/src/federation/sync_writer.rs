@@ -19,10 +19,11 @@ use tokio::sync::watch;
 use super::{
     hub::{Backoff, Hub, HubEntry, HubError, HubEvent, HubOperation},
     hub_binding::{HubBinding, HubBindings},
+    hub_recovery_key,
     hub_work::{pem, store_work, SigningKey, SigningKeyCache},
     sharing::VaultSharingSnapshot,
     sync_handover,
-    sync_reader::{fleet_stream_key, sign_features, sign_key, VerifiedPeer},
+    sync_reader::{features_key, fleet_stream_key, sign_key, VerifiedPeer},
     sync_restore,
     sync_status::OutgoingObservations,
 };
@@ -203,7 +204,6 @@ fn record_status_bindings(
 pub(super) struct Identity {
     pub(super) signer: Arc<SigningKey>,
     key_entry: Vec<u8>,
-    features_entry: Vec<u8>,
     pub(super) hybrid_id: String,
     pub(super) fleet_key: [u8; 32],
 }
@@ -382,9 +382,6 @@ struct Progress {
     /// makes a new revision that comes back to this vault as a watch event, so writing it
     /// every round would start the next round at once, forever.
     key_published: bool,
-    /// The features entry this connection has written, under the same rule as
-    /// `key_published`. `None` until the hub took it.
-    features_published: Option<Vec<u8>>,
     advertised: BTreeMap<StreamId, (VerifiedPeer, bool)>,
     seen: BTreeMap<StreamId, (VerifiedPeer, u64)>,
     trusted: BTreeSet<StreamId>,
@@ -395,7 +392,6 @@ struct Progress {
 impl Progress {
     fn reconnected(&mut self) {
         self.key_published = false;
-        self.features_published = None;
         self.advertised.clear();
         self.seen.clear();
         self.trusted.clear();
@@ -497,12 +493,28 @@ async fn connected(state: &mut Option<watch::Receiver<ConnectionState>>) -> bool
 }
 
 impl Worker {
-    async fn run(mut self) {
+    async fn run(self) {
+        let (resets, reset_rx) = watch::channel(());
+        let features = hub_recovery_key::publish_features(
+            Arc::clone(&self.store),
+            Arc::clone(&self.hub),
+            reset_rx,
+            |error| {
+                tracing::debug!(target: "federation", error = ?error, "vault sync features entry not written");
+            },
+        );
+        tokio::select! {
+            _ = self.run_sync(&resets) => {},
+            _ = features => {},
+        }
+    }
+
+    async fn run_sync(mut self, resets: &watch::Sender<()>) {
         let prefix = format!(".{}", self.hub.box_id());
         // This vault's own key and features entries change only by its own write, which
         // needs no round. A peer's key or features entry, or its list for this vault, does.
         let own_key = format!("{}.key", self.hub.box_id());
-        let own_features = format!("{}.features", self.hub.box_id());
+        let own_features = features_key(self.hub.box_id());
         let wakes = |key: &str| {
             key != own_key
                 && key != own_features
@@ -619,6 +631,7 @@ impl Worker {
                             Wake::Again
                         }
                         Some(Ok(HubEvent::BucketReset { bucket })) if bucket == SYNC_BUCKET => {
+                            resets.send_modify(|()| {});
                             self.progress.reset_pending = true;
                             self.progress.reconnected();
                             if !permission_retry { dirty = true; outside = true; }
@@ -636,7 +649,10 @@ impl Worker {
                 };
                 match wake {
                     Wake::Again => (),
-                    Wake::Reconnect => break,
+                    Wake::Reconnect => {
+                        resets.send_modify(|()| {});
+                        break;
+                    }
                     Wake::Stop => return,
                 }
             }
@@ -659,7 +675,6 @@ impl Worker {
             };
             Ok(Some(Identity {
                 key_entry: sign_key(&own_box, &public, mode, pem(&signer.record)?)?,
-                features_entry: sign_features(&own_box, pem(&signer.record)?)?,
                 fleet_key: sync_restore::own_fleet_key(&signer)?,
                 signer,
                 hybrid_id: public.key_id(),
@@ -756,21 +771,6 @@ impl Worker {
             .map_err(SyncError::from)?;
             self.progress.key_published = true;
         }
-        if !enabled {
-            self.progress.features_published = None;
-        } else if self.progress.features_published.as_ref() != Some(&identity.features_entry) {
-            // Without this entry the others only hold back secrets with a port or an IP
-            // address, so a hub that refuses it must not stop the rest of the sync.
-            let name = format!("{}.features", self.hub.box_id());
-            match put(self.hub.as_ref(), &name, &identity.features_entry).await {
-                Ok(()) => {
-                    self.progress.features_published = Some(identity.features_entry.clone());
-                }
-                Err(error) => {
-                    tracing::debug!(target: "federation", error = ?error, "vault sync features entry not written");
-                }
-            }
-        }
         let mut peers = Vec::new();
         let mut recipients = Vec::new();
         let mut features = Vec::new();
@@ -807,7 +807,7 @@ impl Worker {
             if active {
                 let entry = self
                     .hub
-                    .entry(SYNC_BUCKET, &format!("{}.features", peer.box_id))
+                    .entry(SYNC_BUCKET, &features_key(&peer.box_id))
                     .await
                     .map_err(SyncError::from)?;
                 features.push((
@@ -2591,11 +2591,21 @@ mod tests {
             // The peer had no features entry. Publishing it starts a round that reads it.
             let peer = format!("{B}.features");
             let reads = rig.reads(&peer);
-            let declared = super::super::sign_features(B, &signing_pem(32)).unwrap();
+            let declared = super::super::super::sync_reader::sign_features(
+                &credentials_core::sync_seal::FeaturesEntry::own(B),
+                &signing_pem(32),
+            )
+            .unwrap();
             rig.stand_in.tamper(SYNC_BUCKET, &peer, &declared).unwrap();
             rig.settle().await;
             assert!(rig.rounds() > rounds);
             assert!(rig.reads(&peer) > reads);
+
+            let reads = rig.reads(&own);
+            rig.client.replace_connection();
+            rig.settle().await;
+            assert!(rig.reads(&own) > reads, "the publisher checked the new connection");
+            assert_eq!(rig.writes(&own), 1, "unchanged signed bytes need no new write");
             rig.stop().await;
         }
 
@@ -2992,8 +3002,12 @@ mod permission_retry_tests {
             Ok(Box::new(IdleWatch))
         }
 
-        async fn entry(&self, bucket: &str, _: &str) -> Result<Option<HubEntry>, HubError> {
+        async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
             assert_eq!(bucket, SYNC_BUCKET);
+            // These counters exercise the sync round, not the independent features publisher.
+            if key == features_key(self.box_id()) {
+                return Ok(None);
+            }
             let (attempt, error) = {
                 let mut state = self.state.lock().unwrap();
                 state.reads += 1;
@@ -3148,8 +3162,6 @@ mod permission_retry_tests {
         hub.set_read_error(None);
         tokio::time::advance(Duration::from_secs(60)).await;
         assert_eq!(attempts.recv().await, Some(Attempt::Read(3)));
-        // A round whose first read succeeds also reads the peer's features entry.
-        assert_eq!(attempts.recv().await, Some(Attempt::Read(4)));
         signals.recv().await.unwrap();
         assert_eq!(capture.count("INFO"), 1);
         assert!(capture.lines()[1]
@@ -3161,7 +3173,7 @@ mod permission_retry_tests {
         hub.set_read_error(Some(refused()));
         hub.reconnect();
         assert_eq!(attempts.recv().await, Some(Attempt::Watch(2)));
-        assert_eq!(attempts.recv().await, Some(Attempt::Read(5)));
+        assert_eq!(attempts.recv().await, Some(Attempt::Read(4)));
         signals.recv().await.unwrap();
         assert_eq!(capture.count("WARN"), 2);
         assert!(capture.lines()[2]

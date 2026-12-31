@@ -241,7 +241,7 @@ fn demands_both_signatures_on_the_path_but_not_before_the_accepted_entry() {
             ),
             &c,
         );
-        assert!(check_lock_confirmation_entry(ACCOUNT, &c, None, &row, &no_peers()).is_ok());
+        assert!(check_confirmation(&c, None, &row, &no_peers()).is_ok());
     }
 }
 
@@ -345,8 +345,8 @@ fn own_key_has_priority_over_peer_reports_and_confirmation() {
     assert_verdict(&plan, LockVerdictReason::OwnKeyDiffers);
 
     let row = RecoveryLockRow::new(ACCOUNT);
-    assert!(check_lock_confirmation_entry(ACCOUNT, &wrong, Some(&own), &row, &peers).is_err());
-    assert!(check_lock_confirmation_entry(ACCOUNT, &right, Some(&own), &row, &peers).is_ok());
+    assert!(check_confirmation(&wrong, Some(&own), &row, &peers).is_err());
+    assert!(check_confirmation(&right, Some(&own), &row, &peers).is_ok());
 }
 
 #[test]
@@ -373,7 +373,7 @@ fn a_familiar_id_with_other_halves_needs_an_unopposed_voucher_to_wait() {
         let plan = decide(&history, None, Some(&row), &peers);
         assert_eq!(plan.action, LockAction::Neither);
         assert_verdict(&plan, LockVerdictReason::KnownIdOtherHalves);
-        assert!(check_lock_confirmation_entry(ACCOUNT, &right, None, &row, &peers).is_err());
+        assert!(check_confirmation(&right, None, &row, &peers).is_err());
     }
 
     for peers in [snapshot(&reports[..1], false), snapshot(&reports, true)] {
@@ -388,12 +388,12 @@ fn a_familiar_id_with_other_halves_needs_an_unopposed_voucher_to_wait() {
                 LockVerdictReason::PeerDiffers
             ))
         );
-        assert!(check_lock_confirmation_entry(ACCOUNT, &right, None, &row, &peers).is_err());
+        assert!(check_confirmation(&right, None, &row, &peers).is_err());
     }
 
     let vouched = snapshot(&reports[..1], true);
     assert_waits(decide(&history, None, Some(&row), &vouched), &right);
-    assert!(check_lock_confirmation_entry(ACCOUNT, &right, None, &row, &vouched).is_ok());
+    assert!(check_confirmation(&right, None, &row, &vouched).is_ok());
 }
 
 #[test]
@@ -437,8 +437,7 @@ fn first_entry_depends_only_on_the_complete_current_peer_snapshot() {
     let plan = decide(&history, None, None, &snapshot(&reports, true));
     assert_eq!(plan.action, LockAction::Neither);
     assert_verdict(&plan, LockVerdictReason::KnownIdOtherHalves);
-    assert!(check_lock_confirmation_entry(
-        ACCOUNT,
+    assert!(check_confirmation(
         &entry,
         None,
         &RecoveryLockRow::new(ACCOUNT),
@@ -544,7 +543,7 @@ fn a_contradicted_entry_is_not_an_anchor_and_only_a_vouched_entry_can_wait() {
     assert_eq!(plan.action, LockAction::Neither);
     assert_eq!(plan.state(true), LockSyncState::WrongEntry);
     assert!(plan.peer_contradicts_accepted);
-    assert!(check_lock_confirmation_entry(ACCOUNT, &b, None, &row, &opposed).is_err());
+    assert!(check_confirmation(&b, None, &row, &opposed).is_err());
 
     let c = root(&b_key);
     let unlinked = std::slice::from_ref(&c);
@@ -557,7 +556,7 @@ fn a_contradicted_entry_is_not_an_anchor_and_only_a_vouched_entry_can_wait() {
     assert_eq!(retained.action, LockAction::Wait(c.clone()));
     assert_eq!(retained.verdict, row.verdict);
     assert!(retained.peer_contradicts_accepted);
-    assert!(check_lock_confirmation_entry(ACCOUNT, &c, None, &row, &new_partial_report).is_err());
+    assert!(check_confirmation(&c, None, &row, &new_partial_report).is_err());
 
     let vouched = snapshot(&reports, true);
     let wait = decide(history, None, Some(&row), &vouched);
@@ -568,8 +567,9 @@ fn a_contradicted_entry_is_not_an_anchor_and_only_a_vouched_entry_can_wait() {
     row.waiting = Some(b.clone());
     row.verdict = wait.verdict;
     let partial = snapshot(&reports[1..], false);
-    assert!(check_lock_confirmation_entry(ACCOUNT, &b, None, &row, &partial).is_err());
-    assert!(check_lock_confirmation_entry(ACCOUNT, &b, None, &row, &vouched).is_ok());
+    assert!(check_confirmation(&b, None, &row, &partial).is_err());
+    assert!(check_confirmation(&b, None, &row, &snapshot(&[], true)).is_err());
+    assert!(check_confirmation(&b, None, &row, &vouched).is_ok());
     let resumed = decide(history, None, Some(&row), &partial);
     assert_eq!(resumed.action, LockAction::Wait(b));
     assert_eq!(resumed.verdict, row.verdict);
@@ -583,6 +583,99 @@ fn a_contradicted_entry_is_not_an_anchor_and_only_a_vouched_entry_can_wait() {
     let own = decide(std::slice::from_ref(&a), Some(&a_key), Some(&row), &opposed);
     assert!(!own.peer_contradicts_accepted);
     assert_accepts(own, &a);
+}
+
+fn check_confirmation(
+    entry: &LockEntry,
+    own: Option<&RecoveryKey>,
+    row: &RecoveryLockRow,
+    peers: &LockPeerSnapshot<'_>,
+) -> Result<(), InvalidLockEntry> {
+    check_lock_confirmation_entry(&entry.validate(ACCOUNT)?, own, row, peers)
+}
+
+#[test]
+fn lock_confirm_replaces_a_wrong_first_entry_only_with_current_peer_support() {
+    use crate::{
+        contract::{MODULE_ID, STORAGE_NAMESPACE},
+        recovery::lock_file::{read_lock_file, LockRead},
+        store::EncryptedStore,
+        test_support::{open_ready_sqlite, TestTempDir},
+        MasterKey,
+    };
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+
+    let dir = TestTempDir::new("confirm-recovery-lock-vouched");
+    let sqlite = open_ready_sqlite(&StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: dir.join("store.db").to_string_lossy().into_owned(),
+        },
+    })
+    .unwrap();
+    let master = MasterKey::from_bytes([41; 32]);
+    let key_id = master.key_id();
+    EncryptedStore::migrate(&sqlite).unwrap();
+    let store = EncryptedStore::open(sqlite, master).unwrap();
+    let (own, other) = (key(97), key(98));
+    let id = recovery_key_id(&own);
+    let wrong = change_body(&root(&other), &other, "recovery_key_id", json!(id));
+    let input = |entries| LockSyncInput {
+        account_id: ACCOUNT,
+        entries,
+        copy_recovery_key_id: Some(&id),
+        can_add: true,
+    };
+
+    let history = [wrong.clone()];
+    let result = store
+        .sync_recovery_lock(dir.path(), input(&history), None, &no_peers())
+        .unwrap();
+    assert_eq!(result.state, LockSyncState::Covered);
+    let offer = plan_lock_sync(&input(&history), Some(&own), None, &no_peers())
+        .unwrap()
+        .add
+        .unwrap();
+    let correct = offer.validate(ACCOUNT).unwrap();
+    assert!(correct.link().previous_sha256.is_none());
+
+    let digest = correct.halves().halves_sha256();
+    let report = [LockPeer {
+        recovery_key_id: Some(&id),
+        halves_sha256: Some(&digest),
+    }];
+    let peers = snapshot(&report, true);
+    let result = store
+        .sync_recovery_lock(dir.path(), input(&history), None, &peers)
+        .unwrap();
+    assert_eq!(result.state, LockSyncState::WrongEntry);
+    assert!(result.opens_with.is_empty());
+    let history = [wrong, offer.clone()];
+    let result = store
+        .sync_recovery_lock(dir.path(), input(&history), None, &peers)
+        .unwrap();
+    assert_eq!(result.state, LockSyncState::NeedsPerson);
+    assert!(result.opens_with.is_empty());
+    let row = store.read_recovery_lock().unwrap().unwrap();
+    assert_eq!(row.waiting.as_ref(), Some(&offer));
+    assert!(check_lock_confirmation_entry(&correct, None, &row, &no_peers()).is_err());
+    assert!(
+        check_lock_confirmation_entry(&correct, None, &row, &snapshot(&report, false)).is_err()
+    );
+    check_lock_confirmation_entry(&correct, None, &row, &peers).unwrap();
+    store
+        .accept_waiting_recovery_lock(dir.path(), &row, &correct, "operator_app:alfonso-desktop")
+        .unwrap();
+    assert!(store
+        .accept_waiting_recovery_lock(dir.path(), &row, &correct, "operator_app:alfonso-desktop")
+        .is_err());
+    let LockRead::Present(file) = read_lock_file(dir.path(), key_id).unwrap() else {
+        panic!("expected a published lock");
+    };
+    assert_eq!(file.open(&own).unwrap().key_id(), key_id);
+    assert!(file.open(&other).is_err());
 }
 
 #[test]

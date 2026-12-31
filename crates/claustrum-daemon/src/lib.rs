@@ -2024,6 +2024,7 @@ async fn handle_frame(
                         | recovery_passkey_route::SEAL
                         | recovery_create_route::PREPARE
                         | recovery_create_route::CONFIRM
+                        | recovery_lock_route::CONFIRM
                         | recovery_file_route::PASSWORD_FILE_CREATE
                         | recovery_import_route::IMPORT
                         | recovery_status_route::STATUS
@@ -2372,6 +2373,7 @@ impl std::fmt::Debug for ReadRequest {
                 | secret_phone::OP_PASSKEY_SEAL_PHONE
                 | recovery_create_route::PREPARE
                 | recovery_create_route::CONFIRM
+                | recovery_lock_route::CONFIRM
                 | recovery_file_route::PASSWORD_FILE_CREATE
                 | recovery_import_route::IMPORT
                 | recovery_status_route::STATUS
@@ -3119,6 +3121,8 @@ async fn serve_operator(
         recovery_create_route::prepare(surface, routes, header, bind, admin, &params).await
     } else if method == recovery_create_route::CONFIRM {
         recovery_create_route::confirm(surface, routes, header, bind, admin, &params).await
+    } else if method == recovery_lock_route::CONFIRM {
+        recovery_lock_route::serve_confirm(surface, routes, header, bind, admin, &params).await
     } else if method == recovery_file_route::PASSWORD_FILE_CREATE {
         recovery_file_route::password_file(
             store,
@@ -5222,6 +5226,10 @@ mod tests {
             ),
             ("recovery.derived_key", "Get Engram's recovery-copy key"),
             ("recovery.lock_sync", "Keep this vault's backup recoverable"),
+            (
+                "recovery.lock_confirm",
+                "Let a recovery key open this backup",
+            ),
             ("recovery.restore_key", "Get the entered restore key"),
             (
                 "recovery.restore_key_enter",

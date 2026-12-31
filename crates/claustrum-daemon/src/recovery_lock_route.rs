@@ -1,30 +1,40 @@
 //! Reconcile a vault's backup protection with Engram's account history.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use credentials_core::{
+    federation::is_lower_hex_sha256,
     recovery::{
-        lock_acceptance::{LockPeer, LockPeerSnapshot, LockSyncInput},
-        lock_entry::LockEntry,
-        lock_row::RecoveryLockError,
+        lock_acceptance::{
+            check_lock_confirmation_entry, LockPeer, LockPeerSnapshot, LockSyncInput,
+        },
+        lock_entry::{LockEntry, VerifiedLockEntry},
+        lock_row::{RecoveryLockError, RecoveryLockRow},
         RecoveryRowError,
     },
     valid_ulid,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use subc_protocol::{EnvelopeHeader, Frame};
+use subc_protocol::{session::OperatorConfirmRequest, EnvelopeHeader, Frame};
 use tokio::sync::mpsc;
 
 use crate::{
     admin_surface::AdminSurface,
     blocking_task,
+    desktop_confirm::{confirm_here, HereRefusal},
     federation::{hub_recovery_key::FleetRecovery, RouteCaller},
+    operator_admission::{admitted_bind, OperatorBind},
+    recovery_create_route::is_key_id,
     recovery_route, send_route_result, uniform_not_found, wrap_result, ModuleError, ReadSurface,
     RouteEpochs,
 };
 
 pub(crate) const SYNC: &str = "recovery.lock_sync";
+pub(crate) const CONFIRM: &str = "recovery.lock_confirm";
 pub(crate) const CAPABILITY: &str = "recovery-lock/v1";
 const PURPOSE: &str = "engram/recovery-lock/v1";
 // THRESHOLD: limit the number of carried entries in the history window.
@@ -79,6 +89,9 @@ enum Refusal {
     AccountUnknown,
     AccountMismatch,
     Unreadable,
+    EntryChanged,
+    Declined,
+    Unavailable,
     Store,
 }
 
@@ -90,6 +103,9 @@ impl Refusal {
             Self::AccountUnknown => ("account_unknown", "transient"),
             Self::AccountMismatch => ("account_mismatch", "permanent"),
             Self::Unreadable => ("recovery_key_unreadable", "permanent"),
+            Self::EntryChanged => ("lock_entry_changed", "permanent"),
+            Self::Declined => ("approval_declined", "permanent"),
+            Self::Unavailable => ("approval_unavailable", "transient"),
             Self::Store => ("store_error", "transient"),
         };
         json!({"error": {"code": code, "class": class}})
@@ -165,6 +181,31 @@ fn sync(
             _ => Refusal::Store,
         })?;
 
+    let result = with_lock_peers(fleet, |peers| {
+        store.sync_recovery_lock(
+            data_dir,
+            LockSyncInput {
+                account_id: &account,
+                entries: &params.entries,
+                copy_recovery_key_id: params.copy_recovery_key_id.as_deref(),
+                can_add: params.can_add,
+            },
+            own.as_ref(),
+            peers,
+        )
+    })
+    .map_err(|_| Refusal::Store)?;
+    let mut body = json!({"state": result.state.as_str(), "opens_with": result.opens_with});
+    if let Some(add) = result.add {
+        body["add"] = json!(add);
+    }
+    Ok(body)
+}
+
+fn with_lock_peers<T>(
+    fleet: &FleetRecovery,
+    use_snapshot: impl FnOnce(&LockPeerSnapshot<'_>) -> T,
+) -> T {
     let snapshot = fleet.lock_peers();
     let peers: Vec<_> = snapshot
         .peers
@@ -174,28 +215,157 @@ fn sync(
             halves_sha256: peer.halves_sha256.as_deref(),
         })
         .collect();
-    let result = store
-        .sync_recovery_lock(
-            data_dir,
-            LockSyncInput {
-                account_id: &account,
-                entries: &params.entries,
-                copy_recovery_key_id: params.copy_recovery_key_id.as_deref(),
-                can_add: params.can_add,
-            },
-            own.as_ref(),
-            &LockPeerSnapshot {
-                paired_computers: snapshot.paired_computers,
-                complete: snapshot.complete,
-                peers: &peers,
-            },
-        )
-        .map_err(|_| Refusal::Store)?;
-    let mut body = json!({"state": result.state.as_str(), "opens_with": result.opens_with});
-    if let Some(add) = result.add {
-        body["add"] = json!(add);
+    use_snapshot(&LockPeerSnapshot {
+        paired_computers: snapshot.paired_computers,
+        complete: snapshot.complete,
+        peers: &peers,
+    })
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmParams {
+    recovery_key_id: String,
+    entry_sha256: String,
+}
+
+impl ConfirmParams {
+    fn parse(value: &Value) -> Result<Self, Refusal> {
+        let pair = Self::deserialize(value).map_err(|_| Refusal::InvalidParams)?;
+        if !is_key_id(&pair.recovery_key_id) || !is_lower_hex_sha256(&pair.entry_sha256) {
+            return Err(Refusal::InvalidParams);
+        }
+        Ok(pair)
     }
-    Ok(body)
+}
+
+#[derive(Clone)]
+struct Confirmation {
+    surface: Arc<ReadSurface>,
+    data_dir: Option<PathBuf>,
+    fleet: Arc<FleetRecovery>,
+    pair: ConfirmParams,
+}
+
+impl Confirmation {
+    fn check(&self) -> Result<(RecoveryLockRow, VerifiedLockEntry), Refusal> {
+        let store = self.surface.store();
+        if store
+            .has_pending_recovery_key()
+            .map_err(|_| Refusal::Store)?
+        {
+            return Err(Refusal::Unfinished);
+        }
+        let account = self
+            .surface
+            .verified_local_account()
+            .map_err(|_| Refusal::AccountUnknown)?;
+        let data_dir = self.data_dir.as_deref().ok_or(Refusal::Store)?;
+        store
+            .drop_recovery_lock_for_other_account(data_dir, &account)
+            .map_err(|_| Refusal::Store)?;
+        let row = store
+            .read_recovery_lock()
+            .map_err(|_| Refusal::Store)?
+            .ok_or(Refusal::EntryChanged)?;
+        let waiting = row.waiting.as_ref().ok_or(Refusal::EntryChanged)?;
+        let entry = waiting
+            .validate(&account)
+            .map_err(|_| Refusal::EntryChanged)?;
+        if entry.recovery_key_id() != self.pair.recovery_key_id
+            || entry.link().body_sha256_hex() != self.pair.entry_sha256
+        {
+            return Err(Refusal::EntryChanged);
+        }
+        let own = store
+            .read_confirmed_recovery_key()
+            .map_err(|_| Refusal::Store)?;
+        with_lock_peers(&self.fleet, |peers| {
+            check_lock_confirmation_entry(&entry, own.as_ref(), &row, peers)
+        })
+        .map_err(|_| Refusal::EntryChanged)?;
+        Ok((row, entry))
+    }
+
+    fn accept(&self, actor: &str) -> Result<Value, Refusal> {
+        let (row, entry) = self.check()?;
+        let data_dir = self.data_dir.as_deref().ok_or(Refusal::Store)?;
+        self.surface
+            .store()
+            .accept_waiting_recovery_lock(data_dir, &row, &entry, actor)
+            .map_err(|error| match error {
+                RecoveryLockError::InvalidState => Refusal::EntryChanged,
+                _ => Refusal::Store,
+            })?;
+        Ok(json!({"recovery_key_id": entry.recovery_key_id()}))
+    }
+}
+
+pub(crate) async fn serve_confirm(
+    surface: &Arc<ReadSurface>,
+    routes: &Arc<RouteEpochs>,
+    header: EnvelopeHeader,
+    bind: Option<&OperatorBind>,
+    admin: &AdminSurface,
+    params: &Value,
+) -> Option<Value> {
+    let bind = admitted_bind(bind, &routes.0, header, params)?;
+    let pair = match ConfirmParams::parse(params) {
+        Ok(pair) => pair,
+        Err(refusal) => return Some(refusal.body()),
+    };
+    let confirmation = Confirmation {
+        surface: Arc::clone(surface),
+        data_dir: admin.login_data_dir().map(Path::to_path_buf),
+        fleet: admin.fleet_recovery(),
+        pair,
+    };
+    let check = confirmation.clone();
+    let check_routes = Arc::clone(routes);
+    let checked = blocking_task(move || {
+        let _guard = check_routes
+            .recovery_change_lock()
+            .lock()
+            .map_err(|_| Refusal::Store)?;
+        check.check().map(drop)
+    })
+    .await
+    .unwrap_or(Err(Refusal::Store));
+    if let Err(refusal) = checked {
+        return Some(refusal.body());
+    }
+
+    bind.while_live(&routes.0, || ())?;
+    let summary = format!(
+        "Let your account's recovery key ({}) open this computer's backup, too?",
+        confirmation.pair.recovery_key_id
+    );
+    // Leave the kind unset so no safety level can bypass the person's answer.
+    let question = OperatorConfirmRequest::new(summary, header.channel, header.epoch);
+    match confirm_here(admin.desktop_confirmation(), question, CONFIRM).await {
+        Ok(()) => (),
+        Err(HereRefusal::Declined(_)) => return Some(Refusal::Declined.body()),
+        Err(HereRefusal::PasswordMissing | HereRefusal::Unavailable) => {
+            return Some(Refusal::Unavailable.body())
+        }
+    }
+
+    let actor = bind.actor();
+    let task_routes = Arc::clone(routes);
+    let task = bind.while_live(&routes.0, || {
+        tokio::task::spawn_blocking(move || {
+            let _guard = task_routes
+                .recovery_change_lock()
+                .lock()
+                .map_err(|_| Refusal::Store)?;
+            confirmation.accept(actor)
+        })
+    })?;
+    Some(
+        task.await
+            .unwrap_or(Err(Refusal::Store))
+            .unwrap_or_else(Refusal::body),
+    )
 }
 
 pub(crate) fn settle_at_start(

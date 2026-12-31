@@ -427,6 +427,7 @@ pub(super) fn manifest(
             ManagementOperation { name: "push.sender_key_retire".into(), description: Some("Remove an old key for phone alerts and revoke every permission to use it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: recovery_lock_route::SYNC.into(), description: Some("Keep this vault's backup recoverable with the account's recovery key.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: recovery_lock_route::CONFIRM.into(), description: Some("Let the account's recovery key open this computer's backup after you confirm.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.restore_key".into(), description: Some("Return the entered key to Backup and Restore for one use.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "recovery.restore_key_enter".into(), description: Some("Check entered recovery words for the signed-in account.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.restore_key_skip".into(), description: Some("Continue a restore without the sign-ins and keys that need an earlier recovery key.".into()), kind: ManagementOperationKind::Mutate },

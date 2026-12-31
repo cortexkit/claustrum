@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, fs, net::Ipv4Addr, path::PathBuf, process::Command as StdCommand};
 use subc_protocol::{
     manifest::{ManagementOperationKind, ProviderRole},
-    peer::{CallerAttestation, CallerClaim, CallerOrigin},
+    peer::{CallerAttestation, CallerClaim, CallerOrigin, OperatorApp, RouteBindPeer},
     session::{ModuleControlRequest, ModuleControlResponse},
     BindIdentity, Flags, Frame, FrameType, ModuleHelloBody, Principal, Priority, RouteTarget,
     PROTOCOL_VERSION,
@@ -37,6 +37,7 @@ use tokio::{
 };
 
 const METHOD: &str = "recovery.derived_key";
+const LOCK_CONFIRM: &str = "recovery.lock_confirm";
 const PURPOSE: &str = "engram/recovery-copy/v1";
 const SERVED: &str = "recovery_derived_key_served";
 
@@ -242,15 +243,19 @@ impl Vault {
         else {
             panic!("expected a management surface");
         };
-        let kinds: Vec<_> = operations
-            .iter()
-            .filter(|op| op.name == METHOD)
-            .map(|op| &op.kind)
-            .collect();
-        assert_eq!(kinds, [&ManagementOperationKind::Mutate]);
+        for method in [METHOD, LOCK_CONFIRM] {
+            let kinds: Vec<_> = operations
+                .iter()
+                .filter(|op| op.name == method)
+                .map(|op| &op.kind)
+                .collect();
+            assert_eq!(kinds, [&ManagementOperationKind::Mutate]);
+        }
 
         let ack = json!({
-            "negotiated_ver": PROTOCOL_VERSION, "subc_ops": [], "subc_capabilities": [],
+            "negotiated_ver": PROTOCOL_VERSION,
+            "subc_ops": ["operator.confirm"],
+            "subc_capabilities": ["operator-confirm-answer-at/v1"],
             "storage": self.descriptor,
         });
         write_frame(
@@ -279,6 +284,21 @@ impl Daemon {
         principal: Principal,
         claim: Option<CallerClaim>,
     ) -> Route {
+        self.bind_route(channel, principal, claim, false).await
+    }
+
+    async fn desktop(&mut self, channel: u16) -> Route {
+        self.bind_route(channel, Principal::Direct, None, true)
+            .await
+    }
+
+    async fn bind_route(
+        &mut self,
+        channel: u16,
+        principal: Principal,
+        claim: Option<CallerClaim>,
+        desktop: bool,
+    ) -> Route {
         let route = Route { channel, epoch: 1 };
         let mut bind = serde_json::to_value(ModuleControlRequest::RouteBind {
             route_channel: channel,
@@ -295,6 +315,17 @@ impl Daemon {
             call_mode: None,
         })
         .unwrap();
+        if desktop {
+            let stamp = RouteBindPeer::new()
+                .with_operator_app(Some(OperatorApp::new("alfonso-desktop", 1)));
+            bind.as_object_mut().unwrap().extend(
+                serde_json::to_value(stamp)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+        }
         if let Some(claim) = claim {
             let caller = CallerAttestation::new(
                 "recovery-test",
@@ -335,6 +366,70 @@ impl Daemon {
             )
             .await;
         serde_json::from_slice(&reply).expect("lock-sync reply must be JSON")
+    }
+
+    async fn lock_status(&mut self, route: Route) -> Value {
+        let body = self
+            .call_body(route, json!({"method":"recovery.status", "params":{}}))
+            .await;
+        serde_json::from_slice::<Value>(&body).unwrap()["result"].clone()
+    }
+
+    async fn confirm_lock(&mut self, route: Route, pair: &Value) -> Value {
+        let body = self
+            .call_body(route, json!({"method":LOCK_CONFIRM, "params":pair}))
+            .await;
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn lock_question(&mut self, route: Route, pair: &Value) -> u64 {
+        let request = Frame::build(
+            FrameType::Request,
+            Flags::new(false, Priority::Interactive, false),
+            route.channel,
+            route.epoch,
+            LOCK_QUESTION_CORR,
+            serde_json::to_vec(&json!({"method":LOCK_CONFIRM, "params":pair})).unwrap(),
+        )
+        .unwrap();
+        write_frame(&mut self.peer, &request).await.unwrap();
+        let prompt = read_frame_timeout(&mut self.peer).await;
+        assert_eq!(
+            prompt.header.ty,
+            FrameType::Request,
+            "expected a local confirmation question, got {}",
+            String::from_utf8_lossy(&prompt.body)
+        );
+        assert_eq!((prompt.header.channel, prompt.header.epoch), (0, 0));
+        let id = pair["recovery_key_id"].as_str().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&prompt.body).unwrap(),
+            json!({
+                "op":"operator.confirm",
+                "summary":format!("Let your account's recovery key ({id}) open this computer's backup, too?"),
+                "route_channel":route.channel, "route_epoch":route.epoch,
+                "answer_at":"this_computer",
+            })
+        );
+        prompt.header.corr
+    }
+
+    async fn answer_lock_question(
+        &mut self,
+        route: Route,
+        prompt: u64,
+        kind: FrameType,
+        body: Value,
+    ) -> Value {
+        let reply = control_frame(kind, prompt, serde_json::to_vec(&body).unwrap());
+        write_frame(&mut self.peer, &reply).await.unwrap();
+        let reply = read_frame_timeout(&mut self.peer).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        assert_eq!(
+            (reply.header.channel, reply.header.epoch, reply.header.corr),
+            (route.channel, route.epoch, LOCK_QUESTION_CORR)
+        );
+        serde_json::from_slice(&reply.body).unwrap()
     }
 
     async fn call_body(&mut self, route: Route, request: Value) -> Vec<u8> {
@@ -398,6 +493,7 @@ fn assert_refusal(reply: Value, code: &str, class: &str) {
 
 const LOCK_ACCOUNT: &str = "01K00000000000000000000080";
 const OTHER_ACCOUNT: &str = "01K00000000000000000000081";
+const LOCK_QUESTION_CORR: u64 = 123;
 
 fn lock_params(account: &str, entries: Vec<Value>) -> Value {
     json!({
@@ -737,6 +833,277 @@ async fn lock_sync_keeps_an_unused_vault_without_a_lock_and_waits_for_an_unloade
     assert_eq!(vault.lock_entries(), 0);
     daemon.finish().await;
     assert!(vault.store().read_recovery_lock().unwrap().is_none());
+}
+
+fn yes_here() -> Value {
+    json!({
+        "op":"operator.confirm", "outcome":"confirmed",
+        "answered_at":"this_computer", "interactive":true,
+    })
+}
+
+async fn waiting_lock() -> (Vault, Daemon, Route, Route, RecoveryKey, Value) {
+    let vault = Vault::new("lock-confirm");
+    let own = RecoveryKey::new([0x42; 32]);
+    let offered = RecoveryKey::new([0x43; 32]);
+    vault.keep(&own);
+    vault.sign_in(LOCK_ACCOUNT);
+    let mut daemon = vault.start().await;
+    let engram = daemon.engram().await;
+    let desktop = daemon.desktop(8).await;
+    let accepted = lock_params(LOCK_ACCOUNT, vec![lock_entry(LOCK_ACCOUNT, &own)]);
+    assert_eq!(
+        daemon.sync_lock(engram, accepted).await["result"]["state"],
+        "covered"
+    );
+
+    // The accepted entry is not in this history window.
+    let waiting = lock_params(LOCK_ACCOUNT, vec![lock_entry(LOCK_ACCOUNT, &offered)]);
+    assert_eq!(
+        daemon.sync_lock(engram, waiting).await["result"]["state"],
+        "needs_person"
+    );
+    let status = daemon.lock_status(desktop).await;
+    assert_eq!(status["recovery_lock"], "needs_person");
+    let pair = status["recovery_lock_waiting"].clone();
+    assert_eq!(pair["recovery_key_id"], recovery::recovery_key_id(&offered));
+    (vault, daemon, engram, desktop, offered, pair)
+}
+
+#[tokio::test]
+async fn lock_confirm_rechecks_the_exact_waiting_pair_then_accepts_it_after_restart() {
+    use credentials_core::recovery::lock_entry::LockEntry;
+
+    let (vault, mut daemon, engram, desktop, offered, first_pair) = waiting_lock().await;
+    let old_file = fs::read(vault.lock_path()).unwrap();
+    let prompt = daemon.lock_question(desktop, &first_pair).await;
+
+    // Make another body for the same key. Its predecessor isn't the accepted entry.
+    let other = RecoveryKey::new([0x44; 32]);
+    let predecessor = LockEntry::build(LOCK_ACCOUNT, &other, None, None)
+        .unwrap()
+        .validate(LOCK_ACCOUNT)
+        .unwrap();
+    let second =
+        LockEntry::build(LOCK_ACCOUNT, &offered, Some(&predecessor), Some(&other)).unwrap();
+    assert_eq!(
+        daemon
+            .sync_lock(engram, lock_params(LOCK_ACCOUNT, vec![json!(second)]))
+            .await["result"]["state"],
+        "needs_person"
+    );
+    let second_pair = daemon.lock_status(desktop).await["recovery_lock_waiting"].clone();
+    assert_eq!(
+        first_pair["recovery_key_id"],
+        second_pair["recovery_key_id"]
+    );
+    assert_ne!(first_pair["entry_sha256"], second_pair["entry_sha256"]);
+    assert_refusal(
+        daemon
+            .answer_lock_question(desktop, prompt, FrameType::Response, yes_here())
+            .await,
+        "lock_entry_changed",
+        "permanent",
+    );
+    assert_eq!(fs::read(vault.lock_path()).unwrap(), old_file);
+    assert_eq!(vault.lock_entries(), 1);
+    daemon.finish().await;
+
+    let mut daemon = vault.start().await;
+    let desktop = daemon.desktop(8).await;
+    assert_eq!(
+        daemon.lock_status(desktop).await["recovery_lock_waiting"],
+        second_pair
+    );
+    let prompt = daemon.lock_question(desktop, &second_pair).await;
+    let id = recovery::recovery_key_id(&offered);
+    assert_eq!(
+        daemon
+            .answer_lock_question(desktop, prompt, FrameType::Response, yes_here())
+            .await,
+        json!({"result":{"recovery_key_id":id}})
+    );
+    let status = daemon.lock_status(desktop).await;
+    assert!(status.get("recovery_lock_waiting").is_none());
+    assert!(status.get("recovery_lock").is_none());
+    assert_eq!(
+        status["recovery_opens_with"].as_array().unwrap().last(),
+        Some(&json!(id))
+    );
+    assert_refusal(
+        daemon.confirm_lock(desktop, &second_pair).await,
+        "lock_entry_changed",
+        "permanent",
+    );
+    let rows = vault.audit();
+    let lock_rows: Vec<_> = rows
+        .iter()
+        .filter(|row| row.op == "recovery_lock_set")
+        .collect();
+    assert_eq!(lock_rows.len(), 2);
+    assert_eq!(lock_rows[1].actor, "operator_app:alfonso-desktop");
+    assert_eq!(lock_rows[1].payload_hash.as_deref(), Some(id.as_str()));
+    daemon.finish().await;
+
+    let mut daemon = vault.start().await;
+    let desktop = daemon.desktop(8).await;
+    let status = daemon.lock_status(desktop).await;
+    assert!(status.get("recovery_lock_waiting").is_none());
+    assert!(status.get("recovery_lock").is_none());
+    assert_refusal(
+        daemon.confirm_lock(desktop, &second_pair).await,
+        "lock_entry_changed",
+        "permanent",
+    );
+    assert_eq!(vault.lock_entries(), 2);
+    daemon.finish().await;
+    let master = vault.master();
+    let recovery::WrapRead::Present(files) =
+        recovery::read_wrap_file(&vault.config.data_dir, master.key_id()).unwrap()
+    else {
+        panic!("expected a recovery file");
+    };
+    assert_eq!(files.open(&offered).unwrap().key_id(), master.key_id());
+}
+
+#[tokio::test]
+async fn lock_confirm_refusals_do_not_consume_the_waiting_entry() {
+    let (vault, mut daemon, _, desktop, _, pair) = waiting_lock().await;
+    let old_file = fs::read(vault.lock_path()).unwrap();
+    let unstamped = daemon.bind(9, Principal::Direct, None).await;
+    let frame = raw_route_frame(
+        &mut daemon.peer,
+        unstamped,
+        99,
+        json!({"method":LOCK_CONFIRM,"params":null}),
+    )
+    .await;
+    assert_eq!(frame.header.ty, FrameType::Error);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&frame.body).unwrap()["code"],
+        "operator_carrier_required"
+    );
+    let mut bearer = pair.clone();
+    bearer["enrollment_token"] = Value::Null;
+    assert_refusal(
+        daemon.confirm_lock(desktop, &bearer).await,
+        "not_found",
+        "permanent",
+    );
+    let mut invalid = pair.clone();
+    invalid["entry_sha256"] = json!("A".repeat(64));
+    assert_refusal(
+        daemon.confirm_lock(desktop, &invalid).await,
+        "invalid_params",
+        "permanent",
+    );
+
+    let prompt = daemon.lock_question(desktop, &pair).await;
+    let refusal = daemon.answer_lock_question(desktop, prompt, FrameType::Error, json!({
+        "code":"operator_declined", "message":"person declined", "detail":{"reason":"person"},
+    })).await;
+    assert_refusal(refusal, "approval_declined", "permanent");
+    let prompt = daemon.lock_question(desktop, &pair).await;
+    let refusal = daemon.answer_lock_question(desktop, prompt, FrameType::Response, json!({
+        "op":"operator.confirm", "outcome":"confirmed", "answered_at":"this_computer", "interactive":false,
+    })).await;
+    assert_eq!(refusal["result"]["error"]["code"], "approval_unavailable");
+    assert_eq!(refusal["result"]["error"]["class"], "transient");
+
+    let prompt = daemon.lock_question(desktop, &pair).await;
+    vault.sql("INSERT INTO vault_secrets(name, key_id, envelope)
+               SELECT 'recovery_key_pending', key_id, X'00' FROM vault_secrets WHERE name = 'recovery_key'");
+    assert_refusal(
+        daemon
+            .answer_lock_question(desktop, prompt, FrameType::Response, yes_here())
+            .await,
+        "recovery_change_unfinished",
+        "transient",
+    );
+    vault.sql("DELETE FROM vault_secrets WHERE name = 'recovery_key_pending'");
+
+    let prompt = daemon.lock_question(desktop, &pair).await;
+    let signed_out = vault.machine_path().with_extension("signed-out");
+    fs::rename(vault.machine_path(), &signed_out).unwrap();
+    assert_refusal(
+        daemon
+            .answer_lock_question(desktop, prompt, FrameType::Response, yes_here())
+            .await,
+        "account_unknown",
+        "transient",
+    );
+    assert_eq!(fs::read(vault.lock_path()).unwrap(), old_file);
+    assert_eq!(vault.lock_entries(), 1);
+    assert_eq!(
+        daemon.lock_status(desktop).await["recovery_lock_waiting"],
+        pair
+    );
+
+    fs::rename(signed_out, vault.machine_path()).unwrap();
+    let prompt = daemon.lock_question(desktop, &pair).await;
+    vault.sign_in(OTHER_ACCOUNT);
+    assert_refusal(
+        daemon
+            .answer_lock_question(desktop, prompt, FrameType::Response, yes_here())
+            .await,
+        "lock_entry_changed",
+        "permanent",
+    );
+    assert!(!vault.lock_path().exists());
+    assert_eq!(vault.lock_entries(), 1);
+    let status = daemon.lock_status(desktop).await;
+    assert!(status.get("recovery_lock_waiting").is_none());
+    assert_eq!(
+        status["recovery_opens_with"],
+        json!([recovery::recovery_key_id(&RecoveryKey::new([0x42; 32]))])
+    );
+    daemon.finish().await;
+}
+
+#[tokio::test]
+async fn lock_confirm_only_writes_for_an_authenticated_row_and_repairs_a_failed_commit() {
+    use credentials_core::recovery::lock_file::{read_lock_file, LockRead};
+
+    let (vault, mut daemon, _, desktop, offered, pair) = waiting_lock().await;
+    let prompt = daemon.lock_question(desktop, &pair).await;
+    vault.sql(
+        "CREATE TRIGGER stop_acceptance BEFORE UPDATE ON recovery_lock
+               WHEN NEW.waiting_entry IS NULL BEGIN SELECT RAISE(FAIL, 'test commit refusal'); END",
+    );
+    assert_refusal(
+        daemon
+            .answer_lock_question(desktop, prompt, FrameType::Response, yes_here())
+            .await,
+        "store_error",
+        "transient",
+    );
+    assert_eq!(
+        daemon.lock_status(desktop).await["recovery_lock_waiting"],
+        pair
+    );
+    assert_eq!(vault.lock_entries(), 1);
+    let LockRead::Present(file) =
+        read_lock_file(&vault.config.data_dir, vault.master().key_id()).unwrap()
+    else {
+        panic!("expected the repaired lock file");
+    };
+    assert!(file.open(&RecoveryKey::new([0x42; 32])).is_ok());
+    assert!(file.open(&offered).is_err());
+    vault.sql("DROP TRIGGER stop_acceptance");
+
+    let prompt = daemon.lock_question(desktop, &pair).await;
+    let old_file = fs::read(vault.lock_path()).unwrap();
+    vault.sql("UPDATE recovery_lock SET sealed_digest = X'00'");
+    assert_refusal(
+        daemon
+            .answer_lock_question(desktop, prompt, FrameType::Response, yes_here())
+            .await,
+        "lock_entry_changed",
+        "permanent",
+    );
+    assert_eq!(fs::read(vault.lock_path()).unwrap(), old_file);
+    assert_eq!(vault.lock_entries(), 1);
+    daemon.finish().await;
 }
 
 #[tokio::test]

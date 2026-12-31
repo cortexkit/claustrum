@@ -124,6 +124,10 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         crate::recovery_lock_route::SYNC,
         "Keep this vault's backup recoverable",
     ),
+    (
+        crate::recovery_lock_route::CONFIRM,
+        "Let a recovery key open this backup",
+    ),
     ("recovery.restore_key", "Get the entered restore key"),
     (
         "recovery.restore_key_enter",

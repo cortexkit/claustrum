@@ -178,8 +178,8 @@ The second shape is the transport refusal: a malformed frame, an unknown operati
 ordinary read params that failed to decode (`invalid_params`). Enrollment operations
 and `module_secret.*` are exceptions: their typed-param decode failures are classified
 `Response` refusals (`invalid_params`/`permanent`), as described in § 2.1 and § 19.
-`recovery.derived_key`, `recovery.lock_sync`, both passkey recovery operations, and desktop
-recovery-key creation and import use the same classified refusal shape
+`recovery.derived_key`, `recovery.lock_sync`, `recovery.lock_confirm`, both passkey recovery
+operations, and desktop recovery-key creation and import use the same classified refusal shape
 (§ 19a, § 19b, § 19c and § 19e).
 `operator.op` and `login.*` are also exceptions: after admission, typed-param decode
 failures are `Response` refusals with `result.error.{code, class, message}` and
@@ -13222,6 +13222,46 @@ while verifying the local sign-in, which returns `account_unknown`.
 | `account_unknown` | `transient` | The local sign-in is missing or could not be verified. |
 | `account_mismatch` | `permanent` | The request does not name the locally verified account. State belonging to another account is dropped before this check. |
 | `recovery_key_unreadable` | `permanent` | The vault's own recovery key did not open. Having no own key is allowed. |
+| `store_error` | `transient` | The vault could not read or update its store or recovery lock files. |
+
+### Letting the account's recovery key open this backup (`recovery.lock_confirm`)
+
+This `Mutate` operation requires a live unscoped `Direct` bind with the daemon's
+`operator_app: alfonso-desktop` stamp (§ 20), like `recovery.key_create_confirm`.
+A route without the required stamp gets the classless transport Error
+`operator_carrier_required`. Do not send an `enrollment_token`, even if `null`.
+
+Send the exact pair from `recovery.status`'s `recovery_lock_waiting`:
+
+```json
+{"recovery_key_id":"<32 lowercase hex characters>","entry_sha256":"<64 lowercase hex characters>"}
+```
+
+The vault asks “Verify it's you” on this computer at every safety level:
+“Let your account's recovery key ({id}) open this computer's backup, too?”
+It substitutes the full recovery key ID. A yes does not authorize another
+entry with the same ID. Before accepting, the vault checks the waiting entry
+again against the local account, its own key and the current paired computers.
+An entry that needs a peer's support must still have it in a complete snapshot.
+
+Success is `{"result":{"recovery_key_id":"…"}}`. It clears the question and its
+stored finding and records `recovery_lock_set` for the desktop actor. The same
+pair cannot be confirmed again once accepted. A refusal does not accept a key
+or change the waiting entry, except that state from a different verified local
+account is dropped.
+
+Operation refusals are `{"result":{"error":{"code":...,"class":...}}}`. An
+app-readable cause may be added under `error.detail.causes`.
+
+| code | class | meaning |
+|---|---|---|
+| `not_found` | `permanent` | The request was not admitted, regardless of parameter validity. |
+| `invalid_params` | `permanent` | The object doesn't contain exactly the key ID and entry digest in the prescribed form. |
+| `recovery_change_unfinished` | `transient` | A pending recovery key change exists. |
+| `account_unknown` | `transient` | The local sign-in is missing or could not be verified. |
+| `lock_entry_changed` | `permanent` | Nothing waits, the pair changed, or the entry can no longer be confirmed. |
+| `approval_declined` | `permanent` | The verification was declined. |
+| `approval_unavailable` | `transient` | The vault could not ask for or verify the answer on this computer. |
 | `store_error` | `transient` | The vault could not read or update its store or recovery lock files. |
 
 ### Entering and using a recovery key for restore

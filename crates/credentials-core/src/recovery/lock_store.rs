@@ -19,6 +19,12 @@ use claustrum_model::key::KeyId;
 use rusqlite::Transaction;
 use std::{io, path::Path};
 
+enum Acceptance<'a> {
+    Direct,
+    Sync(&'a LockSyncPlan),
+    Confirm(&'a RecoveryLockRow),
+}
+
 impl EncryptedStore {
     fn fenced_recovery_lock<T>(
         &self,
@@ -123,7 +129,7 @@ impl EncryptedStore {
                 data_dir,
                 entry,
                 LockSetActor::Engram,
-                Some(&plan),
+                Acceptance::Sync(&plan),
                 write_lock_file,
             )?
         } else {
@@ -158,6 +164,25 @@ impl EncryptedStore {
         self.accept_recovery_lock_with(data_dir, entry, actor, write_lock_file)
     }
 
+    /// Accept an approved entry only while the authenticated row used to check
+    /// the approval still matches the row in the write transaction.
+    pub fn accept_waiting_recovery_lock(
+        &self,
+        data_dir: &Path,
+        row: &RecoveryLockRow,
+        entry: &VerifiedLockEntry,
+        actor: &str,
+    ) -> Result<(), RecoveryLockError> {
+        self.commit_recovery_lock_with(
+            data_dir,
+            entry,
+            LockSetActor::Person(actor),
+            Acceptance::Confirm(row),
+            write_lock_file,
+        )
+        .map(drop)
+    }
+
     fn accept_recovery_lock_with(
         &self,
         data_dir: &Path,
@@ -165,7 +190,7 @@ impl EncryptedStore {
         actor: LockSetActor<'_>,
         publish: impl FnOnce(&Path, &VerifiedLockEntry, &MasterKey) -> io::Result<[u8; 32]>,
     ) -> Result<(), RecoveryLockError> {
-        self.commit_recovery_lock_with(data_dir, entry, actor, None, publish)
+        self.commit_recovery_lock_with(data_dir, entry, actor, Acceptance::Direct, publish)
             .map(drop)
     }
 
@@ -174,12 +199,17 @@ impl EncryptedStore {
         data_dir: &Path,
         entry: &VerifiedLockEntry,
         actor: LockSetActor<'_>,
-        sync_plan: Option<&LockSyncPlan>,
+        acceptance: Acceptance<'_>,
         publish: impl FnOnce(&Path, &VerifiedLockEntry, &MasterKey) -> io::Result<[u8; 32]>,
     ) -> Result<RecoveryLockRow, RecoveryLockError> {
         let mut publishing = false;
         let result = self.fenced_recovery_lock(|tx| {
             let old = read_row(tx, &self.key)?;
+            if matches!(acceptance, Acceptance::Confirm(expected)
+                if old.as_ref() != Some(expected) || expected.waiting.as_ref() != Some(entry.entry()))
+            {
+                return Err(RecoveryLockError::InvalidState);
+            }
             let mut row = old
                 .clone()
                 .unwrap_or_else(|| RecoveryLockRow::new(entry.account_id()));
@@ -212,7 +242,7 @@ impl EncryptedStore {
             row.waiting = None;
             row.verdict = None;
             row.peer_contradicts_accepted = false;
-            if let Some(plan) = sync_plan {
+            if let Acceptance::Sync(plan) = acceptance {
                 row.prepared.clone_from(&plan.prepared);
             }
             if old.as_ref() != Some(&row) {

@@ -249,28 +249,30 @@ fn assess_history(
     }
 }
 
-/// Recheck the entry after approval, once the caller has matched the waiting pair.
-/// Its previously checked history links do not need to be supplied again.
+/// Check the current keys after the caller validates the waiting entry and
+/// matches the pair. The previously checked history links aren't needed again.
 pub fn check_lock_confirmation_entry(
-    account_id: &str,
-    entry: &LockEntry,
+    entry: &VerifiedLockEntry,
     own_key: Option<&RecoveryKey>,
     row: &RecoveryLockRow,
     peers: &LockPeerSnapshot<'_>,
-) -> Result<VerifiedLockEntry, InvalidLockEntry> {
-    let entry = entry.validate(account_id)?;
-    let accepted = verified_accepted(account_id, Some(row))?;
+) -> Result<(), InvalidLockEntry> {
+    let accepted = verified_accepted(entry.account_id(), Some(row))?;
     let own = own_key.map(OwnLockKey::new).transpose()?;
-    let matches = if let Some(matches) = own.as_ref().and_then(|own| own.matches(&entry)) {
+    let matches = if let Some(matches) = own.as_ref().and_then(|own| own.matches(entry)) {
         matches
     } else {
-        let reports = PeerReports::for_entry(&entry, peers);
+        let reports = PeerReports::for_entry(entry, peers);
         let (contradiction, _) =
             accepted_contradiction(accepted.as_ref(), own.as_ref(), Some(row), peers);
-        (!reports.needs_vouch(&entry, accepted.as_ref()) && contradiction.is_none())
+        // A waiting entry that needed a peer's support must not become easier
+        // to confirm just because that peer is no longer paired.
+        (!reports.needs_vouch(entry, accepted.as_ref())
+            && contradiction.is_none()
+            && !row.peer_contradicts_accepted)
             || reports.vouches(peers)
     };
-    matches.then_some(entry).ok_or(InvalidLockEntry)
+    matches.then_some(()).ok_or(InvalidLockEntry)
 }
 
 fn verified_accepted(

@@ -1355,6 +1355,7 @@ mod connectors_contract {
                 | crate::secret_phone::OP_PASSKEY_SEAL_PHONE
                 | crate::recovery_create_route::PREPARE
                 | crate::recovery_create_route::CONFIRM
+                | crate::recovery_lock_route::CONFIRM
                 | crate::recovery_file_route::PASSWORD_FILE_CREATE
                 | crate::recovery_import_route::IMPORT
                 | crate::transfer_local::CANCEL
@@ -1468,6 +1469,7 @@ mod connectors_contract {
                 crate::push_keys::SECRETS_READ => None,
                 name if crate::push_keys::is_sender_op(name) => None,
                 crate::recovery_route::DERIVED_KEY
+                | crate::recovery_lock_route::SYNC
                 | crate::restore_key_route::ENTER
                 | crate::restore_key_route::SKIP
                 | crate::restore_key_route::FETCH

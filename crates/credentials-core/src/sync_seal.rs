@@ -172,7 +172,27 @@ pub const LOCAL_PROGRAM_CAPABILITY: &str = "sync-local-program/v1";
 /// A vault that can read and write program-only keys and program input forms.
 pub const PROGRAM_INPUT_CAPABILITY: &str = "program-input/v1";
 
-/// Body of a features entry: what this vault can read in the others' lists.
+/// A claim about the public halves derived from this vault's current recovery key.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RecoveryLockFeature {
+    pub recovery_key_id: String,
+    pub halves_sha256: String,
+}
+
+fn recovery_lock_feature<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RecoveryLockFeature>, D::Error> {
+    // Ignore a malformed recovery claim without losing the saved-key capabilities.
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value::<RecoveryLockFeature>(value)
+        .ok()
+        .filter(|claim| {
+            crate::federation::is_lower_hex_16_bytes(&claim.recovery_key_id)
+                && crate::federation::is_lower_hex_sha256(&claim.halves_sha256)
+        }))
+}
+
+/// Body of a features entry: saved-key capabilities and an optional recovery claim.
 ///
 /// It is an entry of its own because vaults from before it refuse unknown members in a key
 /// entry and in a list, but never look at another entry. For the same reason a reader
@@ -184,6 +204,12 @@ pub struct FeaturesEntry {
     pub machine_id: String,
     /// Sorted, each once.
     pub capabilities: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "recovery_lock_feature",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recovery_lock: Option<RecoveryLockFeature>,
 }
 
 impl FeaturesEntry {
@@ -201,6 +227,7 @@ impl FeaturesEntry {
                 SYNC_ITEM_HOLD_CAPABILITY.into(),
                 LOCAL_PROGRAM_CAPABILITY.into(),
             ],
+            recovery_lock: None,
         }
     }
 

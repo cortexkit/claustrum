@@ -220,6 +220,55 @@ async fn recovery_inventory_requires_a_live_exact_self_bind_with_mapping_off_and
 }
 
 #[tokio::test]
+async fn recovery_inventory_is_served_only_to_connected_devices_itself() {
+    use crate::federation::ingress::ScopedCaller;
+
+    let mut rig = ResyncRig::new(Some(FLEET)).await;
+    hold(
+        &mut rig,
+        resync_book(Some(json!(FLEET)), "M", Some(HOLD)),
+        HOLD,
+    )
+    .await;
+    let mut routes = Routes::new();
+    routes.bind(&rig, 1, SELF, "callosum").await;
+    let reserved = |module: &str| Principal::Reserved {
+        module_id: module.into(),
+    };
+    for (principal, served) in [
+        (reserved("cingulate"), false),
+        (Principal::Direct, false),
+        (reserved("callosum"), true),
+    ] {
+        // The channel's registration is valid in every case, so only the caller differs.
+        let mut call = RouteRequest::decode(request(1, RECOVERY_INVENTORY, first_params()));
+        call.inventory_registration = routes.state.inventory_registration(call.header);
+        assert!(call.inventory_registration.is_some());
+        dispatch_request(
+            call,
+            &routes.egress.route,
+            &rig.surface,
+            &rig.admin,
+            RouteCaller::Principal(ScopedCaller::hand_only(Some(principal.clone()))),
+            crate::SecretCarrier::NotRequired,
+            &routes.state,
+        )
+        .await
+        .unwrap();
+        let reply = result(&routes.route_rx.try_recv().unwrap());
+        if served {
+            assert_eq!(reply["containers_b64url"], json!([]));
+        } else {
+            assert_eq!(
+                reply,
+                crate::uniform_not_found()["result"],
+                "{principal:?} must not read the recovery inventory"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn recovery_inventory_drops_queued_pages_after_close_or_rebind() {
     let rig = ResyncRig::new(Some(FLEET)).await;
     for rebind in [false, true] {

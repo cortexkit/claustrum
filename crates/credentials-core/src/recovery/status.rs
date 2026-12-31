@@ -226,6 +226,25 @@ fn read_status_lock_row(
     }
 }
 
+/// Said when the entry in the cloud backup has other public halves than the key that it names,
+/// and nobody can say yes to it.
+pub const LOCK_ENTRY_MISMATCH: &str =
+    "The entry in your cloud backup doesn't match your recovery key. Nothing changes on this computer.";
+
+/// Said when a key that this computer or a paired one keeps shows that the entry is false.
+pub fn lock_wrong_entry(own_words_open: bool) -> String {
+    let words = if own_words_open {
+        " Your 24 words still open this computer's backup."
+    } else {
+        ""
+    };
+    format!(
+        "The entry for your recovery key in the cloud backup isn't yours. \
+         Somebody may control one of your computers. \
+         Check the computers in your backup, and remove any that you don't know.{words}"
+    )
+}
+
 /// The advice for a computer that keeps no recovery key while the person's other computers
 /// agree on one. A second key would mean a second paper to keep safe.
 pub fn use_fleet_key(id: &str) -> String {
@@ -312,8 +331,11 @@ impl RecoveryStatus {
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         let opens_with = &self.coverage.recovery_opens_with;
+        let waiting = self.coverage.recovery_lock_waiting.as_ref();
         match (&self.key_id, &self.fleet_key_id) {
             (Some(id), _) => lines.push(format!("recovery key id {id}")),
+            // The account has a key already, so this computer needs a yes and no second key.
+            (None, _) if waiting.is_some() => {}
             (None, Some(fleet)) if opens_with.is_empty() => lines.push(use_fleet_key(fleet)),
             (None, None) if opens_with.is_empty() => {
                 lines.push("no recovery key kept: run ck auth recovery-key create".into());
@@ -328,6 +350,22 @@ impl RecoveryStatus {
                 "Recovery keys {} open this vault's backup.",
                 ids.join(", ")
             )),
+        }
+        match (&self.coverage.recovery_lock, waiting) {
+            (Some(RecoveryLockStatus::NeedsPerson), Some(waiting)) => lines.push(format!(
+                "Your account's recovery key (ID {}) doesn't open this computer's backup yet. \
+                 If the key is yours, let it: ck auth recovery-key cover",
+                waiting.recovery_key_id
+            )),
+            (Some(RecoveryLockStatus::NeedsPerson), None) => lines.push(LOCK_ENTRY_MISMATCH.into()),
+            (Some(RecoveryLockStatus::WrongEntry), _) => {
+                let own_words_open = self
+                    .key_id
+                    .as_ref()
+                    .is_some_and(|id| opens_with.contains(id));
+                lines.push(lock_wrong_entry(own_words_open));
+            }
+            (None, _) => {}
         }
         if let Some(id) = self.key_id.as_deref().filter(|_| self.earlier_key_counts) {
             lines.push(earlier_key::sentence(id));
@@ -395,6 +433,51 @@ mod tests {
             status.lines(),
             [format!("recovery key id {}", "b".repeat(32))]
         );
+    }
+
+    #[test]
+    fn a_question_about_the_accounts_key_names_its_command_instead_of_another_key() {
+        let (own, account) = ("b".repeat(32), "a".repeat(32));
+        let mut status = RecoveryStatus {
+            key_id: None,
+            earlier_key_counts: false,
+            change_pending: false,
+            wrap: None,
+            unreadable: false,
+            kept_at_ms: None,
+            passkey_file_made_at_ms: None,
+            password_file_made_at_ms: None,
+            passkey_file_older_key: false,
+            fleet_key_id: None,
+            fleet_key_conflict: false,
+            coverage: RecoveryCoverageStatus {
+                recovery_opens_with: Vec::new(),
+                recovery_lock: Some(RecoveryLockStatus::NeedsPerson),
+                recovery_lock_waiting: Some(RecoveryLockWaiting {
+                    recovery_key_id: account.clone(),
+                    entry_sha256: "c".repeat(64),
+                }),
+            },
+        };
+        let question = format!(
+            "Your account's recovery key (ID {account}) doesn't open this computer's backup yet. \
+             If the key is yours, let it: ck auth recovery-key cover"
+        );
+        assert_eq!(status.lines(), [question.as_str()]);
+        status.fleet_key_id = Some("d".repeat(32));
+        assert_eq!(status.lines(), [question.as_str()]);
+
+        // Without an entry to say yes to, the command could do nothing.
+        status.coverage.recovery_lock_waiting = None;
+        status.key_id = Some(own.clone());
+        let own_line = format!("recovery key id {own}");
+        assert_eq!(status.lines(), [own_line.as_str(), LOCK_ENTRY_MISMATCH]);
+
+        status.coverage.recovery_lock = Some(RecoveryLockStatus::WrongEntry);
+        assert_eq!(status.lines(), [own_line.clone(), lock_wrong_entry(false)]);
+        status.coverage.recovery_opens_with = vec![own];
+        assert_eq!(status.lines(), [own_line, lock_wrong_entry(true)]);
+        assert!(lock_wrong_entry(true).ends_with("still open this computer's backup."));
     }
 
     #[test]

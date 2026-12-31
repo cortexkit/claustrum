@@ -77,9 +77,9 @@ pub use rows::{
     RestoreKeyUse,
 };
 pub use status::{
-    listed_key_id, read_status, read_status_with_context, read_status_with_fleet, status_lines,
-    use_fleet_key, RecoveryCoverageStatus, RecoveryLockStatus, RecoveryLockWaiting, RecoveryStatus,
-    RecoveryWrapStatus,
+    listed_key_id, lock_wrong_entry, read_status, read_status_with_context, read_status_with_fleet,
+    status_lines, use_fleet_key, RecoveryCoverageStatus, RecoveryLockStatus, RecoveryLockWaiting,
+    RecoveryStatus, RecoveryWrapStatus, LOCK_ENTRY_MISMATCH,
 };
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

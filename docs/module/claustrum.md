@@ -81,7 +81,7 @@ To use the words on paper instead:
 2. Run `ck auth recovery-key import --expect-id <Key ID>` and enter the words from the paper.
 3. Start the vault: `ck module start claustrum`.
 
-If you make a second key instead, you have two papers, and each opens only its own computer. After `ck auth recovery-key create --replace`, your other computers still have the earlier key. Give them the new one with the same three steps, and add `--replace` to the import.
+If you make a second key instead, you have two papers, and you need to keep both. After `ck auth recovery-key create --replace`, your other computers still have the earlier key. Give them the new one with the same three steps, and add `--replace` to the import.
 
 **Turn off access for your devices.** Your phone, the Alfonso app and your paired computers can use the vault from the start. Turn off what you don't want:
 

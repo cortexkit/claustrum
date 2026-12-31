@@ -566,6 +566,48 @@ fn recovery_lock_roster_distinguishes_empty_from_not_loaded_before_hub_connects(
     assert_eq!(fleet.lock_peers(), LockPeerSnapshot::default());
 }
 
+impl FleetRecovery {
+    /// Run with a paired computer's id received. A digest means the feature watch
+    /// has also caught up; without one the observations are still incomplete.
+    pub(crate) fn with_lock_peer_for_test<T>(
+        id: &str,
+        digest: Option<&str>,
+        run: impl FnOnce(&Self) -> T,
+    ) -> T {
+        let pem = signing_pem(20);
+        let (_pairings, paired) =
+            watch::channel(Some(Arc::new(pairing_roster([(FP_ONE, "computer")]))));
+        let (_bindings, bindings) = watch::channel(joined(&[(FP_ONE, PEER_ONE, &pem)], &[]));
+        let (_connections, connections) = watch::channel(0);
+        let epoch = PeerEpoch {
+            bindings,
+            connections,
+            state: None,
+        };
+        let fleet = Self::default();
+        fleet.observe_lock_pairings(paired);
+        {
+            let mut observed = fleet.observations();
+            observed.ids = Some(Observation {
+                epoch: epoch.clone(),
+                peers: [(PEER_ONE.to_owned(), Some(id.to_owned()))].into(),
+            });
+            observed.features = digest.map(|digest| Observation {
+                epoch,
+                peers: [(
+                    PEER_ONE.to_owned(),
+                    RecoveryLockFeature {
+                        recovery_key_id: id.to_owned(),
+                        halves_sha256: digest.to_owned(),
+                    },
+                )]
+                .into(),
+            });
+        }
+        run(&fleet)
+    }
+}
+
 struct LockPeerWatch {
     fleet: Arc<FleetRecovery>,
     pairings: watch::Sender<Option<Arc<VaultSharingSnapshot>>>,

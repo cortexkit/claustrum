@@ -216,6 +216,48 @@ impl Rig {
     }
 }
 
+#[test]
+fn recovery_lock_sync_uses_paired_computers_halves_and_completeness() {
+    use crate::{
+        federation::hub_recovery_key::FleetRecovery, recovery_lock_route::tests::sync_for_test,
+    };
+    use credentials_core::recovery::{
+        lock_entry::{LockEntry, LockPublicHalves},
+        RecoveryKey,
+    };
+
+    let rig = Rig::new(vec![]);
+    let key = RecoveryKey::new([41; 32]);
+    let entry = LockEntry::build(ACCOUNT, &key, None, None).unwrap();
+    let verified = entry.validate(ACCOUNT).unwrap();
+    let id = verified.recovery_key_id();
+    let other_digest = LockPublicHalves::derive(&RecoveryKey::new([42; 32]))
+        .unwrap()
+        .halves_sha256();
+    let sync = |digest| {
+        FleetRecovery::with_lock_peer_for_test(id, digest, |fleet| {
+            sync_for_test(&rig.surface, &rig.root, fleet, &entry)
+        })
+    };
+    for (digest, state) in [
+        (None, "waiting"),
+        (Some(other_digest.as_str()), "needs_person"),
+    ] {
+        assert_eq!(sync(digest), json!({"state": state, "opens_with": []}));
+        assert!(rig
+            .store
+            .read_recovery_lock()
+            .unwrap()
+            .and_then(|row| row.accepted)
+            .is_none());
+    }
+    let digest = verified.halves().halves_sha256();
+    assert_eq!(
+        sync(Some(&digest)),
+        json!({"state": "covered", "opens_with": [id]})
+    );
+}
+
 const IDENTITY_MODULE: &str = "wernicke";
 const IDENTITY_CHANNEL: u16 = 171;
 

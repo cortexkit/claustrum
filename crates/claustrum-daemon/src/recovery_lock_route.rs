@@ -210,7 +210,7 @@ pub(crate) fn settle_at_start(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn request(entries: Vec<Value>) -> Value {
@@ -220,8 +220,44 @@ mod tests {
         })
     }
 
+    pub(crate) fn sync_for_test(
+        surface: &ReadSurface,
+        data_dir: &Path,
+        fleet: &FleetRecovery,
+        entry: &LockEntry,
+    ) -> Value {
+        let value = request(vec![json!(entry)]);
+        let params = Params::parse(&value).unwrap_or_else(|_| panic!("expected a valid request"));
+        sync(surface, Some(data_dir), fleet, &params).unwrap_or_else(Refusal::body)
+    }
+
     fn empty_entry() -> Value {
         json!({"body_b64url": "", "signature_b64url": "", "previous_signature_b64url": null})
+    }
+
+    #[test]
+    fn lock_sync_refuses_another_purpose() {
+        let mut params = request(vec![]);
+        assert!(Params::parse(&params).is_ok());
+        params["purpose"] = json!("engram/recovery-lock/v2");
+        assert!(matches!(
+            Params::parse(&params),
+            Err(Refusal::InvalidParams)
+        ));
+    }
+
+    #[test]
+    fn lock_sync_requires_exactly_32_lowercase_hex_characters_in_the_copy_id() {
+        let mut params = request(vec![]);
+        params["copy_recovery_key_id"] = json!("a".repeat(32));
+        assert!(Params::parse(&params).is_ok());
+        for len in [31, 33] {
+            params["copy_recovery_key_id"] = json!("a".repeat(len));
+            assert!(matches!(
+                Params::parse(&params),
+                Err(Refusal::InvalidParams)
+            ));
+        }
     }
 
     #[test]

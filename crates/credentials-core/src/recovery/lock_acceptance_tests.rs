@@ -350,6 +350,64 @@ fn own_key_has_priority_over_peer_reports_and_confirmation() {
 }
 
 #[test]
+fn a_parent_with_the_own_key_id_but_other_halves_is_not_a_trusted_anchor() {
+    let (own, other, next) = (key(86), key(87), key(88));
+    let own_parent = root(&own);
+    let other_parent = change_body(
+        &root(&other),
+        &other,
+        "recovery_key_id",
+        json!(recovery_key_id(&own)),
+    );
+    let peers = LockPeerSnapshot {
+        paired_computers: Some(1),
+        ..Default::default()
+    };
+
+    let next_from_own = child(&next, &own_parent, &own);
+    assert_accepts(
+        decide(
+            &[own_parent, next_from_own.clone()],
+            Some(&own),
+            None,
+            &peers,
+        ),
+        &next_from_own,
+    );
+
+    let next_from_other = child(&next, &other_parent, &other);
+    let plan = decide(&[other_parent, next_from_other], Some(&own), None, &peers);
+    assert_eq!(plan.action, LockAction::Neither);
+    assert_eq!(plan.verdict, None);
+}
+
+#[test]
+fn open_files_exclude_a_lock_that_claims_the_own_id_with_other_halves() {
+    use crate::{
+        recovery::{lock_coverage::open_recovery_files, lock_file::write_lock_file},
+        test_support::TestTempDir,
+        MasterKey,
+    };
+
+    let (own, other) = (key(86), key(87));
+    let own_id = recovery_key_id(&own);
+    let lock = change_body(&root(&other), &other, "recovery_key_id", json!(own_id));
+    let path = TestTempDir::new("recovery-lock-other-halves");
+    let master = MasterKey::from_bytes([41; 32]);
+    let mut row = accepted(&lock);
+    row.accepted.as_mut().unwrap().file_sha256 =
+        write_lock_file(path.path(), &lock.validate(ACCOUNT).unwrap(), &master).unwrap();
+    assert!(!row.peer_contradicts_accepted);
+
+    let opens_with = |own| {
+        open_recovery_files(path.path(), master.key_id(), own, false, Some(&row)).opens_with()
+    };
+    assert_eq!(opens_with(None), [own_id]);
+    // Without a wrapped master-key file, a nonempty result could only come from the lock file.
+    assert!(opens_with(Some(&own)).is_empty());
+}
+
+#[test]
 fn a_familiar_id_with_other_halves_needs_an_unopposed_voucher_to_wait() {
     let (own, other) = (key(88), key(89));
     let right = root(&own);

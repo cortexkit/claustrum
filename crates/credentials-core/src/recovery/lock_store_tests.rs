@@ -201,6 +201,66 @@ fn lock_sync_accepts_before_reporting_copy_mismatch_and_repairs_without_a_new_au
 }
 
 #[test]
+fn open_files_exclude_the_own_wrap_during_an_unfinished_change() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (own, _) = entry(111);
+    let (other, lock) = entry(112);
+    write_wrap_file(fixture.path(), &own, &fixture.key).unwrap();
+    store
+        .accept_recovery_lock(fixture.path(), &lock, LockSetActor::Engram)
+        .unwrap();
+    let row = store.read_recovery_lock().unwrap().unwrap();
+
+    let opens_with = |pending| {
+        open_recovery_files(
+            fixture.path(),
+            fixture.key.key_id(),
+            Some(&own),
+            pending,
+            Some(&row),
+        )
+        .opens_with()
+    };
+    assert_eq!(
+        opens_with(false),
+        [recovery_key_id(&own), recovery_key_id(&other)]
+    );
+    assert_eq!(opens_with(true), [recovery_key_id(&other)]);
+}
+
+#[test]
+fn lock_sync_repairs_an_accepted_lock_without_any_new_history() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (key, entry) = entry(112);
+    store
+        .accept_recovery_lock(fixture.path(), &entry, LockSetActor::Engram)
+        .unwrap();
+    let path = fixture.lock_path();
+    for remove in [false, true] {
+        if remove {
+            fs::remove_file(&path).unwrap();
+        } else {
+            let mut damaged = fs::read(&path).unwrap();
+            *damaged.last_mut().unwrap() ^= 1;
+            fs::write(&path, damaged).unwrap();
+        }
+        let reply = store
+            .sync_recovery_lock(
+                fixture.path(),
+                sync_input(&[], None, false),
+                None,
+                &LockPeerSnapshot::default(),
+            )
+            .unwrap();
+        assert_eq!(reply.opens_with, [recovery_key_id(&key)]);
+        fixture.assert_opens(&store, &key);
+    }
+    assert_eq!(lock_audits(&store).len(), 1);
+}
+
+#[test]
 fn lock_sync_keeps_contradicted_files_but_does_not_count_them() {
     use crate::recovery::lock_acceptance::LockPeer;
 
@@ -639,6 +699,56 @@ fn repair_reseals_a_missing_lock_and_a_flipped_ciphertext_byte() {
     store.repair_recovery_lock(fixture.path()).unwrap();
     fixture.assert_opens(&store, &key);
     assert_eq!(lock_audits(&store).len(), 1);
+}
+
+#[test]
+fn status_reports_the_own_wrap_even_before_the_recovery_lock_table_exists() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (own, _) = entry(111);
+    store
+        .stage_recovery_key(RecoveryChange::Created, &own)
+        .unwrap();
+    write_wrap_file(fixture.path(), &own, &fixture.key).unwrap();
+    store
+        .confirm_recovery_key(RecoveryChangeActor::Vault)
+        .unwrap();
+    store.clear_writer_authorizer().unwrap();
+    store
+        .with_raw_writer_mut(|conn| conn.execute_batch("DROP TABLE recovery_lock"))
+        .unwrap();
+
+    let status = store
+        .live_recovery_status(fixture.path(), (None, false))
+        .unwrap();
+    assert_eq!(status.coverage.recovery_opens_with, [recovery_key_id(&own)]);
+    assert!(status.coverage.recovery_lock.is_none());
+    assert!(status.coverage.recovery_lock_waiting.is_none());
+}
+
+#[test]
+fn status_does_not_advise_using_the_fleet_key_when_a_lock_already_opens() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (key, lock) = entry(112);
+    let id = recovery_key_id(&key);
+    let fleet_id = recovery_key_id(&RecoveryKey::new([113; 32]));
+    let status = || {
+        store
+            .live_recovery_status(fixture.path(), (Some(&fleet_id), false))
+            .unwrap()
+    };
+    assert_eq!(
+        status().lines(),
+        [crate::recovery::use_fleet_key(&fleet_id)]
+    );
+    store
+        .accept_recovery_lock(fixture.path(), &lock, LockSetActor::Engram)
+        .unwrap();
+    assert_eq!(
+        status().lines(),
+        [format!("Recovery key {id} opens this vault's backup.")]
+    );
 }
 
 #[test]

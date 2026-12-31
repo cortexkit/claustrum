@@ -327,6 +327,16 @@ impl Daemon {
             .expect("derived-key reply must be JSON")
     }
 
+    async fn sync_lock(&mut self, route: Route, params: Value) -> Value {
+        let reply = self
+            .call_body(
+                route,
+                json!({"method": "recovery.lock_sync", "params": params}),
+            )
+            .await;
+        serde_json::from_slice(&reply).expect("lock-sync reply must be JSON")
+    }
+
     async fn call_body(&mut self, route: Route, request: Value) -> Vec<u8> {
         let reply = raw_route_frame(&mut self.peer, route, 99, request).await;
         assert_eq!(reply.header.ty, FrameType::Response);
@@ -384,6 +394,313 @@ fn assert_refusal(reply: Value, code: &str, class: &str) {
         reply == json!({"result": {"error": {"code": code, "class": class}}}),
         "expected only the {code}/{class} result refusal"
     );
+}
+
+const LOCK_ACCOUNT: &str = "01K00000000000000000000080";
+const OTHER_ACCOUNT: &str = "01K00000000000000000000081";
+
+fn lock_params(account: &str, entries: Vec<Value>) -> Value {
+    json!({
+        "purpose": "engram/recovery-lock/v1", "account_id": account,
+        "copy_recovery_key_id": null, "entries": entries, "can_add": false,
+    })
+}
+
+impl Vault {
+    fn machine_path(&self) -> PathBuf {
+        self.root
+            .join(".local/state/cortexkit/account/machine.json")
+    }
+
+    fn sign_in(&self, account: &str) {
+        use credentials_core::{
+            record::{CredentialKind, VaultRecord},
+            signing::public_key_ed25519,
+            test_support::secret_page::ed25519_pem,
+        };
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
+        const VAULT_KEY: &str = "signing:ck-account-machine:1";
+        let pem = ed25519_pem([0x15; 32]);
+        let public = public_key_ed25519(&pem).unwrap().public_key_hex;
+        let path = self.machine_path();
+        if !path.exists() {
+            self.store()
+                .create(
+                    VAULT_KEY,
+                    &VaultRecord::new_static(
+                        CredentialKind::SigningKey,
+                        "Test machine",
+                        pem.into_bytes(),
+                        None,
+                    ),
+                )
+                .unwrap();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap()
+            .write_all(
+                json!({
+                    "account": account, "key_id": "01MCC5RM006NDK01XD1WTB7Z1P",
+                    "label": "Test machine", "public_key_hex": public, "vault_key_id": VAULT_KEY,
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.config.data_dir.join("recovery").join(format!(
+            "master-key.{}.locked",
+            self.master().key_id().to_hex()
+        ))
+    }
+
+    fn lock_entries(&self) -> usize {
+        self.audit()
+            .iter()
+            .filter(|row| row.op == "recovery_lock_set")
+            .count()
+    }
+}
+
+fn lock_entry(account: &str, key: &RecoveryKey) -> Value {
+    json!(recovery::lock_entry::LockEntry::build(account, key, None, None).unwrap())
+}
+
+#[tokio::test]
+async fn lock_sync_refuses_in_order_and_repairs_only_after_admission_and_checks() {
+    let vault = Vault::new("lock-sync-refusals");
+    let key = RecoveryKey::new([0x42; 32]);
+    vault.keep(&key);
+    vault.sign_in(LOCK_ACCOUNT);
+    let mut daemon = vault.start().await;
+    let engram = daemon.engram().await;
+    let direct = daemon.bind(8, Principal::Direct, None).await;
+    let valid = lock_params(LOCK_ACCOUNT, vec![lock_entry(LOCK_ACCOUNT, &key)]);
+    let covered =
+        json!({"result": {"state": "covered", "opens_with": [recovery::recovery_key_id(&key)]}});
+    assert_eq!(daemon.sync_lock(engram, valid.clone()).await, covered);
+    assert_eq!(vault.lock_entries(), 1);
+    let path = vault.lock_path();
+    let original = fs::read(&path).unwrap();
+    fs::write(&path, b"damaged").unwrap();
+
+    vault.sql("INSERT INTO vault_secrets(name, key_id, envelope)
+               SELECT 'recovery_key_pending', key_id, X'00' FROM vault_secrets WHERE name = 'recovery_key'");
+    assert_refusal(
+        daemon.sync_lock(direct, Value::Null).await,
+        "not_found",
+        "permanent",
+    );
+    for bearer in ["handle", "enrollment_token"] {
+        let mut params = valid.clone();
+        params[bearer] = Value::Null;
+        assert_refusal(
+            daemon.sync_lock(engram, params).await,
+            "not_found",
+            "permanent",
+        );
+    }
+    let mut unknown_member = valid.clone();
+    unknown_member["extra"] = json!(false);
+    let invalid_base64 = lock_params(
+        LOCK_ACCOUNT,
+        vec![json!({
+            "body_b64url": "%%%", "signature_b64url": "", "previous_signature_b64url": null
+        })],
+    );
+    let mut missing_envelope_field = valid.clone();
+    missing_envelope_field["entries"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("previous_signature_b64url");
+    for invalid in [
+        Value::Null,
+        unknown_member,
+        invalid_base64,
+        missing_envelope_field,
+    ] {
+        assert_refusal(
+            daemon.sync_lock(engram, invalid).await,
+            "invalid_params",
+            "permanent",
+        );
+    }
+    let machine = vault.machine_path();
+    let signed_out = machine.with_extension("saved");
+    fs::rename(&machine, &signed_out).unwrap();
+    assert_refusal(
+        daemon.sync_lock(engram, valid.clone()).await,
+        "recovery_change_unfinished",
+        "transient",
+    );
+    vault.sql("DELETE FROM vault_secrets WHERE name = 'recovery_key_pending'");
+    assert_refusal(
+        daemon.sync_lock(engram, valid.clone()).await,
+        "account_unknown",
+        "transient",
+    );
+    fs::rename(&signed_out, &machine).unwrap();
+
+    vault.sql("CREATE TABLE original_recovery_key AS SELECT envelope FROM vault_secrets WHERE name = 'recovery_key';
+               UPDATE vault_secrets SET envelope = X'00' WHERE name = 'recovery_key'");
+    assert_refusal(
+        daemon
+            .sync_lock(engram, lock_params(OTHER_ACCOUNT, vec![]))
+            .await,
+        "account_mismatch",
+        "permanent",
+    );
+    assert_refusal(
+        daemon.sync_lock(engram, valid.clone()).await,
+        "recovery_key_unreadable",
+        "permanent",
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"damaged");
+    assert_eq!(vault.lock_entries(), 1);
+
+    vault.sql("UPDATE vault_secrets SET envelope = (SELECT envelope FROM original_recovery_key) WHERE name = 'recovery_key';
+               DROP TABLE original_recovery_key");
+    assert_eq!(daemon.sync_lock(engram, valid).await, covered);
+    let repaired = fs::read(&path).unwrap();
+    assert_eq!(repaired.len(), original.len());
+    assert_ne!(repaired, original, "repair reseals the file");
+    let recovery::lock_file::LockRead::Present(file) =
+        recovery::lock_file::read_lock_file(&vault.config.data_dir, vault.master().key_id())
+            .unwrap()
+    else {
+        panic!("repaired lock file did not parse");
+    };
+    assert_eq!(file.open(&key).unwrap().key_id(), vault.master().key_id());
+    assert_eq!(vault.lock_entries(), 1);
+
+    vault.sql("ALTER TABLE recovery_lock RENAME TO inaccessible_lock");
+    assert_refusal(
+        daemon
+            .sync_lock(engram, lock_params(LOCK_ACCOUNT, vec![]))
+            .await,
+        "store_error",
+        "transient",
+    );
+    assert_eq!(fs::read(&path).unwrap(), repaired);
+    vault.sql("ALTER TABLE inaccessible_lock RENAME TO recovery_lock");
+
+    vault.sign_in(OTHER_ACCOUNT);
+    assert_refusal(
+        daemon
+            .sync_lock(engram, lock_params(LOCK_ACCOUNT, vec![]))
+            .await,
+        "account_mismatch",
+        "permanent",
+    );
+    assert!(!path.exists());
+    assert_eq!(vault.lock_entries(), 1);
+    daemon.finish().await;
+    assert!(vault.store().read_recovery_lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn lock_sync_startup_drops_the_old_account_before_repairing_after_rotation() {
+    let vault = Vault::new("lock-sync-account-switch");
+    let key = RecoveryKey::new([0x42; 32]);
+    vault.keep(&key);
+    vault.sign_in(LOCK_ACCOUNT);
+    let mut daemon = vault.start().await;
+    let engram = daemon.engram().await;
+    assert_eq!(
+        daemon
+            .sync_lock(
+                engram,
+                lock_params(LOCK_ACCOUNT, vec![lock_entry(LOCK_ACCOUNT, &key)])
+            )
+            .await["result"]["state"],
+        "covered"
+    );
+    daemon.finish().await;
+    let old = vault.lock_path();
+    assert!(old.is_file());
+    assert!(vault
+        .command(&["rotate-master-key"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let rotated = vault.lock_path();
+    assert_ne!(rotated, old);
+    assert!(rotated.is_file());
+    let temporary = rotated.with_file_name(format!(
+        ".{}.tmp",
+        rotated.file_name().unwrap().to_str().unwrap()
+    ));
+    fs::copy(&rotated, &temporary).unwrap();
+    fs::write(&rotated, b"damaged").unwrap();
+    // Repairing for the old account would write its file and then try to update
+    // the row. Refuse that update so a misordered startup cannot quietly pass.
+    vault.sql(
+        "CREATE TRIGGER reject_old_account_repair BEFORE UPDATE ON recovery_lock
+               BEGIN SELECT RAISE(ABORT, 'repaired for old account'); END;",
+    );
+    vault.sign_in(OTHER_ACCOUNT);
+    let mut daemon = vault.start().await;
+    let engram = daemon.engram().await;
+    assert!(!old.exists());
+    assert!(!rotated.exists());
+    assert!(!temporary.exists());
+    assert!(rotated.with_extension("wrapped").is_file());
+    let rows: i64 = rusqlite::Connection::open(vault.config.data_dir.join("store.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM recovery_lock", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "startup must remove the old account row");
+
+    let new_account_entry = lock_entry(OTHER_ACCOUNT, &RecoveryKey::new([0x43; 32]));
+    let reply = daemon
+        .sync_lock(engram, lock_params(OTHER_ACCOUNT, vec![new_account_entry]))
+        .await;
+    assert_eq!(
+        reply,
+        json!({"result": {"state": "waiting", "opens_with": [recovery::recovery_key_id(&key)]}})
+    );
+    assert!(!rotated.exists());
+    assert_eq!(vault.lock_entries(), 1);
+    daemon.finish().await;
+    let row = vault.store().read_recovery_lock().unwrap().unwrap();
+    assert_eq!(row.account_id, OTHER_ACCOUNT);
+    assert!(row.accepted.is_none());
+    assert!(row.waiting.is_none());
+}
+
+#[tokio::test]
+async fn lock_sync_keeps_an_unused_vault_without_a_lock_and_waits_for_an_unloaded_roster() {
+    let vault = Vault::new("lock-sync-no-backup");
+    vault.sign_in(LOCK_ACCOUNT);
+    let mut daemon = vault.start().await;
+    let engram = daemon.engram().await;
+    assert!(!vault.lock_path().exists());
+    assert_eq!(vault.lock_entries(), 0);
+    let entry = lock_entry(LOCK_ACCOUNT, &RecoveryKey::new([0x42; 32]));
+    let rubbish = json!({"body_b64url": "bm90LWpzb24", "signature_b64url": "", "previous_signature_b64url": null});
+    assert_eq!(
+        daemon
+            .sync_lock(
+                engram,
+                lock_params(LOCK_ACCOUNT, vec![rubbish.clone(), entry, rubbish])
+            )
+            .await,
+        json!({"result": {"state": "waiting", "opens_with": []}})
+    );
+    assert!(!vault.lock_path().exists());
+    assert_eq!(vault.lock_entries(), 0);
+    daemon.finish().await;
+    assert!(vault.store().read_recovery_lock().unwrap().is_none());
 }
 
 #[tokio::test]

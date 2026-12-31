@@ -33,6 +33,7 @@
       "approver-tap-key/v1",
       "vault-recovery-transfer-local/v1",
       "recovery-key-transfer/v1",
+      "recovery-lock/v1",
       "doctor/v1",
       "backup-enable-token/v1",
       "fleet-guard-others/v1",

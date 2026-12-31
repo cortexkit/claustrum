@@ -117,6 +117,7 @@ mod recovery_create_route;
 mod recovery_create_table;
 mod recovery_file_route;
 mod recovery_import_route;
+mod recovery_lock_route;
 mod recovery_passkey_phone;
 mod recovery_passkey_route;
 mod recovery_route;
@@ -1633,6 +1634,12 @@ async fn build_surface(
         .with_fleet_record_machine(ack.machine_id.as_deref())
         .with_refresh_adapter_names(adapter_names)
         .with_recovery_health_details(heal_detail, no_recovery_key);
+    recovery_lock_route::settle_at_start(&surface, data_dir).map_err(|error| match error {
+        credentials_core::recovery::lock_row::RecoveryLockError::Store(error) => {
+            startup_frames::store_error("settle recovery lock", error)
+        }
+        _ => ModuleError::Message(format!("settle recovery lock: {error}")),
+    })?;
     surface.note_earlier_recovery_key(&resolver_config.data_dir);
     // Before any request is served: a vault from another computer still has that computer's
     // sudo passwords, and they must not answer here.
@@ -2672,6 +2679,18 @@ async fn dispatch_request(
             writer,
             header,
             surface.store(),
+            routes,
+            &caller,
+            &request.params,
+        )
+        .await;
+    }
+    if let Some(request) = method.filter(|r| r.method == recovery_lock_route::SYNC) {
+        return recovery_lock_route::serve(
+            writer,
+            header,
+            surface,
+            admin,
             routes,
             &caller,
             &request.params,
@@ -4815,6 +4834,7 @@ mod tests {
                 "approver-tap-key/v1",
                 "vault-recovery-transfer-local/v1",
                 "recovery-key-transfer/v1",
+                "recovery-lock/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "fleet-guard-others/v1",
@@ -5195,6 +5215,7 @@ mod tests {
                 "Remove an old key for phone alerts",
             ),
             ("recovery.derived_key", "Get Engram's recovery-copy key"),
+            ("recovery.lock_sync", "Keep this vault's backup recoverable"),
             ("recovery.restore_key", "Get the entered restore key"),
             (
                 "recovery.restore_key_enter",

@@ -21,6 +21,10 @@ use crate::{
 pub const DERIVED_KEY: &str = "recovery.derived_key";
 pub(crate) const PURPOSE: &str = "engram/recovery-copy/v1";
 
+pub(crate) fn admit_engram(caller: &RouteCaller, params: &Value) -> bool {
+    module_secret::admit(caller, params).is_some_and(|owner| owner.as_str() == "engram")
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Params<'a> {
@@ -56,7 +60,7 @@ pub(crate) async fn serve(
     caller: &RouteCaller,
     params: &Value,
 ) -> Result<(), ModuleError> {
-    if !module_secret::admit(caller, params).is_some_and(|owner| owner.as_str() == "engram") {
+    if !admit_engram(caller, params) {
         return send_route_result(writer, header, uniform_not_found()).await;
     }
     if !params.is_object()

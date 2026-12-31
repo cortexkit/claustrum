@@ -120,6 +120,10 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         "Remove an old key for phone alerts",
     ),
     ("recovery.derived_key", "Get Engram's recovery-copy key"),
+    (
+        crate::recovery_lock_route::SYNC,
+        "Keep this vault's backup recoverable",
+    ),
     ("recovery.restore_key", "Get the entered restore key"),
     (
         "recovery.restore_key_enter",

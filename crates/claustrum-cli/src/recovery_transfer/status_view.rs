@@ -128,10 +128,10 @@ impl Progress {
         let current = view
             .and_then(|view| reply::Attempt::deserialize(&view.transfer).ok())
             .filter(|attempt| attempt.request_id == self.request_id && attempt.valid());
+        let computer = current
+            .as_ref()
+            .and_then(|attempt| words::other_computer(&attempt.sender, &attempt.receiver));
         let reason = |code: &str| {
-            let computer = current
-                .as_ref()
-                .and_then(|attempt| words::other_computer(&attempt.sender, &attempt.receiver));
             let retry = current
                 .as_ref()
                 .and_then(|attempt| attempt.retry_at_ms)
@@ -143,7 +143,10 @@ impl Progress {
             State::Waiting => "Recovery key transfer: filed and waiting for approval.".into(),
             State::Approved => "Recovery key transfer: approved; the key is not yet kept.".into(),
             State::Committing => "Recovery key transfer: keeping the key.".into(),
-            State::Stored => "Recovery key transfer: an earlier import completed.".into(),
+            State::Stored => format!(
+                "Recovery key transfer: the key was imported from {}.",
+                computer.as_deref().unwrap_or("your other computer")
+            ),
             State::Declined => reason("recovery_transfer_declined"),
             State::Expired => reason("recovery_transfer_expired"),
             State::Cancelled => reason("recovery_transfer_cancelled"),

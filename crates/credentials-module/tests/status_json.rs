@@ -545,6 +545,28 @@ fn recovery_transfer_status_says_where_to_answer_the_current_request() {
 }
 
 #[test]
+fn recovery_transfer_status_says_which_computer_the_imported_key_came_from() {
+    let vault = Vault::with_source("transfer-status-stored", true);
+    let mut stored = waiting(true, true);
+    stored["state"] = json!("imported");
+    for (transfer, computer) in [
+        (stored, "Studio (aaaaaaaa)"),
+        // After a restart the vault no longer knows the other computer's name.
+        (Value::Null, "your other computer"),
+    ] {
+        let mut status = transfer_status(vec![], false, progress("stored", None));
+        status["transfer"] = transfer;
+        let human = vault.online_status_with_transfer(
+            &[],
+            credentials_core::admin_ops::status_result(&[], &[], 0, false),
+            TransferReply::Answer(status),
+        );
+        let line = format!("Recovery key transfer: the key was imported from {computer}.");
+        assert!(human.lines().any(|shown| shown == line), "{human}");
+    }
+}
+
+#[test]
 fn recovery_transfer_status_explains_failed_interrupted_and_declined_requests() {
     let vault = Vault::with_source("transfer-status-next", true);
     for (state, code, sentence, ask_again) in [

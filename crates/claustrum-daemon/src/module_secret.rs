@@ -154,7 +154,7 @@ pub(crate) async fn serve_set_aside(
     };
     match answer {
         Ok(()) => (),
-        Err(HereRefusal::Declined) => {
+        Err(HereRefusal::Declined(_)) => {
             return response(json!({"error":{"code":"approval_declined", "class":"permanent"}}))
         }
         Err(HereRefusal::PasswordMissing | HereRefusal::Unavailable) => {

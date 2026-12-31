@@ -48,8 +48,49 @@ pub(crate) async fn confirm_admin(
     }
 }
 
+/// How a question ended in a no.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Decline {
+    /// The person said no to this question.
+    Now,
+    /// The service had asked a moment before without a yes, so it didn't ask again. It names
+    /// how long it waits until it does.
+    Earlier { retry_after_ms: Option<u64> },
+}
+
+impl Decline {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Now => "person",
+            Self::Earlier { .. } => "backoff",
+        }
+    }
+
+    pub(crate) fn retry_after_ms(self) -> Option<u64> {
+        match self {
+            Self::Now => None,
+            Self::Earlier { retry_after_ms } => retry_after_ms,
+        }
+    }
+
+    /// The service's answer, if it is a person's no.
+    fn read(error: &ErrorBody) -> Option<Self> {
+        if error.code != error_codes::OPERATOR_DECLINED {
+            return None;
+        }
+        let detail = error.detail.as_ref()?;
+        match detail.get("reason")?.as_str()? {
+            "person" => Some(Self::Now),
+            "backoff" => Some(Self::Earlier {
+                retry_after_ms: detail.get("retry_after_ms").and_then(Value::as_u64),
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) enum AdminConfirmRefusal {
-    Declined(&'static str),
+    Declined(Decline),
     Unavailable(String),
 }
 
@@ -59,13 +100,10 @@ fn admin_confirmation_refusal(error: ErrorBody) -> AdminConfirmRefusal {
         .as_ref()
         .and_then(|d| d.get("reason"))
         .and_then(Value::as_str);
+    if let Some(decline) = Decline::read(&error) {
+        return AdminConfirmRefusal::Declined(decline);
+    }
     let unavailable = match (error.code.as_str(), reason) {
-        (error_codes::OPERATOR_DECLINED, Some("person")) => {
-            return AdminConfirmRefusal::Declined("person");
-        }
-        (error_codes::OPERATOR_DECLINED, Some("backoff")) => {
-            return AdminConfirmRefusal::Declined("backoff");
-        }
         (
             error_codes::OPERATOR_DECLINED,
             Some(reason @ ("route_closed" | "caller_cancelled" | "module_closed")),
@@ -141,7 +179,7 @@ fn answered_here(reply: &Value) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum HereRefusal {
-    Declined,
+    Declined(Decline),
     /// The person's account has no password, so "Verify it's you" can't check anything.
     PasswordMissing,
     Unavailable,
@@ -161,7 +199,14 @@ pub(crate) async fn confirm_here(
         Ok(reply) if answered_here(&reply) => Ok(()),
         Ok(_) => Err(HereRefusal::Unavailable),
         Err(failure) => Err(match confirmation_refusal(method, failure) {
-            DesktopConfirmRefusal::Declined { .. } => HereRefusal::Declined,
+            DesktopConfirmRefusal::Declined {
+                reason,
+                retry_after_ms,
+            } => HereRefusal::Declined(if reason == "backoff" {
+                Decline::Earlier { retry_after_ms }
+            } else {
+                Decline::Now
+            }),
             DesktopConfirmRefusal::Unavailable(reason) if reason == "account_without_password" => {
                 HereRefusal::PasswordMissing
             }

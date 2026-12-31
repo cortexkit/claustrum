@@ -56,7 +56,9 @@ use credentials_core::store::{
 use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
 
-use crate::desktop_confirm::{confirm_account_approval, confirm_admin, AdminConfirmRefusal};
+use crate::desktop_confirm::{
+    confirm_account_approval, confirm_admin, AdminConfirmRefusal, Decline,
+};
 use crate::federation::login_move::LoginMoveStop;
 use crate::operator_admission::{refusal, OperatorBind, RouteEpochMap};
 use crate::read_surface::confirmed_account_token::Pending;
@@ -3169,12 +3171,27 @@ fn preparation_refusal(failure: AdminPreparationFailure, typed_not_found: bool) 
         }
         AdminPreparationFailure::Store(error) => store_err(error),
         AdminPreparationFailure::LoginMove(refusal) => login_move::admin_refusal(refusal),
-        AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Declined(_)) => {
-            refused("approval_declined", "permanent", None)
+        AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Declined(decline)) => {
+            let refusal = refused("approval_declined", "permanent", None);
+            match decline {
+                Decline::Now => refusal,
+                Decline::Earlier { retry_after_ms } => {
+                    refusal.with_detail(&asked_too_soon_detail(retry_after_ms))
+                }
+            }
         }
         AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Unavailable(reason)) => {
             approval_unavailable(&reason)
         }
+    }
+}
+
+/// The detail of an `approval_declined` refusal when nobody was asked, because the service
+/// had asked a moment before.
+pub(crate) fn asked_too_soon_detail(retry_after_ms: Option<u64>) -> String {
+    match retry_after_ms {
+        Some(wait) => format!("reason=backoff, retry_after_ms={wait}"),
+        None => "reason=backoff".into(),
     }
 }
 
@@ -4401,6 +4418,17 @@ mod tests {
                 FrameType::Error,
                 error(error_codes::OPERATOR_DECLINED, "person"),
                 "approval_declined/permanent",
+            ),
+            (
+                FrameType::Error,
+                error(error_codes::OPERATOR_DECLINED, "backoff"),
+                "approval_declined/permanent: reason=backoff",
+            ),
+            (
+                FrameType::Error,
+                json!({"code":error_codes::OPERATOR_DECLINED,"message":"test refusal",
+                    "detail":{"reason":"backoff","retry_after_ms":24_000}}),
+                "approval_declined/permanent: reason=backoff, retry_after_ms=24000",
             ),
             (
                 FrameType::Error,

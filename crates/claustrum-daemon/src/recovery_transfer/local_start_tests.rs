@@ -249,6 +249,17 @@ fn refused(code: &str, reason: &str) -> ConfirmFailure {
     )
 }
 
+/// The service asked nobody, because its last question was a moment ago.
+fn asked_too_soon(retry_after_ms: u64) -> ConfirmFailure {
+    ConfirmFailure::Refused(
+        serde_json::from_value::<ErrorBody>(json!({
+            "code":error_codes::OPERATOR_DECLINED,"message":"local confirmation refused",
+            "detail":{"reason":"backoff","retry_after_ms":retry_after_ms},
+        }))
+        .unwrap(),
+    )
+}
+
 fn answer(send: oneshot::Sender<Answer>, reply: Answer) {
     assert!(
         send.send(reply).is_ok(),
@@ -314,6 +325,19 @@ async fn recovery_transfer_start_refuses_declined_confirmation() {
         "permanent",
     )
     .await;
+}
+
+#[tokio::test]
+async fn recovery_transfer_start_says_that_nobody_was_asked_and_how_long_to_wait() {
+    let mut rig = StartRig::new(ConfirmHooks::default()).await;
+    let mut start = rig.start(Carrier::Desktop, FIRST, &rig.expected).await;
+    let (_, send) = rig.prompt(&mut start).await;
+    answer(send, Err(asked_too_soon(24_000)));
+    let mut expected = refusal("approval_declined", "permanent", false);
+    expected["error"]["reason"] = json!("backoff");
+    expected["error"]["retry_after_ms"] = json!(24_000);
+    assert_eq!(result(&mut start).await, expected);
+    rig.assert_not_installed();
 }
 
 #[tokio::test]

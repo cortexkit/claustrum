@@ -369,6 +369,9 @@ enum CliError {
 #[derive(Debug)]
 enum ApprovalRefusal {
     Declined,
+    /// Nobody was asked this time, because the last question was a moment ago. Holds how many
+    /// milliseconds to wait, if the vault knows it.
+    AskedTooSoon(Option<u64>),
     Unavailable(String),
     Stale,
     RequiresVault,
@@ -449,6 +452,39 @@ fn cli_approval_unavailable_does_not_render_malformed_reason_details() {
 
 #[cfg(test)]
 #[test]
+fn a_question_that_was_not_asked_again_says_when_to_try_again() {
+    for (detail, again) in [
+        (", retry_after_ms=0", "Try again in 1 second."),
+        (", retry_after_ms=1000", "Try again in 1 second."),
+        (", retry_after_ms=1001", "Try again in 2 seconds."),
+        (", retry_after_ms=90000", "Try again in 90 seconds."),
+        (", retry_after_ms=90001", "Try again in 2 minutes."),
+        (", retry_after_ms=600000", "Try again in 10 minutes."),
+        ("", "Wait a few minutes, then try again."),
+        (
+            ", retry_after_ms=soon",
+            "Wait a few minutes, then try again.",
+        ),
+    ] {
+        let error = CliError::route_refused(format!(
+            "approval_declined/permanent: reason=backoff{detail}"
+        ));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "refused: approval_declined\n\
+                 This computer asked you a moment ago, so it didn't ask again. {again}"
+            ),
+            "{detail}"
+        );
+        assert_eq!(error.exit_code(), ExitCode::from(7));
+    }
+    let declined = CliError::route_refused("approval_declined/permanent: reason=person".into());
+    assert_eq!(declined.to_string(), "refused: approval_declined");
+}
+
+#[cfg(test)]
+#[test]
 fn cli_approval_unavailable_says_how_to_set_the_check_up() {
     let shown = |reason: &str| {
         CliError::route_refused(format!("approval_unavailable/transient: reason={reason}"))
@@ -502,14 +538,22 @@ impl CliError {
 
     fn route_approval_refusal(message: &str) -> Option<Self> {
         let refusal = match message {
-            "approval_declined/permanent"
-            | "approval_declined/permanent: reason=person"
-            | "approval_declined/permanent: reason=backoff" => ApprovalRefusal::Declined,
+            "approval_declined/permanent" | "approval_declined/permanent: reason=person" => {
+                ApprovalRefusal::Declined
+            }
             "approval_stale/transient" => ApprovalRefusal::Stale,
             "approval_unavailable/transient" => {
                 ApprovalRefusal::Unavailable("provider_error".into())
             }
             message => {
+                if let Some(wait) =
+                    message.strip_prefix("approval_declined/permanent: reason=backoff")
+                {
+                    let wait = wait.strip_prefix(", retry_after_ms=");
+                    return Some(Self::Approval(ApprovalRefusal::AskedTooSoon(
+                        wait.and_then(|wait| wait.parse().ok()),
+                    )));
+                }
                 let reason = message.strip_prefix("approval_unavailable/transient: ")?;
                 let reason = reason.strip_prefix("reason=").filter(|reason| {
                     (1..=32).contains(&reason.len())
@@ -571,7 +615,9 @@ impl CliError {
             CliError::Recovery { code, .. } => ExitCode::from(*code as u8),
             CliError::PhoneFileNotMade(_) => ExitCode::from(40),
             CliError::PhoneWaitInterrupted => ExitCode::from(130),
-            CliError::Approval(ApprovalRefusal::Declined) => ExitCode::from(7),
+            CliError::Approval(ApprovalRefusal::Declined | ApprovalRefusal::AskedTooSoon(_)) => {
+                ExitCode::from(7)
+            }
             CliError::Approval(ApprovalRefusal::Unavailable(_) | ApprovalRefusal::Stale) => {
                 ExitCode::from(8)
             }
@@ -716,6 +762,9 @@ impl std::fmt::Display for CliError {
             CliError::RouteIndeterminate(m) => write!(f, "{m}"),
             CliError::NothingRevoked(m) => write!(f, "{m}"),
             CliError::Approval(ApprovalRefusal::Declined) => f.write_str("refused: approval_declined"),
+            CliError::Approval(ApprovalRefusal::AskedTooSoon(wait)) => {
+                write!(f, "refused: approval_declined\n{}", asked_too_soon(*wait))
+            }
             CliError::Approval(ApprovalRefusal::Unavailable(reason)) => {
                 write!(f, "refused: approval_unavailable ({reason})")?;
                 match verify_refusal_sentence(reason) {
@@ -730,6 +779,17 @@ impl std::fmt::Display for CliError {
             ),
         }
     }
+}
+
+/// The service had asked a moment before without a yes, and asks again only after a wait.
+pub(crate) fn asked_too_soon(retry_after_ms: Option<u64>) -> String {
+    let again = match retry_after_ms.map(|wait| wait.div_ceil(1000).max(1)) {
+        Some(1) => "Try again in 1 second.".into(),
+        Some(seconds @ 2..=90) => format!("Try again in {seconds} seconds."),
+        Some(seconds) => format!("Try again in {} minutes.", seconds.div_ceil(60)),
+        None => "Wait a few minutes, then try again.".into(),
+    };
+    format!("This computer asked you a moment ago, so it didn't ask again. {again}")
 }
 
 /// What to do when nobody could be asked "Verify it's you", as a whole sentence. `None` for a

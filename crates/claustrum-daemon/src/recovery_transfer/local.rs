@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use crate::{
     admin_surface::{AdminOutcome, AdminSurface},
     blocking_task,
-    desktop_confirm::{self, HereRefusal},
+    desktop_confirm::{self, Decline, HereRefusal},
     federation::CONSUMER_FACING_DEADLINE,
     operator_admission::{admitted_bind, OperatorBind},
     read_surface::ReadSurface,
@@ -342,6 +342,9 @@ struct StartRefusal {
     class: Value,
     origin: &'static str,
     retry_at_ms: Option<u64>,
+    /// Nobody was asked, because the service had asked a moment before. Holds the wait in
+    /// milliseconds, if the service named one.
+    asked_too_soon: Option<Option<u64>>,
 }
 
 impl StartRefusal {
@@ -351,6 +354,7 @@ impl StartRefusal {
             class: json!(class),
             origin,
             retry_at_ms: None,
+            asked_too_soon: None,
         }
     }
 
@@ -366,6 +370,7 @@ impl StartRefusal {
                 class: json!(refused.class),
                 origin: "sender",
                 retry_at_ms: refused.retry_at_ms,
+                asked_too_soon: None,
             },
             Failure::SenderUnavailable => {
                 Self::new("transfer_sender_unavailable", "transient", "sender")
@@ -386,7 +391,13 @@ impl StartRefusal {
 
     fn here(refusal: HereRefusal) -> Self {
         match refusal {
-            HereRefusal::Declined => Self::new("approval_declined", "permanent", "local"),
+            HereRefusal::Declined(decline) => Self {
+                asked_too_soon: match decline {
+                    Decline::Now => None,
+                    Decline::Earlier { retry_after_ms } => Some(retry_after_ms),
+                },
+                ..Self::new("approval_declined", "permanent", "local")
+            },
             HereRefusal::Unavailable => Self::new("approval_unavailable", "transient", "local"),
             HereRefusal::PasswordMissing => {
                 Self::new("account_password_missing", "permanent", "local")
@@ -400,10 +411,16 @@ impl StartRefusal {
 
     fn body(self, prompt_shown: bool) -> Value {
         let mut reply = json!({"error": {
-            "code": self.code, "class": self.class, "origin": self.origin, "prompt_shown": prompt_shown,
+            "code": self.code, "class": self.class, "origin": self.origin, "prompt_shown": prompt_shown && self.asked_too_soon.is_none(),
         }});
         if let Some(retry) = self.retry_at_ms {
             reply["error"]["retry_at_ms"] = json!(retry);
+        }
+        if let Some(wait) = self.asked_too_soon {
+            reply["error"]["reason"] = json!("backoff");
+            if let Some(wait) = wait {
+                reply["error"]["retry_after_ms"] = json!(wait);
+            }
         }
         reply
     }
@@ -727,7 +744,10 @@ mod tests {
             add_start(StartRefusal::failure(failure));
         }
         for refusal in [
-            HereRefusal::Declined,
+            HereRefusal::Declined(Decline::Now),
+            HereRefusal::Declined(Decline::Earlier {
+                retry_after_ms: Some(24_000),
+            }),
             HereRefusal::Unavailable,
             HereRefusal::PasswordMissing,
         ] {

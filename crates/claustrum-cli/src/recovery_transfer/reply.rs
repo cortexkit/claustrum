@@ -158,6 +158,17 @@ struct ErrorBody {
     prompt_shown: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     retry_at_ms: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    reason: Option<DeclineReason>,
+    #[serde(default, deserialize_with = "present")]
+    retry_after_ms: Option<u64>,
+}
+
+/// Why this computer's own question ended in a no without having been asked.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DeclineReason {
+    Backoff,
 }
 
 #[derive(Deserialize)]
@@ -212,15 +223,16 @@ pub(super) fn decode_refusal(value: Value) -> Option<(Failure, bool)> {
     let ErrorReply { error } = serde_json::from_value(value).ok()?;
     if refusal_class(&error.code)? != error.class
         || error.retry_at_ms.is_some() != (error.code == "transfer_receiver_busy")
+        || error.reason.is_some() && error.code != "approval_declined"
+        || error.retry_after_ms.is_some() && error.reason.is_none()
     {
         return None;
     }
     let can_walk =
         matches!(error.origin, Some(Origin::Sender)) && error.prompt_shown == Some(false);
-    Some((
-        Failure::refusal(&error.code, error.class, error.retry_at_ms),
-        can_walk,
-    ))
+    let mut failure = Failure::refusal(&error.code, error.class, error.retry_at_ms);
+    failure.asked_too_soon = error.reason.map(|_| error.retry_after_ms);
+    Some((failure, can_walk))
 }
 
 pub(super) fn giver_code(code: &str) -> Option<RefusalCode> {
@@ -331,13 +343,17 @@ fn refusal_class(code: &str) -> Option<RefusalClass> {
 
 #[derive(Serialize)]
 pub(super) struct Failure {
-    code: String,
-    cause: Option<String>,
+    code: Box<str>,
+    cause: Option<Box<str>>,
     class: RefusalClass,
     #[serde(skip)]
     pub other_computer: Option<String>,
     #[serde(skip)]
     pub retry_at_ms: Option<u64>,
+    /// Nobody was asked, because the last question was a moment ago. Holds the wait in
+    /// milliseconds, if the vault named one.
+    #[serde(skip)]
+    pub asked_too_soon: Option<Option<u64>>,
 }
 
 impl Failure {
@@ -352,6 +368,7 @@ impl Failure {
             class,
             other_computer: None,
             retry_at_ms: None,
+            asked_too_soon: None,
         }
     }
 

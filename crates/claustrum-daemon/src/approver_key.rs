@@ -659,7 +659,7 @@ async fn transfer_allow(
     if let Err(refusal) = confirm_here(admin.desktop_confirmation(), question, TRANSFER_ALLOW).await
     {
         return Ok(Err(match refusal {
-            HereRefusal::Declined => Refusal::Declined,
+            HereRefusal::Declined(_) => Refusal::Declined,
             HereRefusal::PasswordMissing => Refusal::PasswordMissing,
             HereRefusal::Unavailable => Refusal::PresenceUnavailable,
         }));
@@ -738,7 +738,7 @@ async fn sign(
     };
     if let Err(refusal) = answer {
         return Ok(Err(match refusal {
-            HereRefusal::Declined => Refusal::Declined,
+            HereRefusal::Declined(_) => Refusal::Declined,
             HereRefusal::PasswordMissing => Refusal::PasswordMissing,
             HereRefusal::Unavailable => Refusal::PresenceUnavailable,
         }));

@@ -291,6 +291,30 @@
     }
   },
   {
+    "case": "start-local-asked-too-soon",
+    "reply": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "approval_declined",
+          "origin": "local",
+          "prompt_shown": false,
+          "reason": "backoff",
+          "retry_after_ms": 24000
+        }
+      }
+    },
+    "request": {
+      "method": "recovery.transfer_start",
+      "params": {
+        "expect_id": "722e18889b236d69f708473b0d224a18",
+        "from": "fed-computer:222222222222222222222222f1130b7d",
+        "replace": true,
+        "start_id": "00000000000000000000000000000008"
+      }
+    }
+  },
+  {
     "case": "start-sender-changed-after-question",
     "reply": {
       "result": {

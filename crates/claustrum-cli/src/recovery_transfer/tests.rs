@@ -222,6 +222,49 @@ async fn transfer_walk_skips_only_a_sender_refusal_before_the_question() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn transfer_keeps_the_wait_of_a_question_that_was_not_asked_again() {
+    for (code, members, expected) in [
+        (
+            "approval_declined",
+            json!({"reason":"backoff", "retry_after_ms":24_000}),
+            Some(("approval_declined", Some(Some(24_000)))),
+        ),
+        (
+            "approval_declined",
+            json!({"reason":"backoff"}),
+            Some(("approval_declined", Some(None))),
+        ),
+        (
+            "approval_declined",
+            json!({}),
+            Some(("approval_declined", None)),
+        ),
+        // A wait without its reason, or on another refusal, isn't a reply of this vault.
+        ("approval_declined", json!({"retry_after_ms":24_000}), None),
+        ("recovery_key_exists", json!({"reason":"backoff"}), None),
+    ] {
+        let mut reply = refusal(code, "permanent", "local", false);
+        for (name, value) in members.as_object().unwrap() {
+            reply["error"][name] = value.clone();
+        }
+        let script = Script::new(
+            summary(vec![offer(FROM)], None, false, None),
+            [(FROM, Step::now(reply))],
+        );
+        let Err((failure, _)) = transfer(&script, None, false).await else {
+            panic!("expected a failure: {code} {members}");
+        };
+        match expected {
+            Some((code, wait)) => {
+                assert_eq!(failure.code(), code);
+                assert_eq!(failure.asked_too_soon, wait, "{members}");
+            }
+            None => assert_eq!(failure.code(), "recovery_transfer_unconfirmed", "{members}"),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn transfer_walk_keeps_refusal_priority_and_checks_budget_only_before_the_next_sender() {
     for (a, b, expected) in [
         (

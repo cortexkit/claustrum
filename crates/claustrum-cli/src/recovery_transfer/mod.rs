@@ -7,8 +7,8 @@ mod words;
 
 use super::{
     admin_client::{self, RouteCommit, APPROVAL_RPC_MAX_WAIT},
-    custody_for, resolve_data_dir, resolve_subc_connection, resolver, tokio_block_on, CliError,
-    MasterKey, ParsedOptions, ResolverConfig,
+    asked_too_soon, custody_for, resolve_data_dir, resolve_subc_connection, resolver,
+    tokio_block_on, CliError, MasterKey, ParsedOptions, ResolverConfig,
 };
 use crate::cli_support::report::requiredln;
 use claustrum_outbound::outbound::ADMIN_OP_BUDGET;
@@ -537,7 +537,9 @@ fn render(outcome: Outcome, json_output: bool, globals: &ParsedOptions) -> Resul
                     )
                 })
             } else {
-                None
+                failure
+                    .asked_too_soon
+                    .map(|wait| format!("{} ({})", asked_too_soon(wait), failure.code()))
             };
             let refusal = advice.unwrap_or_else(|| {
                 words::refusal(

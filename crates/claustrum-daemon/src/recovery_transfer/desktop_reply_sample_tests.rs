@@ -242,6 +242,18 @@ async fn start_refusals(record: &mut Recorder) {
         assert_start_error(&reply, code, "local", true);
     }
 
+    let params = start_params(&format!("{:032x}", 8), &rig.expected);
+    let mut frames = rig.dispatch(DESKTOP, START, params.clone()).await;
+    let (_, respond) = rig.prompt(&mut frames).await;
+    answer(respond, Err(asked_too_soon(24_000)));
+    let reply = record.record(
+        "start-local-asked-too-soon",
+        START,
+        params,
+        wait_for_signal(frames.recv()).await.unwrap(),
+    );
+    assert_start_error(&reply, "approval_declined", "local", false);
+
     let params = start_params(&format!("{:032x}", 4), &rig.expected);
     let mut frames = rig.dispatch(DESKTOP, START, params.clone()).await;
     let (_, respond) = rig.prompt(&mut frames).await;

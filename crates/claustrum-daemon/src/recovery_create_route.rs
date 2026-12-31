@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use subc_protocol::{session::OperatorConfirmRequest, EnvelopeHeader};
 
 use crate::{
-    admin_surface::{refused, AdminOutcome, AdminSurface, RecoveryAdminOp},
+    admin_surface::{asked_too_soon_detail, refused, AdminOutcome, AdminSurface, RecoveryAdminOp},
     blocking_task,
     desktop_confirm::{self, AdminConfirmRefusal, DesktopConfirmRefusal, OperatorConfirmation},
     operator_admission,
@@ -141,9 +141,9 @@ impl RecoveryRoute for AdminRoute<'_> {
             .await
             .map_err(|error| {
                 Refusal::Approval(match error {
-                    AdminConfirmRefusal::Declined(reason) => DesktopConfirmRefusal::Declined {
-                        reason: reason.into(),
-                        retry_after_ms: None,
+                    AdminConfirmRefusal::Declined(decline) => DesktopConfirmRefusal::Declined {
+                        reason: decline.reason().into(),
+                        retry_after_ms: decline.retry_after_ms(),
                     },
                     AdminConfirmRefusal::Unavailable(reason) => {
                         DesktopConfirmRefusal::Unavailable(reason)
@@ -211,6 +211,15 @@ pub(crate) async fn serve_admin(
         Err(error) => {
             let (code, class, reason) = error.parts();
             let refusal = refused(code, class, None);
+            if let Refusal::Approval(DesktopConfirmRefusal::Declined {
+                reason,
+                retry_after_ms,
+            }) = &error
+            {
+                if reason == "backoff" {
+                    return refusal.with_detail(&asked_too_soon_detail(*retry_after_ms));
+                }
+            }
             match reason {
                 Some(reason) => refusal.with_detail(&format!("reason={reason}")),
                 None => refusal,

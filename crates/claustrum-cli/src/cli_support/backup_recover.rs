@@ -35,6 +35,7 @@ pub(crate) mod flow {
 
     use super::{CliError, ParsedOptions, RecoveryRefusal};
     use crate::{
+        asked_too_soon,
         cli_support::{
             backup_account_file::{read_account_file, BackupAccount},
             make_room::{self, Place, Room},
@@ -383,7 +384,10 @@ pub(crate) mod flow {
     /// refusal of the vault that a module talks to has the `approval_*` codes.
     pub(crate) fn approval_sentence(code: &str, reason: Option<&str>) -> Option<String> {
         let (declined, reason) = match code {
-            "operator_declined" => (matches!(reason, None | Some("person" | "backoff")), reason),
+            "operator_declined" | "approval_declined" if reason == Some("backoff") => {
+                return Some(asked_too_soon(None));
+            }
+            "operator_declined" => (matches!(reason, None | Some("person")), reason),
             "operator_presence_unavailable" | "operator_confirm_failed" => (false, reason),
             code => {
                 let message = match code {
@@ -394,6 +398,9 @@ pub(crate) mod flow {
                 };
                 match CliError::route_approval_refusal(message)? {
                     CliError::Approval(ApprovalRefusal::Declined) => (true, None),
+                    CliError::Approval(ApprovalRefusal::AskedTooSoon(wait)) => {
+                        return Some(asked_too_soon(wait));
+                    }
                     CliError::Approval(
                         ApprovalRefusal::Stale | ApprovalRefusal::Unavailable(_),
                     ) => (false, reason),

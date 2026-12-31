@@ -14018,7 +14018,10 @@ outer `code` is `admin_refused` and the `message` is `code/class` or
 `code/class: detail`, using the recovery codes and classes in §§ 19c and 19f
 as the message prefix. For example, a decline is
 `approval_declined/permanent: reason=person` or
-`approval_declined/permanent: reason=backoff`; an unavailable check is
+`approval_declined/permanent: reason=backoff, retry_after_ms=<milliseconds>` when
+nobody was asked because the last question was a moment ago (without the second
+part if the service named no wait; before 0.13.0 it was always left out); an
+unavailable check is
 `approval_unavailable/transient: reason=<reason>` (including `route_closed`
 when the route is no longer live). Desktop admission errors do not apply to
 these admin ops.
@@ -14152,7 +14155,7 @@ explanation apply only to start.
 | Code | Class | Operations | Start origin | Can show the question | When it happens |
 | --- | --- | --- | --- | --- | --- |
 | `account_password_missing` | `permanent` | start | local | yes | This computer could not ask for confirmation because the account password is missing. |
-| `approval_declined` | `permanent` | start | local | yes | The local confirmation was declined. |
+| `approval_declined` | `permanent` | start | local | yes | The local confirmation was declined. When the service had asked a moment before and asked nobody this time, the refusal also has `reason: "backoff"`, `prompt_shown: false` and, if the service named it, `retry_after_ms` (0.13.0 and later). |
 | `approval_unavailable` | `transient` | start | local | yes | The local confirmation service was unavailable or could not return a usable answer. |
 | `invalid_params` | `permanent` | status, start, cancel | local, sender | no | A request is malformed, a start ID was reused, or the peer refused the offer request as invalid. |
 | `not_found` | `permanent` | start | sender | no | The peer did not expose the requested object on this route. |

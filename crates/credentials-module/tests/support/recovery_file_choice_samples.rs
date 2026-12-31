@@ -206,6 +206,12 @@ async fn create_flow(passkey: bool) -> Steps {
     assert_eq!(kept[time], rows[1].ts_ms);
     let other_time = if passkey { "password_file_made_at_ms" } else { "passkey_file_made_at_ms" };
     assert_eq!(kept.get(other_time), Some(&Value::Null));
+    assert_eq!(
+        kept.as_object_mut().unwrap().remove("recovery_opens_with"),
+        Some(json!([id]))
+    );
+    assert!(kept.get("recovery_lock").is_none());
+    assert!(kept.get("recovery_lock_waiting").is_none());
     kept["recovery_key_id"] = json!(KEY_ID);
     kept["kept_at_ms"] = json!(KEEP_TIME);
     kept["vault_opened_at_ms"] = json!(OPEN_TIME);

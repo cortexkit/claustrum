@@ -88,7 +88,7 @@ pub(crate) fn status(
     let recovery = store
         .live_recovery_status(data_dir, (fleet_id.as_deref(), conflict))
         .map_err(|_| Refusal::Store)?;
-    Ok(json!({
+    let mut reply = json!({
         "recovery_key_id": recovery.key_id,
         "recovery_change_pending": recovery.change_pending,
         "recovery_key_unreadable": recovery.unreadable,
@@ -99,7 +99,9 @@ pub(crate) fn status(
         "fleet_recovery_key_id": recovery.fleet_key_id,
         "fleet_recovery_key_conflict": recovery.fleet_key_conflict,
         "vault_opened_at_ms": store.opened_at_ms(),
-    }))
+    });
+    recovery.coverage.attach(&mut reply);
+    Ok(reply)
 }
 
 fn discard(

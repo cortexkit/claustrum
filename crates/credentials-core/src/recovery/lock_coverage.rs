@@ -23,6 +23,20 @@ impl OpenRecoveryFiles {
     }
 }
 
+/// Without the master key only the public file headers can be checked. `own`
+/// names the confirmed key only if the caller found a structurally valid wrap.
+pub(crate) fn structural_recovery_files(
+    data_dir: &Path,
+    master_id: Option<KeyId>,
+    own: Option<String>,
+) -> OpenRecoveryFiles {
+    let lock = master_id.and_then(|id| match read_lock_file(data_dir, id) {
+        Ok(LockRead::Present(file)) if file.header_id() == id => Some(file.recovery_key_id()),
+        _ => None,
+    });
+    OpenRecoveryFiles { own, lock }
+}
+
 /// List only files known to open the live master key. The row, if present, must
 /// have been authenticated by that key. An unreadable file does not count.
 pub(crate) fn open_recovery_files(

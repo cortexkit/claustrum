@@ -283,6 +283,16 @@ impl Samples {
         );
         assert_eq!(report["passkey_file_older_key"], passkey_file_older_key);
         assert_eq!(report.get("password_file_made_at_ms"), Some(&Value::Null));
+        let expected_opens_with: Vec<_> = report["recovery_key_id"]
+            .as_str()
+            .filter(|_| report["recovery_change_pending"] == false)
+            .into_iter()
+            .collect();
+        assert_eq!(report["recovery_opens_with"], json!(expected_opens_with));
+        assert!(report.get("recovery_lock").is_none());
+        assert!(report.get("recovery_lock_waiting").is_none());
+        // Keep the published samples as the pre-coverage view of these replies.
+        report.as_object_mut().unwrap().remove("recovery_opens_with");
         report["vault_opened_at_ms"] = json!(FIXED_OPENED);
         if kept_at.is_some() {
             report["kept_at_ms"] = json!(FIXED_KEPT);

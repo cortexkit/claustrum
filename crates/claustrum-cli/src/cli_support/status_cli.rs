@@ -7,6 +7,7 @@ use super::{
 };
 use crate::cli_support::report::{self, reportln, requiredln};
 use crate::recovery_transfer::status_view;
+use credentials_core::recovery::{read_status_with_context, RecoveryCoverageStatus};
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck, SyncOff};
 
 pub(super) fn request_admin_status(global: &GlobalArgs) -> Result<serde_json::Value, CliError> {
@@ -136,6 +137,12 @@ fn request_inventory_report(
     };
     let mut result =
         credentials_core::admin_ops::status_result(&metas, &grants, open_intents, false);
+    if !for_list {
+        let coverage = read_status_with_context(&global.data_dir, (None, false), key.as_ref())
+            .map(|status| status.coverage)
+            .unwrap_or_default();
+        coverage.attach(&mut result);
+    }
     credentials_core::admin_ops::apply_failing_renewals(
         &mut result,
         credentials_core::usable::open_store_read_only(&db)
@@ -637,6 +644,8 @@ struct StatusJson<'a> {
     earlier_recovery_key_counts: Option<bool>,
     recovery_change_pending: bool,
     recovery_wrap: Option<&'a str>,
+    #[serde(flatten)]
+    coverage: &'a RecoveryCoverageStatus,
     fleet_recovery_key_id: Option<&'a str>,
     fleet_recovery_key_conflict: bool,
     fleet_recovery_key_known: bool,
@@ -699,7 +708,7 @@ fn lost_login_json(lost: &credentials_core::store::LostLogin) -> serde_json::Val
 pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let (result, store_schema) = request_admin_status_with_schema(global)?;
     let inventory = parse_inventory(&result)?;
-    let recovery = credentials_core::recovery::read_status_with_fleet(
+    let mut recovery = credentials_core::recovery::read_status_with_fleet(
         &global.data_dir,
         (
             result["fleet_recovery_key_id"].as_str(),
@@ -707,6 +716,13 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         ),
     )
     .map_err(|_| super::RecoveryRefusal::RecoveryStoreUnreadable)?;
+    // Keep the legacy plaintext fields, including recovery_wrap. For coverage,
+    // use the report from the reader that had the vault's master key, if any.
+    if result.get("recovery_opens_with").is_some() {
+        recovery.coverage = serde::Deserialize::deserialize(&result).map_err(|error| {
+            CliError::StatusReportInvalid(format!("admin.status recovery coverage: {error}"))
+        })?;
+    }
     let fleet_recovery_key_conflict = recovery.fleet_key_conflict;
     let fleet_recovery_key_id = recovery.fleet_key_id.as_deref();
 
@@ -768,6 +784,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             earlier_recovery_key_counts: recovery.earlier_key_counts.then_some(true),
             recovery_change_pending: recovery.change_pending,
             recovery_wrap: recovery.wrap.map(|wrap| wrap.as_str()),
+            coverage: &recovery.coverage,
             fleet_recovery_key_id,
             fleet_recovery_key_conflict,
             fleet_recovery_key_known: result["fleet_recovery_key_known"].as_bool() == Some(true),

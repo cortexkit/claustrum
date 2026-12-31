@@ -1173,6 +1173,94 @@ async fn relay(
 }
 
 #[tokio::test]
+async fn recovery_status_coverage_agrees_across_live_surfaces_and_restart() {
+    use recovery::{
+        lock_entry::LockEntry,
+        lock_row::{LockSetActor, LockVerdict, LockVerdictReason},
+    };
+
+    let rig = Rig::new("recovery-status-coverage").await;
+    let account = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let entry = |marker| {
+        LockEntry::build(account, &RecoveryKey::new([marker; 32]), None, None)
+            .unwrap()
+            .validate(account)
+            .unwrap()
+    };
+    let accepted = entry(0x71);
+    let waiting = entry(0x72);
+    {
+        let store = rig.hold_lease();
+        store
+            .accept_recovery_lock(&rig.vault.config.data_dir, &accepted, LockSetActor::Engram)
+            .unwrap();
+        let mut row = store.read_recovery_lock().unwrap().unwrap();
+        row.waiting = Some(waiting.entry().clone());
+        row.verdict = Some(LockVerdict {
+            entry_sha256: waiting.link().body_sha256,
+            reason: LockVerdictReason::EntryWaits,
+        });
+        store.write_recovery_lock(&row).unwrap();
+    }
+    for _ in 0..2 {
+        let mut daemon = Daemon::start(&rig.vault).await;
+        let desktop = daemon.bind(7, true).await;
+        let frame = daemon
+            .call(desktop, &request("recovery.status", json!({})))
+            .await;
+        let desktop: Value = serde_json::from_slice(&frame.body).unwrap();
+        let admin = async {
+            let reply = relay(
+                &rig,
+                &mut daemon,
+                8,
+                STATUS,
+                |op| assert_eq!(op, &status_op()),
+                None,
+            )
+            .await;
+            let result = reply.result();
+            reply.forward().await;
+            // Status asks for transfer progress on a separate route after admin.status.
+            relay(
+                &rig,
+                &mut daemon,
+                9,
+                "recovery.transfer_status",
+                |_| {},
+                None,
+            )
+            .await
+            .forward()
+            .await;
+            result
+        };
+        let (output, admin) = timeout(DEADLINE, async {
+            tokio::join!(run(rig.cli(&["status", "--json"]), Ui::Piped), admin)
+        })
+        .await
+        .expect("status did not finish");
+        output.assert_exit(0);
+        let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+        for report in [&desktop["result"], &admin, &cli] {
+            assert_eq!(
+                report["recovery_opens_with"],
+                json!([accepted.recovery_key_id()])
+            );
+            assert_eq!(report["recovery_lock"], "needs_person");
+            assert_eq!(
+                report["recovery_lock_waiting"],
+                json!({
+                    "recovery_key_id": waiting.recovery_key_id(),
+                    "entry_sha256": waiting.link().body_sha256_hex(),
+                })
+            );
+        }
+        daemon.finish().await;
+    }
+}
+
+#[tokio::test]
 async fn recovery_online_creates_and_exports_against_running_authenticated_daemon() {
     let rig = Rig::new("recovery-online-real-daemon").await;
     let mut daemon = Daemon::start(&rig.vault).await;

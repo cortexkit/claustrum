@@ -76,10 +76,10 @@ pub use rows::{
     RecoveryChangeActor, RecoveryFileKind, RecoveryRowError, RecoveryTransaction, RestoreKeyAudit,
     RestoreKeyUse,
 };
-pub(crate) use status::read_status_with_context;
 pub use status::{
-    listed_key_id, read_status, read_status_with_fleet, status_lines, use_fleet_key,
-    RecoveryStatus, RecoveryWrapStatus,
+    listed_key_id, read_status, read_status_with_context, read_status_with_fleet, status_lines,
+    use_fleet_key, RecoveryCoverageStatus, RecoveryLockStatus, RecoveryLockWaiting, RecoveryStatus,
+    RecoveryWrapStatus,
 };
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

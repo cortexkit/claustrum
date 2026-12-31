@@ -1,9 +1,12 @@
 use super::{
-    earlier_key, has_pending_recovery_key, has_recovery_key, read_own_wrap_file, read_recovery_key,
-    recovery_key_id, RecoveryRowError, WrapRead,
+    earlier_key, has_pending_recovery_key, has_recovery_key,
+    lock_coverage::{open_recovery_files, structural_recovery_files},
+    lock_row::{read_row, LockVerdictReason, RecoveryLockRow},
+    read_own_wrap_file, read_recovery_key, recovery_key_id, RecoveryRowError, WrapRead,
 };
 use crate::{audit::AuditOp, federation::is_lower_hex_16_bytes, usable, MasterKey};
 use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
 pub struct RecoveryStatus {
@@ -19,6 +22,69 @@ pub struct RecoveryStatus {
     pub passkey_file_older_key: bool,
     pub fleet_key_id: Option<String>,
     pub fleet_key_conflict: bool,
+    pub coverage: RecoveryCoverageStatus,
+}
+
+/// Backup coverage shared by the desktop, admin and command-line status reports.
+#[derive(Default, Deserialize, Serialize)]
+pub struct RecoveryCoverageStatus {
+    pub recovery_opens_with: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_lock: Option<RecoveryLockStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recovery_lock_waiting: Option<RecoveryLockWaiting>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryLockStatus {
+    NeedsPerson,
+    WrongEntry,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct RecoveryLockWaiting {
+    pub recovery_key_id: String,
+    pub entry_sha256: String,
+}
+
+impl RecoveryCoverageStatus {
+    pub fn attach(&self, report: &mut serde_json::Value) {
+        use serde_json::json;
+
+        report["recovery_opens_with"] = json!(self.recovery_opens_with);
+        if let Some(lock) = &self.recovery_lock {
+            report["recovery_lock"] = json!(lock);
+        }
+        if let Some(waiting) = &self.recovery_lock_waiting {
+            report["recovery_lock_waiting"] = json!(waiting);
+        }
+    }
+
+    fn authenticated(row: Option<&RecoveryLockRow>, recovery_opens_with: Vec<String>) -> Self {
+        let recovery_lock =
+            row.and_then(|row| row.verdict.as_ref())
+                .map(|verdict| match verdict.reason {
+                    LockVerdictReason::OwnKeyDiffers | LockVerdictReason::PeerDiffers => {
+                        RecoveryLockStatus::WrongEntry
+                    }
+                    LockVerdictReason::EntryWaits | LockVerdictReason::KnownIdOtherHalves => {
+                        RecoveryLockStatus::NeedsPerson
+                    }
+                });
+        let recovery_lock_waiting = row.and_then(|row| {
+            let entry = row.waiting.as_ref()?.validate(&row.account_id).ok()?;
+            Some(RecoveryLockWaiting {
+                recovery_key_id: entry.recovery_key_id().to_owned(),
+                entry_sha256: entry.link().body_sha256_hex(),
+            })
+        });
+        Self {
+            recovery_opens_with,
+            recovery_lock,
+            recovery_lock_waiting,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -52,7 +118,8 @@ pub fn read_status_with_fleet(
     read_status_with_context(data_dir, fleet, None)
 }
 
-pub(crate) fn read_status_with_context(
+/// Read status with the available master key, without taking a writer lease.
+pub fn read_status_with_context(
     data_dir: &Path,
     (fleet_key_id, fleet_key_conflict): (Option<&str>, bool),
     master_key: Option<&MasterKey>,
@@ -64,15 +131,16 @@ pub(crate) fn read_status_with_context(
     let read = conn.transaction().map_err(io::Error::other)?;
     let confirmed = has_recovery_key(&read).map_err(io::Error::other)?;
     let change_pending = has_pending_recovery_key(&read).map_err(io::Error::other)?;
-    let (key_id, times, unreadable) = if let Some(master_key) = master_key {
+    let master_id = usable::read_db_key_id_read_only(&read);
+    let (key_id, times, unreadable, own_key) = if let Some(master_key) = master_key {
         match read_recovery_key(&read, master_key) {
             Ok(Some(key)) => {
                 let id = recovery_key_id(&key);
                 let times = audit_times(&read, &id).map_err(io::Error::other)?;
-                (Some(id), times, false)
+                (Some(id), times, false, Some(key))
             }
-            Ok(None) => (None, AuditTimes::default(), false),
-            Err(RecoveryRowError::Unreadable) => (None, AuditTimes::default(), true),
+            Ok(None) => (None, AuditTimes::default(), false, None),
+            Err(RecoveryRowError::Unreadable) => (None, AuditTimes::default(), true, None),
             Err(error) => return Err(io::Error::other(error)),
         }
     } else if confirmed {
@@ -83,21 +151,44 @@ pub(crate) fn read_status_with_context(
                 "invalid recovery key id",
             ));
         }
-        (Some(id), AuditTimes::default(), false)
+        (Some(id), AuditTimes::default(), false, None)
     } else {
-        (None, AuditTimes::default(), false)
+        (None, AuditTimes::default(), false, None)
     };
     let wrap = (master_key.is_none() && confirmed).then(|| {
         // Status checks the structure and public header id, not whether the wrap opens.
-        let key_id = usable::read_db_key_id_read_only(&read);
-        match key_id.map(|id| read_own_wrap_file(data_dir, id)) {
-            Some(Ok(WrapRead::Present(file))) if Some(file.header_id()) == key_id => {
+        match master_id.map(|id| read_own_wrap_file(data_dir, id)) {
+            Some(Ok(WrapRead::Present(file))) if Some(file.header_id()) == master_id => {
                 RecoveryWrapStatus::Ok
             }
             Some(Err(_)) => RecoveryWrapStatus::Unreadable,
             _ => RecoveryWrapStatus::Missing,
         }
     });
+    let coverage = if let Some(master_key) = master_key {
+        if master_id == Some(master_key.key_id()) {
+            let row = read_status_lock_row(&read, master_key)?;
+            let files = open_recovery_files(
+                data_dir,
+                master_key.key_id(),
+                own_key.as_ref(),
+                change_pending,
+                row.as_ref(),
+            );
+            RecoveryCoverageStatus::authenticated(row.as_ref(), files.opens_with())
+        } else {
+            RecoveryCoverageStatus::default()
+        }
+    } else {
+        let own = key_id
+            .as_ref()
+            .filter(|_| !change_pending && matches!(wrap, Some(RecoveryWrapStatus::Ok)));
+        RecoveryCoverageStatus {
+            recovery_opens_with: structural_recovery_files(data_dir, master_id, own.cloned())
+                .opens_with(),
+            ..RecoveryCoverageStatus::default()
+        }
+    };
     Ok(RecoveryStatus {
         earlier_key_counts: key_id
             .as_deref()
@@ -114,7 +205,25 @@ pub(crate) fn read_status_with_context(
             .filter(|id| !fleet_key_conflict && is_lower_hex_16_bytes(id))
             .map(str::to_owned),
         fleet_key_conflict,
+        coverage,
     })
+}
+
+fn read_status_lock_row(
+    conn: &Connection,
+    master_key: &MasterKey,
+) -> io::Result<Option<RecoveryLockRow>> {
+    // A CLI reading a store that has not migrated yet has no lock row to report.
+    let has_table = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'recovery_lock')",
+        [],
+        |row| row.get::<_, bool>(0),
+    ).map_err(io::Error::other)?;
+    if has_table {
+        read_row(conn, master_key).map_err(io::Error::other)
+    } else {
+        Ok(None)
+    }
 }
 
 /// The advice for a computer that keeps no recovery key while the person's other computers
@@ -201,11 +310,25 @@ fn audit_times(conn: &Connection, key_id: &str) -> rusqlite::Result<AuditTimes> 
 
 impl RecoveryStatus {
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec![match (&self.key_id, &self.fleet_key_id) {
-            (Some(id), _) => format!("recovery key id {id}"),
-            (None, Some(fleet)) => use_fleet_key(fleet),
-            (None, None) => "no recovery key kept: run ck auth recovery-key create".into(),
-        }];
+        let mut lines = Vec::new();
+        let opens_with = &self.coverage.recovery_opens_with;
+        match (&self.key_id, &self.fleet_key_id) {
+            (Some(id), _) => lines.push(format!("recovery key id {id}")),
+            (None, Some(fleet)) if opens_with.is_empty() => lines.push(use_fleet_key(fleet)),
+            (None, None) if opens_with.is_empty() => {
+                lines.push("no recovery key kept: run ck auth recovery-key create".into());
+            }
+            _ => {}
+        }
+        match opens_with.as_slice() {
+            [] => {}
+            [id] if Some(id) == self.key_id.as_ref() => {}
+            [id] => lines.push(format!("Recovery key {id} opens this vault's backup.")),
+            ids => lines.push(format!(
+                "Recovery keys {} open this vault's backup.",
+                ids.join(", ")
+            )),
+        }
         if let Some(id) = self.key_id.as_deref().filter(|_| self.earlier_key_counts) {
             lines.push(earlier_key::sentence(id));
         }
@@ -250,6 +373,7 @@ mod tests {
             passkey_file_older_key: false,
             fleet_key_id: Some(id.clone()),
             fleet_key_conflict: false,
+            coverage: RecoveryCoverageStatus::default(),
         };
         assert_eq!(
             status.lines(),

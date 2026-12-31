@@ -899,9 +899,18 @@ mod tests {
         let prepared = rig.prepare(false, &mut prompts).await;
         assert_eq!(prepared["fleet_recovery_key_id"], other);
         assert_ne!(prepared["recovery_key_id"], other);
-        let status = crate::recovery_status_route::status(&rig.store, rig.dir(), &fleet)
+        let mut status = crate::recovery_status_route::status(&rig.store, rig.dir(), &fleet)
             .unwrap_or_else(|_| panic!("no status"));
         assert_eq!(status["fleet_recovery_key_id"], other);
+        assert_eq!(
+            status
+                .as_object_mut()
+                .unwrap()
+                .remove("recovery_opens_with"),
+            Some(json!([]))
+        );
+        assert!(status.get("recovery_lock").is_none());
+        assert!(status.get("recovery_lock_waiting").is_none());
         let samples = json!({
             "prepare": {
                 "request": {"method": "recovery.key_create_prepare", "params": {"replace": false}},

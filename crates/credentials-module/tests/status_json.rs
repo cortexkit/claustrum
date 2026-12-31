@@ -957,6 +957,7 @@ fn status_json_reports_the_recovery_key_state_for_setup() {
             "recovery_key_id": null,
             "recovery_change_pending": false,
             "recovery_wrap": null,
+            "recovery_opens_with": [],
             "fleet_recovery_key_id": null,
             "fleet_recovery_key_conflict": false,
             "fleet_recovery_key_known": false,
@@ -974,6 +975,7 @@ fn status_json_reports_the_recovery_key_state_for_setup() {
         "recovery_key_id",
         "recovery_change_pending",
         "recovery_wrap",
+        "recovery_opens_with",
         "fleet_recovery_key_id",
         "fleet_recovery_key_conflict",
         "fleet_recovery_key_known",
@@ -997,6 +999,8 @@ fn status_json_reports_the_recovery_key_state_for_setup() {
     assert_eq!(kept["recovery_key_id"], id);
     assert_eq!(kept["recovery_change_pending"], false);
     assert_eq!(kept["recovery_wrap"], "ok");
+    assert_eq!(kept["recovery_opens_with"], json!([id]));
+    assert!(!human.contains("opens this vault's backup"));
 
     let pending = RecoveryKey::new([0x32; 32]);
     vault
@@ -1007,12 +1011,82 @@ fn status_json_reports_the_recovery_key_state_for_setup() {
     assert_eq!(changing["recovery_key_id"], id);
     assert_eq!(changing["recovery_change_pending"], true);
     assert_eq!(changing["recovery_wrap"], "ok");
+    assert_eq!(changing["recovery_opens_with"], json!([]));
 
     fs::remove_file(&vault.wrap).unwrap();
     assert_eq!(vault.json_status()["recovery_wrap"], "missing");
     // A directory at the wrap path makes the read fail regardless of user permissions.
     fs::create_dir(&vault.wrap).unwrap();
     assert_eq!(vault.json_status()["recovery_wrap"], "unreadable");
+}
+
+#[test]
+fn status_json_and_human_coverage_use_the_available_master_key() {
+    use credentials_core::recovery::{
+        lock_entry::LockEntry,
+        lock_row::{LockSetActor, LockVerdict, LockVerdictReason},
+    };
+
+    let vault = Vault::with_source("coverage", true);
+    let account = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let entry = LockEntry::build(account, &RecoveryKey::new([0x42; 32]), None, None)
+        .unwrap()
+        .validate(account)
+        .unwrap();
+    let id = entry.recovery_key_id();
+    vault
+        .store
+        .accept_recovery_lock(&vault.dir, &entry, LockSetActor::Engram)
+        .unwrap();
+    let key_path = vault._root.join("master.key");
+    let read = |extra: &[&str]| {
+        let mut args = vec!["--key-path", key_path.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        let output = vault.status(&args);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let opening_line = format!("Recovery key {id} opens this vault's backup.");
+    let covered = read(&[]);
+    assert_eq!(
+        covered
+            .lines()
+            .filter(|line| *line == opening_line.as_str())
+            .count(),
+        1
+    );
+    assert!(!covered.contains("ck auth recovery-key create"));
+    assert!(!covered.contains("ck auth recovery-key import"));
+
+    let mut row = vault.store.read_recovery_lock().unwrap().unwrap();
+    row.peer_contradicts_accepted = true;
+    row.verdict = Some(LockVerdict {
+        entry_sha256: entry.link().body_sha256,
+        reason: LockVerdictReason::PeerDiffers,
+    });
+    vault.store.write_recovery_lock(&row).unwrap();
+    let with_key: Value = serde_json::from_str(&read(&["--json"])).unwrap();
+    assert_eq!(with_key["recovery_opens_with"], json!([]));
+    assert_eq!(with_key["recovery_lock"], "wrong_entry");
+    assert!(with_key.get("recovery_lock_waiting").is_none());
+    let human = read(&[]);
+    assert!(!human.contains(&opening_line));
+    assert!(human.contains("no recovery key kept: run ck auth recovery-key create"));
+
+    // The CLI can load the vault's recorded master-key file without --key-path.
+    fs::remove_file(key_path).unwrap();
+    let structural = vault.json_status();
+    assert_eq!(structural["recovery_opens_with"], json!([id]));
+    assert!(structural.get("recovery_lock").is_none());
+    assert!(structural.get("recovery_lock_waiting").is_none());
+}
+
+fn status_before_lock_members(stdout: &str) -> String {
+    let value: Value = serde_json::from_str(stdout).unwrap();
+    assert_eq!(value["recovery_opens_with"], json!([]));
+    assert!(value.get("recovery_lock").is_none());
+    assert!(value.get("recovery_lock_waiting").is_none());
+    stdout.replacen(",\"recovery_opens_with\":[]", "", 1)
 }
 
 #[test]
@@ -1031,8 +1105,9 @@ fn fleet_status_json_samples_are_recorded_online_and_offline() {
     assert!(online.ends_with(&format!(
         ",\"fleet_recovery_key_id\":\"{FLEET}\",\"fleet_recovery_key_conflict\":false,\"fleet_recovery_key_known\":false}}\n"
     )));
-    // Omit just the new member to compare against the published v1 output.
+    // The published v1 output omits fleet_recovery_key_known and recovery_opens_with.
     let v1_projection = |stdout: &str| {
+        let stdout = status_before_lock_members(stdout);
         let rest = stdout
             .strip_suffix(",\"fleet_recovery_key_known\":false}\n")
             .unwrap();
@@ -1107,9 +1182,18 @@ fn fleet_status_json_samples_distinguish_known_none_from_not_known_yet() {
         assert_eq!(value["fleet_recovery_key_known"], known);
     }
     recovery_fleet_fixture::pin_v1_1(&[
-        ("status-known-none.json", known_none.as_bytes()),
-        ("status-known-one-id.json", known_one_id.as_bytes()),
-        ("status-not-known-yet.json", not_known_yet.as_bytes()),
+        (
+            "status-known-none.json",
+            status_before_lock_members(&known_none).as_bytes(),
+        ),
+        (
+            "status-known-one-id.json",
+            status_before_lock_members(&known_one_id).as_bytes(),
+        ),
+        (
+            "status-not-known-yet.json",
+            status_before_lock_members(&not_known_yet).as_bytes(),
+        ),
     ]);
 }
 

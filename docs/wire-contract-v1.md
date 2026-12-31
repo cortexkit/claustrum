@@ -13645,14 +13645,18 @@ Pinned frame bodies and a test-only words-to-id sample:
 
 **Status.** Send `{"method":"recovery.status","params":{}}`. This is a read,
 with no computer check and no watch. Read on screen open, after each desktop
-operation and when the route reopens. The successful `result` has exactly these
-fields:
+operation and when the route reopens. The successful `result` has the fields
+below. Ignore unknown members in this object, including when it is returned by
+recovery import or discard.
 
 | Field | Value |
 |---|---|
 | `recovery_key_id` | The readable kept key's 32-character lowercase hex id, or `null`. |
 | `recovery_change_pending` | Boolean: an unfinished change exists, even if its pending row cannot be opened. |
 | `recovery_key_unreadable` | Boolean: a confirmed row exists but the vault cannot open it. Its id is `null`. |
+| `recovery_opens_with` | List of recovery key ids that can open the vault backup, with the kept key first if listed. At most two ids, each listed once; empty if none. |
+| `recovery_lock` | `"needs_person"` or `"wrong_entry"` from the last recorded verdict. Omitted without a verdict. |
+| `recovery_lock_waiting` | `{"recovery_key_id", "entry_sha256"}` while an entry waits for confirmation. `entry_sha256` is the lowercase hexadecimal SHA-256 of that entry's body. Omitted otherwise. |
 | `kept_at_ms` | Unix milliseconds from the newest keep audit row whose recorded id matches the readable key. Creation, replacement, import and adoption on recovery count; master-key rotation does not. `null` if there is no readable key or no matching audit row. |
 | `passkey_file_made_at_ms` | Unix milliseconds from the newest passkey export row for the readable kept key, or `null` if there is no readable kept key or matching row. |
 | `password_file_made_at_ms` | Unix milliseconds from the newest password export row for the readable kept key, including offline exports, or `null` if there is no readable kept key or matching row. |

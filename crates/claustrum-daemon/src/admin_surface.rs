@@ -2570,17 +2570,23 @@ impl AdminSurface {
                 if let (Ok(_), Some(app)) = (&result, removed_app) {
                     github_app_admin::clear_after_removal(outbound, app);
                 }
-                if let (Ok(value), Some((dir, fleet))) = (&mut result, recovery_status) {
-                    let (fleet_id, conflict) = fleet.status();
-                    if let Ok(status) =
-                        store.live_recovery_status(&dir, (fleet_id.as_deref(), conflict))
-                    {
-                        value["recovery_key_id"] = serde_json::json!(status.key_id);
-                        value["recovery_change_pending"] = serde_json::json!(status.change_pending);
-                        value["recovery_key_unreadable"] = serde_json::json!(status.unreadable);
-                    }
-                }
                 if is_status {
+                    if let Ok(value) = &mut result {
+                        value["recovery_opens_with"] = serde_json::json!([]);
+                        if let Some((dir, fleet)) = recovery_status {
+                            let (fleet_id, conflict) = fleet.status();
+                            if let Ok(status) =
+                                store.live_recovery_status(&dir, (fleet_id.as_deref(), conflict))
+                            {
+                                value["recovery_key_id"] = serde_json::json!(status.key_id);
+                                value["recovery_change_pending"] =
+                                    serde_json::json!(status.change_pending);
+                                value["recovery_key_unreadable"] =
+                                    serde_json::json!(status.unreadable);
+                                status.coverage.attach(value);
+                            }
+                        }
+                    }
                     if let (Ok(value), Ok(Some(copy))) = (&mut result, store.trusted_catalog_copy())
                     {
                         credentials_core::charge_basis::CatalogCopyStatus::new(

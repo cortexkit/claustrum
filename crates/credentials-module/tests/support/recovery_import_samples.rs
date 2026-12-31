@@ -111,6 +111,7 @@ impl ImportSamples {
                 "recovery_key_id": params["expect_id"],
                 "recovery_change_pending": false,
                 "recovery_key_unreadable": false,
+                "recovery_opens_with": [params["expect_id"]],
                 "kept_at_ms": kept_at,
                 "password_file_made_at_ms": null,
                 "passkey_file_made_at_ms": null,
@@ -121,6 +122,11 @@ impl ImportSamples {
             }}),
             "{case}"
         );
+        // The published v1 reply predates the recovery_opens_with field.
+        body["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("recovery_opens_with");
         body["result"]["kept_at_ms"] = json!(FIXED_KEPT);
         body["result"]["vault_opened_at_ms"] = json!(FIXED_OPENED);
         self.exchange(case, params, serde_json::to_vec(&body).unwrap());

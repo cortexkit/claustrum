@@ -49,8 +49,7 @@ mod sync_conflict_fixture;
 mod sync_conflict_listing_samples;
 
 fn historical_status_projection(result: &mut Value) {
-    // Consumers pin the published v1 bytes. The recovery fleet samples cover the
-    // additive fields outside the v1 projection.
+    // Consumers pin the published v1 bytes, before the fleet and backup coverage fields.
     let result = result.as_object_mut().unwrap();
     assert_eq!(result.remove("fleet_recovery_key_id"), Some(Value::Null));
     assert_eq!(
@@ -61,6 +60,9 @@ fn historical_status_projection(result: &mut Value) {
         result.remove("fleet_recovery_key_known"),
         Some(json!(false))
     );
+    assert_eq!(result.remove("recovery_opens_with"), Some(json!([])));
+    assert!(!result.contains_key("recovery_lock"));
+    assert!(!result.contains_key("recovery_lock_waiting"));
 }
 
 const CHANNEL: u16 = 7;

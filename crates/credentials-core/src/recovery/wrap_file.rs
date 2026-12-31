@@ -256,12 +256,7 @@ pub fn write_wrap_file(
         data_dir,
         master_key.key_id(),
         &bytes,
-        |temporary, destination| {
-            cortexkit_lease::durable_replace(temporary, destination)?;
-            #[cfg(feature = "test-support")]
-            faults::check(data_dir, WrapFileFault::ParentSyncAfterRename)?;
-            Ok(())
-        },
+        cortexkit_lease::durable_replace,
     )
 }
 
@@ -374,7 +369,10 @@ pub(super) fn publish_file(
         subc_os::windows_acl::verify_private_dir(&folder)?;
         // durable_replace flushes the temporary file and makes the replacement
         // durable. Its error can mean the rename happened but the sync failed.
-        replace(&temporary, &destination)
+        replace(&temporary, &destination)?;
+        #[cfg(feature = "test-support")]
+        faults::check(data_dir, WrapFileFault::ParentSyncAfterRename)?;
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(temporary);

@@ -5,10 +5,14 @@ use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     key::KeyId,
     recovery::{
-        has_pending_recovery_key, has_recovery_key, inject_wrap_file_fault, lock_entry::LockEntry,
-        lock_file::write_lock_file, read_own_wrap_file, read_recovery_key, write_wrap_file,
-        RecoveryChange, RecoveryChangeActor, RecoveryHealError, RecoveryKey, RecoveryRotationError,
-        WrapFileFault, WrapRead,
+        encode_words, has_pending_recovery_key, has_recovery_key, inject_wrap_file_fault,
+        lock_entry::{LockEntry, VerifiedLockEntry},
+        lock_file::{read_lock_file, write_lock_file, LockRead},
+        lock_row::{AcceptedLockEntry, LockSetActor, RecoveryLockRow},
+        read_own_wrap_file, read_recovery_key, read_words,
+        recover::RecoveryPreflight,
+        write_wrap_file, RecoveryChange, RecoveryChangeActor, RecoveryHealError, RecoveryKey,
+        RecoveryRotationError, WrapFileFault, WrapRead,
     },
     resolver::{self, KeySlot, KeySource, ResolverConfig},
     store::{EncryptedStore, AUDIT_KEY_SECRET_NAME},
@@ -17,7 +21,9 @@ use credentials_core::{
     MasterKey,
 };
 use rusqlite::Connection;
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeSet, fs, path::PathBuf};
+
+const ACCOUNT: &str = "01K00000000000000000000080";
 
 struct Vault {
     config: ResolverConfig,
@@ -128,6 +134,26 @@ impl Vault {
             .join(format!("master-key.{}.wrapped", id.to_hex()))
     }
 
+    fn lock_path(&self, id: KeyId) -> PathBuf {
+        self.wrap_path(id).with_extension("locked")
+    }
+
+    fn accept_lock(&self, store: &EncryptedStore, key: &RecoveryKey) -> VerifiedLockEntry {
+        let entry = lock_entry(key);
+        store
+            .accept_recovery_lock(&self.config.data_dir, &entry, LockSetActor::Engram)
+            .unwrap();
+        entry
+    }
+
+    fn assert_lock(&self, id: KeyId, key: &RecoveryKey) -> [u8; 32] {
+        let LockRead::Present(file) = read_lock_file(&self.config.data_dir, id).unwrap() else {
+            panic!("expected a lock file for {id:?}");
+        };
+        assert_eq!(file.open(key).unwrap().key_id(), id);
+        file.sha256()
+    }
+
     fn assert_refused(
         &self,
         store: &mut EncryptedStore,
@@ -167,6 +193,13 @@ impl Vault {
             "refusal changed the database, a slot, or the wrap"
         );
     }
+}
+
+fn lock_entry(key: &RecoveryKey) -> VerifiedLockEntry {
+    LockEntry::build(ACCOUNT, key, None, None)
+        .unwrap()
+        .validate(ACCOUNT)
+        .unwrap()
 }
 
 #[test]
@@ -372,6 +405,10 @@ fn the_new_wrap_precedes_the_fenced_rotation_and_reseal_rolls_back_with_it() {
     let (vault, mut store, master) = Vault::new("commit-error");
     let kept = RecoveryKey::new([0x29; 32]);
     vault.keep(&store, &master, &kept);
+    let remote_key = RecoveryKey::new([0x2a; 32]);
+    vault.accept_lock(&store, &remote_key);
+    let lock_before = store.read_recovery_lock().unwrap().unwrap();
+    let lock_sha256 = vault.assert_lock(master.key_id(), &remote_key);
     let conn = Connection::open(vault.config.data_dir.join("store.db")).unwrap();
     conn.execute_batch(
         "CREATE TRIGGER reject_rotate_audit BEFORE INSERT ON audit_log \
@@ -389,9 +426,248 @@ fn the_new_wrap_precedes_the_fenced_rotation_and_reseal_rolls_back_with_it() {
     assert_eq!(vault.slot(KeySlot::Current), Some(master.key_id()));
     assert_eq!(vault.slot(KeySlot::Next), Some(next_id));
     vault.assert_wrap(next_id, &kept);
+    vault.assert_wrap(master.key_id(), &kept);
+    vault.assert_lock(next_id, &remote_key);
+    assert_eq!(vault.assert_lock(master.key_id(), &remote_key), lock_sha256);
+    assert_eq!(
+        store.read_recovery_lock().unwrap(),
+        Some(lock_before.clone())
+    );
     let after = read_recovery_key(&vault.read_only(), &master)
         .unwrap()
         .unwrap();
     assert!(after.expose() == kept.expose());
     store.verify_audit_chain().unwrap();
+    drop(conn);
+    drop(store);
+    assert_eq!(
+        vault.reopen().read_recovery_lock().unwrap(),
+        Some(lock_before)
+    );
+}
+
+#[test]
+fn lock_only_rotation_prunes_two_generations_and_the_words_open_a_copy() {
+    let (vault, mut store, master) = Vault::new("lock-only");
+    let words_key = RecoveryKey::new([0x41; 32]);
+    let accepted = vault.accept_lock(&store, &words_key);
+    let mut before = store.read_recovery_lock().unwrap().unwrap();
+    before.waiting = Some(lock_entry(&RecoveryKey::new([0x42; 32])).entry().clone());
+    store.write_recovery_lock(&before).unwrap();
+    let mut old_id = master.key_id();
+
+    for _ in 0..2 {
+        let next = MasterKey::generate().unwrap();
+        let new_id = next.key_id();
+        let old_sha256 = vault.assert_lock(old_id, &words_key);
+        let report = store
+            .rotate_master_key_offline(&vault.config, next, unexpected_heal_error, || {
+                assert_eq!(vault.db_id(), old_id);
+                assert!(!vault.lock_path(new_id).exists());
+                Ok(())
+            })
+            .unwrap();
+        assert!(!report.wrap_cleanup_failed);
+        assert_eq!(vault.db_id(), new_id);
+        assert!(!has_recovery_key(&vault.read_only()).unwrap());
+        assert_eq!(vault.assert_lock(old_id, &words_key), old_sha256);
+        let new_sha256 = vault.assert_lock(new_id, &words_key);
+        let row = before.accepted.as_mut().unwrap();
+        assert_eq!(row.entry_sha256, accepted.link().body_sha256);
+        row.file_sha256 = new_sha256;
+        assert_eq!(store.read_recovery_lock().unwrap().as_ref(), Some(&before));
+        let names = fs::read_dir(vault.config.data_dir.join("recovery"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            names,
+            BTreeSet::from([vault.lock_path(old_id), vault.lock_path(new_id)])
+        );
+        old_id = new_id;
+    }
+    drop(store);
+
+    let new_id = old_id;
+    let copy_dir = vault._root.join("copy");
+    fs::create_dir_all(copy_dir.join("recovery")).unwrap();
+    for name in ["store.db", "store.db-wal"] {
+        let source = vault.config.data_dir.join(name);
+        if source.exists() {
+            fs::copy(source, copy_dir.join(name)).unwrap();
+        }
+    }
+    let lock_path = vault.lock_path(new_id);
+    fs::copy(
+        &lock_path,
+        copy_dir
+            .join("recovery")
+            .join(lock_path.file_name().unwrap()),
+    )
+    .unwrap();
+    let mut copy = vault.db.clone();
+    copy.backend = StorageBackend::Sqlite {
+        path: copy_dir.join("store.db").to_string_lossy().into_owned(),
+    };
+    let words = encode_words(&words_key);
+    let entered = read_words(|line| {
+        line.push_str(words.expose());
+        Ok(line.len())
+    })
+    .unwrap();
+    let authenticated = RecoveryPreflight::open(&copy)
+        .unwrap()
+        .authenticate(entered)
+        .unwrap();
+    assert!(!authenticated.opened_with_own_wrap());
+    let (restored, _, _) = authenticated.commit().unwrap();
+    assert_eq!(restored.key_id(), new_id);
+    assert!(restored.confirmed_recovery_key_matches(&words_key).unwrap());
+    restored.verify_audit_chain().unwrap();
+}
+
+#[test]
+fn lock_only_rotation_reports_cleanup_failure_without_undoing_commit() {
+    let (vault, mut store, master) = Vault::new("lock-cleanup");
+    let key = RecoveryKey::new([0x43; 32]);
+    vault.accept_lock(&store, &key);
+    let stale = vault.lock_path(MasterKey::generate().unwrap().key_id());
+    fs::create_dir(&stale).unwrap();
+    let next = MasterKey::generate().unwrap();
+    let next_id = next.key_id();
+    let report = store
+        .rotate_master_key_offline(&vault.config, next, unexpected_heal_error, || Ok(()))
+        .unwrap();
+    assert!(report.wrap_cleanup_failed);
+    assert!(stale.is_dir());
+    assert_eq!(vault.db_id(), next_id);
+    vault.assert_lock(master.key_id(), &key);
+    vault.assert_lock(next_id, &key);
+}
+
+#[test]
+fn lock_rename_error_leaves_the_old_database_and_its_lock_openable() {
+    let (vault, mut store, master) = Vault::new("lock-publish-error");
+    let key = RecoveryKey::new([0x44; 32]);
+    vault.accept_lock(&store, &key);
+    let before = store.read_recovery_lock().unwrap();
+    let old_sha256 = vault.assert_lock(master.key_id(), &key);
+    let next = MasterKey::generate().unwrap();
+    let next_id = next.key_id();
+    let _fault =
+        inject_wrap_file_fault(&vault.config.data_dir, WrapFileFault::ParentSyncAfterRename);
+    let error = store
+        .rotate_master_key_offline(&vault.config, next, unexpected_heal_error, || Ok(()))
+        .unwrap_err();
+    assert!(matches!(error, RecoveryRotationError::Publish(_)));
+    assert_eq!(vault.db_id(), master.key_id());
+    assert_eq!(vault.assert_lock(master.key_id(), &key), old_sha256);
+    vault.assert_lock(next_id, &key);
+    drop(store);
+    assert_eq!(vault.reopen().read_recovery_lock().unwrap(), before);
+}
+
+#[test]
+fn promotion_error_after_commit_leaves_the_new_database_and_lock_openable() {
+    let (vault, mut store, master) = Vault::new("lock-promote-error");
+    let key = RecoveryKey::new([0x45; 32]);
+    vault.accept_lock(&store, &key);
+    let old_sha256 = vault.assert_lock(master.key_id(), &key);
+    let next = MasterKey::generate().unwrap();
+    let next_id = next.key_id();
+    let current = vault._root.join("master.key");
+    let saved = vault._root.join("saved.key");
+    let error = store
+        .rotate_master_key_offline(&vault.config, next, unexpected_heal_error, || {
+            assert_eq!(vault.slot(KeySlot::Next), Some(next_id));
+            // Staging is finished; a directory at Current prevents only promotion.
+            fs::rename(&current, &saved)?;
+            fs::create_dir(&current)
+        })
+        .unwrap_err();
+    assert!(
+        matches!(error, RecoveryRotationError::Custody(_)),
+        "{error}"
+    );
+    assert_eq!(vault.db_id(), next_id);
+    assert_eq!(vault.assert_lock(master.key_id(), &key), old_sha256);
+    let new_sha256 = vault.assert_lock(next_id, &key);
+    fs::remove_dir(&current).unwrap();
+    fs::rename(&saved, &current).unwrap();
+    assert_eq!(vault.slot(KeySlot::Current), Some(master.key_id()));
+    assert_eq!(vault.slot(KeySlot::Next), Some(next_id));
+    drop(store);
+    let reopened = vault.reopen();
+    assert_eq!(reopened.key_id(), next_id);
+    assert_eq!(
+        reopened
+            .read_recovery_lock()
+            .unwrap()
+            .unwrap()
+            .accepted
+            .unwrap()
+            .file_sha256,
+        new_sha256
+    );
+    reopened.verify_audit_chain().unwrap();
+}
+
+#[test]
+fn rotation_does_not_publish_from_an_unauthenticated_lock_row() {
+    let (vault, mut store, master) = Vault::new("lock-tampered");
+    let key = RecoveryKey::new([0x46; 32]);
+    vault.accept_lock(&store, &key);
+    let old_sha256 = vault.assert_lock(master.key_id(), &key);
+    let foreign = lock_entry(&RecoveryKey::new([0x47; 32]));
+    let accepted = AcceptedLockEntry {
+        entry: foreign.entry().clone(),
+        recovery_key_id: foreign.recovery_key_id().to_owned(),
+        entry_sha256: foreign.link().body_sha256,
+        file_sha256: old_sha256,
+    };
+    let conn = Connection::open(vault.config.data_dir.join("store.db")).unwrap();
+    assert_eq!(
+        conn.execute(
+            "UPDATE recovery_lock SET accepted_entry = ?1",
+            [serde_json::to_string(&accepted).unwrap()]
+        )
+        .unwrap(),
+        1
+    );
+    assert!(store.read_recovery_lock().unwrap().is_none());
+
+    let next = MasterKey::generate().unwrap();
+    let next_id = next.key_id();
+    store
+        .rotate_master_key_offline(&vault.config, next, unexpected_heal_error, || Ok(()))
+        .unwrap();
+    assert_eq!(vault.db_id(), next_id);
+    assert!(store.read_recovery_lock().unwrap().is_none());
+    assert!(!vault.lock_path(next_id).exists());
+    assert_eq!(vault.assert_lock(master.key_id(), &key), old_sha256);
+}
+
+#[test]
+fn database_only_rotation_carries_waiting_state_but_refuses_an_accepted_lock() {
+    let (vault, mut store, _) = Vault::new("lock-db-only");
+    let key = RecoveryKey::new([0x48; 32]);
+    let mut row = RecoveryLockRow::new(ACCOUNT);
+    let entry = lock_entry(&key);
+    row.waiting = Some(entry.entry().clone());
+    store.write_recovery_lock(&row).unwrap();
+    let next = MasterKey::generate().unwrap();
+    let next_id = next.key_id();
+    store.rotate_master_key_with_report(next).unwrap();
+    assert_eq!(vault.db_id(), next_id);
+    assert_eq!(store.read_recovery_lock().unwrap(), Some(row));
+    assert!(!vault.config.data_dir.join("recovery").exists());
+
+    vault.accept_lock(&store, &key);
+    let next = MasterKey::generate().unwrap();
+    let refused_id = next.key_id();
+    let error = store.rotate_master_key_with_report(next).unwrap_err();
+    assert!(error.to_string().contains("requires offline rotation"));
+    assert_eq!(vault.db_id(), next_id);
+    assert!(!vault.lock_path(refused_id).exists());
+    vault.assert_lock(next_id, &key);
 }

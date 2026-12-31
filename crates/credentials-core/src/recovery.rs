@@ -60,7 +60,9 @@ pub fn seal_export_file_with_entropy_for_test(
 pub(crate) use heal::heal_recovery_with_files;
 pub use heal::{heal_recovery, RecoveryHealError};
 pub use passkey_file::{read_passkey_file, PASSKEY_FILE_READ_CAP_BYTES};
-pub(crate) use rotate::{prepare_rotation, reseal_recovery_key_tx, rotate_prepared};
+pub(crate) use rotate::{
+    prepare_rotation, reseal_recovery_key_tx, rotate_lock_tx, rotate_prepared,
+};
 pub use rotate::{RecoveryRotationError, RecoveryRotationReport};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

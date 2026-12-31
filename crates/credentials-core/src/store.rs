@@ -3042,6 +3042,7 @@ impl EncryptedStore {
     /// list contains only rows that became `corrupt` during this rotation.
     ///
     /// On success the store's in-memory key + key_id are swapped to the new key.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn rotate_master_key(&mut self, new_key: MasterKey) -> Result<Vec<String>, StoreOpError> {
         Ok(self
             .rotate_master_key_with_report(new_key)?
@@ -3082,14 +3083,26 @@ impl EncryptedStore {
         recovery::rotate_prepared(config, custody, self, new_key, recovery_key, after_stage)
     }
 
-    /// Commit the database portion of rotation and report new quarantines separately from
-    /// already-corrupt rows. Use [`Self::rotate_master_key_offline`] for the full handover.
-    /// It publishes the file containing the encrypted new master key before committing
-    /// if the vault has a recovery key.
+    /// Commit only the database portion of rotation for tests. Use
+    /// [`Self::rotate_master_key_offline`] to publish the lock file for the new master key.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn rotate_master_key_with_report(
         &mut self,
         new_key: MasterKey,
     ) -> Result<KeyRotationReport, StoreOpError> {
+        self.commit_master_key_rotation(new_key, None)
+            .map(|(report, _)| report)
+            .map_err(|error| match error {
+                RecoveryRotationError::Store(error) => error,
+                error => StoreOpError::Store(error.to_string()),
+            })
+    }
+
+    pub(crate) fn commit_master_key_rotation(
+        &mut self,
+        new_key: MasterKey,
+        data_dir: Option<&std::path::Path>,
+    ) -> Result<(KeyRotationReport, bool), RecoveryRotationError> {
         let old_key = &self.key;
         let new_key_id_hex = new_key.key_id().to_hex();
         let audit_key = self.audit_key.clone();
@@ -3099,11 +3112,15 @@ impl EncryptedStore {
             credential_id: AUDIT_KEY_SECRET_NAME,
             record_version: AUDIT_KEY_RECORD_VERSION,
         };
-        let new_audit_envelope =
-            envelope::seal(&new_key, &*audit_key, &audit_binding).map_err(StoreOpError::Decrypt)?;
+        let new_audit_envelope = envelope::seal(&new_key, &*audit_key, &audit_binding)
+            .map_err(|error| RecoveryRotationError::Store(StoreOpError::Decrypt(error)))?;
 
-        let report = self
-            .fenced_write(|tx| {
+        let outcome = self
+            .fenced_write_or_rollback(|tx| {
+                let lock_written = match recovery::rotate_lock_tx(tx, old_key, &new_key, data_dir) {
+                    Ok(written) => written,
+                    Err(error) => return Ok(Err(error)),
+                };
                 let rows = {
                     let mut stmt = tx.prepare(
                         "SELECT credential_id, record_version, envelope, state FROM credentials",
@@ -3186,14 +3203,14 @@ impl EncryptedStore {
                         alarm: Some(AlarmReason::AdminWrite),
                     },
                 )?;
-                Ok(report)
+                Ok(Ok((report, lock_written)))
             })
-            .map_err(StoreOpError::from)?;
+            .map_err(|error| RecoveryRotationError::Store(error.into()))??;
 
         // Commit succeeded: the new key now opens everything. Swap in-memory state.
         self.key_id = new_key.key_id();
         self.key = new_key;
-        Ok(report)
+        Ok(outcome)
     }
 
     /// Seal a record into a cipher envelope bound to its id + version.

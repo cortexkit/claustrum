@@ -13,8 +13,8 @@ const OVERWRITE: &str = "UPDATE credentials \
 // Every entry names one SQL statement, its containing function, and why it may write.
 // Keep the full statement: another write in the same function is not interchangeable.
 const KNOWN: &[Writer<'_>] = &[
-    ("store.rs", "rotate_master_key_with_report", "UPDATE credentials SET state = ?2 WHERE credential_id = ?1", "Only marks unreadable rows corrupt."),
-    ("store.rs", "rotate_master_key_with_report", "UPDATE credentials SET envelope = ?2, key_id = ?3 WHERE credential_id = ?1", "Rewraps the same bytes; neither material nor serving state changes."),
+    ("store.rs", "commit_master_key_rotation", "UPDATE credentials SET state = ?2 WHERE credential_id = ?1", "Only marks unreadable rows corrupt."),
+    ("store.rs", "commit_master_key_rotation", "UPDATE credentials SET envelope = ?2, key_id = ?3 WHERE credential_id = ?1", "Rewraps the same bytes; neither material nor serving state changes."),
     ("store_agent_moves/app.rs", "restore_record", "UPDATE credentials SET incarnation = ?2, created_at_ms = ?3, state = ?4 WHERE credential_id = ?1", "Restores only a moved GitHub App or its companion key."),
     ("store_agent_secrets.rs", "ensure_secret_deposit_key", "INSERT INTO credentials (credential_id, record_version, key_id, envelope, state, updated_at_ms, created_at_ms, created_by) VALUES (?1, 1, ?2, ?3, 'active', ?4, ?4, 'vault')", "Creates only the vault's deposit key."),
     ("store_credential_permissions.rs", "connector_inventory_keeps_coherent_rows_across_replacement_and_removal", "UPDATE credentials SET envelope=?1,incarnation=?2,state='retired' WHERE credential_id=?3", "Test fixture substitutes a retired row."),

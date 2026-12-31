@@ -1,5 +1,8 @@
 use super::{
-    has_pending_recovery_key, heal_recovery, read_recovery_key,
+    has_pending_recovery_key, heal_recovery,
+    lock_file::write_lock_file,
+    lock_row::{read_row, write_row_tx, RecoveryLockError},
+    read_recovery_key,
     rows::{write_secret_tx, RECOVERY_KEY_ROW},
     wrap_file_key_id, write_wrap_file, RecoveryChangeActor, RecoveryHealError, RecoveryKey,
     RecoveryRowError,
@@ -112,9 +115,8 @@ pub(crate) fn rotate_prepared(
         // for it. Even a publish error after rename must leave the database old.
         write_wrap_file(&config.data_dir, key, &new_key).map_err(RecoveryRotationError::Publish)?;
     }
-    let rotation = store
-        .rotate_master_key_with_report(new_key)
-        .map_err(RecoveryRotationError::Store)?;
+    let (rotation, lock_written) =
+        store.commit_master_key_rotation(new_key, Some(&config.data_dir))?;
     match custody {
         Some(custody) => custody.promote_next(config),
         None => resolver::promote_next(config),
@@ -122,7 +124,7 @@ pub(crate) fn rotate_prepared(
     .map_err(RecoveryRotationError::Custody)?;
 
     let wrap_cleanup_failed =
-        recovery_key.is_some() && !prune_wraps(&config.data_dir, old_id, new_id);
+        (recovery_key.is_some() || lock_written) && !prune_wraps(&config.data_dir, old_id, new_id);
     Ok(RecoveryRotationReport {
         rotation,
         wrap_cleanup_failed,
@@ -144,6 +146,40 @@ fn prune_wraps(data_dir: &Path, old_id: KeyId, new_id: KeyId) -> bool {
         }
     }
     clean
+}
+
+pub(crate) fn rotate_lock_tx(
+    tx: &Transaction<'_>,
+    old_key: &MasterKey,
+    new_key: &MasterKey,
+    data_dir: Option<&Path>,
+) -> Result<bool, RecoveryRotationError> {
+    let store_error = |error: RecoveryLockError| {
+        RecoveryRotationError::Store(StoreOpError::Store(error.to_string()))
+    };
+    let Some(mut row) = read_row(tx, old_key).map_err(store_error)? else {
+        return Ok(false);
+    };
+    if let Some(accepted) = &mut row.accepted {
+        let data_dir = data_dir.ok_or_else(|| {
+            RecoveryRotationError::Store(StoreOpError::Store(
+                "an accepted recovery lock requires offline rotation".into(),
+            ))
+        })?;
+        // A failed commit must not replace the file named by the old row.
+        if old_key.key_id() == new_key.key_id() {
+            return Err(RecoveryRotationError::Store(StoreOpError::Store(
+                "the new master key must have a different ID".into(),
+            )));
+        }
+        let entry = accepted
+            .verified(&row.account_id)
+            .map_err(|_| store_error(RecoveryLockError::InvalidState))?;
+        accepted.file_sha256 =
+            write_lock_file(data_dir, &entry, new_key).map_err(RecoveryRotationError::Publish)?;
+    }
+    write_row_tx(tx, new_key, &row).map_err(store_error)?;
+    Ok(row.accepted.is_some())
 }
 
 pub(crate) fn reseal_recovery_key_tx(

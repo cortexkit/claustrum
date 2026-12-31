@@ -1,6 +1,10 @@
 //! Name-bound storage for kept and in-flight recovery keys.
 
-use super::{recovery_key_id, write_wrap_file, RecoveryKey, ENTROPY_BYTES};
+use super::{
+    lock_entry::LockEntry,
+    lock_row::{read_row, write_row_tx, LockVerdictReason, RecoveryLockError},
+    recovery_key_id, write_wrap_file, RecoveryKey, ENTROPY_BYTES,
+};
 use crate::audit::{AlarmReason, AuditCtx, AuditEntry, AuditOp, AuditRecord};
 use crate::envelope::{self, RecordBinding};
 use crate::store::{append_audit_tx, StoreOpError};
@@ -9,6 +13,7 @@ use cortexkit_store::StoreError;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 use std::{fmt, path::Path};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 pub(crate) const RECOVERY_KEY_ROW: &str = "recovery_key";
@@ -169,6 +174,12 @@ impl From<StoreOpError> for RecoveryRowError {
 impl From<rusqlite::Error> for RecoveryRowError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Store(StoreError::Backend(error.to_string()).into())
+    }
+}
+
+impl From<RecoveryLockError> for RecoveryRowError {
+    fn from(error: RecoveryLockError) -> Self {
+        Self::Store(StoreOpError::Store(error.to_string()))
     }
 }
 
@@ -383,12 +394,7 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
     ) -> Result<(), RecoveryRowError> {
         let pending = read_pending_recovery_key(self.tx, self.master_key)?
             .ok_or(RecoveryRowError::MissingPending)?;
-        write_secret_tx(
-            self.tx,
-            self.master_key,
-            RECOVERY_KEY_ROW,
-            pending.key.expose(),
-        )?;
+        self.write_kept_key(pending.change, &pending.key)?;
         self.discard_pending()?;
         self.audit_kept_key(pending.change, actor, &pending.key)?;
         for file in files {
@@ -443,9 +449,62 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
         actor: RecoveryChangeActor,
         key: &RecoveryKey,
     ) -> Result<(), RecoveryRowError> {
-        write_secret_tx(self.tx, self.master_key, RECOVERY_KEY_ROW, key.expose())?;
+        self.write_kept_key(change, key)?;
         self.audit_kept_key(change, actor, key)?;
         Ok(())
+    }
+
+    fn write_kept_key(
+        &self,
+        change: RecoveryChange,
+        key: &RecoveryKey,
+    ) -> Result<(), RecoveryRowError> {
+        if let Some(mut row) = read_row(self.tx, self.master_key)? {
+            let old = match read_recovery_key(self.tx, self.master_key) {
+                Ok(old) => old,
+                // Recovery can adopt the entered key even if the old row is damaged.
+                Err(RecoveryRowError::Unreadable) => None,
+                Err(error) => return Err(error),
+            };
+            if !old
+                .as_ref()
+                .is_some_and(|old| bool::from(old.expose().ct_eq(key.expose())))
+            {
+                let accepted = row
+                    .accepted
+                    .as_ref()
+                    .map(|entry| entry.verified(&row.account_id))
+                    .transpose()
+                    .map_err(|_| RecoveryLockError::InvalidState)?;
+                // Only the confirmed old key can sign this link. Once the new key
+                // replaces it, there is no way to make the signature again.
+                let prepared = match (change, accepted.as_ref(), old.as_ref()) {
+                    (
+                        RecoveryChange::Replaced | RecoveryChange::Imported,
+                        Some(entry),
+                        Some(old),
+                    ) if entry.held_by(old) && !entry.held_by(key) => Some(
+                        LockEntry::build(&row.account_id, key, Some(entry), Some(old))
+                            .map_err(|_| RecoveryLockError::InvalidState)?,
+                    ),
+                    _ => None,
+                };
+                let clear_verdict = row.verdict.as_ref().is_some_and(|verdict| {
+                    matches!(
+                        verdict.reason,
+                        LockVerdictReason::OwnKeyDiffers | LockVerdictReason::PeerDiffers
+                    )
+                });
+                if prepared != row.prepared || clear_verdict {
+                    row.prepared = prepared;
+                    if clear_verdict {
+                        row.verdict = None;
+                    }
+                    write_row_tx(self.tx, self.master_key, &row)?;
+                }
+            }
+        }
+        write_secret_tx(self.tx, self.master_key, RECOVERY_KEY_ROW, key.expose())
     }
 
     /// Record an export, recovery attempt or derived-key release before proceeding.
@@ -527,13 +586,20 @@ impl<'tx, 'conn> RecoveryTransaction<'tx, 'conn> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recovery::status_lines;
+    use crate::recovery::{
+        lock_entry::VerifiedLockEntry,
+        lock_row::{LockSetActor, LockVerdict},
+        lock_vectors_test::self_signed_body,
+        status_lines,
+    };
     use crate::store::{verify_audit_chain_read_only, EncryptedStore, AUDIT_KEY_SECRET_NAME};
     use crate::test_support::open_ready_sqlite;
     use crate::test_support::TestTempDir;
     use crate::usable::{open_store_read_only, read_db_key_id_read_only};
     use cortexkit_store::{Isolation, SqliteStore, StorageBackend, StorageDescriptor};
     use std::path::PathBuf;
+
+    const ACCOUNT: &str = "01K00000000000000000000080";
 
     struct Fixture {
         _root: TestTempDir,
@@ -586,6 +652,186 @@ mod tests {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap()
+    }
+
+    fn stage_and_confirm(store: &EncryptedStore, change: RecoveryChange, key: &RecoveryKey) {
+        store.stage_recovery_key(change, key).unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::Vault)
+            .unwrap();
+    }
+
+    fn accept_lock(
+        fixture: &Fixture,
+        store: &EncryptedStore,
+        entry: &LockEntry,
+    ) -> VerifiedLockEntry {
+        let accepted = entry.validate(ACCOUNT).unwrap();
+        store
+            .accept_recovery_lock(
+                fixture.path.parent().unwrap(),
+                &accepted,
+                LockSetActor::Engram,
+            )
+            .unwrap();
+        accepted
+    }
+
+    #[test]
+    fn lock_key_change_replace_and_import_prepare_a_link_signed_by_the_old_key() {
+        for (change, adopt) in [
+            (RecoveryChange::Replaced, false),
+            (RecoveryChange::Imported, false),
+            (RecoveryChange::Imported, true),
+        ] {
+            let fixture = Fixture::new("prepare-next-lock");
+            let store = fixture.open_store();
+            let old = RecoveryKey::new([0x61; 32]);
+            let new = RecoveryKey::new([0x62; 32]);
+            stage_and_confirm(&store, RecoveryChange::Created, &old);
+            let accepted = accept_lock(
+                &fixture,
+                &store,
+                &LockEntry::build(ACCOUNT, &old, None, None).unwrap(),
+            );
+
+            if adopt {
+                store
+                    .with_recovery_transaction(|tx| {
+                        tx.keep_key(change, RecoveryChangeActor::OfflineCli, &new)
+                    })
+                    .unwrap();
+            } else {
+                stage_and_confirm(&store, change, &new);
+            }
+
+            let row = store.read_recovery_lock().unwrap().unwrap();
+            assert_eq!(row.accepted.unwrap().entry, *accepted.entry());
+            let prepared = row.prepared.unwrap().validate(ACCOUNT).unwrap();
+            assert_eq!(prepared.recovery_key_id(), recovery_key_id(&new));
+            assert!(prepared.held_by(&new));
+            assert!(prepared.verify_previous(&accepted));
+            assert!(store.confirmed_recovery_key_matches(&new).unwrap());
+            assert!(!store.confirmed_recovery_key_matches(&old).unwrap());
+            assert!(!has_pending_recovery_key(&fixture.read_only()).unwrap());
+        }
+    }
+
+    #[test]
+    fn lock_key_change_drops_prepared_if_only_the_old_id_matches() {
+        let fixture = Fixture::new("different-lock-signer");
+        let store = fixture.open_store();
+        let old = RecoveryKey::new([0x63; 32]);
+        let foreign = RecoveryKey::new([0x64; 32]);
+        let new = RecoveryKey::new([0x65; 32]);
+        stage_and_confirm(&store, RecoveryChange::Created, &old);
+        let unrelated = LockEntry::build(ACCOUNT, &foreign, None, None).unwrap();
+        let mut body: serde_json::Value = serde_json::from_slice(&unrelated.body_bytes()).unwrap();
+        body["recovery_key_id"] = recovery_key_id(&old).into();
+        let entry = self_signed_body(&foreign, &serde_jcs::to_vec(&body).unwrap());
+        let accepted = accept_lock(&fixture, &store, &entry);
+        assert_eq!(accepted.recovery_key_id(), recovery_key_id(&old));
+        assert!(!accepted.held_by(&old));
+        let mut row = store.read_recovery_lock().unwrap().unwrap();
+        row.prepared = Some(LockEntry::build(ACCOUNT, &old, None, None).unwrap());
+        row.verdict = Some(LockVerdict {
+            entry_sha256: accepted.link().body_sha256,
+            reason: LockVerdictReason::OwnKeyDiffers,
+        });
+        store.write_recovery_lock(&row).unwrap();
+
+        stage_and_confirm(&store, RecoveryChange::Replaced, &new);
+
+        row.prepared = None;
+        row.verdict = None;
+        assert_eq!(store.read_recovery_lock().unwrap(), Some(row));
+    }
+
+    #[test]
+    fn lock_key_change_drops_the_prepared_entry_on_another_change_or_a_return() {
+        let fixture = Fixture::new("drop-prepared-lock");
+        let store = fixture.open_store();
+        let first = RecoveryKey::new([0x66; 32]);
+        let second = RecoveryKey::new([0x67; 32]);
+        let third = RecoveryKey::new([0x68; 32]);
+        stage_and_confirm(&store, RecoveryChange::Created, &first);
+        let accepted = accept_lock(
+            &fixture,
+            &store,
+            &LockEntry::build(ACCOUNT, &first, None, None).unwrap(),
+        );
+        stage_and_confirm(&store, RecoveryChange::Replaced, &second);
+        let mut row = store.read_recovery_lock().unwrap().unwrap();
+        assert!(row
+            .prepared
+            .as_ref()
+            .unwrap()
+            .validate(ACCOUNT)
+            .unwrap()
+            .verify_previous(&accepted));
+
+        stage_and_confirm(&store, RecoveryChange::Replaced, &third);
+
+        row.prepared = None;
+        assert_eq!(store.read_recovery_lock().unwrap().as_ref(), Some(&row));
+        row.prepared = Some(LockEntry::build(ACCOUNT, &third, None, None).unwrap());
+        store.write_recovery_lock(&row).unwrap();
+        store
+            .with_recovery_transaction(|tx| {
+                tx.keep_key(
+                    RecoveryChange::Imported,
+                    RecoveryChangeActor::OfflineCli,
+                    &first,
+                )
+            })
+            .unwrap();
+        row.prepared = None;
+        assert_eq!(store.read_recovery_lock().unwrap(), Some(row));
+        assert!(store.confirmed_recovery_key_matches(&first).unwrap());
+    }
+
+    #[test]
+    fn lock_key_change_rolls_back_the_prepared_link_if_confirmation_fails() {
+        let fixture = Fixture::new("prepared-rollback");
+        let store = fixture.open_store();
+        let old = RecoveryKey::new([0x69; 32]);
+        let new = RecoveryKey::new([0x6a; 32]);
+        stage_and_confirm(&store, RecoveryChange::Created, &old);
+        accept_lock(
+            &fixture,
+            &store,
+            &LockEntry::build(ACCOUNT, &old, None, None).unwrap(),
+        );
+        store
+            .stage_recovery_key(RecoveryChange::Imported, &new)
+            .unwrap();
+        let before = store.read_recovery_lock().unwrap();
+        let conn = Connection::open(&fixture.path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER reject_import BEFORE INSERT ON audit_log \
+            WHEN NEW.op = 'recovery_key_imported' BEGIN SELECT RAISE(ABORT, 'reject import'); END;",
+        )
+        .unwrap();
+
+        let result = store.confirm_recovery_key(RecoveryChangeActor::Vault);
+        assert!(
+            matches!(result, Err(RecoveryRowError::Store(error)) if error.to_string().contains("reject import"))
+        );
+        assert_eq!(store.read_recovery_lock().unwrap(), before);
+        assert!(store.confirmed_recovery_key_matches(&old).unwrap());
+        assert!(has_pending_recovery_key(&fixture.read_only()).unwrap());
+
+        conn.execute_batch("DROP TRIGGER reject_import").unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::Vault)
+            .unwrap();
+        assert!(store
+            .read_recovery_lock()
+            .unwrap()
+            .unwrap()
+            .prepared
+            .is_some());
+        assert!(store.confirmed_recovery_key_matches(&new).unwrap());
     }
 
     #[test]

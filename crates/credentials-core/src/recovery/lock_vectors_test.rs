@@ -82,7 +82,7 @@ fn lock_entry_size_accepts_8192_bytes_and_rejects_8193() {
     assert!(!envelope_at(8193).fits_carried_size());
 }
 
-fn self_signed_body(key: &RecoveryKey, body: &[u8]) -> LockEntry {
+pub(super) fn self_signed_body(key: &RecoveryKey, body: &[u8]) -> LockEntry {
     let input = ["claustrum/recovery-lock/v1\0".as_bytes(), body].concat();
     let seed = derive::derive_lock_sign(key);
     let signature = signing::prepare_ed25519_from_seed(&seed, &input)

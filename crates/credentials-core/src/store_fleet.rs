@@ -222,32 +222,33 @@ fn self_member(conn: &rusqlite::Connection) -> Result<String, FleetError> {
     .ok_or(FleetError::EpochUnavailable)
 }
 
-/// Name this computer among the holders of every committed key in its store. Without it, a
-/// computer whose id changed could not use the keys that it still holds. The earlier id
-/// stays listed: a copy of this computer may still hold the keys under it.
+/// Name this computer among the holders of its group's current key. Without it, a computer
+/// whose id changed could no longer seal with the key that it still holds, and nothing would
+/// ask for a new one. The earlier id stays listed: a copy of this computer may still hold the
+/// key under it. Retired keys keep the holders they had, and a group that this computer has
+/// not joined takes it in under its new id only from a member.
 pub(super) fn list_as_holder_tx(
     tx: &rusqlite::Transaction<'_>,
     member: &str,
 ) -> rusqlite::Result<()> {
-    let held = tx
-        .prepare("SELECT fleet, epoch, members_json FROM fleet_epochs WHERE state != 'pending'")?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, u32>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (fleet, epoch, stored) in held {
-        // A damaged list is reported where the key is used, and must not keep the vault
-        // from learning its id.
-        let Ok(mut members) = serde_json::from_str::<BTreeSet<String>>(&stored) else {
-            continue;
-        };
-        if members.len() >= MAX_HOLDERS || !members.insert(member.to_owned()) {
-            continue;
-        }
+    let Ok(fleet) = current_fleet(tx) else {
+        return Ok(());
+    };
+    let current: Option<(u32, String)> = tx
+        .query_row(
+            "SELECT epoch, members_json FROM fleet_epochs WHERE fleet = ?1 AND state = 'current'",
+            [&fleet],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    // A damaged list is reported where the key is used, and must not keep the vault from
+    // learning its id.
+    let Some((epoch, Ok(mut members))) =
+        current.map(|(epoch, stored)| (epoch, serde_json::from_str::<BTreeSet<String>>(&stored)))
+    else {
+        return Ok(());
+    };
+    if members.len() < MAX_HOLDERS && members.insert(member.to_owned()) {
         tx.execute(
             "UPDATE fleet_epochs SET members_json = ?3 WHERE fleet = ?1 AND epoch = ?2",
             rusqlite::params![fleet, epoch, serde_json::json!(members).to_string()],
@@ -3026,10 +3027,10 @@ mod tests {
         let (_root, sqlite) = taxonomy_tests::sqlite("fleet-scope-migrate", 1);
         migrate_through_for_test(&sqlite, REPEATED_AUTH_EVENTS_SCHEMA_VERSION).unwrap();
         let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([1; 32])).unwrap();
-        set_self(&store, 1);
         let legacy_key = [42; 32];
         let long_removal = "legacy".repeat(200);
         store.fenced_write(|tx| {
+            federation_store::write_setting_tx(tx, crate::federation::SELF_MEMBER_SETTING, &id(1))?;
             for epoch in 1..=3u32 {
                 let blob = envelope::seal(&store.key, &legacy_key, &RecordBinding {
                     credential_id: &format!("{STORE_DOMAIN}:{epoch}"),
@@ -3673,7 +3674,7 @@ mod tests {
     }
 
     #[test]
-    fn fleet_self_change_is_scoped_to_new_or_current_rows() {
+    fn fleet_self_change_names_the_new_id_only_on_the_current_key() {
         let (root, a) = rig("fleet-self", 1);
         let (_d, d) = rig("fleet-self-d", 4);
         let pending = a.fleet_epoch_mint(&[id(1)], &[]).unwrap();
@@ -3689,8 +3690,10 @@ mod tests {
             .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"former self")
             .unwrap();
         commit(&a, &[id(1)], &[]);
-        let held_before = blobs(&a);
         set_self(&a, 3);
+        let held_before = blobs(&a);
+        assert_eq!(held_before[0].2, [id(1)]);
+        assert_eq!(held_before[1].2, [id(1), id(3)]);
         drop(a);
         let descriptor = cortexkit_store::StorageDescriptor {
             module_id: crate::contract::MODULE_ID.into(),
@@ -3705,15 +3708,8 @@ mod tests {
             MasterKey::from_bytes([1; 32]),
         )
         .unwrap();
-        assert_eq!(
-            a.fleet_epoch_seal(FleetSealer::Entorhinal, b"", b"no")
-                .unwrap_err(),
-            FleetError::EpochUnavailable
-        );
-        assert_eq!(
-            a.fleet_epoch_wrap_for(&id(4), &[peer(&d, 4)]).unwrap_err(),
-            FleetError::EpochUnavailable
-        );
+        a.fleet_epoch_seal(FleetSealer::Entorhinal, b"", b"the current key still seals")
+            .unwrap();
         assert_eq!(opened(&a, &old).unwrap().expose(), b"former self");
         commit(&a, &[id(3)], &[]);
         assert_eq!(
@@ -3725,7 +3721,7 @@ mod tests {
         d.fleet_epoch_import(&wrap, &[peer(&a, 3)]).unwrap();
         assert_eq!(opened(&d, &old).unwrap().expose(), b"former self");
         assert_eq!(blobs(&a)[0].2, [id(1), id(4)]);
-        assert_eq!(blobs(&a)[1].2, [id(1), id(4)]);
+        assert_eq!(blobs(&a)[1].2, [id(1), id(3), id(4)]);
         assert_eq!(blobs(&a)[2].2, [id(3), id(4)]);
     }
 
@@ -3739,8 +3735,8 @@ mod tests {
             .unwrap();
         commit(&store, &[id(1)], &[]);
         let pending = store.fleet_epoch_mint(&[id(1)], &[]).unwrap();
-        let before = blobs(&store);
         set_self(&store, 7);
+        let before = blobs(&store);
         let count = audit_len(&store);
         assert!(store
             .rotate_master_key(MasterKey::from_bytes([99; 32]))

@@ -11908,12 +11908,6 @@ join keys may name removed members. Newly stored epochs are returned ascending;
 becomes current only when newer than every held epoch. An import with no new key
 or holder writes nothing; ciphertext randomization does not change key identity.
 
-Self is the id that Callosum names for this computer. When it changes, because Callosum
-runs with a new key, the vault adds the new id to the holders of every committed key in its
-store, in the transaction that records the new id. The earlier id stays among them. A
-pending mint is left alone: its commit answers `fleet_members_mismatch`, and the caller
-discards it.
-
 List, name_current, drop and status never read Self. An operation that checks Self
 refuses `fleet_epoch_unavailable` if it reaches that check and Self is unset;
 adopt instead refuses `fleet_members_mismatch`. Earlier refusals and no-ops take
@@ -11921,10 +11915,14 @@ precedence: an unknown selector on status or on either open operation, an unname
 current fleet or a third fleet on foreign import, and the first four adopt checks
 above. Seal and wrap-for also refuse `fleet_epoch_unavailable` without a current
 epoch, while its holders lack Self, or while any current holder is removed.
-Opening history is unaffected by removals or a changed Self. Self may change without rewriting
-holder sets: recover by discarding a stale pending mint, then mint and commit for
-the new Self. Retired history is exported with its stored holders plus recipient,
-not with Self silently added.
+Self is the id that Callosum names for this computer, and it changes when Callosum runs with
+a new key. In the transaction that records the new Self, the vault adds it to the holders of
+the current fleet's current epoch; the earlier id stays among them. So sealing goes on, and
+nobody has to mint. A pending mint is left alone: its commit refuses
+`fleet_members_mismatch`, and the caller discards it and mints again. Every other epoch keeps
+its holders: retired history is exported with its stored holders plus recipient, not with
+Self added, and a held fleet that isn't current refuses adopt until a member has wrapped its
+keys for the new Self. Opening history is unaffected by removals or a changed Self.
 
 Removal follows account tombstones on the existing Callosum
 `paired_devices_watch`, never local unpair. Tombstones are optional for older

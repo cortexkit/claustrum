@@ -1,8 +1,9 @@
 //! Callosum tombstones through the sharing watch, alongside the fleet routes.
 
 use super::{
-    adopt, audit_count, commit_epoch, conn, discard, drop_fleet, entry, epoch_rows, import, listed,
-    member, name, open_in, peers, refused, Pair, Vault, F_A, F_B, OTHER,
+    adopt, audit_count, commit_epoch, conn, discard, drop_fleet, entry, epoch_rows, fingerprint,
+    hex, import, listed, member, name, open_in, peers, refused, static_key, Pair, Vault, F_A, F_B,
+    OTHER,
 };
 use crate::support::{wait_for_signal, wait_until, Reply, SharedCallosumStandIn, TARGET_MODULE};
 use claustrum_daemon::test_access::federation::sharing::{
@@ -58,10 +59,12 @@ fn snapshot(grant_marker: bool, removed: &[usize]) -> Value {
         .find(|case| case["name"] == name)
         .unwrap()["reply"]
         .clone();
+    // The watching vault is computer 2.
+    snapshot["self"]["static_public_key_hex"] = json!(hex::encode(static_key(2)));
     snapshot["tombstones"] = json!(removed
         .iter()
         .map(|n| json!({
-            "fingerprint": format!("{n:032x}"), "removal_id": event(*n).1
+            "fingerprint": fingerprint(*n), "removal_id": event(*n).1
         }))
         .collect::<Vec<_>>());
     snapshot

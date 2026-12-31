@@ -31,8 +31,11 @@ use super::support::{
     TARGET_MODULE,
 };
 
-const HOME_FP: &str = "00000000000000000000000000000007";
-const MEMBER_FP: &str = "00000000000000000000000000000008";
+/// Each computer's Callosum key, and the id that it gives the computer.
+const HOME_KEY: [u8; 32] = [1; 32];
+const HOME_FP: &str = "72cd6e8422c407fb6d098690f1130b7d";
+const MEMBER_KEY: [u8; 32] = [2; 32];
+const MEMBER_FP: &str = "75877bb41d393b5fb8455ce60ecd8dda";
 const HOME_BOX: &str = "00000000000000000000000000000001";
 const MEMBER_BOX: &str = "00000000000000000000000000000002";
 const PAIR: &str = "pair:1";
@@ -305,6 +308,18 @@ fn public_half(store: &EncryptedStore, id: &str, encode: impl FnOnce(&str) -> St
     encode(std::str::from_utf8(snapshot.record.payload.expose()).unwrap())
 }
 
+/// `self` as Callosum names it on the computer that is paired with `peer_fp`.
+fn own_key_beside(peer_fp: &str) -> Value {
+    let key = if peer_fp == HOME_FP {
+        MEMBER_KEY
+    } else {
+        HOME_KEY
+    };
+    let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    json!({ "static_public_key_hex": hex })
+}
+
+/// What the other computer reads: `peer` is paired with it.
 fn roster(peer: &EncryptedStore, fp: &str, box_id: &str, pairing: &str) -> Value {
     let transfer = public_half(peer, VAULT_TRANSFER_ID, |pem| {
         credentials_core::kem::public_half(pem)
@@ -320,7 +335,7 @@ fn roster(peer: &EncryptedStore, fp: &str, box_id: &str, pairing: &str) -> Value
             .public_key_hex
     });
     json!({
-        "self": {"static_public_key_hex": "00".repeat(32)},
+        "self": own_key_beside(fp),
         "devices": [{"class": "computer", "fingerprint": fp, "pairing_id": pairing,
             "shares": [{"share": "vault", "enabled": true}]}],
         "peers": [{"class": "computer", "fingerprint": fp, "machine_id": box_id,
@@ -693,8 +708,7 @@ async fn a_confirmed_unpair_removes_automatic_copies_while_the_hub_is_unreachabl
         Some(manual.clone())
     );
     // Callosum then confirms that the home is no longer paired.
-    let unpaired = json!({"self": {"static_public_key_hex": "00".repeat(32)},
-        "devices": [], "peers": []});
+    let unpaired = json!({"self": own_key_beside(HOME_FP), "devices": [], "peers": []});
     answer(&rig.member_callosum, &unpaired);
     second.release(Reply::Ok(unpaired));
     wait_for_store(&rig.member, || rig.remote().is_none().then_some(()))

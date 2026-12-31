@@ -5,6 +5,7 @@ use crate::support::{
     TARGET_MODULE,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use claustrum_daemon::test_access::federation::member_id_for_static_key;
 use claustrum_daemon::test_access::fleet_ops::{self, Answer};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::fleet::{FleetRemoval, WRAP_KEY_ID};
@@ -32,8 +33,24 @@ mod hex {
     }
 }
 
+/// The key that computer `n` runs with. Its id is the hash of this key, and the keys are chosen
+/// so that the ids sort by `n`.
+fn static_key(n: usize) -> [u8; 32] {
+    let first = format!("fed-computer:{n:02x}");
+    (0u32..)
+        .map(|attempt| {
+            let mut key = [0; 32];
+            key[..4].copy_from_slice(&attempt.to_be_bytes());
+            key
+        })
+        .find(|key| member_id_for_static_key(key).starts_with(&first))
+        .unwrap()
+}
 fn member(n: usize) -> String {
-    format!("fed-computer:{n:032x}")
+    member_id_for_static_key(&static_key(n))
+}
+fn fingerprint(n: usize) -> String {
+    member(n).split_off("fed-computer:".len())
 }
 fn set_self(store: &EncryptedStore, n: usize) {
     store
@@ -68,7 +85,7 @@ impl Vault {
         let (public, _) =
             credentials_core::kem::public_half(std::str::from_utf8(key.payload.expose()).unwrap())
                 .unwrap();
-        json!({"fingerprint":format!("{:032x}",self.n),"class":"computer","key_record":{"keys":{"fleet_epoch_wrap_x25519":{"pub":hex::encode(public),"version":"1"}}}})
+        json!({"fingerprint":fingerprint(self.n),"class":"computer","key_record":{"keys":{"fleet_epoch_wrap_x25519":{"pub":hex::encode(public),"version":"1"}}}})
     }
     fn restart(self) -> Self {
         let Self { fixture, store, n } = self;
@@ -1044,12 +1061,7 @@ async fn fleet_self_change_across_restart_recovers_and_exports_unchanged_history
     set_self(&a.store, 3);
     a.n = 3;
     a = a.restart();
-    refused(
-        a.call("fleet.epoch_seal", json!({"aad":"","plaintext":""}))
-            .await,
-        "fleet_epoch_unavailable",
-        "transient",
-    );
+    a.open(&a.seal().await).await;
     a.open(&old).await;
     let recovered = a.mint(&[3]).await;
     a.commit(&recovered).await;
@@ -1093,7 +1105,8 @@ async fn fleet_self_change_across_restart_recovers_and_exports_unchanged_history
     );
     assert_eq!(
         contents["keys"][1]["members"],
-        json!([member(1), member(4)])
+        json!([member(1), member(3), member(4)]),
+        "the epoch that was current when the id changed names both"
     );
     assert_eq!(
         contents["keys"][2]["members"],
@@ -1272,7 +1285,7 @@ async fn fleet_holder_cap_accepts_64_refuses_65_and_import_union_overflow_writes
         (1..=end)
             .map(|n| {
                 let mut entry = if n == 2 { b.peer() } else { a.peer() };
-                entry["fingerprint"] = json!(format!("{n:032x}"));
+                entry["fingerprint"] = json!(fingerprint(n));
                 entry
             })
             .collect()
@@ -1337,7 +1350,7 @@ fn fleet_peer_decoder_rejects_ambiguity_and_ignores_noncomputer_or_invalid_keys(
     let key = credentials_core::kem::public_half(&credentials_core::kem::pem_from_scalar(&[9; 32]))
         .unwrap()
         .0;
-    let entry = json!({"fingerprint":format!("{:032x}",1),"class":"computer","key_record":{"keys":{"fleet_epoch_wrap_x25519":{"pub":hex::encode(&key),"version":"1"}}}});
+    let entry = json!({"fingerprint":fingerprint(1),"class":"computer","key_record":{"keys":{"fleet_epoch_wrap_x25519":{"pub":hex::encode(&key),"version":"1"}}}});
     assert_eq!(
         fleet_ops::decode_peers(&json!({"peers":[entry.clone()]}))
             .unwrap()

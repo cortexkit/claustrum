@@ -1,6 +1,9 @@
 //! Named-fleet lifecycle through the Entorhinal routes and the Callosum stand-in.
 
-use super::{member, open_params, peers, refused, rotation, set_self, Answer, Vault};
+use super::{
+    fingerprint, hex, member, open_params, peers, refused, rotation, set_self, static_key, Answer,
+    Vault,
+};
 use crate::support::{temp_root, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};

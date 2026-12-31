@@ -54,6 +54,66 @@ fn rig(
     (dir, descriptor, store)
 }
 
+/// The order on a computer that starts a new fleet: key, name, and only then a named book.
+#[test]
+fn a_first_computer_mints_its_first_key_before_the_book_can_name_the_fleet() {
+    const MYSELF: &str = "fed-computer:11111111111111111111111111111111";
+    let (_dir, descriptor) = fixture("guard-first-computer");
+    let db = crate::test_support::open_ready_sqlite(&descriptor).unwrap();
+    let key = MasterKey::from_bytes([61; 32]);
+    EncryptedStore::migrate_with_key(&db, &key).unwrap();
+    let vault = EncryptedStore::open(db, key).unwrap();
+    vault.learn_federation_self_member_if_unset(MYSELF).unwrap();
+    vault.ensure_fleet_keys(1).unwrap();
+    vault.prepare_fleet_guard_startup(true, || Ok(())).unwrap();
+    let mint = || vault.fleet_epoch_mint(&[MYSELF.into()], &[]);
+    let commit = |minted: crate::fleet::FleetMint| {
+        vault
+            .fleet_epoch_commit(minted.epoch, &minted.mint_id)
+            .unwrap();
+    };
+
+    submit(&vault, json!({"fleet_id": null}));
+    commit(mint().unwrap());
+    // A key that is replaced before the fleet has its name doesn't stop it either.
+    commit(mint().unwrap());
+    vault.fleet_name_current(A).unwrap();
+    submit(&vault, json!({"fleet_id": A}));
+    let third = mint().unwrap();
+    assert_eq!(third.epoch, 3);
+    commit(third);
+
+    // From now on a book without a name says that this computer left the fleet.
+    submit(&vault, json!({"fleet_id": null}));
+    assert_eq!(
+        mint().unwrap_err(),
+        crate::fleet::FleetError::EpochUnavailable
+    );
+}
+
+#[test]
+fn a_named_fleet_without_a_key_can_mint_its_first_one_under_a_book_without_a_name() {
+    const MYSELF: &str = "fed-computer:11111111111111111111111111111111";
+    let (_dir, _, vault) = rig("guard-named-without-key");
+    vault.learn_federation_self_member_if_unset(MYSELF).unwrap();
+    vault.ensure_fleet_keys(1).unwrap();
+    let mint = || vault.fleet_epoch_mint(&[MYSELF.into()], &[]);
+
+    submit(&vault, json!({"fleet_id": B}));
+    assert_eq!(
+        mint().unwrap_err(),
+        crate::fleet::FleetError::EpochUnavailable,
+        "the book names another fleet"
+    );
+    submit(&vault, json!({"fleet_id": null}));
+    assert_eq!(mint().unwrap().epoch, 1);
+    assert_eq!(
+        mint().unwrap_err(),
+        crate::fleet::FleetError::EpochPending,
+        "a mint that was never confirmed can be found and discarded"
+    );
+}
+
 fn book(fields: Value) -> GuardBook {
     let mut value = json!({"box_id": BOX, "devices": [], "computers": []});
     value

@@ -11683,11 +11683,13 @@ id is `fleet_not_held` for the whole call, not a batch item result. A default
 open never tries the held fleet's keys.
 
 `epoch_mint` refuses with transient `fleet_epoch_unavailable` while Connected
-Devices marks this computer as removed or the last readable key book names no
-fleet (`fleet_id: null`) or a different fleet. Losing the watch does not undo a
-known refusal. If no book has yet named a fleet or given an explicit `null`, and
-the computer is not marked removed, minting works as before, including the first
-mint for an unnamed fleet.
+Devices marks this computer as removed, or the last readable key book names a
+different fleet, or it names none (`fleet_id: null`) although the current fleet
+has a name and a committed epoch: this computer left that fleet. Losing the watch
+does not undo a known refusal. A first computer's fleet gets its name only after
+its first mint, so an unnamed fleet, or a named one without a committed epoch,
+can mint under `fleet_id: null`. If no book has yet named a fleet or given an
+explicit `null`, and the computer is not marked removed, minting works as before.
 
 `name_current` names the unnamed fleet, moving its epochs and removals to that
 id, with `named: true`. Repeating the current name returns `named: false`

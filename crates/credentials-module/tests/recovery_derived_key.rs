@@ -1237,6 +1237,38 @@ async fn lock_confirm_refusals_do_not_consume_the_waiting_entry() {
 }
 
 #[tokio::test]
+async fn a_yes_after_the_app_left_does_not_accept_the_waiting_lock() {
+    let (vault, mut daemon, _, desktop, _, pair) = waiting_lock().await;
+    let old_file = fs::read(vault.lock_path()).unwrap();
+    let prompt = daemon.lock_question(desktop, &pair).await;
+    let left = Frame::build(
+        FrameType::Goodbye,
+        Flags::new(false, Priority::Passive, false),
+        desktop.channel,
+        desktop.epoch,
+        0,
+        Vec::new(),
+    )
+    .unwrap();
+    write_frame(&mut daemon.peer, &left).await.unwrap();
+    let yes = control_frame(
+        FrameType::Response,
+        prompt,
+        serde_json::to_vec(&yes_here()).unwrap(),
+    );
+    write_frame(&mut daemon.peer, &yes).await.unwrap();
+
+    let desktop = daemon.desktop(9).await;
+    assert_eq!(
+        daemon.lock_status(desktop).await["recovery_lock_waiting"],
+        pair
+    );
+    daemon.finish().await;
+    assert_eq!(fs::read(vault.lock_path()).unwrap(), old_file);
+    assert_eq!(vault.lock_entries(), 1);
+}
+
+#[tokio::test]
 async fn lock_confirm_only_writes_for_an_authenticated_row_and_repairs_a_failed_commit() {
     use credentials_core::recovery::lock_file::{read_lock_file, LockRead};
 

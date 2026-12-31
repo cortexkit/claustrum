@@ -20,6 +20,7 @@ use credentials_core::{
     secret::Secret,
     store::{read_audit_read_only, EncryptedStore},
     test_support::TestTempDir,
+    MasterKey,
 };
 use std::{
     fs,
@@ -279,6 +280,53 @@ fn lock_entry(key: &RecoveryKey) -> VerifiedLockEntry {
         .unwrap()
         .validate(account)
         .unwrap()
+}
+
+fn leave_only_the_lock_file(vault: &Vault, words: &RecoveryKey, master: &MasterKey) {
+    write_lock_file(&vault.data, &lock_entry(words), master).unwrap();
+    let id = master.key_id().to_hex();
+    fs::remove_file(vault.data.join(format!("recovery/master-key.{id}.wrapped"))).unwrap();
+}
+
+#[test]
+fn recover_rewrites_the_missing_own_wrap_even_with_matching_custody_and_words() {
+    let vault = Vault::provisioned("matching-key-lock-only");
+    let words = vault.create(false);
+    let master = resolver::resolve(&vault.config(), None).unwrap();
+    let id = master.key_id().to_hex();
+
+    let output = vault.enter_words(&["recover"], &words, 0);
+    assert!(output
+        .expose()
+        .lines()
+        .any(|line| line == format!("already_recovered {id}")));
+
+    leave_only_the_lock_file(&vault, &words, &master);
+    let output = vault.enter_words(&["recover"], &words, 0);
+    assert!(output
+        .expose()
+        .lines()
+        .any(|line| line == format!("recovered {id}")));
+    let WrapRead::Present(own) =
+        recovery::read_own_wrap_file(&vault.data, master.key_id()).unwrap()
+    else {
+        panic!("recover did not publish an own wrap");
+    };
+    assert_eq!(own.open(&words).unwrap().key_id(), master.key_id());
+}
+
+#[test]
+fn plaintext_status_reports_missing_own_wrap_even_with_a_good_lock_file() {
+    let vault = Vault::provisioned("status-lock-only");
+    let words = vault.create(false);
+    let master = resolver::resolve(&vault.config(), None).unwrap();
+    let status = recovery::read_status(&vault.data).unwrap();
+    assert_eq!(status.wrap.unwrap().as_str(), "ok");
+
+    leave_only_the_lock_file(&vault, &words, &master);
+    let status = recovery::read_status(&vault.data).unwrap();
+    assert_eq!(status.key_id, Some(recovery::recovery_key_id(&words)));
+    assert_eq!(status.wrap.unwrap().as_str(), "missing");
 }
 
 #[test]

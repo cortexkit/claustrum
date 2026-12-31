@@ -401,6 +401,54 @@ fn acceptance_clears_the_question_and_audits_once() {
 }
 
 #[test]
+fn acceptance_refuses_an_entry_for_another_account_without_changes() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (_, accepted) = entry(1);
+    store
+        .accept_recovery_lock(fixture.path(), &accepted, LockSetActor::Engram)
+        .unwrap();
+    let foreign = LockEntry::build(OTHER_ACCOUNT, &RecoveryKey::new([2; 32]), None, None)
+        .unwrap()
+        .validate(OTHER_ACCOUNT)
+        .unwrap();
+    let row = store.read_recovery_lock().unwrap().unwrap();
+    let file = fs::read(fixture.lock_path()).unwrap();
+    let audit = store.read_audit(None).unwrap();
+
+    assert!(matches!(
+        store.accept_recovery_lock(fixture.path(), &foreign, LockSetActor::Engram),
+        Err(RecoveryLockError::InvalidState)
+    ));
+    assert_eq!(store.read_recovery_lock().unwrap(), Some(row));
+    assert_eq!(fs::read(fixture.lock_path()).unwrap(), file);
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+}
+
+#[test]
+fn sync_decision_cannot_change_the_accepted_lock() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let (_, accepted) = entry(1);
+    store
+        .accept_recovery_lock(fixture.path(), &accepted, LockSetActor::Engram)
+        .unwrap();
+    let row = store.read_recovery_lock().unwrap().unwrap();
+    let file = fs::read(fixture.lock_path()).unwrap();
+    let audit = store.read_audit(None).unwrap();
+    let mut changed = row.clone();
+    changed.accepted.as_mut().unwrap().file_sha256[0] ^= 1;
+
+    assert!(matches!(
+        store.write_recovery_lock(&changed),
+        Err(RecoveryLockError::InvalidState)
+    ));
+    assert_eq!(store.read_recovery_lock().unwrap(), Some(row));
+    assert_eq!(fs::read(fixture.lock_path()).unwrap(), file);
+    assert_eq!(store.read_audit(None).unwrap(), audit);
+}
+
+#[test]
 fn self_signed_replacement_does_not_authenticate_the_row() {
     let fixture = Fixture::new();
     let store = fixture.open();

@@ -13,7 +13,10 @@ use credentials_core::{
     MasterKey,
 };
 use serde_json::{json, Value};
-use tokio::{sync::mpsc, time::timeout};
+use tokio::{
+    sync::{mpsc, Notify},
+    time::timeout,
+};
 
 use super::*;
 use crate::{
@@ -23,6 +26,7 @@ use crate::{
             HubIdentity, HubWatch,
         },
         sharing::decode_snapshot,
+        sync_reader::sign_features_body,
     },
     hub_tasks::AbortOnDrop,
 };
@@ -129,6 +133,30 @@ struct ObservedHub {
     calls: mpsc::UnboundedSender<Call>,
     fail_put: bool,
     state: Option<watch::Receiver<ConnectionState>>,
+    features_catch_up: Option<Arc<CatchUpGate>>,
+}
+
+#[derive(Default)]
+struct CatchUpGate {
+    reached: Notify,
+    release: Notify,
+}
+
+struct GatedCatchUp {
+    stream: Box<dyn HubWatch>,
+    gate: Arc<CatchUpGate>,
+}
+
+#[async_trait::async_trait]
+impl HubWatch for GatedCatchUp {
+    async fn next(&mut self) -> Option<Result<HubEvent, HubError>> {
+        let event = self.stream.next().await;
+        if matches!(&event, Some(Ok(HubEvent::CaughtUp))) {
+            self.gate.reached.notify_one();
+            self.gate.release.notified().await;
+        }
+        event
+    }
 }
 
 #[async_trait::async_trait]
@@ -146,7 +174,18 @@ impl Hub for ObservedHub {
     }
 
     async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
-        self.client.watch_bucket(bucket).await
+        let stream = self.client.watch_bucket(bucket).await?;
+        if let Some(gate) = self
+            .features_catch_up
+            .as_ref()
+            .filter(|_| bucket == SYNC_BUCKET)
+        {
+            return Ok(Box::new(GatedCatchUp {
+                stream,
+                gate: Arc::clone(gate),
+            }));
+        }
+        Ok(stream)
     }
 
     async fn entry(&self, bucket: &str, key: &str) -> Result<Option<HubEntry>, HubError> {
@@ -185,6 +224,7 @@ fn observe_hub(hub: &StandIn, fail_put: bool) -> (ObservedHub, mpsc::UnboundedRe
             calls,
             fail_put,
             state: None,
+            features_catch_up: None,
         },
         received,
     )
@@ -386,11 +426,18 @@ async fn unrelated_writes_do_not_add_hub_attempts_or_reset_backoff() {
 fn pairing_roster<'a>(
     devices: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> VaultSharingSnapshot {
+    pairing_roster_at(devices, "pair:1")
+}
+
+fn pairing_roster_at<'a>(
+    devices: impl IntoIterator<Item = (&'a str, &'a str)>,
+    pairing_id: &str,
+) -> VaultSharingSnapshot {
     let devices: Vec<_> = devices
         .into_iter()
         .map(|(fingerprint, class)| {
             json!({
-                "fingerprint":fingerprint,"class":class,"pairing_id":"pair:1","shares":[]
+                "fingerprint":fingerprint,"class":class,"pairing_id":pairing_id,"shares":[]
             })
         })
         .collect();
@@ -420,6 +467,14 @@ fn joined(peers: &[(&str, &str, &str)], unbound: &[(&str, &str)]) -> Option<HubB
 
 fn signed(box_id: &str, id: Option<&str>, key: &str) -> Vec<u8> {
     seal(box_id, id.map(str::to_owned), key).unwrap()
+}
+
+fn signed_lock_feature(box_id: &str, machine_id: &str, digest: &str, pem: &str) -> Vec<u8> {
+    sign_features_body(
+        &json!({"box": box_id, "machine_id": machine_id, "capabilities": [],
+            "recovery_lock": {"recovery_key_id": FIRST_ID, "halves_sha256": digest}}),
+        pem,
+    )
 }
 
 async fn wait_for_fleet(fleet: &FleetRecovery, id: Option<&str>, conflict: bool, known: bool) {
@@ -511,10 +566,93 @@ fn recovery_lock_roster_distinguishes_empty_from_not_loaded_before_hub_connects(
     assert_eq!(fleet.lock_peers(), LockPeerSnapshot::default());
 }
 
+struct LockPeerWatch {
+    fleet: Arc<FleetRecovery>,
+    pairings: watch::Sender<Option<Arc<VaultSharingSnapshot>>>,
+    _bindings: watch::Sender<Option<HubBindings>>,
+    _ids: AbortOnDrop,
+    _features: AbortOnDrop,
+}
+
+impl LockPeerWatch {
+    fn start(hub: &StandIn, client: Arc<dyn Hub>, pem: &str) -> Self {
+        hub.tamper(
+            RECOVERY_KEY,
+            PEER_ONE,
+            &signed(PEER_ONE, Some(FIRST_ID), pem),
+        )
+        .unwrap();
+        let (bindings, bound) = watch::channel(joined(&[(FP_ONE, PEER_ONE, pem)], &[]));
+        let (pairings, paired) =
+            watch::channel(Some(Arc::new(pairing_roster([(FP_ONE, "computer")]))));
+        let fleet = Arc::new(FleetRecovery::default());
+        fleet.observe_lock_pairings(paired);
+        let (resets, _reset_rx) = watch::channel(());
+        let ids = tokio::spawn(collect(
+            Arc::clone(&client),
+            bound.clone(),
+            Arc::clone(&fleet),
+            resets,
+        ));
+        let features = tokio::spawn(collect_features(client, bound, Arc::clone(&fleet)));
+        Self {
+            fleet,
+            pairings,
+            _bindings: bindings,
+            _ids: AbortOnDrop(ids),
+            _features: AbortOnDrop(features),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_lock_hides_old_peers_as_soon_as_the_pairing_roster_changes() {
+    let hub = StandIn::new();
+    let pem = signing_pem(20);
+    let watch = LockPeerWatch::start(&hub, Arc::new(hub.client(OWN)), &pem);
+    wait_until(|| watch.fleet.lock_peers().complete).await;
+    assert_eq!(watch.fleet.lock_peers().peers[0].box_id, PEER_ONE);
+
+    // Sample before the binding feed can replace the old bindings.
+    watch
+        .pairings
+        .send_replace(Some(Arc::new(pairing_roster([(FP_TWO, "computer")]))));
+    let snapshot = watch.fleet.lock_peers();
+    assert_eq!(snapshot.paired_computers, Some(1));
+    assert!(!snapshot.complete);
+    assert!(snapshot.peers.is_empty());
+}
+
+#[test]
+fn recovery_lock_bindings_reject_a_new_pairing_id_for_the_same_fingerprint() {
+    let pem = signing_pem(20);
+    let bindings = joined(&[(FP_ONE, PEER_ONE, &pem)], &[]).unwrap();
+    let original = pairing_roster([(FP_ONE, "computer")]);
+    let new_pairing = pairing_roster_at([(FP_ONE, "computer")], "pair:2");
+    assert!(bindings.matches_pairings(&original));
+    assert!(!bindings.matches_pairings(&new_pairing));
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_lock_hides_old_peers_as_soon_as_the_connection_counter_changes() {
+    let hub = StandIn::new();
+    let client = hub.client(OWN);
+    let pem = signing_pem(20);
+    let watch = LockPeerWatch::start(&hub, Arc::new(client.clone()), &pem);
+    wait_until(|| watch.fleet.lock_peers().complete).await;
+    assert_eq!(watch.fleet.lock_peers().peers[0].box_id, PEER_ONE);
+
+    // No yield between the generation update and the read: the collectors have
+    // not yet had a chance to clear their old observations.
+    client.replace_connection();
+    let snapshot = watch.fleet.lock_peers();
+    assert_eq!(snapshot.paired_computers, Some(1));
+    assert!(!snapshot.complete);
+    assert!(snapshot.peers.is_empty());
+}
+
 #[tokio::test]
 async fn recovery_lock_peer_snapshot_joins_both_catch_ups_in_either_order() {
-    use crate::federation::sync_reader::sign_features_body;
-
     for features_first in [true, false] {
         let hub = StandIn::new();
         let pem = signing_pem(20);
@@ -638,6 +776,73 @@ async fn recovery_lock_peer_snapshot_joins_both_catch_ups_in_either_order() {
         assert!(!fleet.lock_peers().complete);
         wait_until(|| fleet.lock_peers().complete).await;
         assert_eq!(fleet.lock_peers().peers[0].recovery_key_id, None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_lock_features_stay_hidden_until_their_watch_catches_up() {
+    let hub = StandIn::new();
+    let pem = signing_pem(20);
+    let digest = "ab".repeat(32);
+    hub.tamper(
+        SYNC_BUCKET,
+        &features_key(PEER_ONE),
+        &signed_lock_feature(PEER_ONE, PEER_ONE, &digest, &pem),
+    )
+    .unwrap();
+    let (mut client, _calls) = observe_hub(&hub, false);
+    let gate = Arc::new(CatchUpGate::default());
+    client.features_catch_up = Some(Arc::clone(&gate));
+    let watch = LockPeerWatch::start(&hub, Arc::new(client), &pem);
+    wait_for_fleet(&watch.fleet, Some(FIRST_ID), false, true).await;
+    // The watch asks for CaughtUp only after processing the preceding features entry.
+    wait_for_signal(gate.reached.notified()).await;
+
+    let snapshot = watch.fleet.lock_peers();
+    assert!(!snapshot.complete);
+    assert_eq!(snapshot.peers[0].recovery_key_id.as_deref(), Some(FIRST_ID));
+    assert!(snapshot.peers[0].halves_sha256.is_none());
+    assert!(watch.fleet.observations().features.is_none());
+
+    gate.release.notify_one();
+    wait_until(|| watch.fleet.lock_peers().complete).await;
+    assert_eq!(
+        watch.fleet.lock_peers().peers[0].halves_sha256,
+        Some(digest)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn recovery_lock_rejects_signed_features_that_name_another_box_or_machine() {
+    for (box_id, machine_id) in [(PEER_TWO, PEER_ONE), (PEER_ONE, PEER_TWO)] {
+        let hub = StandIn::new();
+        let pem = signing_pem(20);
+        let digest = "ab".repeat(32);
+        let name = features_key(PEER_ONE);
+        hub.tamper(
+            SYNC_BUCKET,
+            &name,
+            &signed_lock_feature(box_id, machine_id, &digest, &pem),
+        )
+        .unwrap();
+        let watch = LockPeerWatch::start(&hub, Arc::new(hub.client(OWN)), &pem);
+        wait_until(|| watch.fleet.lock_peers().complete).await;
+
+        let snapshot = watch.fleet.lock_peers();
+        assert_eq!(snapshot.peers[0].recovery_key_id.as_deref(), Some(FIRST_ID));
+        assert!(
+            snapshot.peers[0].halves_sha256.is_none(),
+            "accepted mismatched features for box {box_id}, machine {machine_id}"
+        );
+
+        hub.tamper(
+            SYNC_BUCKET,
+            &name,
+            &signed_lock_feature(PEER_ONE, PEER_ONE, &digest, &pem),
+        )
+        .unwrap();
+        wait_until(|| watch.fleet.lock_peers().peers[0].halves_sha256.as_deref() == Some(&digest))
+            .await;
     }
 }
 

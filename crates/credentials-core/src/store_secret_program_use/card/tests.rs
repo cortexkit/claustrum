@@ -208,6 +208,17 @@ fn the_builder_uses_the_sudo_intent_grammar() {
     call.expects = "A snapshot ✔️.".into();
     assert!(context.build(&call).is_ok());
 
+    let expects = std::mem::take(&mut call.expects);
+    assert!(context.build(&call).is_ok(), "no result was named");
+    call.expects = expects;
+
+    let purpose = std::mem::take(&mut call.purpose);
+    assert_eq!(
+        context.build(&call).unwrap_err(),
+        ProgramInputCardError::Statement(StatementError::ProgramMember("purpose"))
+    );
+    call.purpose = purpose;
+
     call.expects.push('\u{202e}');
     assert_eq!(
         context.build(&call).unwrap_err(),

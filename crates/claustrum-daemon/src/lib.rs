@@ -4791,6 +4791,7 @@ mod tests {
                 "manage-this-computer-only/v1",
                 "manage-desktop/v1",
                 "secret-workers-choice/v1",
+                "secret-expects-empty/v1",
                 "agent-data/v1",
                 "secret-delete-elsewhere/v1",
                 "secret-copies/v1",

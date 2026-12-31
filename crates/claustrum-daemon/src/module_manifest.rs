@@ -141,6 +141,7 @@ pub(super) fn manifest(
             manage_phone::THIS_COMPUTER_ONLY_CAPABILITY.to_owned(),
             manage_phone::DESKTOP_CAPABILITY.to_owned(),
             secret_use::WORKERS_CHOICE_CAPABILITY.to_owned(),
+            secret_use::EXPECTS_EMPTY_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
             "secret-delete-elsewhere/v1".to_owned(),
             secret_copies::CAPABILITY.to_owned(),

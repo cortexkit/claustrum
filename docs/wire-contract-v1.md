@@ -9533,7 +9533,10 @@ The switch `secret.local_programs` must be on, and it is unless somebody turned 
 ([Switch defaults](#switch-defaults)). Only AFT may use the local
 `secret.use` target or call the mutating `secret.ssh_sign` operation. Local targets
 are closed objects; sudo requires a nonempty `purpose`, both `expects` and
-`undoable`, and offers only `once`. The password is UTF-8, not base64:
+`undoable`, and offers only `once`. A vault that advertises `secret-expects-empty/v1` under
+`capabilities.provides` (0.13.0 or newer) takes `expects: ""` when no result was named, here
+and for `program_input`; the signed statement then carries the empty text, and an app
+leaves that line out of the card. An older vault refuses it with `invalid_params`. The password is UTF-8, not base64:
 
 <!-- golden:use.request.local_program -->
 ```json
@@ -9907,7 +9910,7 @@ omit `purpose`. Forwarded local-use statements add `asking_member_id` and keep t
 `ck-secret-local-use-statement/v1` tag.
 
 Card text (`command`, `workdir`, and sudo-only `purpose` and `expects`)
-must be nonempty and contain no Cc, Cf, Zl or Zp characters. UTF-8 byte caps are
+must be nonempty, except `expects`, and contain no Cc, Cf, Zl or Zp characters. UTF-8 byte caps are
 2048 for `command`, 1024 for `workdir`, and 512 each for `purpose` and `expects`;
 `workdir` must start with `/`. Text is never normalized.
 

@@ -130,7 +130,7 @@ impl LocalUse {
                     return Err(InvalidParams);
                 }
                 let purpose = local_text(text("purpose")?, MAX_LOCAL_PURPOSE_BYTES)?;
-                let expects = local_text(text("expects")?, MAX_LOCAL_EXPECTS_BYTES)?;
+                let expects = local_expects(text("expects")?)?;
                 let undoable = text("undoable")?;
                 validate_local_undoable(undoable)?;
                 LocalUseKind::Sudo {
@@ -275,7 +275,7 @@ pub fn validate_local_intent(
     undoable: &str,
 ) -> Result<(), SecretError> {
     local_text(purpose, MAX_LOCAL_PURPOSE_BYTES)?;
-    local_text(expects, MAX_LOCAL_EXPECTS_BYTES)?;
+    local_expects(expects)?;
     validate_local_undoable(undoable)
 }
 
@@ -284,6 +284,14 @@ fn validate_local_undoable(undoable: &str) -> Result<(), SecretError> {
         return Err(SecretError::InvalidParams);
     }
     Ok(())
+}
+
+/// The expected result is optional: a Fonso can't always name one, and an empty text says so.
+fn local_expects(value: &str) -> Result<&str, SecretError> {
+    if value.is_empty() {
+        return Ok(value);
+    }
+    local_text(value, MAX_LOCAL_EXPECTS_BYTES)
 }
 
 fn local_text(value: &str, cap: usize) -> Result<&str, SecretError> {
@@ -527,13 +535,19 @@ mod local_statement_tests {
                 LocalUse::from_value(&value),
                 Err(SecretError::LimitExceeded)
             );
-            for text in ["", "a\n", "a\u{85}", "a\u{ad}", "a\u{200b}", "a\u{e007f}"] {
+            for text in ["a\n", "a\u{85}", "a\u{ad}", "a\u{200b}", "a\u{e007f}"] {
                 value[field] = json!(text);
                 assert_eq!(
                     LocalUse::from_value(&value),
                     Err(SecretError::InvalidParams)
                 );
             }
+            value[field] = json!("");
+            assert_eq!(
+                LocalUse::from_value(&value).is_ok(),
+                field == "expects",
+                "only the expected result may be empty, not {field}"
+            );
         }
     }
 

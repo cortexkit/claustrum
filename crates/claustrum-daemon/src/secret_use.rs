@@ -127,6 +127,8 @@ fn is_flow_addressed(params: &Value) -> bool {
 /// Declared by a vault where the coverage `agent_and_workers` only ever adds a choice to the
 /// card. An older one could offer nothing but a lasting yes for it.
 pub(crate) const WORKERS_CHOICE_CAPABILITY: &str = "secret-workers-choice/v1";
+/// `expects` may be empty for `sudo` and `program_input`. Earlier vaults refuse the call.
+pub(crate) const EXPECTS_EMPTY_CAPABILITY: &str = "secret-expects-empty/v1";
 pub(crate) const SUDO_START_CAPABILITY: &str = "sudo-start/v1";
 
 /// The closed `secret.use` key set. There is deliberately no caller-supplied agent name:

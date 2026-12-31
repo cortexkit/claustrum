@@ -265,13 +265,17 @@ impl FleetGuardGate {
         self.live().fleet_epoch
     }
 
-    pub(super) fn allows_epoch_mint(&self, fleet: &str) -> bool {
+    /// `has_keys` says whether `fleet` has a committed epoch.
+    pub(super) fn allows_epoch_mint(&self, fleet: &str, has_keys: bool) -> bool {
         let live = self.live();
         let permits = |observed: &BookFleet| match observed {
             // An older Connected Devices may not supply a key book. With no observation,
             // keep the previous minting behavior, including the first mint.
             BookFleet::Absent => true,
-            BookFleet::Null => false,
+            // A first computer's fleet gets its name only after its first key is minted, so the
+            // book can't name it yet. For a named fleet with keys, no name means that this
+            // computer left it.
+            BookFleet::Null => fleet.is_empty() || !has_keys,
             BookFleet::Named(named) => named == fleet,
         };
         permits(&live.accepted.fleet)

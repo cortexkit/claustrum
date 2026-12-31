@@ -713,7 +713,9 @@ async fn a_matching_listener_denial_ends_without_an_exchange() {
     let mut watch = watch_waiting(&device.rig, session, 54).await;
     let page = browser_callback(port, path, &format!("error=access_denied&state={state}")).await;
     assert!(page.starts_with("HTTP/1.1 403"));
-    assert!(page.contains("You didn't allow the sign-in, so CortexKit saved nothing."));
+    assert!(
+        page.contains("You didn't allow it, so CortexKit saved nothing. You can close this tab.")
+    );
     watch_event(&mut watch, 54, failure("provider_denied")).await;
     watch_end(&mut watch, 54).await;
     assert_eq!(device.count.load(Ordering::SeqCst), 0);

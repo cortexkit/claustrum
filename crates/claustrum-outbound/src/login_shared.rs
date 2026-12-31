@@ -808,6 +808,7 @@ body {
     width: 64px; height: 64px; line-height: 64px; margin: 0 auto 24px; border-radius: 50%;
     background: var(--mark); color: var(--mark-text); font-size: 32px;
 }
+.mark.declined { background: var(--border); color: var(--detail); }
 .mark.refused { background: var(--refused); color: var(--refused-text); }
 h1 { font-size: 22px; font-weight: 600; margin: 0 0 12px; }
 p { margin: 0; color: var(--detail); font-size: 15px; }
@@ -834,10 +835,10 @@ p { margin: 0; color: var(--detail); font-size: 15px; }
                 "CortexKit is finishing your sign-in.",
             ),
             Return::Declined => (
-                "✓",
-                "mark",
-                "You can close this tab",
-                "You didn't allow the sign-in, so CortexKit saved nothing.",
+                "–",
+                "mark declined",
+                "Not signed in",
+                "You didn't allow it, so CortexKit saved nothing. You can close this tab.",
             ),
             Return::Refused => (
                 "!",

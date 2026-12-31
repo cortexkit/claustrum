@@ -554,8 +554,9 @@ mod tests {
         );
         assert!(matches!(received, Err(CallbackRefusal::Declined)));
         let page = html_body(&response, "403 Forbidden");
-        assert!(page.contains("<h1>You can close this tab</h1>"));
-        assert!(page.contains("You didn't allow the sign-in, so CortexKit saved nothing."));
+        assert!(page.contains("<h1>Not signed in</h1>"));
+        assert!(page
+            .contains("You didn't allow it, so CortexKit saved nothing. You can close this tab."));
         assert!(!page.contains("access_denied"));
     }
 

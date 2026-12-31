@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(recorded().as_deref(), Some(LOST));
         assert!(matches!(
             store
-                .learn_federation_self_member_if_unset(&format!("fed-computer:{NEW}"))
+                .learn_federation_self_member(&format!("fed-computer:{NEW}"))
                 .unwrap(),
             LearnSelfMemberOutcome::Learned
         ));

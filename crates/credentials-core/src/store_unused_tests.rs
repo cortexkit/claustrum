@@ -37,7 +37,7 @@ impl Vault {
         store.ensure_fleet_keys(now_ms()).unwrap();
         store.ensure_sync_key().unwrap();
         store
-            .learn_federation_self_member_if_unset("fed-computer:00112233445566778899aabbccddeeff")
+            .learn_federation_self_member("fed-computer:00112233445566778899aabbccddeeff")
             .unwrap();
         store.write_grants_compatibility_setting().unwrap();
         store.fill_in_token_ends().unwrap();

@@ -268,20 +268,17 @@ fn request(method: &str) -> RouteCall {
 pub(crate) async fn learn_self_member(
     store: &Arc<EncryptedStore>,
     body: &Value,
-    warned_mismatch: &mut bool,
 ) -> Result<(), String> {
     let Lookup::Found(member) = decode_self_member(body) else {
         return Ok(());
     };
     let store = Arc::clone(store);
-    let outcome =
-        tokio::task::spawn_blocking(move || store.learn_federation_self_member_if_unset(&member))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-    if outcome == LearnSelfMemberOutcome::Mismatch && !*warned_mismatch {
-        *warned_mismatch = true;
-        tracing::warn!(target: "federation", "Callosum self member differs from the vault setting; keeping the stored member");
+    let outcome = tokio::task::spawn_blocking(move || store.learn_federation_self_member(&member))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    if outcome == LearnSelfMemberOutcome::Changed {
+        tracing::info!(target: "federation", "Callosum runs with a new key; the vault uses this computer's new id from now on");
     }
     Ok(())
 }
@@ -573,7 +570,6 @@ async fn reconcile(
     removals: &Arc<PendingRemovals>,
 ) {
     let mut retries = RetryState::default();
-    let mut warned_mismatch = false;
     let mut writes = store.subscribe_writes();
     let mut enables = store.login_sharing_enables();
     let has_group = || {
@@ -590,7 +586,6 @@ async fn reconcile(
                 &mut retries,
                 removals,
                 publisher,
-                &mut warned_mismatch,
             );
             tokio::pin!(attempt);
             loop {
@@ -649,7 +644,6 @@ async fn watch(
     retries: &mut RetryState,
     removals: &Arc<PendingRemovals>,
     publisher: PairingPublisher<'_>,
-    warned_mismatch: &mut bool,
 ) -> Result<(), String> {
     let _transfer_watch = TransferPairingWatch(publisher.transfer);
     let snapshot = client
@@ -666,7 +660,7 @@ async fn watch(
             _ => error.message().to_string(),
         })?;
     publisher.observed(&snapshot);
-    learn_self_member(&store, &snapshot, warned_mismatch).await?;
+    learn_self_member(&store, &snapshot).await?;
     apply(Arc::clone(&store), snapshot, removals, publisher.snapshots).await?;
     let mut subscription = client
         .subscribe(
@@ -684,7 +678,7 @@ async fn watch(
         };
         first = false;
         publisher.observed(&snapshot);
-        learn_self_member(&store, &snapshot, warned_mismatch).await?;
+        learn_self_member(&store, &snapshot).await?;
         apply(Arc::clone(&store), snapshot, removals, publisher.snapshots).await?;
         if let Some(transfer) = publisher.transfer {
             transfer.pairing_committed();

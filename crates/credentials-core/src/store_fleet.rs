@@ -222,6 +222,40 @@ fn self_member(conn: &rusqlite::Connection) -> Result<String, FleetError> {
     .ok_or(FleetError::EpochUnavailable)
 }
 
+/// Name this computer among the holders of every committed key in its store. Without it, a
+/// computer whose id changed could not use the keys that it still holds. The earlier id
+/// stays listed: a copy of this computer may still hold the keys under it.
+pub(super) fn list_as_holder_tx(
+    tx: &rusqlite::Transaction<'_>,
+    member: &str,
+) -> rusqlite::Result<()> {
+    let held = tx
+        .prepare("SELECT fleet, epoch, members_json FROM fleet_epochs WHERE state != 'pending'")?
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, u32>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (fleet, epoch, stored) in held {
+        // A damaged list is reported where the key is used, and must not keep the vault
+        // from learning its id.
+        let Ok(mut members) = serde_json::from_str::<BTreeSet<String>>(&stored) else {
+            continue;
+        };
+        if members.len() >= MAX_HOLDERS || !members.insert(member.to_owned()) {
+            continue;
+        }
+        tx.execute(
+            "UPDATE fleet_epochs SET members_json = ?3 WHERE fleet = ?1 AND epoch = ?2",
+            rusqlite::params![fleet, epoch, serde_json::json!(members).to_string()],
+        )?;
+    }
+    Ok(())
+}
+
 fn removals(conn: &rusqlite::Connection, fleet: &str) -> Result<BTreeSet<String>, FleetError> {
     let mut stmt = conn.prepare(
         "SELECT DISTINCT member_id FROM fleet_removals WHERE fleet = ?1 ORDER BY member_id",
@@ -3394,6 +3428,93 @@ mod tests {
         store.fleet_epoch_commit(1, &later.mint_id).unwrap();
         assert_eq!(audit_len(&store), count);
         assert_eq!(store.fleet_epoch_status().unwrap().current, Some(2));
+    }
+
+    #[test]
+    fn a_computer_with_a_new_id_keeps_its_keys_and_gets_the_next_ones() {
+        let member_of = |store: &EncryptedStore| store.federation_self_member().unwrap();
+        let (_a, a) = rig("fleet-new-id-a", 1);
+        let (_b, b) = rig("fleet-new-id-b", 2);
+        let mint = commit(&a, &[id(1), id(2)], &[peer(&b, 2)]);
+        b.fleet_epoch_import(&mint.wraps[0].wrap, &[peer(&a, 1)])
+            .unwrap();
+        let seal = |store: &EncryptedStore| {
+            store.fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"kept")
+        };
+        let earlier = seal(&b).unwrap();
+        let addressed = |to: usize| a.fleet_epoch_wrap_for(&id(to), &[peer(&b, to)]).unwrap();
+        assert_eq!(
+            b.fleet_epoch_import(&addressed(3), &[peer(&a, 1)])
+                .unwrap_err(),
+            FleetError::WrapRefused
+        );
+
+        let before = audit_len(&b);
+        assert!(b.learn_federation_self_member(&id(3)).unwrap() == LearnSelfMemberOutcome::Changed);
+        assert_eq!(member_of(&b), Some(id(3)));
+        assert_eq!(audit_len(&b), before + 1);
+        // Alone, before anybody has sent it a key: what it holds still works.
+        let sealed = seal(&b).unwrap();
+        assert_eq!(opened(&b, &earlier).unwrap().expose(), b"kept");
+        assert_eq!(opened(&a, &sealed).unwrap().expose(), b"kept");
+        let holders = serde_json::to_string(&[id(1), id(2), id(3)]).unwrap();
+        let fleet = b.fleet_current_id().unwrap();
+        for epoch in stored_epochs(&b, &fleet) {
+            assert_eq!(epoch.3, holders);
+        }
+
+        b.fleet_epoch_import(&addressed(3), &[peer(&a, 1)]).unwrap();
+        assert_eq!(
+            b.fleet_epoch_import(&addressed(2), &[peer(&a, 1)])
+                .unwrap_err(),
+            FleetError::WrapRefused
+        );
+
+        // Back to the earlier id, as after its key was put back.
+        assert!(b.learn_federation_self_member(&id(2)).unwrap() == LearnSelfMemberOutcome::Changed);
+        assert!(
+            b.learn_federation_self_member(&id(2)).unwrap() == LearnSelfMemberOutcome::AlreadySet
+        );
+        seal(&b).unwrap();
+        b.fleet_epoch_import(&addressed(2), &[peer(&a, 1)]).unwrap();
+    }
+
+    #[test]
+    fn a_new_id_joins_no_key_that_is_not_committed_and_survives_a_damaged_list() {
+        let (_a, a) = rig("fleet-new-id-pending", 1);
+        let (_b, b) = rig("fleet-new-id-other", 2);
+        commit(&a, &[id(1), id(2)], &[peer(&b, 2)]);
+        let mint = a.fleet_epoch_mint(&[id(1), id(2)], &[peer(&b, 2)]).unwrap();
+        let fleet = a.fleet_current_id().unwrap();
+        a.fenced_write(|tx| {
+            tx.execute(
+                "UPDATE fleet_epochs SET members_json = 'damaged' WHERE epoch = 1",
+                [],
+            )
+        })
+        .unwrap();
+        a.learn_federation_self_member(&id(3)).unwrap();
+        let lists: Vec<_> = stored_epochs(&a, &fleet).into_iter().map(|e| e.3).collect();
+        assert_eq!(
+            lists,
+            [
+                "damaged".to_owned(),
+                serde_json::to_string(&[id(1), id(2)]).unwrap()
+            ]
+        );
+        a.fenced_write(|tx| {
+            tx.execute(
+                "UPDATE fleet_epochs SET members_json = ?1 WHERE epoch = 1",
+                [&lists[1]],
+            )
+        })
+        .unwrap();
+        // The computers it was made for know its maker by the earlier id.
+        assert_eq!(
+            a.fleet_epoch_commit(mint.epoch, &mint.mint_id),
+            Err(FleetError::MembersMismatch)
+        );
+        a.fleet_epoch_discard(mint.epoch, &mint.mint_id).unwrap();
     }
 
     #[test]

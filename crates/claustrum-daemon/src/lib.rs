@@ -25137,8 +25137,8 @@ mod tests {
             ]
         );
         assert_eq!(output_site_arguments(include_str!("federation/sharing.rs"), &shapes), vec![
+            ("info".into(), "target: \"federation\", \"Callosum runs with a new key; the vault uses this computer's new id from now on\"".into()),
             ("info".into(), "target: \"federation\", \"vault sharing snapshot reconciliation recovered\"".into()),
-            ("warn".into(), "target: \"federation\", \"Callosum self member differs from the vault setting; keeping the stored member\"".into()),
             ("warn".into(), "target: \"federation\", \"fleet removals not recorded; retrying\"".into()),
             ("warn".into(), "target: \"federation\", %error, \"vault sharing unchanged until Callosum supplies a valid snapshot\"".into()),
         ]);

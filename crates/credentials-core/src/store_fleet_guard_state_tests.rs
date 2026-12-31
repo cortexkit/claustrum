@@ -64,7 +64,7 @@ fn a_first_computer_mints_its_first_key_before_the_book_can_name_the_fleet() {
     let key = MasterKey::from_bytes([61; 32]);
     EncryptedStore::migrate_with_key(&db, &key).unwrap();
     let vault = EncryptedStore::open(db, key).unwrap();
-    vault.learn_federation_self_member_if_unset(MYSELF).unwrap();
+    vault.learn_federation_self_member(MYSELF).unwrap();
     vault.ensure_fleet_keys(1).unwrap();
     vault.prepare_fleet_guard_startup(true, || Ok(())).unwrap();
     let mint = || vault.fleet_epoch_mint(&[MYSELF.into()], &[]);
@@ -112,7 +112,7 @@ fn a_first_computer_mints_its_first_key_before_the_book_can_name_the_fleet() {
 fn a_named_fleet_without_a_key_can_mint_its_first_one_under_a_book_without_a_name() {
     const MYSELF: &str = "fed-computer:11111111111111111111111111111111";
     let (_dir, _, vault) = rig("guard-named-without-key");
-    vault.learn_federation_self_member_if_unset(MYSELF).unwrap();
+    vault.learn_federation_self_member(MYSELF).unwrap();
     vault.ensure_fleet_keys(1).unwrap();
     let mint = || vault.fleet_epoch_mint(&[MYSELF.into()], &[]);
 

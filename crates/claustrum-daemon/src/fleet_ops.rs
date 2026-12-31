@@ -354,7 +354,7 @@ async fn learn_self_if_unset(store: &Arc<EncryptedStore>, client: Option<&Outbou
     )
     .await
     {
-        let _ = learn_self_member(store, &snapshot, &mut false).await;
+        let _ = learn_self_member(store, &snapshot).await;
     }
 }
 

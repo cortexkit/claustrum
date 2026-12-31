@@ -314,9 +314,7 @@ fn a_local_change_reversed_between_reads_still_retires_the_offer() {
     };
 
     let (_, _, store, _, _root) = crate::tests::scoped_rig_with_db(31);
-    store
-        .learn_federation_self_member_if_unset(&member(OWN_FP))
-        .unwrap();
+    store.learn_federation_self_member(&member(OWN_FP)).unwrap();
     store.fleet_name_current(FLEET).unwrap();
     store.ensure_fleet_keys(42).unwrap();
     let key = RecoveryKey::new([45; 32]);

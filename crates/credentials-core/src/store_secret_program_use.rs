@@ -678,9 +678,7 @@ mod tests {
                 SecretError::SecretSetupIncomplete
             )))
         );
-        store
-            .learn_federation_self_member_if_unset(SELF_MEMBER)
-            .unwrap();
+        store.learn_federation_self_member(SELF_MEMBER).unwrap();
         assert_eq!(start(), Ok(ProgramStart::Paused(SharedPaused)));
         let open = || {
             store.store.with_conn(|conn| conn.query_row(
@@ -735,9 +733,7 @@ mod tests {
             let (root, store) = rig("program-input-fleet-pause-filing", 95);
             let store = Arc::new(store);
             setup_program_pause(&store, fleet);
-            store
-                .learn_federation_self_member_if_unset(SELF_MEMBER)
-                .unwrap();
+            store.learn_federation_self_member(SELF_MEMBER).unwrap();
             let machine = "machine";
             let owner = SecretProgramPlaceOwner {
                 name: "key",

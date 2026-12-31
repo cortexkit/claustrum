@@ -336,7 +336,7 @@ fn recover(store: &EncryptedStore, at: i64) {
         &format!("UPDATE audit_log SET ts_ms={at} WHERE op='recovery_used'"),
     );
     store
-        .learn_federation_self_member_if_unset(&format!("fed-computer:{MACHINE}"))
+        .learn_federation_self_member(&format!("fed-computer:{MACHINE}"))
         .unwrap();
 }
 

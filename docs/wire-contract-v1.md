@@ -4732,7 +4732,7 @@ reopened giver uses its saved cleanup obligations to find and withdraw pending
 orphan cards. A restart does not undo a key already kept by the receiver.
 
 With `--json`, a refusal of `ck auth recovery-key import --from-other-computer` has
-`error.message` from vault 0.13.0 on: the sentence that the terminal prints, in
+`error.message` from vault 0.12.0 on: the sentence that the terminal prints, in
 English and without the code. Show it to a person, and decide by `code` and `cause`.
 
 See `crates/credentials-module/tests/fixtures/recovery-transfer-v1/` for written
@@ -11907,6 +11907,12 @@ join keys may name removed members. Newly stored epochs are returned ascending;
 `already_held` is true exactly when no epoch is new. The highest imported epoch
 becomes current only when newer than every held epoch. An import with no new key
 or holder writes nothing; ciphertext randomization does not change key identity.
+
+Self is the id that Callosum names for this computer. When it changes, because Callosum
+runs with a new key, the vault adds the new id to the holders of every committed key in its
+store, in the transaction that records the new id. The earlier id stays among them. A
+pending mint is left alone: its commit answers `fleet_members_mismatch`, and the caller
+discards it.
 
 List, name_current, drop and status never read Self. An operation that checks Self
 refuses `fleet_epoch_unavailable` if it reaches that check and Self is unset;

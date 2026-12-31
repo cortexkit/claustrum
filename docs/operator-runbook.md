@@ -4364,11 +4364,13 @@ refresh tokens revoke the whole login when two holders refresh it. A static API 
 not rotate, so storing the same key on both computers with `ck auth put` is safe.
 
 Keep each rotating login on one home vault A. Each vault learns its own canonical member
-id (`fed-computer:<32 lowercase hex>`) from Callosum if it has none. Pair the computers in
+id (`fed-computer:<32 lowercase hex>`) from Callosum. After `ck callosum start-anew` the
+computer has a new id, and the vault uses it as soon as Callosum names it. Pair the computers in
 Connected Devices. When the first vault switch turns on, the vault prepares its transfer key
 by itself, and Callosum announces the public half. You don't need `ck auth transfer init`
-for this. To correct a mistaken self id, run `ck auth federation self <own-member>`;
-do not replace a healthy transfer key to change the self id.
+for this. `ck auth federation self <own-member>` sets the id by hand while Callosum isn't
+running; Callosum's own answer replaces it later. Do not replace a healthy transfer key to
+change the id.
 
 #### Switches the vault turns on by itself
 

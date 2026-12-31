@@ -855,12 +855,13 @@ fn method_count(rig: &Rig, method: &str) -> usize {
 }
 
 #[tokio::test(start_paused = true)]
-async fn roster_learns_self_once_and_warns_once_without_overwriting() {
+async fn roster_learns_self_and_follows_a_new_id_once() {
     use claustrum_daemon::test_access::federation::sharing::{
         run_with_retry_timing_for_test, RetryTimingForTest,
     };
 
     let own = "fed-computer:72cd6e8422c407fb6d098690f1130b7d";
+    let renewed = claustrum_daemon::test_access::federation::member_id_for_static_key(&[2; 32]);
     let first = json!({"devices": [], "self": {"static_public_key_hex": "01".repeat(32)}});
     let other = json!({"devices": [], "self": {"static_public_key_hex": "02".repeat(32)}});
     let rig = Rig::new("sharing-learn-self", first).await;
@@ -899,14 +900,17 @@ async fn roster_learns_self_once_and_warns_once_without_overwriting() {
     assert!(wait_for_signal(task).await.unwrap_err().is_cancelled());
 
     assert_eq!(
-        store.federation_self_member().unwrap().as_deref(),
-        Some(own)
+        store.federation_self_member().unwrap(),
+        Some(renewed),
+        "the vault goes by the key that Callosum runs with"
     );
-    assert_eq!(store.read_audit(None).unwrap(), learned);
-    assert_eq!(
-        warnings_of(&logs, "federation::sharing"),
-        ["message=Callosum self member differs from the vault setting; keeping the stored member;"]
-    );
+    let followed = store.read_audit(None).unwrap();
+    let [entry] = &followed[learned.len()..] else {
+        panic!("expected one more self-member audit row for the new id");
+    };
+    assert_eq!(entry.op, "federation_self_set");
+    assert_eq!(entry.actor, "vault");
+    assert!(warnings_of(&logs, "federation::sharing").is_empty());
 }
 
 #[tokio::test(start_paused = true)]

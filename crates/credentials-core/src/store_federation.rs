@@ -34,8 +34,9 @@ const MAX_FETCH_OUTCOME_LEN: usize = 64;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LearnSelfMemberOutcome {
     Learned,
+    /// This computer had another id until now.
+    Changed,
     AlreadySet,
-    Mismatch,
 }
 
 /// The longest pairing id stored. Callosum's pairing id is opaque and compared for
@@ -766,20 +767,21 @@ impl EncryptedStore {
         ctx: AuditCtx<'_>,
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<bool, StoreOpError> {
-        self.write_federation_self_member_audited(member, ctx, true, approval)
-            .map(|outcome| outcome == LearnSelfMemberOutcome::Learned)
+        self.write_federation_self_member_audited(member, ctx, approval)
+            .map(|outcome| outcome != LearnSelfMemberOutcome::AlreadySet)
     }
 
-    /// Learn the Callosum identity without replacing an operator's setting, even
-    /// when the operator sets it concurrently with the roster worker.
-    pub fn learn_federation_self_member_if_unset(
+    /// Follow the id that Callosum names for this computer. It is the id of the key that
+    /// Callosum runs with, so it also replaces an earlier one: a computer that starts over
+    /// with a new key gets a new id, and everything other computers address to it from then
+    /// on names that id.
+    pub fn learn_federation_self_member(
         &self,
         member: &str,
     ) -> Result<LearnSelfMemberOutcome, StoreOpError> {
         self.write_federation_self_member_audited(
             member,
             AuditCtx::vault(AuditOp::FederationSelfSet),
-            false,
             crate::admin_approval::ApprovalGuard::EXEMPT,
         )
     }
@@ -788,20 +790,20 @@ impl EncryptedStore {
         &self,
         member: &str,
         ctx: AuditCtx<'_>,
-        replace: bool,
         approval: crate::admin_approval::ApprovalGuard<'_>,
     ) -> Result<LearnSelfMemberOutcome, StoreOpError> {
         check_member_id(member)?;
         let audit_key = self.audit_key.clone();
         self.fenced_write_approved(approval, |tx| {
-            match read_setting(tx, SELF_MEMBER_SETTING)?.as_deref() {
+            let outcome = match read_setting(tx, SELF_MEMBER_SETTING)?.as_deref() {
                 Some(current) if current == member => {
                     return Ok(LearnSelfMemberOutcome::AlreadySet)
                 }
-                Some(_) if !replace => return Ok(LearnSelfMemberOutcome::Mismatch),
-                _ => {}
-            }
+                Some(_) => LearnSelfMemberOutcome::Changed,
+                None => LearnSelfMemberOutcome::Learned,
+            };
             write_setting_tx(tx, SELF_MEMBER_SETTING, member)?;
+            super::fleet_store::list_as_holder_tx(tx, member)?;
             append_audit_tx(
                 tx,
                 &audit_key,
@@ -813,7 +815,7 @@ impl EncryptedStore {
                     alarm: ctx.alarm,
                 },
             )?;
-            Ok(LearnSelfMemberOutcome::Learned)
+            Ok(outcome)
         })
     }
 

@@ -791,6 +791,28 @@ mod tests {
     }
 
     #[test]
+    fn importing_the_kept_key_again_keeps_the_link_signed_by_the_replaced_one() {
+        let fixture = Fixture::new("same-key-keeps-prepared");
+        let store = fixture.open_store();
+        let old = RecoveryKey::new([0x6b; 32]);
+        let new = RecoveryKey::new([0x6c; 32]);
+        stage_and_confirm(&store, RecoveryChange::Created, &old);
+        accept_lock(
+            &fixture,
+            &store,
+            &LockEntry::build(ACCOUNT, &old, None, None).unwrap(),
+        );
+        stage_and_confirm(&store, RecoveryChange::Replaced, &new);
+        let before = store.read_recovery_lock().unwrap().unwrap();
+        assert!(before.prepared.is_some());
+
+        // The replaced key is gone, so this link couldn't be signed again.
+        stage_and_confirm(&store, RecoveryChange::Imported, &new);
+
+        assert_eq!(store.read_recovery_lock().unwrap(), Some(before));
+    }
+
+    #[test]
     fn lock_key_change_rolls_back_the_prepared_link_if_confirmation_fails() {
         let fixture = Fixture::new("prepared-rollback");
         let store = fixture.open_store();

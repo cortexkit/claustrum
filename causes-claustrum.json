@@ -173,6 +173,18 @@
       "about": "Your other computers keep a different recovery key. Use the same recovery key on all of them."
     },
     {
+      "code": "recovery_key_earlier",
+      "group": "input",
+      "about": "The sign-ins and keys in this backup open with an earlier recovery key.",
+      "values": [
+        {
+          "name": "needs_key_id",
+          "type": "thing",
+          "of": "recovery_key"
+        }
+      ]
+    },
+    {
       "code": "recovery_key_elsewhere",
       "group": "settings",
       "about": "Another computer has a recovery key this vault doesn’t use yet. Use the same recovery key here."
@@ -220,6 +232,18 @@
         {
           "name": "count",
           "type": "count"
+        }
+      ]
+    },
+    {
+      "code": "restore_earlier_recovery_key",
+      "group": "sign_in",
+      "about": "To bring these sign-ins and keys back, restore this backup with the earlier recovery key.",
+      "values": [
+        {
+          "name": "needs_key_id",
+          "type": "thing",
+          "of": "recovery_key"
         }
       ]
     },

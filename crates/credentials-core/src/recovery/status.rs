@@ -127,7 +127,7 @@ pub fn use_fleet_key(id: &str) -> String {
 }
 
 /// The id of the recovery key that the store lists, or `None` if it lists none or can't tell.
-pub(super) fn listed_key_id(conn: &Connection) -> Option<String> {
+pub fn listed_key_id(conn: &Connection) -> Option<String> {
     has_recovery_key(conn).ok().filter(|listed| *listed)?;
     last_kept_key_id(conn)
         .ok()

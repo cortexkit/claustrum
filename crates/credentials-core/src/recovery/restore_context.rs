@@ -174,6 +174,7 @@ fn valid_prefix(bytes: &[u8]) -> bool {
 #[derive(Debug)]
 pub struct RestoreRunContext {
     run_id: RestoreRunId,
+    plan_digest: RestorePlanDigest,
     module_prefixes: RestoreModulePrefixes,
     binding: Secret<[u8; 32]>,
     this_computer: Option<RestoreMachineId>,
@@ -264,6 +265,7 @@ impl RestoreRunContext {
 
         Self {
             run_id,
+            plan_digest,
             module_prefixes,
             binding: Secret::new(hash.finalize().into()),
             this_computer: matches!(source, Source::ThisComputer).then_some(target_machine),
@@ -280,6 +282,12 @@ impl RestoreRunContext {
 
     pub(crate) fn receipt_binding(&self) -> &[u8; 32] {
         self.binding.expose()
+    }
+
+    /// A skip applies to the confirmed plan, even if the run prepares another handoff.
+    /// The run ID is checked separately by the receipt's primary key.
+    pub(crate) fn skip_binding(&self) -> &[u8; 32] {
+        self.plan_digest.0.expose()
     }
 
     fn module(&self, module_id: &str) -> Option<&ModulePrefixes> {

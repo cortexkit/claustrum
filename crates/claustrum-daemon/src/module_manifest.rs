@@ -426,6 +426,7 @@ pub(super) fn manifest(
             ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.restore_key".into(), description: Some("Return the entered key to Backup and Restore for one use.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "recovery.restore_key_enter".into(), description: Some("Check entered recovery words for the signed-in account.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "recovery.restore_key_skip".into(), description: Some("Continue a restore without the sign-ins and keys that need an earlier recovery key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.restore_step".into(), description: Some("Check or carry out one step of a confirmed restore.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_prepare".into(), description: Some("Prepare a passkey recovery file.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal".into(), description: Some("Make a recovery file that your passkey opens.".into()), kind: ManagementOperationKind::Mutate },

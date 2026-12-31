@@ -3401,7 +3401,19 @@ nobody can open that copy. For such a plan both steps answer `nothing`, too, wit
 recovery key and without a count, with the to-do `restore_no_recovery_key`. The other
 modules' data can then still come back.
 
-Repeating a completed run returns its receipt without adding items.
+If the entered account key was accepted but the backup needs an earlier key,
+check and place refuse with `recovery_key_earlier`. When the vault can read the
+earlier key ID from the verified working copy, the sentence gives that ID and
+the cause carries it as `needs_key_id`. When that ID matches the entered key and the backup
+still won't open, the step continues to return `recovery_key_wrong`.
+
+After the person chooses to go on without that key, both steps answer `nothing`
+with exit code 0 and the to-do `restore_earlier_recovery_key`. The sentence and
+to-do give the ID when known. Neither step needs the key, reads the folder, or
+returns a count. The choice survives a restart and applies only to that run and
+confirmed plan, even if the service prepares the handoff again.
+
+Repeating a completed run returns its saved answer without adding items.
 
 ### 12.1. Account identity (`account.identity`)
 
@@ -13127,12 +13139,13 @@ Pinned request, response and derivation samples: [recovery-derived-key-v1](../cr
 `recovery.restore_key_enter` is a `Mutate` operation on an unscoped, direct
 local route, including the trusted desktop. A module, phone, Fonso or paired
 computer gets `not_found` before parameter validation. The closed input is
-`{"words":"<24 English recovery words>"}`. The words must be on one UTF-8 line
-of at most 4,096 bytes including an optional LF or CRLF. Case and whitespace
+`{"words":"<24 English recovery words>"}` with an optional `"run":"<run>"`.
+The words must be on one UTF-8 line of at most 4,096 bytes including an optional
+LF or CRLF. Case and whitespace
 between words do not matter. The vault does not install these words as its
 own recovery key.
 
-The vault asks Backup and Restore over its own route with
+Without `run`, the vault asks Backup and Restore over its own route with
 `engram.restore_key_try {"try":"<32 random lowercase hex characters>"}`. The
 reply is `{"result":{"state":…}}` and, for `other_key`, may also have `needs_key_id`
 beside `state`. The vault keeps the key only if the matching try fetched it and the reply says `opens`.
@@ -13154,6 +13167,29 @@ The entry result is `{"result":"accepted"}` or
 | `recovery_incomplete` | `incomplete`: the recovery copy lacks a key; other words will not help. |
 | `recovery_unreachable` | `unreachable`: Backup and Restore could not reach the service it needs. |
 | `recovery_unavailable` | The try was replaced, timed out, or could not establish an answer. |
+
+With `run`, `ck-claustrum restore-key --stdin --run <run>` enters a second
+key. The run must be active, the accepted account key must be bound to it,
+and the vault must have refused a step of that run with `recovery_key_earlier`.
+Otherwise the answer is `recovery_unavailable`. Undecodable words get
+`recovery_key_wrong`; a different ID gets `recovery_other_key` with the
+`needs_key_id` the vault expects. If the ID is unknown, the vault accepts any
+decodable key and tries it in its own step. This key is never sent to Backup
+and Restore or used in place of the account key for any other purpose. The
+vault forgets both keys together.
+
+`ck-claustrum restore-key --skip --run <run>` calls `recovery.restore_key_skip`,
+a `Mutate` operation with the same route admission and closed input
+`{"run":"<run>"}`. The flags `--skip` and `--stdin` cannot be used together.
+The service must freshly confirm the active run for the same account, computer
+and plan as the earlier refusal. If the vault no longer remembers that refusal,
+run the step again. If items were already placed, the step can't be skipped.
+These refusals return `recovery_unavailable`. A skip returns `{"result":"accepted"}`
+and lets the other parts of the restore continue. Both commands keep the same
+stdout and exit-code rules as `--stdin`: 0 for accepted, 1 for refused, 2 for
+invalid arguments. The first use of the earlier key and a skip each record
+`restore_key_served` with the public key ID (when known) and the use (`earlier`
+or `skip`). Repeating the same use or skip adds no row.
 
 `recovery.restore_key` is a `Query` for the attested `own` principal
 `reserved:engram` only, with the same bearer refusals as `recovery.derived_key`.
@@ -13199,8 +13235,9 @@ recovery words, or key bytes.
 The account-token audience `cortexkit-engram:restore` is reserved for
 `reserved:engram`. It uses the `account_token` grant and a 900-second lifetime.
 A Backup and Restore declaration naming this audience requires vault 0.11.0
-or later. See [restore-key-v1](../crates/credentials-module/tests/fixtures/restore-key-v1/)
-and [restore-key-stdin-v1.1](../crates/credentials-module/tests/fixtures/restore-key-stdin-v1.1/)
+or later. See [restore-key-v1](../crates/credentials-module/tests/fixtures/restore-key-v1/),
+[restore-key-stdin-v1.1](../crates/credentials-module/tests/fixtures/restore-key-stdin-v1.1/),
+and [restore-key-earlier-v1](../crates/credentials-module/tests/fixtures/restore-key-earlier-v1/)
 for recorded boundary examples.
 
 ### Fleet recovery key fingerprints

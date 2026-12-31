@@ -1,8 +1,39 @@
 //! Arguments for the supervisor connection and the vault key source.
 
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
+
+use credentials_core::recovery::restore_context::RestoreRunId;
 
 use super::{refuse_launch, ModuleError};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RestoreKeyArgs<'a> {
+    Stdin { run: Option<&'a str> },
+    Skip { run: &'a str },
+}
+
+pub(super) fn restore_key_args(args: &[OsString]) -> Option<RestoreKeyArgs<'_>> {
+    let mut args = args.iter();
+    let mut skip = None;
+    let mut run = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str()? {
+            mode @ ("--stdin" | "--skip") if skip.is_none() => skip = Some(mode == "--skip"),
+            "--run" if run.is_none() => {
+                let id = args.next()?.to_str()?;
+                if id.starts_with('-') || RestoreRunId::new(id).is_err() {
+                    return None;
+                }
+                run = Some(id);
+            }
+            _ => return None,
+        }
+    }
+    match skip? {
+        false => Some(RestoreKeyArgs::Stdin { run }),
+        true => Some(RestoreKeyArgs::Skip { run: run? }),
+    }
+}
 
 /// The key file that `--key-path` names.
 pub(super) fn key_path_from_args(

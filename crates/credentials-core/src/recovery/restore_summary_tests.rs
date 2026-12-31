@@ -400,3 +400,38 @@ fn restore_summary_codec_refuses_illegal_combinations_and_inconsistent_totals() 
         Err(RestoreSummaryError)
     );
 }
+#[test]
+fn restore_skip_has_a_distinct_tag_that_the_v2_reader_refuses() {
+    // The old reader accepted exactly tag 2 before it read any counts. Pin both
+    // forms so a future encoder cannot turn a skip into an empty v2 placement.
+    let mut empty_v2 = [0; 539];
+    empty_v2[0] = 2;
+    let placed = RestoreSummary::decode_receipt_summary(&empty_v2).unwrap();
+    assert!(placed.skipped().is_none());
+    assert_eq!(placed.encode_receipt_summary(), empty_v2);
+
+    for (id, fixed_bytes) in [
+        (None, b"\x03".as_slice()),
+        (
+            Some("0123456789abcdef0123456789abcdef"),
+            b"\x030123456789abcdef0123456789abcdef".as_slice(),
+        ),
+    ] {
+        let summary = RestoreSummary::skip_earlier_key(id).unwrap();
+        let encoded = summary.encode_receipt_summary();
+        assert_eq!(encoded, fixed_bytes);
+        assert_ne!(
+            encoded.first(),
+            Some(&2),
+            "the v2 reader rejects any other first byte"
+        );
+        let replay = RestoreSummary::decode_receipt_summary(fixed_bytes).unwrap();
+        assert_eq!(replay.skipped().unwrap().needs_key_id(), id);
+    }
+    for invalid in [
+        b"\x030123456789abcdef0123456789abcde".as_slice(),
+        b"\x030123456789ABCDEF0123456789abcdef".as_slice(),
+    ] {
+        assert!(RestoreSummary::decode_receipt_summary(invalid).is_err());
+    }
+}

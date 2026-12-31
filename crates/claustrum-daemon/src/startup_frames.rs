@@ -381,17 +381,26 @@ impl LockedFrames<'_> {
                     &frame.body,
                     crate::restore_key_route::ENTER,
                 ) {
-                    drop(credentials_core::secret::SecretBytes::new(std::mem::take(
-                        &mut frame.body,
-                    )));
-                    let body = if route.restore_entry {
-                        wrap_result(
-                            crate::restore_key_route::EntryAnswer::refused("vault_locked").body(),
-                        )
-                    } else {
-                        crate::uniform_not_found()
-                    };
+                    let raw =
+                        credentials_core::secret::SecretBytes::new(std::mem::take(&mut frame.body));
+                    let body = crate::restore_key_route::locked_entry(
+                        raw.expose(),
+                        route.restore_entry,
+                        false,
+                    );
                     route_result_frame(header, body)?
+                } else if crate::restore_key_route::names_request(
+                    &frame.body,
+                    crate::restore_key_route::SKIP,
+                ) {
+                    route_result_frame(
+                        header,
+                        crate::restore_key_route::locked_entry(
+                            &frame.body,
+                            route.restore_entry,
+                            true,
+                        ),
+                    )?
                 } else if crate::restore_key_route::names_request(
                     &frame.body,
                     crate::restore_key_route::FETCH,

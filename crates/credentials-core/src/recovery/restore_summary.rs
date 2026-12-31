@@ -169,6 +169,19 @@ pub struct RestoreSummary {
     counts: Counts,
     entries: Vec<RestoreSummaryEntry>,
     omitted: u64,
+    skipped: Option<RestoreSkipped>,
+}
+
+/// A run declined before any items were read. The earlier key may not be identifiable.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RestoreSkipped {
+    needs_key_id: Option<String>,
+}
+
+impl RestoreSkipped {
+    pub fn needs_key_id(&self) -> Option<&str> {
+        self.needs_key_id.as_deref()
+    }
 }
 
 /// Counts for the restore preview and the tasks left after a successful import.
@@ -183,6 +196,26 @@ pub struct RestoreTotals {
 }
 
 impl RestoreSummary {
+    pub(crate) fn skip_earlier_key(
+        needs_key_id: Option<&str>,
+    ) -> Result<Self, RestoreSummaryError> {
+        if needs_key_id.is_some_and(|id| !crate::federation::is_lower_hex_16_bytes(id)) {
+            return Err(RestoreSummaryError);
+        }
+        Ok(Self {
+            counts: Counts::default(),
+            entries: Vec::new(),
+            omitted: 0,
+            skipped: Some(RestoreSkipped {
+                needs_key_id: needs_key_id.map(str::to_owned),
+            }),
+        })
+    }
+
+    pub fn skipped(&self) -> Option<&RestoreSkipped> {
+        self.skipped.as_ref()
+    }
+
     pub fn totals(&self) -> RestoreTotals {
         use RestoreOutcome::*;
         use RestoreReason::*;
@@ -410,6 +443,7 @@ impl RestoreSummaryBuilder {
             counts: self.counts,
             entries: self.entries,
             omitted: 0,
+            skipped: None,
         };
         let (table_counts, listable) = summary.tally()?;
         summary.omitted = listable

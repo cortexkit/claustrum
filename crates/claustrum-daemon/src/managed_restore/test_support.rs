@@ -2,10 +2,11 @@ use std::{
     cell::RefCell,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Weak},
 };
 
 use cortexkit_restore::{
-    answer::{read_lines, AnswerResult, CountRow},
+    answer::{read_lines, Answer, AnswerResult, CountRow},
     call::Call,
     folder::{Computer, FolderEntry, Handoff, DOCUMENT_NAME},
     manifest::How,
@@ -16,7 +17,7 @@ use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     record::{CredentialKind, VaultRecord},
-    recovery::{seal_wrap_file, RecoveryKey},
+    recovery::{seal_wrap_file, RecoveryChange, RecoveryChangeActor, RecoveryKey},
     store::{EncryptedStore, RestoreMode, RestoreReport},
     test_support::{open_ready_sqlite, TestTempDir},
     MasterKey,
@@ -37,13 +38,14 @@ use super::{
         SIGNED_PAYLOADS_ENTRY, STORE_ENTRY,
     },
     scratch::with_verified_copy,
+    serve::{self, Service, Vault},
     step::VerifiedStep,
     working_source::WorkingSource,
 };
 
 pub(super) const RUN: &str = "rr_9da95001c17845e88500869270afb3ab";
-pub(super) const MACHINE: &str = "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b";
-pub(super) const ACCOUNT: &str = "synthetic-restore-account";
+pub(crate) const MACHINE: &str = "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b";
+pub(crate) const ACCOUNT: &str = "synthetic-restore-account";
 pub(super) const NAMESPACE: &str = "synthetic-restore-namespace";
 pub(super) const BACKUP_DEVICE: &str = "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d";
 pub(super) const MANIFEST_ID: &str = "acacacacacacacacacacacacacacacac";
@@ -242,6 +244,160 @@ pub(super) struct Fixture {
     entries: Vec<FolderEntry>,
     recovery_key: Option<RecoveryKey>,
     pub(super) live: TestDestination,
+}
+
+pub(crate) struct EarlierFixture(Fixture);
+
+#[test]
+fn restore_earlier_key_id_only_comes_from_the_verified_copy() {
+    use super::check::{run_keyed, StepKey};
+    use super::serve::Material;
+    use credentials_core::recovery::recovery_key_id;
+
+    let earlier_key = EarlierFixture::source_key();
+    let fixture = EarlierFixture::new(Some(&earlier_key)).0;
+    let database = fixture.database.clone();
+    let (outcome, events) = with_copy_verified_observer(
+        move || {
+            let conn = Connection::open(database).unwrap();
+            assert_eq!(
+                conn.execute(
+                    "UPDATE audit_log SET payload_hash = ?1 WHERE op = 'recovery_key_created'",
+                    ["ee".repeat(16)],
+                )
+                .unwrap(),
+                1
+            );
+        },
+        || {
+            run_keyed(
+                &fixture.call(Phase::Check),
+                &fixture.live.destination(),
+                &selection(),
+                Some(&serde_json::to_vec(&fixture.reply(Phase::Check, &fixture.live)).unwrap()),
+                Some(&fixture.scratch),
+                StepKey::Route(Box::new(|| {
+                    Ok(Some(Material {
+                        key: RecoveryKey::new([42; 32]),
+                        earlier: None,
+                        device: BACKUP_DEVICE.into(),
+                        manifest_id: MANIFEST_ID.into(),
+                        commit_hash: COMMIT_HASH.into(),
+                    }))
+                })),
+                None,
+            )
+            .unwrap()
+        },
+    );
+    assert_eq!(events, [RestoreEvent::CopyVerified]);
+    assert_eq!(outcome.answer.code, "recovery_key_earlier");
+    assert_eq!(
+        outcome.earlier.unwrap().needs_key_id,
+        Some(recovery_key_id(&earlier_key))
+    );
+}
+
+impl EarlierFixture {
+    pub(crate) fn new(listed: Option<&RecoveryKey>) -> Self {
+        Self(Fixture::with_seed(false, |store| {
+            seed_one_credential(store);
+            if let Some(key) = listed {
+                store
+                    .stage_recovery_key(RecoveryChange::Created, key)
+                    .unwrap();
+                store
+                    .confirm_recovery_key(RecoveryChangeActor::Vault)
+                    .unwrap();
+            }
+        }))
+    }
+
+    pub(crate) fn source_key() -> RecoveryKey {
+        RecoveryKey::new([63; 32])
+    }
+
+    pub(crate) fn store(&self) -> Weak<EncryptedStore> {
+        Arc::downgrade(&self.0.live.store)
+    }
+
+    pub(crate) fn inspect(&self) -> Connection {
+        self.0.inspect_destination()
+    }
+
+    pub(crate) fn reply(&self, phase: Phase) -> RestoreRunReply {
+        let mut reply = self.0.reply(phase, &self.0.live);
+        reply.step.as_mut().unwrap().undo = Some(self.0.scratch.clone());
+        reply
+    }
+
+    pub(crate) async fn step(
+        &self,
+        routes: &Arc<crate::RouteEpochs>,
+        reply: RestoreRunReply,
+    ) -> (Call, Answer) {
+        struct Reply(Vec<u8>);
+        #[async_trait::async_trait]
+        impl Service for Reply {
+            async fn ask(&self, _: &str) -> Option<Vec<u8>> {
+                Some(self.0.clone())
+            }
+        }
+        let mut call = self.0.call(reply.step.as_ref().unwrap().phase);
+        call.run = Some(reply.run.clone());
+        let vault = Vault {
+            store: self.0.live.share_store(),
+            descriptor: self.0.live.descriptor().clone(),
+            machine_id: MACHINE.into(),
+            account_id: ACCOUNT.into(),
+        };
+        let key_routes = Arc::clone(routes);
+        let answer = serve::run(
+            routes.restore_keys().steps(),
+            vault,
+            call.clone(),
+            Arc::new(Reply(serde_json::to_vec(&reply).unwrap())),
+            move |run, reply| {
+                crate::restore_key_route::material_for_step(
+                    key_routes.restore_keys(),
+                    ACCOUNT,
+                    run,
+                    reply,
+                )
+                .map_err(|()| super::refusal::Refusal::binding_changed())
+            },
+        )
+        .await
+        .unwrap();
+        (call, answer)
+    }
+
+    pub(crate) fn reopen(&mut self, remove_source: bool) {
+        if remove_source {
+            self.0.remove_copy_inputs();
+        }
+        let live = std::mem::replace(&mut self.0.live, TestDestination::new("temporary"));
+        let TestDestination {
+            store,
+            descriptor,
+            root,
+        } = live;
+        assert_eq!(
+            Arc::strong_count(&store),
+            1,
+            "close the original store before reopening it"
+        );
+        drop(store);
+        let sqlite = open_ready_sqlite(&descriptor).unwrap();
+        let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([37; 32]))
+            .unwrap()
+            .into();
+        self.0.live = TestDestination {
+            store,
+            descriptor,
+            root,
+        };
+    }
 }
 
 impl Fixture {

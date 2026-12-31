@@ -1634,12 +1634,17 @@ async fn build_surface(
         .with_fleet_record_machine(ack.machine_id.as_deref())
         .with_refresh_adapter_names(adapter_names)
         .with_recovery_health_details(heal_detail, no_recovery_key);
-    recovery_lock_route::settle_at_start(&surface, data_dir).map_err(|error| match error {
-        credentials_core::recovery::lock_row::RecoveryLockError::Store(error) => {
-            startup_frames::store_error("settle recovery lock", error)
+    match recovery_lock_route::settle_at_start(&surface, data_dir) {
+        Err(credentials_core::recovery::lock_row::RecoveryLockError::Store(error)) => {
+            return Err(startup_frames::store_error("settle recovery lock", error));
         }
-        _ => ModuleError::Message(format!("settle recovery lock: {error}")),
-    })?;
+        // Without this file the backup may not open, but people still need their vault.
+        // Every later call from Backup and Restore tries the repair again.
+        Err(error) => {
+            tracing::warn!(target: "claustrum.recovery", "{error} at start; trying again later");
+        }
+        Ok(()) => {}
+    }
     surface.note_earlier_recovery_key(&resolver_config.data_dir);
     // Before any request is served: a vault from another computer still has that computer's
     // sudo passwords, and they must not answer here.

@@ -679,6 +679,42 @@ async fn lock_sync_startup_drops_the_old_account_before_repairing_after_rotation
 }
 
 #[tokio::test]
+async fn a_lock_file_that_cannot_be_repaired_does_not_keep_the_vault_from_starting() {
+    let vault = Vault::new("lock-sync-unrepairable");
+    let key = RecoveryKey::new([0x42; 32]);
+    vault.keep(&key);
+    vault.sign_in(LOCK_ACCOUNT);
+    let call = || lock_params(LOCK_ACCOUNT, vec![lock_entry(LOCK_ACCOUNT, &key)]);
+    let mut daemon = vault.start().await;
+    let engram = daemon.engram().await;
+    assert_eq!(
+        daemon.sync_lock(engram, call()).await["result"]["state"],
+        "covered"
+    );
+    daemon.finish().await;
+    // No file can be renamed over a folder that isn't empty.
+    let path = vault.lock_path();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("in-the-way"), b"").unwrap();
+
+    let mut daemon = vault.start().await;
+    let engram = daemon.engram().await;
+    assert_refusal(
+        daemon.sync_lock(engram, call()).await,
+        "store_error",
+        "transient",
+    );
+    fs::remove_dir_all(&path).unwrap();
+    assert_eq!(
+        daemon.sync_lock(engram, call()).await["result"]["state"],
+        "covered"
+    );
+    assert!(path.is_file());
+    daemon.finish().await;
+}
+
+#[tokio::test]
 async fn lock_sync_keeps_an_unused_vault_without_a_lock_and_waits_for_an_unloaded_roster() {
     let vault = Vault::new("lock-sync-no-backup");
     vault.sign_in(LOCK_ACCOUNT);

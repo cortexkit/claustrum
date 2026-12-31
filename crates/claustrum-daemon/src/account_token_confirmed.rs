@@ -1,6 +1,7 @@
 //! Request-owned exchange for the token that can turn on account backup.
 
 use super::{backup_caller_admitted, grant_error, AccountTokenParams, ReadError, ReadSurface};
+use crate::read_surface::ScopedGrantCheck;
 use crate::{
     account_token_mint::{
         candidate, mint, observe_refusal, redeem_challenge, request_challenge, verify_machine_key,
@@ -208,6 +209,7 @@ async fn authorize(
                                 None,
                                 BACKUP_ENABLE_AUDIENCE,
                                 GrantOperation::AccountToken,
+                                ScopedGrantCheck::Use,
                             )
                             .map(|auth| auth.principal.1)
                     })

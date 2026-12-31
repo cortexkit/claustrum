@@ -82,6 +82,15 @@ struct CredentialSnapshot {
     envelope: Vec<u8>,
 }
 
+/// A read-only observation of a credential row, before checking the caller's grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnRecordLife {
+    Active,
+    Retired,
+    Unreadable,
+    NotGettable,
+}
+
 // Operator public-key reads must not quarantine a broken record. Open it
 // without going through the consumer read path, which can write on failure.
 pub(super) fn open_credential_read_only(
@@ -2074,6 +2083,71 @@ impl EncryptedStore {
         let corrupt = || StoreOpError::Corrupt("unusable Ed25519 signing key".into());
         let pem = std::str::from_utf8(record.payload.expose()).map_err(|_| corrupt())?;
         crate::signing::public_key_ed25519(pem).map_err(|_| corrupt())
+    }
+
+    /// Observe local and remote rows in one snapshot, without refreshing or quarantining.
+    pub fn own_record_life(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<OwnRecordLife>, StoreOpError> {
+        let row = self.store.with_read(|conn| {
+            conn.query_row(
+                "SELECT last_home_state, NULL, NULL FROM remote_records WHERE credential_id = ?1 \
+                 UNION ALL \
+                 SELECT state, record_version, envelope FROM credentials WHERE credential_id = ?1",
+                [credential_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<Vec<u8>>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+        })?;
+        let Some((state, version, envelope)) = row else {
+            return Ok(None);
+        };
+        let state = RecordState::from_str(&state);
+        Ok(Some(match (version, envelope) {
+            (Some(version), Some(envelope)) => {
+                self.local_own_record_life(credential_id, state, version, &envelope)
+            }
+            // Copies have no local envelope. Classify the last authoritative home state.
+            (None, None) if state == RecordState::Active => OwnRecordLife::Active,
+            (None, None) => OwnRecordLife::Unreadable,
+            _ => return Err(StoreOpError::Store("incomplete credential row".into())),
+        }))
+    }
+
+    fn local_own_record_life(
+        &self,
+        credential_id: &str,
+        state: RecordState,
+        version: i64,
+        envelope: &[u8],
+    ) -> OwnRecordLife {
+        // The sealed kind, not the label, decides whether the vault ever serves the value.
+        let Ok(plaintext) = open_credential_read_only(&self.key, credential_id, version, envelope)
+            .map(crate::secret::Secret::new)
+        else {
+            return OwnRecordLife::Unreadable;
+        };
+        let Ok(record) = VaultRecord::decode(plaintext.expose()) else {
+            return OwnRecordLife::Unreadable;
+        };
+        if !record.kind.payload_gettable() {
+            return OwnRecordLife::NotGettable;
+        }
+        if record.payload.expose().is_empty() {
+            return OwnRecordLife::Unreadable;
+        }
+        match state {
+            RecordState::Corrupt | RecordState::NeedsReauth => OwnRecordLife::Unreadable,
+            RecordState::Retired => OwnRecordLife::Retired,
+            RecordState::Active => OwnRecordLife::Active,
+        }
     }
 
     /// Read and decrypt a record. Fails closed: a quarantined (`corrupt`) row is

@@ -74,6 +74,8 @@ use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
 mod account_token;
 #[path = "copilot_usage.rs"]
 pub(super) mod copilot_usage;
+#[path = "own_record_state.rs"]
+pub(super) mod own_record_state;
 #[path = "token_key_read.rs"]
 mod token_key_read;
 pub use account_token::AccountTokenParams;
@@ -3217,6 +3219,13 @@ struct ScopedAuthorization {
     settings_read: Option<credentials_core::store::SettingsReadPin>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopedGrantCheck {
+    Use,
+    UseExisting,
+    Inspect,
+}
+
 impl<'a> From<SignAuthorization<'a>> for KeyAddress<'a> {
     fn from(value: SignAuthorization<'a>) -> Self {
         match value {
@@ -3826,6 +3835,7 @@ impl ReadSurface {
             params.enrollment_token.as_deref(),
             &params.credential_id,
             GrantOperation::Seal,
+            ScopedGrantCheck::Use,
         ) {
             Ok(resolved) => resolved,
             Err(ReadError::GrantRevocationsPending) => {
@@ -4282,7 +4292,13 @@ impl ReadSurface {
             ));
         }
         let (kind, id) = self
-            .authorize_scoped_as(caller, None, &params.id, GrantOperation::Deposit)
+            .authorize_scoped_as(
+                caller,
+                None,
+                &params.id,
+                GrantOperation::Deposit,
+                ScopedGrantCheck::Use,
+            )
             .map_err(|code| match code {
                 ReadError::StoreError => DepositCookieError::StoreError,
                 ReadError::GrantRevocationsPending => DepositCookieError::GrantRevocationsPending,
@@ -4451,7 +4467,7 @@ impl ReadSurface {
                     credential_id,
                     operation,
                     usage,
-                    false,
+                    ScopedGrantCheck::Use,
                 )?;
                 if resolved_principal.settings_read.is_some() {
                     // A settings-only grant covers API keys, which have no public half.
@@ -4489,6 +4505,7 @@ impl ReadSurface {
         enrollment_token: Option<&str>,
         credential_id: &str,
         operation: GrantOperation,
+        check: ScopedGrantCheck,
     ) -> Result<ScopedAuthorization, ReadError> {
         self.authorize_scoped_for(
             caller,
@@ -4496,7 +4513,7 @@ impl ReadSurface {
             credential_id,
             operation,
             TransferKeyUse::Ordinary,
-            false,
+            check,
         )
     }
 
@@ -4510,7 +4527,7 @@ impl ReadSurface {
         credential_id: &str,
         operation: GrantOperation,
         usage: TransferKeyUse,
-        require_record: bool,
+        check: ScopedGrantCheck,
     ) -> Result<ScopedAuthorization, ReadError> {
         if credentials_core::store::is_github_app_companion_id(credential_id) {
             return Err(ReadError::NotFound);
@@ -4552,6 +4569,10 @@ impl ReadSurface {
         };
 
         let record_refusal = |refusal| {
+            // Checking a record's state must not record a credential read or refusal.
+            if check == ScopedGrantCheck::Inspect {
+                return;
+            }
             self.record_scoped_refusal(
                 principal,
                 if operation == GrantOperation::Deposit {
@@ -4584,7 +4605,7 @@ impl ReadSurface {
         if coverage.revocations_pending {
             return Err(ReadError::GrantRevocationsPending);
         }
-        if require_record && coverage.covered && !coverage.id_exists {
+        if check == ScopedGrantCheck::UseExisting && coverage.covered && !coverage.id_exists {
             return Err(deny(ScopedReadRefusal::NotFound));
         }
         let settings_read = coverage.settings_read.take();
@@ -4609,7 +4630,8 @@ impl ReadSurface {
         // barrier is armed, account tokens record first use at authorized handoff.
         let defer_account_token = operation == GrantOperation::AccountToken
             && self.store().grant_revoke_barrier().is_armed();
-        if !defer_account_token
+        if check != ScopedGrantCheck::Inspect
+            && !defer_account_token
             && !matches!(operation, GrantOperation::Deposit | GrantOperation::Sign)
         {
             let _ = self.engine.store().record_scoped_first_use(
@@ -4841,6 +4863,7 @@ impl ReadSurface {
                 params.enrollment_token.as_deref(),
                 &record.credential_id,
                 GrantOperation::Read,
+                ScopedGrantCheck::Use,
             ) {
                 Ok(authorization) if authorization.settings_read.is_none() => {
                     return crate::federation::remote_read::status_body(&record, fenced_out);
@@ -4907,6 +4930,7 @@ impl ReadSurface {
             params.enrollment_token.as_deref(),
             &record.credential_id,
             GrantOperation::Read,
+            ScopedGrantCheck::Use,
         ) {
             Ok(authorization) if authorization.settings_read.is_none() => authorization.principal,
             Ok(_) => return local(Err(ReadError::NotFound)),
@@ -4943,7 +4967,7 @@ impl ReadSurface {
             &params.credential_id,
             GrantOperation::Read,
             TransferKeyUse::Ordinary,
-            true,
+            ScopedGrantCheck::UseExisting,
         )?;
         if let Some(pin) = &authorization.settings_read {
             self.require_settings_record(&params.credential_id, pin)?;
@@ -4996,6 +5020,7 @@ impl ReadSurface {
                 params.enrollment_token.as_deref(),
                 &params.credential_id,
                 GrantOperation::Read,
+                ScopedGrantCheck::Use,
             )
         };
         let incarnation = self
@@ -5296,6 +5321,7 @@ impl ReadSurface {
                         params.enrollment_token.as_deref(),
                         credential_id,
                         GrantOperation::Read,
+                        ScopedGrantCheck::Use,
                     )?;
                     (
                         credential_id.clone(),
@@ -5627,7 +5653,7 @@ impl ReadSurface {
                         credential_id,
                         GrantOperation::Read,
                         TransferKeyUse::AnnounceVersion,
-                        false,
+                        ScopedGrantCheck::Use,
                     ) {
                         Ok(authorization) => authorization,
                         Err(code) => {

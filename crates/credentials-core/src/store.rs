@@ -112,6 +112,7 @@ mod credentials;
 pub use charge_basis_store::{
     charge_basis_inventory_read_only, CatalogCopyStamp, ChargeBasisInventory,
 };
+pub use credentials::OwnRecordLife;
 const CHARGE_BASIS_SCHEMA_VERSION: u32 = 71;
 const CHARGE_ALLOWANCE_SCHEMA_VERSION: u32 = 75;
 const THIS_COMPUTER_ONLY_SCHEMA_VERSION: u32 = 76;

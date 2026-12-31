@@ -111,6 +111,7 @@ pub(super) fn manifest(
             "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
             copilot_usage::CAPABILITY.to_owned(),
+            own_record_state::CAPABILITY.to_owned(),
             // `manifest.propose_bindings` takes lists of up to 1,000 repositories.
             "bot-binding-proposals-1000/v1".to_owned(),
             "bot-group-proposals/v1".to_owned(),
@@ -558,6 +559,11 @@ pub(super) fn manifest(
             ManagementOperation {
                 name: OP_GET_SCOPED.to_string(),
                 description: Some("Return one allowed sign-in or key to a module or plugin, excluding private signing keys.".to_string()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
+                name: own_record_state::OP.to_string(),
+                description: Some("Check whether a key named by this module is present and readable, without returning it.".into()),
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {

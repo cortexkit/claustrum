@@ -1,4 +1,4 @@
-use super::{map_store_error, ErrorBody, ReadError, ReadSurface};
+use super::{map_store_error, ErrorBody, ReadError, ReadSurface, ScopedGrantCheck};
 use crate::federation::ingress::ScopedCaller;
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::store::{
@@ -102,6 +102,7 @@ impl ReadSurface {
                 token.as_deref(),
                 &credential_id,
                 GrantOperation::Read,
+                ScopedGrantCheck::Use,
             )?;
             #[cfg(test)]
             surface.run_incarnation_hook("admitted");

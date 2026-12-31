@@ -205,6 +205,7 @@ use module_manifest::manifest;
 mod usage_forwarder;
 mod wall_deadline;
 use read_surface::copilot_usage;
+use read_surface::own_record_state;
 use read_surface::{
     DepositCookieParams, EnrollPollParams, EnrollProposeParams, EnrollRotateParams, GetManyParams,
     GetParams, GetScopedParams, ListScopedParams, PublicKeyParams, ReadSurface,
@@ -2542,6 +2543,17 @@ async fn dispatch_request(
         return approver_key::serve(op, decoded, writer, surface, admin, bind, routes).await;
     }
     let method = decoded.body.as_ref().ok();
+    if let Some(request) = method.filter(|request| request.method == own_record_state::OP) {
+        return own_record_state::serve(
+            writer,
+            header,
+            surface,
+            caller,
+            &request.params,
+            decoded.grant_deadline,
+        )
+        .await;
+    }
     if let Some((request, body)) = method
         .filter(|r| transfer_peer::is_op(&r.method))
         .zip(decoded.strict_body.as_deref())
@@ -4463,6 +4475,9 @@ mod tests {
     mod module_secret_tests {
         include!("module_secret_tests.rs");
     }
+    mod own_record_state_tests {
+        include!("own_record_state_tests.rs");
+    }
     mod restore_step_tests {
         include!("restore_step_tests.rs");
     }
@@ -4789,6 +4804,7 @@ mod tests {
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
                 "copilot-usage/v1",
+                "own-record-state/v1",
                 "bot-binding-proposals-1000/v1",
                 "bot-group-proposals/v1",
                 "flow-install-grants/v1",
@@ -5253,6 +5269,10 @@ mod tests {
                 "Mark permission changes as caught up",
             ),
             ("credential.get_scoped", "Read an allowed sign-in or key"),
+            (
+                "credential.own_record_state",
+                "Check the state of a module's own key",
+            ),
             (
                 "credential.copilot_usage",
                 "Read GitHub Copilot usage limits",

@@ -1414,6 +1414,10 @@ async fn the_catalogue_kinds_hold_and_the_member_route_serves_only_the_secret_op
         Some(OpKind::Query)
     );
     assert_eq!(catalogue_kind("manage.remove"), Some(OpKind::Mutate));
+    assert_eq!(
+        catalogue_kind("credential.own_record_state"),
+        Some(OpKind::Query)
+    );
     assert_eq!(catalogue_kind(OP_REMOTE_TOKEN), Some(OpKind::Query));
     assert_eq!(catalogue_kind(OP_TRANSFER_DELIVER), Some(OpKind::Mutate));
     assert_eq!(catalogue_kind("secret.use"), Some(OpKind::Mutate));

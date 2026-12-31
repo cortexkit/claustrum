@@ -303,13 +303,31 @@ pub fn prepare_ed25519<'a>(
     key_pem: &str,
     payload: &'a [u8],
 ) -> Result<PreparedEd25519Signature<'a>, SignError> {
+    prepare_ed25519_with(payload, || parse_pkcs8_pem(key_pem))
+}
+
+/// Prepare an Ed25519 signer from a seed derived in memory rather than loaded from a file.
+pub(crate) fn prepare_ed25519_from_seed<'a>(
+    seed: &crate::secret::Secret<[u8; 32]>,
+    payload: &'a [u8],
+) -> Result<PreparedEd25519Signature<'a>, SignError> {
+    prepare_ed25519_with(payload, || {
+        Ed25519KeyPair::from_seed_unchecked(seed.expose())
+            .map_err(|_| SignError::UnusableKey("unusable Ed25519 seed".into()))
+    })
+}
+
+fn prepare_ed25519_with(
+    payload: &[u8],
+    key_pair: impl FnOnce() -> Result<Ed25519KeyPair, SignError>,
+) -> Result<PreparedEd25519Signature<'_>, SignError> {
     if payload.len() > MAX_SIGN_PAYLOAD {
         return Err(SignError::TooLarge {
             len: payload.len(),
             cap: MAX_SIGN_PAYLOAD,
         });
     }
-    let kp = parse_pkcs8_pem(key_pem)?;
+    let kp = key_pair()?;
     let key_id = key_id_for_public(kp.public_key().as_ref());
     Ok(PreparedEd25519Signature {
         key: kp,
@@ -538,6 +556,19 @@ mod tests {
             sig.key_id, expect_id,
             "the parsed key must be RFC 8032's, not something that merely parsed"
         );
+    }
+
+    #[test]
+    fn a_derived_seed_uses_the_same_signer_as_pkcs8_pem() {
+        let seed = crate::secret::Secret::new([0x42; 32]);
+        let mut der = Zeroizing::new(hex_bytes("302e020100300506032b657004220420"));
+        der.extend_from_slice(seed.expose());
+        let pem = Zeroizing::new(pem_wrap(&der));
+        let payload = b"same seed, same signer";
+        let from_seed = prepare_ed25519_from_seed(&seed, payload).unwrap();
+        let from_pem = prepare_ed25519(pem.as_str(), payload).unwrap();
+        assert_eq!(from_seed.public_key(), from_pem.public_key());
+        assert_eq!(from_seed.sign_b64url(), from_pem.sign_b64url());
     }
 
     /// A v2 key whose embedded public half disagrees with its private half is REFUSED.

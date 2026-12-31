@@ -60,8 +60,15 @@ crates/credentials-core/src/fleet.rs ck-fleet-epoch-store/v1 ck-fleet-epoch-stor
 crates/credentials-core/src/fleet.rs ck-fleet-epoch-wrap/v1 ck-fleet-epoch-wrap/v1
 crates/credentials-core/src/kem.rs cortexkit/claustrum/hub-logins/v1 cortexkit/claustrum/hub-logins/v1
 crates/credentials-core/src/recovery/derive.rs claustrum/master-key-wrap/v1 claustrum/master-key-wrap/v1
+crates/credentials-core/src/recovery/derive.rs claustrum/recovery-lock-ml-kem-768/v1 claustrum/recovery-lock-ml-kem-768/v1
+crates/credentials-core/src/recovery/derive.rs claustrum/recovery-lock-sign/v1 claustrum/recovery-lock-sign/v1
+crates/credentials-core/src/recovery/derive.rs claustrum/recovery-lock-x25519/v1 claustrum/recovery-lock-x25519/v1
 crates/credentials-core/src/recovery/derive.rs engram/recovery-copy/v1 engram/recovery-copy/v1
 crates/credentials-core/src/recovery/export_file.rs ck-recovery-export/v1\n ck-recovery-export/v1\n
+crates/credentials-core/src/recovery/lock_entry.rs claustrum/recovery-lock-halves/v1\0 claustrum/recovery-lock-halves/v1\0
+crates/credentials-core/src/recovery/lock_entry.rs claustrum/recovery-lock-next/v1\0 claustrum/recovery-lock-next/v1\0
+crates/credentials-core/src/recovery/lock_entry.rs claustrum/recovery-lock/v1\0 claustrum/recovery-lock/v1\0
+crates/credentials-core/src/recovery/lock_file.rs ck-recovery-lock-file/v1\n ck-recovery-lock-file/v1\n
 crates/credentials-core/src/recovery/restore_context.rs ck-vault-restore-receipt/v1 ck-vault-restore-receipt/v1
 crates/credentials-core/src/recovery/wrap_file.rs ck-recovery-wrap/v1\n ck-recovery-wrap/v1\n
 crates/credentials-core/src/recovery_transfer/request.rs ck-vault-recovery-ack/v1\0 ck-vault-recovery-ack/v1\0

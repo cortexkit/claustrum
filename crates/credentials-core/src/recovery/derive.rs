@@ -3,11 +3,15 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use crate::secret::Secret;
+use crate::sync_seal::{self, InvalidSeal, ML_KEM_SEED_LEN, X25519_LEN};
 
 use super::RecoveryKey;
 
 const MASTER_KEY_WRAP_INFO: &[u8] = b"claustrum/master-key-wrap/v1";
 const ENGRAM_RECOVERY_COPY_INFO: &[u8] = b"engram/recovery-copy/v1";
+const LOCK_X25519_INFO: &[u8] = b"claustrum/recovery-lock-x25519/v1";
+const LOCK_ML_KEM_INFO: &[u8] = b"claustrum/recovery-lock-ml-kem-768/v1";
+const LOCK_SIGN_INFO: &[u8] = b"claustrum/recovery-lock-sign/v1";
 
 /// Derive the key used to wrap the vault's master key.
 pub fn derive_wrap_key(key: &RecoveryKey) -> Secret<[u8; 32]> {
@@ -19,8 +23,27 @@ pub fn derive_engram_key(key: &RecoveryKey) -> Secret<[u8; 32]> {
     derive_key(key, ENGRAM_RECOVERY_COPY_INFO)
 }
 
-fn derive_key(key: &RecoveryKey, info: &[u8]) -> Secret<[u8; 32]> {
-    let mut output = Zeroizing::new([0; 32]);
+pub(super) fn derive_lock_x25519(key: &RecoveryKey) -> Secret<[u8; X25519_LEN]> {
+    derive_key(key, LOCK_X25519_INFO)
+}
+
+pub(super) fn derive_lock_ml_kem(key: &RecoveryKey) -> Secret<[u8; ML_KEM_SEED_LEN]> {
+    derive_key(key, LOCK_ML_KEM_INFO)
+}
+
+pub(super) fn derive_lock_sign(key: &RecoveryKey) -> Secret<[u8; 32]> {
+    derive_key(key, LOCK_SIGN_INFO)
+}
+
+pub(super) fn lock_private_key(key: &RecoveryKey) -> Result<sync_seal::PrivateKey, InvalidSeal> {
+    sync_seal::PrivateKey::from_seed(
+        derive_lock_x25519(key).expose(),
+        derive_lock_ml_kem(key).expose(),
+    )
+}
+
+fn derive_key<const N: usize>(key: &RecoveryKey, info: &[u8]) -> Secret<[u8; N]> {
+    let mut output = Zeroizing::new([0; N]);
     Hkdf::<Sha256>::new(None, key.expose())
         .expand(info, output.as_mut_slice())
         .expect("fixed recovery output lengths are within HKDF's limit");

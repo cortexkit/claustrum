@@ -9,6 +9,10 @@ mod derive;
 pub(crate) mod earlier_key;
 mod export_file;
 mod heal;
+pub mod lock_entry;
+pub mod lock_file;
+#[cfg(test)]
+mod lock_vectors_test;
 mod passkey_file;
 pub mod passkey_phone;
 pub mod recover;

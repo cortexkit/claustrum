@@ -787,7 +787,11 @@ fn complete_recover(
         }
         Ok(())
     };
-    if custody.current_matches && verified.confirmed_matches && !verified.pending_exists {
+    if custody.current_matches
+        && verified.confirmed_matches
+        && !verified.pending_exists
+        && verified.opened_with_own_wrap()
+    {
         if custody.is_scoped() {
             verified
                 .verify_scoped_current(&custody)
@@ -1878,7 +1882,7 @@ fn complete_create(
                     // Syncing the folder that holds the wrap can fail after the wrap is renamed.
                     // Only a conclusive read that the new key does not open the wrap
                     // makes the words disposable.
-                    match recovery::read_wrap_file(data_dir, store.key_id()) {
+                    match recovery::read_own_wrap_file(data_dir, store.key_id()) {
                         Ok(WrapRead::Absent | WrapRead::Invalid) => return Err(not_saved(error)),
                         Ok(WrapRead::Present(wrap)) if wrap.open(&key).is_err() => {
                             return Err(not_saved(error));

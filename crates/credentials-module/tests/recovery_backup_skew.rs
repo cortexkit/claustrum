@@ -10,7 +10,12 @@ use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     audit::AuditEntry,
     contract::{MODULE_ID, STORAGE_NAMESPACE},
-    recovery::{self, RecoveryChange, RecoveryKey},
+    recovery::{
+        self,
+        lock_entry::{LockEntry, VerifiedLockEntry},
+        lock_file::{seal_lock_file_with_id_for_test, write_lock_file},
+        RecoveryChange, RecoveryKey, WrapRead,
+    },
     resolver::{self, KeySource, ResolverConfig},
     secret::Secret,
     store::{read_audit_read_only, EncryptedStore},
@@ -266,6 +271,73 @@ fn assert_recovered(vault: &Vault, key: &RecoveryKey, adoption: Option<&str>, wa
     }
     vault.assert_status_key(key);
     vault.ok(&["verify-audit"]);
+}
+
+fn lock_entry(key: &RecoveryKey) -> VerifiedLockEntry {
+    let account = "01K00000000000000000000080";
+    LockEntry::build(account, key, None, None)
+        .unwrap()
+        .validate(account)
+        .unwrap()
+}
+
+#[test]
+fn recovery_lock_file_adopts_the_entered_words_with_or_without_an_older_wrap() {
+    let newer = RecoveryKey::new([42; 32]);
+    let vault = Vault::provisioned("lock-source");
+    let master = resolver::resolve(&vault.config(), None).unwrap();
+    let store = open_sqlite(&vault.descriptor()).unwrap();
+    write_lock_file(&vault.data, &lock_entry(&newer), &master).unwrap();
+    drop(store);
+
+    let before_create = vault.snapshot("lock-only");
+    let no_key = Vault::restore("lock-without-own", &before_create, &before_create);
+    assert_recovered(&no_key, &newer, Some("recovery_key_created"), false);
+
+    let older = vault.create(false);
+    let both = vault.snapshot("both-files");
+    let old = Vault::restore("lock-with-old-words", &both, &both);
+    assert_recovered(&old, &older, None, false);
+
+    let new = Vault::restore("lock-with-new-words", &both, &both);
+    assert_recovered(&new, &newer, Some("recovery_key_replaced"), false);
+
+    for recovered in [&no_key, &new] {
+        let WrapRead::Present(own) =
+            recovery::read_own_wrap_file(&recovered.data, master.key_id()).unwrap()
+        else {
+            panic!("recover did not publish an own wrap");
+        };
+        assert_eq!(own.open(&newer).unwrap().key_id(), master.key_id());
+        assert!(own.open(&older).is_err());
+        assert!(!recovered.data.join("recovery/earlier-key-counts").exists());
+    }
+}
+
+#[test]
+fn recovery_lock_file_with_a_wrong_recovery_id_is_stale_unless_the_own_wrap_opens() {
+    let vault = Vault::provisioned("stale-lock-source");
+    let words = vault.create(false);
+    let master = resolver::resolve(&vault.config(), None).unwrap();
+    let id = master.key_id().to_hex();
+    let snapshot = vault.snapshot("stale-lock");
+    let folder = snapshot.join("recovery");
+    fs::write(
+        folder.join(format!("master-key.{id}.locked")),
+        seal_lock_file_with_id_for_test(&lock_entry(&words), &master, [0; 16]).unwrap(),
+    )
+    .unwrap();
+
+    let covered = Vault::restore("stale-lock-with-wrap", &snapshot, &snapshot);
+    assert_recovered(&covered, &words, None, false);
+
+    fs::remove_file(folder.join(format!("master-key.{id}.wrapped"))).unwrap();
+    let stale = Vault::restore("stale-lock-without-wrap", &snapshot, &snapshot);
+    let before = stale.audit();
+    let refused = stale.enter_words(&["recover"], &words, 17);
+    assert_refusal(&refused, "recovery_wrap_stale");
+    assert_eq!(stale.audit(), before);
+    assert!(!stale.key_path.exists());
 }
 
 #[test]

@@ -5,9 +5,10 @@ use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     key::KeyId,
     recovery::{
-        has_pending_recovery_key, has_recovery_key, inject_wrap_file_fault, read_recovery_key,
-        read_wrap_file, write_wrap_file, RecoveryChange, RecoveryChangeActor, RecoveryHealError,
-        RecoveryKey, RecoveryRotationError, WrapFileFault, WrapRead,
+        has_pending_recovery_key, has_recovery_key, inject_wrap_file_fault, lock_entry::LockEntry,
+        lock_file::write_lock_file, read_own_wrap_file, read_recovery_key, write_wrap_file,
+        RecoveryChange, RecoveryChangeActor, RecoveryHealError, RecoveryKey, RecoveryRotationError,
+        WrapFileFault, WrapRead,
     },
     resolver::{self, KeySlot, KeySource, ResolverConfig},
     store::{EncryptedStore, AUDIT_KEY_SECRET_NAME},
@@ -114,7 +115,7 @@ impl Vault {
     }
 
     fn assert_wrap(&self, id: KeyId, key: &RecoveryKey) {
-        let WrapRead::Present(file) = read_wrap_file(&self.config.data_dir, id).unwrap() else {
+        let WrapRead::Present(file) = read_own_wrap_file(&self.config.data_dir, id).unwrap() else {
             panic!("expected a wrap for {id:?}");
         };
         assert_eq!(file.open(key).unwrap().key_id(), id);
@@ -197,6 +198,16 @@ fn rotation_reseals_the_kept_key_and_retains_only_the_two_relevant_wraps() {
     fs::write(&unrelated, b"unrelated").unwrap();
     let next = MasterKey::generate().unwrap();
     let next_id = next.key_id();
+    let account = "01K00000000000000000000080";
+    let lock = LockEntry::build(account, &kept, None, None)
+        .unwrap()
+        .validate(account)
+        .unwrap();
+    let lock_path =
+        |id: KeyId| unrelated.with_file_name(format!("master-key.{}.locked", id.to_hex()));
+    for key in [&stale, &master, &next] {
+        write_lock_file(&vault.config.data_dir, &lock, key).unwrap();
+    }
 
     let outcome = store
         .rotate_master_key_offline(&vault.config, next, unexpected_heal_error, || {
@@ -213,9 +224,12 @@ fn rotation_reseals_the_kept_key_and_retains_only_the_two_relevant_wraps() {
     assert_eq!(vault.slot(KeySlot::Next), None);
     assert_eq!(fs::read(vault.wrap_path(old_id)).unwrap(), old_wrap);
     assert!(!vault.wrap_path(stale.key_id()).exists());
+    assert!(!lock_path(stale.key_id()).exists());
+    assert!(lock_path(old_id).is_file());
+    assert!(lock_path(next_id).is_file());
     assert_eq!(fs::read(unrelated).unwrap(), b"unrelated");
 
-    let WrapRead::Present(new_wrap) = read_wrap_file(&vault.config.data_dir, next_id).unwrap()
+    let WrapRead::Present(new_wrap) = read_own_wrap_file(&vault.config.data_dir, next_id).unwrap()
     else {
         panic!("expected a wrap for the rotated key");
     };

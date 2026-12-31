@@ -695,8 +695,8 @@ mod tests {
         record::{CredentialKind, VaultRecord},
         recovery::{
             derive_engram_key, inject_wrap_file_fault, inject_wrap_file_fault_after,
-            overwrite_confirmed_recovery_envelope_for_test, read_status, read_words,
-            read_wrap_file, RecoveryHealError, WrapFileFault, WrapRead,
+            overwrite_confirmed_recovery_envelope_for_test, read_own_wrap_file, read_status,
+            read_words, RecoveryHealError, WrapFileFault, WrapRead,
         },
         test_support::TestTempDir,
         RefreshEngine,
@@ -1210,7 +1210,8 @@ mod tests {
     }
 
     fn assert_wrap_opens(rig: &Rig, key: &RecoveryKey) {
-        let WrapRead::Present(wrap) = read_wrap_file(rig.dir(), rig.store.key_id()).unwrap() else {
+        let WrapRead::Present(wrap) = read_own_wrap_file(rig.dir(), rig.store.key_id()).unwrap()
+        else {
             panic!("expected a current wrap");
         };
         assert!(wrap

@@ -3,8 +3,8 @@
 use super::{
     confirmed_recovery_key_matches, has_pending_recovery_key, has_recovery_key,
     read_pending_recovery_key, read_wrap_file, recovery_key_id, status::listed_key_id,
-    RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError, WrapFile,
-    WrapOpenError, WrapRead,
+    wrap_file::OpenedWith, write_wrap_file, RecoveryAudit, RecoveryChange, RecoveryChangeActor,
+    RecoveryFiles, RecoveryKey, RecoveryRowError, WrapOpenError, WrapRead,
 };
 use crate::{
     resolver::{
@@ -49,10 +49,10 @@ pub struct WrongRecoveryKey {
     pub listed: Option<String>,
 }
 
-/// A checked wrap and a store connection that cannot outlive the writer lease.
+/// Checked recovery files and a store connection that cannot outlive the writer lease.
 pub struct RecoveryPreflight {
     conn: Connection,
-    wrap: WrapFile,
+    wrap: RecoveryFiles,
     lease: StoreLease,
     data_dir: PathBuf,
 }
@@ -60,6 +60,7 @@ pub struct RecoveryPreflight {
 pub struct AuthenticatedRecovery {
     master_key: MasterKey,
     entered_key: RecoveryKey,
+    opened_with: OpenedWith,
     confirmed_exists: bool,
     pub confirmed_matches: bool,
     pub pending_exists: bool,
@@ -162,13 +163,16 @@ impl RecoveryPreflight {
     pub fn authenticate(self, key: RecoveryKey) -> Result<AuthenticatedRecovery, PreflightError> {
         use PreflightError::*;
 
-        let master_key = self.wrap.open(&key).map_err(|error| match error {
-            WrapOpenError::Authentication => WrongKey(WrongRecoveryKey {
-                entered: recovery_key_id(&key),
-                listed: listed_key_id(&self.conn),
-            }),
-            WrapOpenError::Stale => WrapStale,
-        })?;
+        let (master_key, opened_with) =
+            self.wrap
+                .open_with_source(&key)
+                .map_err(|error| match error {
+                    WrapOpenError::Authentication => WrongKey(WrongRecoveryKey {
+                        entered: recovery_key_id(&key),
+                        listed: listed_key_id(&self.conn),
+                    }),
+                    WrapOpenError::Stale => WrapStale,
+                })?;
         let conn = &self.conn;
         EncryptedStore::authenticate_audit_key_read_only(conn, &master_key)
             .map_err(|_| StoreUnreadable)?;
@@ -197,6 +201,7 @@ impl RecoveryPreflight {
         Ok(AuthenticatedRecovery {
             master_key,
             entered_key: key,
+            opened_with,
             confirmed_exists,
             confirmed_matches,
             pending_exists,
@@ -211,6 +216,12 @@ impl RecoveryPreflight {
 impl AuthenticatedRecovery {
     pub fn key_id(&self) -> KeyId {
         self.master_key.key_id()
+    }
+
+    /// Recovery through a lock file still needs to publish the own wrap, even
+    /// if the vault already holds the entered key.
+    pub fn opened_with_own_wrap(&self) -> bool {
+        matches!(self.opened_with, OpenedWith::OwnWrap)
     }
 
     pub fn scoped_custody(
@@ -257,7 +268,7 @@ impl AuthenticatedRecovery {
         recovery.verify_scoped_current(custody, &self.master_key)
     }
 
-    /// Record the attempt under the preflight lease, without healing the copied store.
+    /// Record the attempt under the preflight lease and publish the own wrap if needed.
     /// The returned store keeps the lease held while the caller installs custody.
     pub fn commit(
         self,
@@ -302,6 +313,11 @@ impl AuthenticatedRecovery {
                 Ok(())
             })
             .map_err(recovery_commit_error)?;
+        if matches!(self.opened_with, OpenedWith::LockFile) {
+            // Healing would mistake a wrap left by the copied store's old key for a rollback.
+            write_wrap_file(&self.data_dir, &self.entered_key, &self.master_key)
+                .map_err(|_| PreflightError::StoreUnreadable)?;
+        }
         Ok((store, self.master_key, adoption))
     }
 }

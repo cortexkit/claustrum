@@ -11,10 +11,14 @@ use cortexkit_restore::{
     run::Phase,
 };
 use credentials_core::{
-    recovery::seal_wrap_file,
+    recovery::{
+        lock_entry::LockEntry,
+        lock_file::{seal_lock_file, seal_lock_file_with_id_for_test},
+        seal_wrap_file,
+    },
     store::{newest_migration_version, EncryptedStore, RestoreSourceError},
     test_support::{open_ready_sqlite, TestTempDir},
-    MasterKey,
+    CredentialKind, MasterKey, VaultRecord,
 };
 use sha2::{Digest, Sha256};
 use subc_os::create_private_directory_exclusive;
@@ -56,6 +60,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_seed(|_| ())
+    }
+
+    fn with_seed(seed: impl FnOnce(&EncryptedStore)) -> Self {
         let root = TestTempDir::new("managed-restore-working-source");
         let prepared = root.join("prepared");
         let scratch = root.join("scratch");
@@ -74,7 +82,9 @@ impl Fixture {
             },
         };
         let sqlite = open_ready_sqlite(&descriptor).unwrap();
-        drop(EncryptedStore::open(sqlite, source_key()).unwrap());
+        let store = EncryptedStore::open(sqlite, source_key()).unwrap();
+        seed(&store);
+        drop(store);
         rusqlite::Connection::open(&seed_path)
             .unwrap()
             .execute("UPDATE cortexkit_fence SET epoch = ?1", [INHERITED_EPOCH])
@@ -102,6 +112,25 @@ impl Fixture {
         )
         .unwrap();
         path
+    }
+
+    fn write_lock(&self, advertised_id: Option<[u8; 16]>) {
+        let account = "01K00000000000000000000080";
+        let entry = LockEntry::build(account, &self.recovery_key, None, None)
+            .unwrap()
+            .validate(account)
+            .unwrap();
+        let master = source_key();
+        let bytes = match advertised_id {
+            Some(id) => seal_lock_file_with_id_for_test(&entry, &master, id),
+            None => seal_lock_file(&entry, &master),
+        }
+        .unwrap();
+        let path = self
+            .prepared
+            .join(WRAPS)
+            .join(format!("master-key.{}.locked", master.key_id().to_hex()));
+        fs::write(path, bytes).unwrap();
     }
 
     fn visit<T>(
@@ -279,6 +308,60 @@ fn an_authenticated_wrap_named_for_the_wrong_key_is_stale() {
         RestoreSourceError::WrapStale,
         "folder_unreadable",
     );
+}
+
+#[test]
+fn managed_restore_places_an_item_from_a_lock_only_backup() {
+    let item = "apikey:lock-only-source";
+    let payload = b"synthetic restore payload";
+    let fixture = Fixture::with_seed(|source| {
+        let record =
+            VaultRecord::new_static(CredentialKind::ApiKey, "operator", payload.to_vec(), None);
+        source.create(item, &record).unwrap();
+    });
+    fixture.write_lock(None);
+    fixture
+        .visit(|copy, destination, context| {
+            assert_ne!(destination.store().key_id(), source_key().key_id());
+            let source = WorkingSource::prepare(copy)?;
+            let report = source.restore(
+                destination,
+                &fixture.recovery_key,
+                context,
+                RestoreMode::Apply,
+            )?;
+            assert!(!report.replay);
+            let restored = destination.store().get(item).unwrap();
+            assert!(restored.payload.expose() == payload);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn managed_restore_calls_a_wrong_lock_recovery_id_stale_unless_the_own_wrap_opens() {
+    let fixture = Fixture::new();
+    fixture.write_lock(Some([0; 16]));
+    assert_source_error(
+        &fixture,
+        &fixture.recovery_key,
+        RestoreSourceError::WrapStale,
+        "folder_unreadable",
+    );
+
+    fixture.write_wrap(&source_key(), &source_key());
+    fixture
+        .visit(|copy, destination, context| {
+            let source = WorkingSource::prepare(copy)?;
+            source.restore(
+                destination,
+                &fixture.recovery_key,
+                context,
+                RestoreMode::Check,
+            )?;
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

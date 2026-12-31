@@ -82,8 +82,8 @@ pub use wrap_file::{
     inject_wrap_file_fault, inject_wrap_file_fault_after, WrapFileFault, WrapFileFaultGuard,
 };
 pub use wrap_file::{
-    read_wrap_file, seal_wrap_file, wrap_file_key_id, write_wrap_file, WrapFile, WrapOpenError,
-    WrapRead,
+    read_own_wrap_file, read_wrap_file, seal_wrap_file, wrap_file_key_id, write_wrap_file,
+    RecoveryFiles, WrapFile, WrapOpenError, WrapRead,
 };
 
 const ENTROPY_BYTES: usize = 32;

@@ -1,5 +1,5 @@
 use super::{
-    earlier_key, has_pending_recovery_key, has_recovery_key, read_recovery_key, read_wrap_file,
+    earlier_key, has_pending_recovery_key, has_recovery_key, read_own_wrap_file, read_recovery_key,
     recovery_key_id, RecoveryRowError, WrapRead,
 };
 use crate::{audit::AuditOp, federation::is_lower_hex_16_bytes, usable, MasterKey};
@@ -90,7 +90,7 @@ pub(crate) fn read_status_with_context(
     let wrap = (master_key.is_none() && confirmed).then(|| {
         // Status checks the structure and public header id, not whether the wrap opens.
         let key_id = usable::read_db_key_id_read_only(&read);
-        match key_id.map(|id| read_wrap_file(data_dir, id)) {
+        match key_id.map(|id| read_own_wrap_file(data_dir, id)) {
             Some(Ok(WrapRead::Present(file))) if Some(file.header_id()) == key_id => {
                 RecoveryWrapStatus::Ok
             }

@@ -50,7 +50,7 @@ use tokio::time::Instant;
 
 use crate::admin_surface::{apply_unlocked_with_deposit_identity, AdminApplyError, AdminSurface};
 use crate::app_causes;
-use crate::login_shared::browser_page;
+use crate::login_shared::browser_page::{self, Return};
 use crate::login_shared::{
     self, CallbackInput, DepositError, LoginWirePlan, McpTarget, ValidationOutcome,
 };
@@ -2139,7 +2139,11 @@ async fn listen(
             })
             .flatten()
         });
-        let accepted = claimed.is_some();
+        let returned = match &claimed {
+            Some(claimed) if matches!(claimed.input, ClaimedInput::Denied) => Return::Declined,
+            Some(_) => Return::Accepted,
+            None => Return::Refused,
+        };
         if let Some(claimed) = claimed {
             tokio::spawn(complete_claimed(
                 Arc::clone(&routes),
@@ -2147,16 +2151,16 @@ async fn listen(
                 claimed,
             ));
         }
-        answer_browser(stream, accepted).await;
-        if accepted {
+        answer_browser(stream, returned).await;
+        if returned != Return::Refused {
             return;
         }
     }
 }
 
-async fn answer_browser(mut stream: TcpStream, accepted: bool) {
+async fn answer_browser(mut stream: TcpStream, returned: Return) {
     // Reply without waiting for sign-in to finish. `write_all` handles short writes.
-    let response = browser_page::response(accepted);
+    let response = browser_page::response(returned);
     let _ = stream.write_all(response.as_bytes()).await;
 }
 

@@ -813,47 +813,68 @@ h1 { font-size: 22px; font-weight: 600; margin: 0 0 12px; }
 p { margin: 0; color: var(--detail); font-size: 15px; }
 </style></head><body><main class="card">"#;
 
+    /// How the browser came back.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Return {
+        Accepted,
+        /// The person said no at the provider, which is no fault to report.
+        Declined,
+        Refused,
+    }
+
     // Keep the text fixed: never reflect a code, state, or provider error in a browser page.
     // One wording for every caller: the same page ends sign-ins started from the
     // terminal and from the Alfonso app, so it names neither.
-    fn message(accepted: bool) -> String {
-        let (mark, class, heading) = if accepted {
-            ("✓", "mark", "You can close this tab")
-        } else {
-            ("!", "mark refused", "This sign-in didn't come through")
-        };
-        let detail = if accepted {
-            "CortexKit is finishing your sign-in."
-        } else {
-            "Go back to CortexKit and start the sign-in again."
+    fn message(returned: Return) -> String {
+        let (mark, class, heading, detail) = match returned {
+            Return::Accepted => (
+                "✓",
+                "mark",
+                "You can close this tab",
+                "CortexKit is finishing your sign-in.",
+            ),
+            Return::Declined => (
+                "✓",
+                "mark",
+                "You can close this tab",
+                "You didn't allow the sign-in, so CortexKit saved nothing.",
+            ),
+            Return::Refused => (
+                "!",
+                "mark refused",
+                "This sign-in didn't come through",
+                "Go back to CortexKit and start the sign-in again.",
+            ),
         };
         format!(
             r#"<div class="{class}" aria-hidden="true">{mark}</div><h1>{heading}</h1><p>{detail}</p>"#
         )
     }
 
-    pub fn callback(accepted: bool) -> (&'static str, String) {
-        let status = if accepted {
-            "200 OK"
-        } else {
-            "400 Bad Request"
+    pub fn callback(returned: Return) -> (&'static str, String) {
+        let status = match returned {
+            Return::Accepted => "200 OK",
+            Return::Declined => "403 Forbidden",
+            Return::Refused => "400 Bad Request",
         };
-        (status, page(&message(accepted)))
+        (status, page(&message(returned)))
     }
 
-    pub fn response(accepted: bool) -> String {
-        let (status, body) = callback(accepted);
+    pub fn response(returned: Return) -> String {
+        let (status, body) = callback(returned);
         http_response(status, &body)
     }
 
     /// The browser posts its fragment to the same loopback listener without putting
     /// the access token in a GET request. The script only reveals fixed messages.
     pub fn fragment_bootstrap_response() -> String {
-        let accepted = message(true);
-        let refused = message(false);
+        let accepted = message(Return::Accepted);
+        let declined = message(Return::Declined);
+        let refused = message(Return::Refused);
         let content = format!(
             r#"<h1 id="finishing">Finishing sign-in…</h1>
 <div id="accepted" hidden>{accepted}</div>
+<div id="declined" hidden>{declined}</div>
 <div id="refused" hidden>{refused}</div>
 <script>
 const fields = new URLSearchParams(location.hash.slice(1));
@@ -862,7 +883,7 @@ function showResult(id) {{
     document.getElementById(id).hidden = false;
 }}
 fetch('/auth/token', {{method: 'POST', headers: {{'Content-Type': 'application/x-www-form-urlencoded'}}, body: fields.toString()}})
-    .then(response => showResult(response.ok ? 'accepted' : 'refused'))
+    .then(response => showResult(response.ok ? 'accepted' : response.status === 403 ? 'declined' : 'refused'))
     .catch(() => showResult('refused'));
 </script>"#
         );

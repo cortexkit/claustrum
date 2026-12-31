@@ -701,8 +701,8 @@ fn provider_denial_ends_the_sign_in_from_the_browser_or_a_paste() {
                 browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
                 let mut page = String::new();
                 browser.read_to_string(&mut page).unwrap();
-                assert!(page.contains("400 Bad Request"));
-                assert!(page.contains("<h1>This sign-in didn't come through</h1>"));
+                assert!(page.contains("403 Forbidden"));
+                assert!(page.contains("so CortexKit saved nothing."));
             }
             let output = login.finish(false);
             assert!(output.contains(DECLINED), "{provider} {paste}: {output}");

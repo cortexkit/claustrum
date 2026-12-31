@@ -694,7 +694,7 @@ async fn listener_denial_and_a_paste_share_one_winner() {
         assert_eq!(device.count.load(Ordering::SeqCst), 1);
     } else {
         error(&result, "login_session_closed", "permanent");
-        assert!(reply.starts_with("HTTP/1.1 200"));
+        assert!(reply.starts_with("HTTP/1.1 403"));
         watch_event(&mut watched, 42, failure("provider_denied")).await;
         assert_eq!(device.count.load(Ordering::SeqCst), 0);
         assert_eq!(audit_count(&device.rig), before);
@@ -711,11 +711,9 @@ async fn a_matching_listener_denial_ends_without_an_exchange() {
     let state = browser_state(&started);
     let path = login_shared::redirect_path(login_provider("openai").unwrap().redirect_uri);
     let mut watch = watch_waiting(&device.rig, session, 54).await;
-    assert!(
-        browser_callback(port, path, &format!("error=access_denied&state={state}"))
-            .await
-            .starts_with("HTTP/1.1 200")
-    );
+    let page = browser_callback(port, path, &format!("error=access_denied&state={state}")).await;
+    assert!(page.starts_with("HTTP/1.1 403"));
+    assert!(page.contains("You didn't allow the sign-in, so CortexKit saved nothing."));
     watch_event(&mut watch, 54, failure("provider_denied")).await;
     watch_end(&mut watch, 54).await;
     assert_eq!(device.count.load(Ordering::SeqCst), 0);

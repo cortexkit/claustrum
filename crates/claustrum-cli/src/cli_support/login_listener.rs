@@ -18,7 +18,7 @@
 //! - State is checked before acknowledging receipt. The terminal reports the
 //!   outcome of the exchange and the deposit.
 
-use super::login_shared::browser_page;
+use super::login_shared::browser_page::{self, Return};
 use super::login_shared::{classify_callback, read_request_target, CallbackInput, InvalidCallback};
 pub use super::login_shared::{loopback_bind_addr, redirect_path as callback_path};
 use credentials_core::oauth_login::Callback;
@@ -97,7 +97,11 @@ pub async fn receive_code(
         .transpose();
     write_response_async(
         &mut stream,
-        &browser_response(matches!(&query, Ok(Some(_)))),
+        &browser_response(match &query {
+            Ok(Some(_)) => Return::Accepted,
+            Err(CallbackRefusal::Declined) => Return::Declined,
+            _ => Return::Refused,
+        }),
     )
     .await;
     query
@@ -163,7 +167,11 @@ impl ManifestListener {
                     "/start" => write_response_async(&mut stream, &page).await,
                     MANIFEST_CALLBACK_PATH => {
                         let result = manifest_callback_code(query, expected_state);
-                        let (status, body) = browser_page::callback(result.is_ok());
+                        let (status, body) = browser_page::callback(if result.is_ok() {
+                            Return::Accepted
+                        } else {
+                            Return::Refused
+                        });
                         write_response_async(&mut stream, &manifest_http_response(status, &body))
                             .await;
                         return result;
@@ -249,7 +257,7 @@ pub async fn receive_fragment(
             validated_callback(query, expected_state) == Err(CallbackRefusal::Declined)
         });
         if declined {
-            write_response_async(&mut stream, &browser_response(false)).await;
+            write_response_async(&mut stream, &browser_response(Return::Declined)).await;
             return Err(CallbackRefusal::Declined);
         }
         write_response_async(&mut stream, &browser_page::fragment_bootstrap_response()).await;
@@ -261,7 +269,11 @@ pub async fn receive_fragment(
         .map(|form| validated_fragment(&form, expected_state, now_ms));
     write_response_async(
         &mut stream,
-        &browser_response(matches!(&answer, Some(Ok(_)))),
+        &browser_response(match &answer {
+            Some(Ok(_)) => Return::Accepted,
+            Some(Err(CallbackRefusal::Declined)) => Return::Declined,
+            _ => Return::Refused,
+        }),
     )
     .await;
     match answer {
@@ -361,8 +373,8 @@ pub fn validated_callback(raw: &str, expected_state: &str) -> Result<Callback, C
     }
 }
 
-fn browser_response(ok: bool) -> String {
-    browser_page::response(ok)
+fn browser_response(returned: Return) -> String {
+    browser_page::response(returned)
 }
 
 #[cfg(test)]
@@ -390,7 +402,7 @@ mod tests {
 
     #[test]
     fn browser_callback_page_has_light_and_dark_palettes_and_no_external_loads() {
-        let response = browser_response(true);
+        let response = browser_response(Return::Accepted);
         let body = html_body(&response, "200 OK");
         let (default_style, dark_style) = body
             .split_once("@media (prefers-color-scheme: dark)")
@@ -527,6 +539,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_persons_no_is_acknowledged_and_not_shown_as_a_failure() {
+        let listener = capture_callback("127.0.0.1:0")
+            .unwrap()
+            .into_async()
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (received, response) = tokio::join!(
+            receive_code(&listener, "/auth/callback", "state"),
+            request(
+                addr,
+                "GET /auth/callback?error=access_denied&state=state HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            )
+        );
+        assert!(matches!(received, Err(CallbackRefusal::Declined)));
+        let page = html_body(&response, "403 Forbidden");
+        assert!(page.contains("<h1>You can close this tab</h1>"));
+        assert!(page.contains("You didn't allow the sign-in, so CortexKit saved nothing."));
+        assert!(!page.contains("access_denied"));
+    }
+
+    #[tokio::test]
     async fn fragment_mode_serves_javascript_and_accepts_token_post() {
         let listener = capture_callback("127.0.0.1:0")
             .unwrap()
@@ -552,6 +585,7 @@ mod tests {
             assert!(page.contains("/auth/token"));
             assert!(page.contains(r#"<h1 id="finishing">Finishing sign-in…</h1>"#));
             assert!(page.contains(r#"<div id="accepted" hidden>"#));
+            assert!(page.contains(r#"<div id="declined" hidden>"#));
             assert!(page.contains(r#"<div id="refused" hidden>"#));
             assert!(page.contains("<h1>You can close this tab</h1>"));
             assert!(page.contains("Go back to CortexKit and start the sign-in again."));
@@ -591,7 +625,8 @@ mod tests {
                 request(addr, &declined)
             );
             assert!(matches!(received, Err(CallbackRefusal::Declined)));
-            html_body(&response, "400 Bad Request");
+            let page = html_body(&response, "403 Forbidden");
+            assert!(page.contains("so CortexKit saved nothing."));
         }
     }
 

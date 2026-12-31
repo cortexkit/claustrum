@@ -241,7 +241,7 @@ pub(super) fn guard_args(args: &[String], options: &ParsedOptions) -> Result<(),
         Some("passkey-file") if !options.has_flag("--phone") => Err(CliError::Usage(
             "--phone is required; without it, make the file in the desktop app".into(),
         )),
-        Some("create" | "passkey-file") => Ok(()),
+        Some("create" | "cover" | "passkey-file") => Ok(()),
         _ => Err(CliError::Usage(
             "a recovery-key subcommand is required; see `ck auth recovery-key --help`".into(),
         )),
@@ -283,6 +283,10 @@ pub(super) fn cmd_recovery_key(
 ) -> Result<(), CliError> {
     match args.first().map(String::as_str) {
         Some("create") => cmd_create(globals, options),
+        Some("cover") => {
+            let (data_dir, explicit) = resolve_data_dir(globals)?;
+            online::Vault::cover(data_dir, explicit, globals)
+        }
         Some("export") => cmd_export(globals, options),
         Some("import") if options.has_flag("--from-other-computer") => {
             super::recovery_transfer::run(globals, options)
@@ -376,6 +380,12 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             \"recovery key id <id>\", then \"done <id>\" once the key is saved.\n\
             --format lines still needs a terminal and cannot be used with --to."
         }
+        "recovery-key cover" => {
+            "ck auth recovery-key cover\n\n\
+            Let your account's recovery key open this computer's backup, too.\n\
+            The vault must be running. Verify it's you when asked.\n\
+            With an explicit --data-dir, also pass --subc <connection-file>."
+        }
         "recovery-key export" => {
             "ck auth recovery-key export --to <path> [--json]\n\n\
             \x20 --to <path>  new file outside the vault data directory\n\
@@ -427,6 +437,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             "ck auth recovery-key <subcommand>\n\n\
             SUBCOMMANDS\n\
             \x20 create   create or replace a recovery key (words or password file)\n\
+            \x20 cover    let your account's recovery key open this backup\n\
             \x20 export   write a password-protected recovery key file\n\
             \x20 import   use a key from another computer, a prompt or stdin\n\
             \x20 passkey-file  ask your phone to make a recovery passkey file\n\n\

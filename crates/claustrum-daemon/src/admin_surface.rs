@@ -1570,6 +1570,7 @@ impl AdminSurface {
             op_body,
             tag_hex,
             None,
+            None,
             |_| async { approval_unavailable("unsupported_platform") },
         )
         .await
@@ -1586,6 +1587,7 @@ impl AdminSurface {
         op_body: &[u8],
         tag_hex: &str,
         pending_confirmation: Option<Pending>,
+        lock_context: Option<(&Arc<crate::ReadSurface>, &Arc<crate::RouteEpochs>)>,
         recover: impl FnOnce(RecoveryAdminOp) -> F,
     ) -> AdminOutcome {
         // Gate 1 uses the principal captured when the request was accepted.
@@ -1639,6 +1641,35 @@ impl AdminSurface {
         // Operator permissions calls use the same authenticated transcript as admin writes.
         // The provider's public parameters remain unchanged for Cingulate.
         if let Ok(mut body) = serde_json::from_slice::<serde_json::Value>(op_body) {
+            if body["op"] == crate::recovery_lock_route::ADMIN_CONFIRM {
+                use crate::recovery_lock_route::{ConfirmParams, Confirmation, Refusal};
+
+                if self.while_direct(channel, epoch, || ()).is_none() {
+                    return AdminOutcome::Ok(refusal("not_found", "permanent"));
+                }
+                if body["v"] != 1 {
+                    return AdminOutcome::Ok(Refusal::InvalidParams.body());
+                }
+                let object = body.as_object_mut().expect("object has op and v");
+                object.remove("op");
+                object.remove("v");
+                let pair = match ConfirmParams::parse(&body) {
+                    Ok(pair) => pair,
+                    Err(error) => return AdminOutcome::Ok(error.body()),
+                };
+                let Some((surface, routes)) = lock_context else {
+                    return AdminOutcome::Ok(Refusal::Unavailable.body());
+                };
+                return self
+                    .confirm_recovery_lock_from_terminal(
+                        Confirmation::new(surface, self, pair),
+                        routes,
+                        channel,
+                        epoch,
+                        pending_confirmation,
+                    )
+                    .await;
+            }
             if body["op"] == secret_edit_admin::OP {
                 // A decode error can quote supplied data. The edit body can contain a value.
                 let Ok(AdminOpBody::SecretEdit(edit)) = serde_json::from_slice(op_body) else {
@@ -1891,6 +1922,72 @@ impl AdminSurface {
             }
             result => result.into_admin_outcome(),
         }
+    }
+
+    async fn confirm_recovery_lock_from_terminal(
+        &self,
+        confirmation: crate::recovery_lock_route::Confirmation,
+        routes: &Arc<crate::RouteEpochs>,
+        channel: u16,
+        epoch: u32,
+        mut pending: Option<Pending>,
+    ) -> AdminOutcome {
+        use crate::recovery_lock_route::Refusal;
+
+        if let Err(error) = confirmation.precheck(routes).await {
+            return AdminOutcome::Ok(error.body());
+        }
+        if self.while_direct(channel, epoch, || ()).is_none() {
+            return AdminOutcome::Ok(Refusal::Unavailable.body());
+        }
+        let ask = confirm_admin(
+            self.desktop_confirmation(),
+            confirmation.question(channel, epoch),
+        );
+        let answer = match &mut pending {
+            Some(pending) => tokio::select! {
+                biased;
+                () = pending.cancelled() => return AdminOutcome::Ok(Refusal::Unavailable.body()),
+                answer = ask => answer,
+            },
+            None => ask.await,
+        };
+        if let Err(error) = answer {
+            return AdminOutcome::Ok(
+                match error {
+                    AdminConfirmRefusal::Declined(_) => Refusal::Declined,
+                    AdminConfirmRefusal::Unavailable(_) => Refusal::Unavailable,
+                }
+                .body(),
+            );
+        }
+
+        let routes = Arc::clone(routes);
+        let binds = Arc::clone(&self.binds);
+        let cancelled = pending.as_ref().map(Pending::cancellation);
+        tokio::task::spawn_blocking(move || {
+            let Ok(_guard) = routes.recovery_change_lock().lock() else {
+                return AdminOutcome::Ok(Refusal::Store.body());
+            };
+            // Once the change starts, hold the route and cancellation state stable until commit.
+            let _bind_changes = binds.lock_changes();
+            if !binds.lock().get(&channel).is_some_and(|bind| {
+                bind.epoch == epoch && matches!(bind.principal, Principal::Direct)
+            }) {
+                return AdminOutcome::Ok(Refusal::Unavailable.body());
+            }
+            let signal = cancelled.as_ref().map(|signal| signal.borrow());
+            if signal.as_ref().is_some_and(|signal| **signal) {
+                return AdminOutcome::Ok(Refusal::Unavailable.body());
+            }
+            AdminOutcome::Ok(
+                confirmation
+                    .accept(ROUTE_ADMIN_ACTOR)
+                    .unwrap_or_else(Refusal::body),
+            )
+        })
+        .await
+        .unwrap_or_else(|_| AdminOutcome::Ok(Refusal::Store.body()))
     }
 
     async fn set_aside_module_secret_from_terminal(
@@ -4531,6 +4628,7 @@ mod tests {
                     &op,
                     &tag,
                     requests.register(header),
+                    None,
                     |_| async { panic!("unexpected recovery") },
                 )
                 .await
@@ -5387,6 +5485,7 @@ mod tests {
             &body,
             &tag,
             requests.register(header),
+            None,
             |_| async { panic!("unexpected recovery") },
         ));
         let answer = tokio::select! {

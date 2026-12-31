@@ -4120,6 +4120,7 @@ async fn serve_read_request_inner(
                     p.op_body.as_bytes(),
                     &p.tag_hex,
                     pending_confirmation,
+                    Some((surface, routes)),
                     |op| recovery_create_route::serve_admin(op, surface, routes, admin, header),
                 )
                 .await

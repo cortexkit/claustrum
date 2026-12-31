@@ -115,6 +115,12 @@ impl<'a> AdmittedPlan<'a> {
         self.entries
     }
 
+    /// Whether the backup has the master key that a recovery key opens. A vault that never
+    /// had a recovery key is backed up without it, and nobody can open that copy.
+    pub(super) fn can_be_opened(&self) -> bool {
+        self.entries.iter().any(|entry| entry == RECOVERY_ENTRY)
+    }
+
     pub(super) fn context(&self) -> &RestoreRunContext {
         &self.context
     }
@@ -132,7 +138,6 @@ fn valid_entries(entries: &[String]) -> bool {
             STORE_ENTRY | RECOVERY_ENTRY | SIGNED_PAYLOADS_ENTRY | SIGNED_ENVELOPES_ENTRY
         ) && seen.insert(entry.as_str())
     }) && seen.contains(STORE_ENTRY)
-        && seen.contains(RECOVERY_ENTRY)
 }
 
 impl fmt::Debug for AdmittedPlan<'_> {

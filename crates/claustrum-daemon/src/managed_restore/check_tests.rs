@@ -5,11 +5,14 @@ use credentials_core::audit::{AuditCtx, AuditOp};
 use rusqlite::Connection;
 
 use super::*;
-use crate::managed_restore::test_support::{
-    assert_check, assert_placed, assert_refusal, destination_state, selection,
-    with_copy_verified_observer, with_restore_controls, Fixture, RestoreEvent, TestDestination,
-    ACCOUNT, BACKUP_DEVICE, COMMIT_HASH, DOCUMENT_SHA256, ITEM, MACHINE, MANIFEST_ID, OLD_MACHINE,
-    RUN,
+use crate::managed_restore::{
+    plan::STORE_ENTRY,
+    test_support::{
+        assert_check, assert_placed, assert_refusal, destination_state, selection, wire,
+        with_copy_verified_observer, with_restore_controls, Fixture, RestoreEvent, TestDestination,
+        ACCOUNT, BACKUP_DEVICE, COMMIT_HASH, DOCUMENT_SHA256, ITEM, MACHINE, MANIFEST_ID,
+        OLD_MACHINE, RUN,
+    },
 };
 
 #[test]
@@ -192,6 +195,43 @@ fn a_miss_requires_a_key_for_check_and_a_checked_binding_for_place() {
         );
     });
     assert!(events.is_empty());
+    assert!(fs::read_dir(&fixture.scratch).unwrap().next().is_none());
+}
+
+#[test]
+fn a_backup_without_the_wrapped_master_key_ends_well_and_changes_nothing() {
+    let fixture = Fixture::new();
+    let db = fixture.inspect_destination();
+    let before = destination_state(&db);
+    let writes = fixture.live.destination().store().subscribe_writes();
+    for phase in [Phase::Check, Phase::Place] {
+        for with_key in [false, true] {
+            let call = fixture.call(phase);
+            let mut reply = fixture.reply(phase, &fixture.live);
+            let plan = reply.plan.as_mut().unwrap();
+            plan.modules[0].entries = vec![STORE_ENTRY.into()];
+            reply.plan_sha256 = Some(plan.canonical_digest().unwrap());
+            let (outcome, events) =
+                with_restore_controls(false, || fixture.run(&call, &reply, with_key));
+            assert!(events.is_empty());
+            assert!(outcome.checked.is_none());
+            let wire = wire(&outcome, &call, 0);
+            assert_eq!(wire["result"], "nothing");
+            assert_eq!(
+                wire["sentence"],
+                "The sign-ins and keys in this backup can't come back. The computer it is from \
+                 had no recovery key."
+            );
+            assert_eq!(
+                wire["todo"],
+                serde_json::json!([{"code":"restore_no_recovery_key", "group":"sign_in"}])
+            );
+            // Nobody opened the copy, so nobody knows how much it holds.
+            assert!(wire.get("comes_back").is_none());
+        }
+    }
+    assert_eq!(destination_state(&db), before);
+    assert!(!writes.has_changed().unwrap());
     assert!(fs::read_dir(&fixture.scratch).unwrap().next().is_none());
 }
 

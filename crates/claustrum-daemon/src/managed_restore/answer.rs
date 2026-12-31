@@ -81,6 +81,19 @@ fn placed_from_totals(totals: RestoreTotals) -> Result<Answer, Refusal> {
     Ok(answer)
 }
 
+/// The backup is from a vault that had no recovery key. How much it holds isn't known,
+/// so no count is given.
+pub(super) fn cannot_be_opened() -> Result<Answer, Refusal> {
+    Answer::new(
+        AnswerResult::Nothing,
+        "The sign-ins and keys in this backup can't come back. The computer it is from had no \
+         recovery key."
+            .to_owned(),
+    )
+    .with_todo(fact(code!("restore_no_recovery_key")))
+    .map_err(|_| Refusal::from(RestoreError::InvalidSummary))
+}
+
 fn credentials_answer(result: AnswerResult, restored: u64, sentence: String) -> Answer {
     let mut answer = Answer::new(result, sentence);
     answer

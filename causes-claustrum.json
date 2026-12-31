@@ -224,6 +224,11 @@
       ]
     },
     {
+      "code": "restore_no_recovery_key",
+      "group": "sign_in",
+      "about": "The backed-up vault never had a recovery key, so nobody can open its copy. The person signs in and saves the keys again."
+    },
+    {
       "code": "restore_not_accepted",
       "group": "other",
       "about": "Portable items the new vault could not accept under its current rules.",

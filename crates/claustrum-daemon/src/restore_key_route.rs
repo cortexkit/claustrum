@@ -282,7 +282,12 @@ fn try_call(id: &str) -> RouteCall {
 }
 
 enum RunStatus {
-    Active { account: String, binding: Binding },
+    Active {
+        account: String,
+        binding: Binding,
+    },
+    /// Not running now, but the person can continue it.
+    Stopped,
     Ended,
     Inactive,
     Unavailable,
@@ -313,8 +318,10 @@ fn run_status(run: &str, body: &[u8]) -> RunStatus {
     if reply.run != run {
         return RunStatus::Inactive;
     }
-    if reply.state != RunState::Running {
-        return RunStatus::Ended;
+    match reply.state {
+        RunState::Running => (),
+        RunState::Stopped => return RunStatus::Stopped,
+        _ => return RunStatus::Ended,
     }
     let RestoreRunReply {
         confirmed_at_ms: Some(1..),
@@ -589,7 +596,7 @@ impl<S: Services> Handler<S> {
                     _ = cancelled.changed() => return,
                     status = self.services.run(&binding.run) => status,
                 };
-                state.apply_run_end(&snapshot, &status);
+                state.apply_run_status(&snapshot, &status);
             }
         }
     }
@@ -613,14 +620,16 @@ impl<S: Services> Handler<S> {
         let status = self.services.run(run).await;
         let current = self.account().await.map_err(|_| Refusal::Store)?.ok();
         state.snapshot(revision, current.as_deref(), Some(request))?;
-        state.apply_run_end(&snapshot, &status);
+        state.apply_run_status(&snapshot, &status);
         match status {
             RunStatus::Active {
                 account: plan_account,
                 binding,
             } if current.as_deref() == Some(&plan_account) => Ok((snapshot, Some(binding))),
             RunStatus::Active { .. } => Err(Refusal::PlanChanged),
-            RunStatus::Ended | RunStatus::Inactive => Err(Refusal::RunNotActive),
+            RunStatus::Stopped | RunStatus::Ended | RunStatus::Inactive => {
+                Err(Refusal::RunNotActive)
+            }
             RunStatus::Unavailable => Err(Refusal::ServiceUnavailable),
         }
     }

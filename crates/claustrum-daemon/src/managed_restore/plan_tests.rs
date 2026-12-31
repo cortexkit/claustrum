@@ -113,7 +113,7 @@ fn refuses_missing_duplicate_and_unrecognized_entries_in_the_vault_inventory() {
     let fixture = TestDestination::new("wrong-inventory");
     for (case, entries) in [
         ("missing store", &[RECOVERY_ENTRY][..]),
-        ("missing recovery", &[STORE_ENTRY][..]),
+        ("no entries", &[][..]),
         (
             "duplicate store",
             &[STORE_ENTRY, RECOVERY_ENTRY, STORE_ENTRY],

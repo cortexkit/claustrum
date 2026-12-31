@@ -509,6 +509,46 @@ async fn restore_key_forgets_preview_at_thirty_minutes_and_bound_run_after_poll(
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_stopped_run_keeps_its_key_for_thirty_minutes_and_a_continued_one_longer() {
+    let mut rig = Rig::new();
+    let run = json!({"purpose":PURPOSE,"run":RUN});
+    let running = run_reply(ACCOUNT, BACKUP, RunState::Running, Some(2));
+    let stopped = run_reply(ACCOUNT, BACKUP, RunState::Stopped, Some(2));
+    let almost = state::PREVIEW_TIME - Duration::from_secs(1);
+
+    rig.accepted().await;
+    rig.set_run(Some(running.clone()));
+    assert_eq!(code(&rig.fetch(run.clone()).await), "served");
+    for _ in 0..2 {
+        rig.set_run(Some(stopped.clone()));
+        assert_eq!(
+            code(&rig.fetch(run.clone()).await),
+            "restore_run_not_active"
+        );
+        // The wait counts from the stop, not from the last look at the stopped run.
+        tokio::time::advance(almost / 2).await;
+        assert_eq!(
+            code(&rig.fetch(run.clone()).await),
+            "restore_run_not_active"
+        );
+        tokio::time::advance(almost / 2).await;
+        rig.set_run(Some(running.clone()));
+        assert_eq!(code(&rig.fetch(run.clone()).await), "served");
+    }
+    tokio::time::advance(state::PREVIEW_TIME * 2).await;
+    assert_eq!(code(&rig.fetch(run.clone()).await), "served");
+
+    rig.set_run(Some(stopped));
+    assert_eq!(
+        code(&rig.fetch(run.clone()).await),
+        "restore_run_not_active"
+    );
+    tokio::time::advance(state::PREVIEW_TIME).await;
+    rig.set_run(Some(running));
+    assert_eq!(code(&rig.fetch(run).await), "needs_recovery_key");
+}
+
+#[tokio::test(start_paused = true)]
 async fn restore_key_account_poll_forgets_without_a_fetch() {
     let mut rig = Rig::new();
     rig.accepted().await;

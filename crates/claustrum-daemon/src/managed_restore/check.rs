@@ -149,6 +149,14 @@ fn execute(
         return Ok(Outcome::finish(Ok((answer, None)), false));
     }
 
+    if !plan.can_be_opened() {
+        // Nothing is read or changed, so the other parts can go on with their own data.
+        return Ok(Outcome::finish(
+            answer::cannot_be_opened().map(|answer| (answer, None)),
+            false,
+        ));
+    }
+
     let place = if check {
         None
     } else {

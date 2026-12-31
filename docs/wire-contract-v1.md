@@ -3394,7 +3394,14 @@ bound to this computer and the backup was made here. Restored items do not
 inherit item-bound permissions, requests, handles or pins; standing rules by
 ID or category listed by `ck auth grants` or `ck auth member list` still apply.
 Check and place answer `nothing` with exit code 0 when there are no items to
-bring back. Repeating a completed run returns its receipt without adding items.
+bring back.
+
+A vault that never had a recovery key is backed up without `claustrum/recovery`, and
+nobody can open that copy. For such a plan both steps answer `nothing`, too, without a
+recovery key and without a count, with the to-do `restore_no_recovery_key`. The other
+modules' data can then still come back.
+
+Repeating a completed run returns its receipt without adding items.
 
 ### 12.1. Account identity (`account.identity`)
 
@@ -13173,7 +13180,8 @@ The result has `key_b64url`, `recovery_key_id`, and `account_id`. The run form
 also returns `run` and `backup` from the service's plan; the other forms
 return `forget_at_ms`. The vault forgets the key on replacement, account change,
 lock or close, after 30 minutes from entry without a run, or when the run ends
-or is dismissed. Bound runs are checked on use and once a minute while held.
+or is dismissed. A stopped run can be continued, so its key stays for 30 minutes
+after the stop. Bound runs are checked on use and once a minute while held.
 The vault commits `restore_key_served` before each release, recording the
 public key id and the use (`try`, `list`, `backup`, or `run`), not the account,
 recovery words, or key bytes.

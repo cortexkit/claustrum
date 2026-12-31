@@ -45,6 +45,8 @@ struct Key {
     account: String,
     preview_end: Instant,
     forget_at_ms: i64,
+    /// When a stopped run's key is forgotten, unless the run goes on before.
+    stopped_end: Option<Instant>,
     phase: Phase,
 }
 
@@ -106,7 +108,11 @@ impl Key {
         match &self.phase {
             Phase::Candidate { end, .. } => Instant::now() >= *end,
             Phase::Accepted { binding, .. } => {
-                binding.is_none() && Instant::now() >= self.preview_end
+                let end = match binding {
+                    None => Some(self.preview_end),
+                    Some(_) => self.stopped_end,
+                };
+                end.is_some_and(|end| Instant::now() >= end)
             }
         }
     }
@@ -185,6 +191,7 @@ impl State {
         if let Phase::Accepted { binding, .. } = &mut key.phase {
             *binding = Some(active.clone());
         }
+        key.stopped_end = None;
         Ok(RecoveryKey::new(*key.key.expose()))
     }
 
@@ -249,6 +256,7 @@ impl State {
             account,
             preview_end: now + PREVIEW_TIME,
             forget_at_ms: now_ms.saturating_add(PREVIEW_TIME.as_millis() as i64),
+            stopped_end: None,
             phase: Phase::Candidate {
                 id,
                 end: now + TRY_TIME,
@@ -327,15 +335,34 @@ impl State {
         Ok(key.snapshot(revision))
     }
 
-    pub(super) fn apply_run_end(&self, snapshot: &Snapshot, status: &RunStatus) {
-        if !matches!(status, RunStatus::Ended) || snapshot.binding.is_none() {
+    /// Forgets a bound key when its run has ended. A stopped run can be continued, so its key
+    /// stays for as long as an entered key waits for a run.
+    pub(super) fn apply_run_status(&self, snapshot: &Snapshot, status: &RunStatus) {
+        if snapshot.binding.is_none() {
             return;
         }
         let mut slot = self.lock();
-        if slot.revision == snapshot.revision && slot.entry.as_ref().and_then(|e| e.data.as_ref()).is_some_and(|key| {
-            matches!(&key.phase, Phase::Accepted { binding, .. } if binding == &snapshot.binding)
-        }) {
-            slot.entry = None;
+        if slot.revision != snapshot.revision {
+            return;
+        }
+        let Some(key) = slot
+            .entry
+            .as_mut()
+            .and_then(|entry| entry.data.as_mut())
+            .filter(|key| {
+                matches!(&key.phase, Phase::Accepted { binding, .. } if binding == &snapshot.binding)
+            })
+        else {
+            return;
+        };
+        match status {
+            RunStatus::Active { .. } => key.stopped_end = None,
+            RunStatus::Stopped => {
+                key.stopped_end
+                    .get_or_insert_with(|| Instant::now() + PREVIEW_TIME);
+            }
+            RunStatus::Ended => slot.entry = None,
+            RunStatus::Inactive | RunStatus::Unavailable => (),
         }
     }
 

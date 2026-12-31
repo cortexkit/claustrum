@@ -1893,6 +1893,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "module_secret.rs",
         "module_secret_tests.rs",
         "recovery_route.rs",
+        "recovery_lock_route.rs",
         "restore_command.rs",
         "restore_step_tests.rs",
         "restore_key_command.rs",

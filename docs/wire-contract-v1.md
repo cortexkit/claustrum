@@ -178,7 +178,7 @@ The second shape is the transport refusal: a malformed frame, an unknown operati
 ordinary read params that failed to decode (`invalid_params`). Enrollment operations
 and `module_secret.*` are exceptions: their typed-param decode failures are classified
 `Response` refusals (`invalid_params`/`permanent`), as described in § 2.1 and § 19.
-`recovery.derived_key`, both passkey recovery operations, and desktop
+`recovery.derived_key`, `recovery.lock_sync`, both passkey recovery operations, and desktop
 recovery-key creation and import use the same classified refusal shape
 (§ 19a, § 19b, § 19c and § 19e).
 `operator.op` and `login.*` are also exceptions: after admission, typed-param decode
@@ -13172,6 +13172,57 @@ blocks release even if there is no confirmed key.
 | `store_error` | `transient` | A store read failed, or the release audit row could not be appended or committed. |
 
 Pinned request, response and derivation samples: [recovery-derived-key-v1](../crates/credentials-module/tests/fixtures/recovery-derived-key-v1/).
+
+### Keeping a vault backup recoverable (`recovery.lock_sync`)
+
+Call this `Mutate` operation only when the vault announces `recovery-lock/v1`.
+It has the same admission as `recovery.derived_key`: an attested `reserved:engram`
+route with claim `own`, and no `handle` or `enrollment_token`, even if `null`.
+
+```json
+{"purpose":"engram/recovery-lock/v1","account_id":"01K00000000000000000000080","copy_recovery_key_id":null,"entries":[],"can_add":false}
+```
+
+All five members are required. The account ID is a canonical ULID.
+`copy_recovery_key_id` is the 32-character lowercase hex recovery key ID of the
+latest copy, or `null` if there is none. Send the newest 64 history entries at
+most, in order from oldest to newest. The compact JSON of the `entries` array may
+not exceed 512 KiB. Each entry is an object containing `body_b64url`,
+`signature_b64url` and `previous_signature_b64url`, with unpadded base64url strings
+and a nullable previous signature. A well-formed envelope can still carry an
+unusable entry. The vault ignores entries with invalid bodies, accounts,
+signatures or public keys, and entries over 8,192 compact JSON bytes. Of repeated
+usable bodies, only the first occurrence counts.
+
+The reply is `{"result":{"state":...,"opens_with":[...]}}`. `opens_with` lists
+the distinct recovery key IDs whose files open this vault's backup, with this
+vault's own key first if it opens the backup. The optional `add` member is a
+signed entry to append to the history. It is offered only when `can_add` is true
+and this vault keeps the copy's recovery key. `can_add` does not gate acceptance.
+
+| state | meaning |
+|---|---|
+| `wrong_entry` | The vault or a verified paired computer knows the entry's key ID but reports different public keys. |
+| `needs_person` | The newest usable entry is not trusted automatically. Some entries can be confirmed by a person. |
+| `waiting` | There is no usable entry, the latest copy names a different key from the newest usable entry, or the vault is waiting for its paired computers. |
+| `covered` | The newest usable entry's key opens the vault backup. |
+
+If more than one state fits, the first one in the table wins. A call may repair
+an existing lock file without accepting a new entry or adding an audit row.
+
+Refusals use `{"result":{"error":{"code":...,"class":...}}}` and are checked
+in the order below. A store failure returns `store_error` where it happens, except
+while verifying the local sign-in, which returns `account_unknown`.
+
+| code | class | meaning |
+|---|---|---|
+| `not_found` | `permanent` | The caller was not admitted, regardless of parameter validity. |
+| `invalid_params` | `permanent` | The request has an invalid or unknown member, a malformed entry envelope or base64url, or exceeds the array count or byte limit. |
+| `recovery_change_unfinished` | `transient` | A pending recovery key change exists. |
+| `account_unknown` | `transient` | The local sign-in is missing or could not be verified. |
+| `account_mismatch` | `permanent` | The request does not name the locally verified account. State belonging to another account is dropped before this check. |
+| `recovery_key_unreadable` | `permanent` | The vault's own recovery key did not open. Having no own key is allowed. |
+| `store_error` | `transient` | The vault could not read or update its store or recovery lock files. |
 
 ### Entering and using a recovery key for restore
 

@@ -124,6 +124,7 @@ pub(super) fn manifest(
             approver_key::TAP_CAPABILITY.to_owned(),
             approver_key::TRANSFER_ALLOW_CAPABILITY.to_owned(),
             transfer_local::CAPABILITY.to_owned(),
+            recovery_lock_route::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
             // Connected Devices also delivers the vault's grants and revokes that name only
@@ -425,6 +426,7 @@ pub(super) fn manifest(
             ManagementOperation { name: "push.sender_key_next".into(), description: Some("Make the next key for phone alerts, or return the one already made.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "push.sender_key_retire".into(), description: Some("Remove an old key for phone alerts and revoke every permission to use it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.derived_key".into(), description: Some("Return the key Engram uses to protect its recovery copy.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: recovery_lock_route::SYNC.into(), description: Some("Keep this vault's backup recoverable with the account's recovery key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.restore_key".into(), description: Some("Return the entered key to Backup and Restore for one use.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "recovery.restore_key_enter".into(), description: Some("Check entered recovery words for the signed-in account.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.restore_key_skip".into(), description: Some("Continue a restore without the sign-ins and keys that need an earlier recovery key.".into()), kind: ManagementOperationKind::Mutate },

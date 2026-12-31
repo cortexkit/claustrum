@@ -1578,6 +1578,19 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::FLEET_ANSWER_PERIOD_SCHEMA_VERSION,
         statements: include_str!("fleet_answer_period.sql"),
     },
+    Migration {
+        version: super::RECOVERY_LOCK_SCHEMA_VERSION,
+        statements: "CREATE TABLE recovery_lock (\
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),\
+            account_id TEXT NOT NULL,\
+            accepted_entry TEXT,\
+            waiting_entry TEXT,\
+            prepared_entry TEXT,\
+            verdict TEXT,\
+            peer_contradicts_accepted INTEGER NOT NULL CHECK (peer_contradicts_accepted IN (0, 1)),\
+            sealed_digest BLOB NOT NULL\
+        ) STRICT;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

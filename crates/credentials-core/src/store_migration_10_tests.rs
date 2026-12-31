@@ -1173,6 +1173,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         newest_migration_version()
     );
     let mut after = every_table_row(&store.store);
+    assert_eq!(after.remove("recovery_lock"), Some(vec![]));
     remove_secret_edit_additions(&mut after);
     remove_grant_revocation_additions(&mut after);
     assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
@@ -1360,6 +1361,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             newest_migration_version()
         );
         let mut after = every_table_row(&copy);
+        assert_eq!(after.remove("recovery_lock"), Some(vec![]));
         remove_secret_edit_additions(&mut after);
         remove_grant_revocation_additions(&mut after);
         assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
@@ -1658,6 +1660,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
         );
     }
     remove_grant_revocation_additions(&mut after);
+    assert_eq!(after.remove("recovery_lock"), Some(vec![]));
     assert_eq!(after.remove("terminal_history_outbox"), Some(vec![]));
     remove_move_additions(&mut after);
     remove_replacement_additions(&mut after);

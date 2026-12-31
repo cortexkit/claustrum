@@ -11,6 +11,7 @@ mod export_file;
 mod heal;
 pub mod lock_entry;
 pub mod lock_file;
+pub mod lock_row;
 #[cfg(test)]
 mod lock_vectors_test;
 mod passkey_file;

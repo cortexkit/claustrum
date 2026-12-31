@@ -178,6 +178,7 @@ const CREDENTIAL_LINEAGE_SCHEMA_VERSION: u32 = 112;
 const FLEET_GUARD_STATE_SCHEMA_VERSION: u32 = 113;
 const FLEET_WAITING_CONTAINERS_SCHEMA_VERSION: u32 = 114;
 const FLEET_ANSWER_PERIOD_SCHEMA_VERSION: u32 = 115;
+const RECOVERY_LOCK_SCHEMA_VERSION: u32 = 116;
 
 #[path = "store_replacement.rs"]
 mod replacement;
@@ -269,6 +270,9 @@ mod restore_keys;
 
 #[path = "store_restore_items.rs"]
 mod restore_items;
+
+#[path = "recovery/lock_store.rs"]
+mod recovery_lock_store;
 
 #[path = "store_home_watch.rs"]
 mod home_watch;

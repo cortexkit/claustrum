@@ -167,6 +167,9 @@ fn lock_entry_previous_signature_proves_only_the_named_body() {
         .unwrap()
         .verify_previous(&predecessor));
 
+    let foreign = "01K00000000000000000000081";
+    assert!(LockEntry::build(foreign, &key, Some(&predecessor), Some(&old)).is_err());
+
     let unsigned = LockEntry::build(ACCOUNT, &key, Some(&predecessor), Some(&key)).unwrap();
     assert_eq!(
         unsigned.validate(ACCOUNT).unwrap().link().previous_sha256,
@@ -279,6 +282,22 @@ fn lock_file_checks_recovery_id_after_authenticating_header() {
     assert_eq!(
         file.open(&RecoveryKey::new([0x21; 32])).unwrap_err(),
         WrapOpenError::Authentication
+    );
+
+    // The header and the name agree, but the sealed key is another vault's.
+    let mut right_id = header.clone();
+    right_id[33..].copy_from_slice(RECOVERY_ID);
+    let foreign = sync_seal::seal(&public.lock, &[0x66; 32], &right_id).unwrap();
+    let bytes = [
+        right_id.as_slice(),
+        foreign.encapsulation.as_slice(),
+        foreign.ciphertext.as_slice(),
+    ]
+    .concat();
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        present_lock(dir.path(), id).open(&key).unwrap_err(),
+        WrapOpenError::Stale
     );
 
     header[33..].copy_from_slice(RECOVERY_ID);
@@ -408,4 +427,18 @@ fn lock_file_opens_from_pinned_bytes() {
         present_lock(dir.path(), other_id).open(&key).unwrap_err(),
         WrapOpenError::Stale
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_is_a_link_is_not_read() {
+    let dir = TestTempDir::new("recovery-lock-link");
+    let folder = dir.path().join("recovery");
+    fs::create_dir(&folder).unwrap();
+    let target = dir.path().join("elsewhere");
+    fs::write(&target, URL_SAFE_NO_PAD.decode(KNOWN_LOCK_FILE).unwrap()).unwrap();
+    let link = folder.join("master-key.8ea61bc9f874a5a6.locked");
+    std::os::unix::fs::symlink(&target, link).unwrap();
+    let id = KeyId::from_hex("8ea61bc9f874a5a6").unwrap();
+    assert!(read_lock_file(dir.path(), id).is_err());
 }

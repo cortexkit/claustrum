@@ -43,6 +43,9 @@ the corresponding test pins. A preview is pinned by digest until its tag is publ
 | `own-app-key-v1/key-book.json` | `test-vectors/own-app-key-v1/key-book.json` | `own-app-key-vectors-v1.0` (preview) | — | `80b8bc6af1cd45de7b23d1c65b970e16974b91a142081f5a0753bd5041f22ccd` |
 | `own-app-key-v1/README.md` | `test-vectors/own-app-key-v1/README.md` | `own-app-key-vectors-v1.0` (preview) | — | `7cdb0031c63776b9183b86920b8dc869640dbffc9a68f74e37ac129f1b80f6cc` |
 | `own-app-key-v1/SHA256SUMS` | `test-vectors/own-app-key-v1/SHA256SUMS` | `own-app-key-vectors-v1.0` (preview) | — | `f2221d45519796a831433ca0dc08a1597caaf8ae06390578b490fc1642c73a50` |
+| `key-book-first-computer-v1/cases.json` | `test-vectors/key-book-first-computer-v1/cases.json` | `key-book-first-computer-vectors-v1.0` (preview) | — | `f326104efadb06b4ba36e1c4f1939fd5e2c578dbadc9f3adf2467f6d795527c9` |
+| `key-book-first-computer-v1/README.md` | `test-vectors/key-book-first-computer-v1/README.md` | `key-book-first-computer-vectors-v1.0` (preview) | — | `765b4ef92ac66bb9a086d15f4c7e7db7d6c9e31a2a7f34936a5257db9f792404` |
+| `key-book-first-computer-v1/SHA256SUMS` | `test-vectors/key-book-first-computer-v1/SHA256SUMS` | `key-book-first-computer-vectors-v1.0` (preview) | — | `6fa220b47432c41943317c4947b3b24fb7fde9e794a0bd4697ee93465b9da840` |
 
 The paired-devices fixture's own static key is `8520f009…4e6a`, and its documented
 member id is `fed-computer:300c9c9603b92a4b39ed3958bf924011` (the first 16 bytes of
@@ -67,3 +70,6 @@ The vault-approval-key fixture is pinned and replayed in `src/approver_key_tests
 The own-app-key-v1 fixture is replayed in
 `crates/claustrum-daemon/src/callosum_fleet/own_app_vectors_tests.rs`. Its `frames.json` and
 `devices-read.json` are kept only for `SHA256SUMS`: the vault never sees those messages.
+
+The key-book-first-computer-v1 fixture is replayed in
+`crates/credentials-core/src/store_fleet_guard_state_tests.rs`.

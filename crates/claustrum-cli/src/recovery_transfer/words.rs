@@ -235,7 +235,7 @@ fn transfer_reply_invalid(computer: &str) -> String {
 }
 
 fn transfer_sender_changed(computer: &str) -> String {
-    format!("The information about {computer} changed during the request. Check Connected Devices in Alfonso before trying again.")
+    format!("The connection to {computer} changed during the request, for example because it restarted. Once it's connected again, try again. If this happens again, check Connected Devices in Alfonso.")
 }
 
 fn vault_update_needed(computer: &str) -> String {

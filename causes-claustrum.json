@@ -409,7 +409,7 @@
     {
       "code": "transfer_sender_changed",
       "group": "connection",
-      "about": "The information about the other computer changed during the request. Check Connected Devices in Alfonso before trying again."
+      "about": "The connection to the other computer changed during the request, for example because it restarted. Once it’s connected again, try again. If this happens again, check Connected Devices in Alfonso."
     },
     {
       "code": "transfer_sender_unavailable",

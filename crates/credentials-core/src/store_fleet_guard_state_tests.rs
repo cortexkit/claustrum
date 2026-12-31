@@ -55,6 +55,7 @@ fn rig(
 }
 
 /// The order on a computer that starts a new fleet: key, name, and only then a named book.
+/// The books are Connected Devices' recording of such a computer.
 #[test]
 fn a_first_computer_mints_its_first_key_before_the_book_can_name_the_fleet() {
     const MYSELF: &str = "fed-computer:11111111111111111111111111111111";
@@ -73,12 +74,28 @@ fn a_first_computer_mints_its_first_key_before_the_book_can_name_the_fleet() {
             .unwrap();
     };
 
-    submit(&vault, json!({"fleet_id": null}));
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../credentials-module/tests/fixtures/callosum/key-book-first-computer-v1/cases.json"
+    ))
+    .unwrap();
+    let submit_recorded = |name: &str| {
+        let cases = recorded["cases"].as_array().unwrap();
+        let reply = &cases.iter().find(|case| case["name"] == name).unwrap()["reply"];
+        let book = GuardBook::decode(reply, reply["box_id"].as_str().unwrap()).unwrap();
+        vault
+            .submit_fleet_guard_book(&book, || vault.retry_fleet_guard_mark())
+            .unwrap();
+        book
+    };
+
+    submit_recorded("before_the_vault_answers");
+    submit_recorded("no_group_yet");
     commit(mint().unwrap());
     // A key that is replaced before the fleet has its name doesn't stop it either.
     commit(mint().unwrap());
     vault.fleet_name_current(A).unwrap();
-    submit(&vault, json!({"fleet_id": A}));
+    let named = submit_recorded("group_named_by_the_first_key");
+    assert_eq!(named.fleet().named(), Some(A));
     let third = mint().unwrap();
     assert_eq!(third.epoch, 3);
     commit(third);

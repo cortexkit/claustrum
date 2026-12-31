@@ -1105,12 +1105,15 @@ impl EncryptedStore {
         }
         self.fleet_write(|tx| {
             let fleet = current_fleet(tx)?;
-            if fleet_records::computer_was_removed(tx)? || !self.fleet_guard_gate.allows_epoch_mint(&fleet) {
+            let rows = rows(tx, &fleet)?;
+            let has_keys = rows.iter().any(|r| r.state != "pending");
+            if fleet_records::computer_was_removed(tx)?
+                || !self.fleet_guard_gate.allows_epoch_mint(&fleet, has_keys)
+            {
                 return Err(FleetError::EpochUnavailable);
             }
             let myself = self_member(tx)?;
             let removed = removals(tx, &fleet)?;
-            let rows = rows(tx, &fleet)?;
             if rows.iter().any(|r| r.state == "pending") { return Err(FleetError::EpochPending); }
             let mut live: BTreeSet<String> = peers.keys().copied().chain(std::iter::once(myself.as_str()))
                 .filter(|id| !removed.contains(*id)).map(str::to_owned).collect();

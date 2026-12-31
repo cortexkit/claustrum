@@ -65,7 +65,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `refresh_failed` | transient | the provider refused or the exchange failed |
 | `credential_moving` | transient | the sign-in is on its way to another of the person's computers and its access token has ended, or is shorter than asked for; try again shortly |
 | `vault_locked` | transient | the master key could not be resolved, or the vault is closed and waits for its password or its key (§ 6) |
-| `store_error` | transient | a scoped grant lookup failed or `credential.list_scoped` could not read one complete snapshot |
+| `store_error` | transient | a scoped grant lookup failed, `credential.list_scoped` could not read one complete snapshot, or `credential.own_record_state` could not check the store |
 | `grant_revocations_pending` | transient | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `invalid_category_name` | permanent | a category is outside `^[a-z][a-z0-9-]{1,31}$` |
 | `invalid_service_name` | permanent | an API-key service is empty, contains `-gw-`, or contains a colon, whitespace, control character or `\|` |
@@ -384,6 +384,7 @@ cannot use those surfaces to learn whether an id exists.
 | `credential.get_many` | yes | — | — |
 | `credential.get_scoped` | — | yes (`read`) | yes |
 | `credential.list_scoped` | — | principal-addressed; all of the caller's grants | yes |
+| `credential.own_record_state` | — | yes (caller's own opaque name only; `read` for `available`) | — |
 | `credential.sign` | yes | yes (`sign`) | yes (credential-id form) |
 | `credential.open` | — | yes (`open`) | yes |
 | `credential.seal` | — | yes (`seal`) | yes |
@@ -1136,6 +1137,44 @@ organization, `auth.watch_scoped` signals the new `view` and the caller can re-l
 Rust client 0.16.0 exposes `org_id` and TypeScript client 0.23.0 exposes `orgId`.
 Both accept omission; a present invalid value (including null) makes the Rust row
 undecodable and the TypeScript listing invalid.
+
+### `credential.own_record_state`
+
+A vault advertising `own-record-state/v1` accepts `params: {"credential_id": "<id>"}`.
+Only a service-started module may ask. The service must stamp its `route.bind` with the
+module's `reserved:<module>` principal and a caller attestation whose `claim` is `own`.
+The caller does not supply these in the request. A route relayed by Callosum for another
+computer or a phone cannot use it. No handle or enrollment token is accepted, even if
+supplied as `null`.
+
+The credential id must have method `opaque` and a second segment that starts with
+`<module>-` and has at least one more character. For example, `reserved:broca` may ask
+about `opaque:broca-deployment:1`, but not `opaque:broca:1` or `opaque:brocade-x:1`.
+
+A successful response is `{"result": {"state": "<state>"}}`:
+
+| state | meaning |
+|---|---|
+| `absent` | No local record or remote copy by that id is stored here. |
+| `unreadable` | The record is quarantined, its envelope or payload is unreadable, or it needs a new sign-in. |
+| `retired` | The person signed off the record. |
+| `no_permission` | The record is active, but the caller has no stored or declared `read` grant covering it. |
+| `available` | The record is active and the caller has a covering `read` grant, checked as for `credential.get_scoped`. |
+
+For a present record, unreadable takes precedence over retired, then no permission,
+then available. Remote copies use the last recorded home state and this vault's grants;
+the probe doesn't contact the home or promise that it can serve the record right now.
+There is no credential payload, write, refresh, quarantine, or audit entry.
+
+| refusal | shape and meaning |
+|---|---|
+| `not_found` | `result.error` / `permanent`: a caller or bearer is not admitted, the name is not the caller's own, or the record is a key whose stored material never leaves the vault. These refusals are indistinguishable. |
+| `invalid_params` | Classless transport Error frame: an admitted caller did not supply an object containing only a string `credential_id`. |
+| `store_error` | `result.error` / `transient`: the store or grant lookup failed; this never means `absent`. |
+| `grant_revocations_pending` | `result.error` / `transient`: the vault could not finish checking delayed grant removals in the scoped read's wait budget. |
+| `vault_locked` | `result.error` / `transient`: the vault is closed and cannot check the store. |
+
+See the [recorded replies](../crates/credentials-module/tests/fixtures/own-record-state-v1/).
 
 ### Provider metadata, plan tier and authentication method
 

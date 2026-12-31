@@ -1,6 +1,6 @@
 //! Grant-gated reads of machine enrollment and audience-scoped account tokens.
 
-use super::{ErrorClass, ReadError, ReadSurface};
+use super::{ErrorClass, ReadError, ReadSurface, ScopedGrantCheck};
 use crate::account_token_mint::{
     candidate, machine_state_path, mint, observe_refusal, verify_machine_key, AccountTokenError,
     AccountTokenResult, CandidateError, Mint,
@@ -162,6 +162,7 @@ impl ReadSurface {
                 None,
                 ACCOUNT_IDENTITY_AUDIENCE,
                 GrantOperation::AccountIdentity,
+                ScopedGrantCheck::Use,
             )?;
             surface
                 .verified_local_account()
@@ -210,6 +211,7 @@ impl ReadSurface {
                                     token.as_deref(),
                                     &audience,
                                     GrantOperation::AccountToken,
+                                    ScopedGrantCheck::Use,
                                 )?;
                                 let (kind, id) = authorization.principal;
                                 let _ = surface.store().record_scoped_first_use(
@@ -259,6 +261,7 @@ impl ReadSurface {
                         enrollment_token.as_deref(),
                         &audience,
                         GrantOperation::AccountToken,
+                        ScopedGrantCheck::Use,
                     )
                     .map(|authorization| authorization.principal)
                     .map_err(grant_error)

@@ -200,6 +200,10 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ),
     ("credential.get_scoped", "Read an allowed sign-in or key"),
     (
+        "credential.own_record_state",
+        "Check the state of a module's own key",
+    ),
+    (
         "credential.copilot_usage",
         "Read GitHub Copilot usage limits",
     ),

@@ -401,6 +401,11 @@ async fn assert_closed_refusals(vault: &mut LockedVault, sentence: &str) {
         ("credential.get_scoped", json!({}), response(error.clone())),
         ("credential.list_scoped", json!({}), response(error.clone())),
         (
+            "credential.own_record_state",
+            json!({"credential_id": "opaque:broca-deployment:1"}),
+            response(error.clone()),
+        ),
+        (
             "credential.copilot_usage",
             json!({"credential_id": "copilot:github"}),
             response(error.clone()),

@@ -164,6 +164,7 @@ impl ReadSurface {
                         params.enrollment_token.as_deref(),
                         id,
                         GrantOperation::Read,
+                        ScopedGrantCheck::Use,
                     )
                 },
                 |result| matches!(result, Err(ReadError::GrantRevocationsPending)),

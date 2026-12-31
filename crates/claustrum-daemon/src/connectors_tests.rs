@@ -1338,6 +1338,10 @@ mod connectors_contract {
                     assert!(matches!(op.kind, ManagementOperationKind::Query));
                     Some((GrantOperation::Read, "local Copilot credential_id for Usage Limits", false))
                 }
+                crate::own_record_state::OP => {
+                    assert!(matches!(op.kind, ManagementOperationKind::Query));
+                    Some((GrantOperation::Read, "own opaque credential_id (for available only)", true))
+                }
                 "credential.policy_token" | "credential.installation_repositories" => {
                     Some((GrantOperation::PolicyToken, "exact identity (not handle)", false))
                 }
@@ -1483,7 +1487,7 @@ mod connectors_contract {
                 scoped.push((op.name.as_str(), classification));
             }
         }
-        assert_eq!(scoped.len(), 19);
+        assert_eq!(scoped.len(), 20);
     }
 
     /// Connected Devices once bound its record route as `callosum-fleet`. Every call was

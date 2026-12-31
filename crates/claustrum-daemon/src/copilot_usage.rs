@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_protocol::Principal;
 
-use super::{map_store_error, ErrorBody, ReadError, ReadSurface};
+use super::{map_store_error, ErrorBody, ReadError, ReadSurface, ScopedGrantCheck};
 use crate::federation::ingress::ScopedCaller;
 use crate::grant_revoke_wait::Deadline;
 
@@ -47,7 +47,13 @@ pub(crate) async fn serve(
         async move {
             tokio::task::spawn_blocking(move || {
                 let (caller, id) = request.as_ref();
-                let auth = surface.authorize_scoped_as(caller, None, id, GrantOperation::Read)?;
+                let auth = surface.authorize_scoped_as(
+                    caller,
+                    None,
+                    id,
+                    GrantOperation::Read,
+                    ScopedGrantCheck::Use,
+                )?;
                 if auth.settings_read.is_some() {
                     return Err(ReadError::NotFound);
                 }

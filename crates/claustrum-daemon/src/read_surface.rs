@@ -39,6 +39,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -57,6 +58,7 @@ use credentials_core::enrollment::{
 };
 use credentials_core::health::VaultHealth;
 use credentials_core::push_key;
+use credentials_core::recovery::lock_row::RecoveryLockHealth;
 use credentials_core::recovery::RecoveryHealError;
 use credentials_core::refresh_adapters::RefreshError;
 use credentials_core::store::{
@@ -66,6 +68,7 @@ use credentials_core::store::{
 use credentials_core::StoredGatewaySettings;
 use subc_protocol::Principal;
 
+use crate::app_causes::recovery_lock_finding;
 use crate::causes::{code, Code};
 use crate::federation::sync_status::{self, HealthNotice};
 use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
@@ -2503,6 +2506,7 @@ pub struct ReadSurface {
     health: std::sync::Mutex<HealthSnapshot>,
     // Recovery maintenance runs before serving; its advice survives health refreshes.
     recovery_health_details: std::sync::Mutex<(Option<RecoveryHealError>, bool)>,
+    recovery_data_dir: Option<PathBuf>,
     // What the person's other computers say about their recovery key. It is learned while the
     // vault runs, so the advice for a missing key is chosen at each probe.
     fleet_recovery: OnceLock<Arc<crate::federation::hub_recovery_key::FleetRecovery>>,
@@ -2549,6 +2553,7 @@ pub struct HealthSnapshot {
     pub(crate) hub: Option<crate::hub_nats::HubHealthStatus>,
     pub(crate) sync_notice: Option<HealthNotice>,
     pub(crate) sync_setting: Option<&'static str>,
+    recovery_lock: RecoveryLockHealth,
 }
 
 /// If the cached health snapshot has not been refreshed within this window, the probe
@@ -3287,7 +3292,7 @@ impl ReadSurface {
         // Compute the initial snapshot once at construction (boot time, off any
         // probe path) so the very first health.check has real data, not a
         // placeholder. The background refresher keeps it fresh thereafter.
-        let initial = Self::compute_health(&engine, None);
+        let initial = Self::compute_health(&engine, None, None);
         let remote = Arc::new(crate::federation::RemoteReader::new(
             Arc::clone(engine.store()),
             Vec::<String>::new(),
@@ -3311,6 +3316,7 @@ impl ReadSurface {
             live_routes: OnceLock::new(),
             health: std::sync::Mutex::new(initial),
             recovery_health_details: Default::default(),
+            recovery_data_dir: None,
             fleet_recovery: OnceLock::new(),
             earlier_recovery_key: Default::default(),
             last_refresh: std::sync::Mutex::new(Instant::now()),
@@ -3377,6 +3383,20 @@ impl ReadSurface {
         details.1 = no_key;
     }
 
+    /// Sample after startup has settled the lock row and file, before serving a probe.
+    pub(crate) fn with_recovery_lock_health(mut self, data_dir: &Path) -> Self {
+        let recovery_lock = self
+            .store()
+            .recovery_lock_health(data_dir)
+            .unwrap_or_default();
+        self.health
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .recovery_lock = recovery_lock;
+        self.recovery_data_dir = Some(data_dir.to_owned());
+        self
+    }
+
     /// Look again whether an earlier recovery key counts, at the start and after a change.
     pub(crate) fn note_earlier_recovery_key(&self, data_dir: &std::path::Path) {
         let detail = credentials_core::recovery::earlier_key_health_detail(data_dir);
@@ -3396,6 +3416,11 @@ impl ReadSurface {
     pub(crate) fn recovery_health_details(
         &self,
     ) -> impl Iterator<Item = (Code, Cow<'static, str>)> {
+        let lock = self
+            .health
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .recovery_lock;
         let (heal_error, no_key) = *self
             .recovery_health_details
             .lock()
@@ -3409,7 +3434,7 @@ impl ReadSurface {
             matches!(self.store().confirmed_recovery_key_state(),
                 Ok(credentials_core::recovery::ConfirmedRecoveryKeyState::Readable(id)) if &id != fleet_id)
         });
-        let no_key = no_key.then(|| match fleet_id {
+        let no_key = (no_key && !lock.lock_file_opens).then(|| match fleet_id {
             Some(id) => (
                 code!("recovery_key_elsewhere"),
                 Cow::Owned(credentials_core::recovery::use_fleet_key(&id)),
@@ -3425,6 +3450,7 @@ impl ReadSurface {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         [
+            recovery_lock_finding(lock),
             heal_error.map(|error| {
                 let code = match error {
                     RecoveryHealError::UnopenablePending => code!("recovery_change_unfinished"),
@@ -5839,7 +5865,7 @@ impl ReadSurface {
     /// so the live store reads here never block a health.check reply. Stamps the
     /// last-refresh clock on success so the probe can detect a wedged/dead refresher.
     pub(crate) fn refresh_health_with_hub(&self, hub: Option<crate::hub_nats::HubHealthStatus>) {
-        let fresh = Self::compute_health(&self.engine, hub);
+        let fresh = Self::compute_health(&self.engine, hub, self.recovery_data_dir.as_deref());
         let over_at_end = fresh.vault.over_at_end;
         let before = std::mem::replace(
             &mut *self.health.lock().unwrap_or_else(|p| p.into_inner()),
@@ -5863,6 +5889,7 @@ impl ReadSurface {
     fn compute_health(
         engine: &RefreshEngine,
         hub: Option<crate::hub_nats::HubHealthStatus>,
+        recovery_data_dir: Option<&Path>,
     ) -> HealthSnapshot {
         let store = engine.store();
         HealthSnapshot {
@@ -5870,6 +5897,9 @@ impl ReadSurface {
             hub,
             sync_notice: sync_status::health_notice(store),
             sync_setting: sync_status::setting_detail(store),
+            recovery_lock: recovery_data_dir
+                .and_then(|dir| store.recovery_lock_health(dir).ok())
+                .unwrap_or_default(),
         }
     }
 

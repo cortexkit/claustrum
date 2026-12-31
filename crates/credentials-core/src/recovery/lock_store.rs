@@ -10,9 +10,10 @@ use crate::recovery::lock_entry::VerifiedLockEntry;
 use crate::recovery::lock_file::{read_lock_file, write_lock_file, LockRead};
 use crate::recovery::lock_row::{
     delete_row_tx, read_row, remove_lock_files, write_row_tx, AcceptedLockEntry, LockSetActor,
-    RecoveryLockError, RecoveryLockRow,
+    RecoveryLockError, RecoveryLockHealth, RecoveryLockRow,
 };
-use crate::recovery::RecoveryKey;
+use crate::recovery::{has_pending_recovery_key, read_recovery_key, RecoveryKey, RecoveryRowError};
+use crate::store::StoreOpError;
 use crate::MasterKey;
 use claustrum_model::key::KeyId;
 use rusqlite::Transaction;
@@ -31,6 +32,47 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| Ok(read_row(conn, &self.key)))
             .map_err(RecoveryLockError::Store)?
+    }
+
+    /// Read facts for the health refresher. Use the same file checks as recovery status.
+    pub fn recovery_lock_health(
+        &self,
+        data_dir: &Path,
+    ) -> Result<RecoveryLockHealth, RecoveryRowError> {
+        let snapshot = self
+            .store
+            .with_conn(|conn| {
+                let read = || -> Result<_, RecoveryRowError> {
+                    let tx = conn.unchecked_transaction()?;
+                    let Some(row) = read_row(&tx, &self.key)? else {
+                        return Ok(None);
+                    };
+                    let change_pending = has_pending_recovery_key(&tx)?;
+                    let own = match read_recovery_key(&tx, &self.key) {
+                        Ok(own) => own,
+                        Err(RecoveryRowError::Unreadable) => None,
+                        Err(error) => return Err(error),
+                    };
+                    Ok(Some((row, own, change_pending)))
+                };
+                Ok(read())
+            })
+            .map_err(StoreOpError::from)??;
+        let Some((row, own, change_pending)) = snapshot else {
+            return Ok(RecoveryLockHealth::default());
+        };
+        let files = open_recovery_files(
+            data_dir,
+            self.key_id(),
+            own.as_ref(),
+            change_pending,
+            Some(&row),
+        );
+        Ok(RecoveryLockHealth {
+            verdict: row.verdict.map(|verdict| verdict.reason),
+            own_wrap_opens: files.own.is_some(),
+            lock_file_opens: files.lock.is_some(),
+        })
     }
 
     /// Keep a sync decision without changing the accepted entry or its account.

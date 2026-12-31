@@ -1645,6 +1645,7 @@ async fn build_surface(
         }
         Ok(()) => {}
     }
+    let surface = surface.with_recovery_lock_health(data_dir);
     surface.note_earlier_recovery_key(&resolver_config.data_dir);
     // Before any request is served: a vault from another computer still has that computer's
     // sudo passwords, and they must not answer here.
@@ -17105,6 +17106,144 @@ mod tests {
             after.credentials_total, 3,
             "refresh recomputes from the store"
         );
+    }
+
+    #[tokio::test]
+    async fn recovery_lock_health_refresh_checks_the_own_wrap_separately() {
+        use credentials_core::recovery::{
+            lock_entry::LockEntry,
+            lock_row::{LockSetActor, LockVerdict, LockVerdictReason},
+            RecoveryChange, RecoveryChangeActor, RecoveryKey,
+        };
+
+        let (surface, store, _, root) = tmp_surface_with_store(11);
+        let dir = root.path();
+        let key = RecoveryKey::new([41; 32]);
+        let account = "01K00000000000000000000080";
+        store
+            .stage_recovery_key(RecoveryChange::Created, &key)
+            .unwrap();
+        store.publish_recovery_wrap(dir, &key).unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+        let entry = LockEntry::build(account, &key, None, None).unwrap();
+        store
+            .accept_recovery_lock(dir, &entry.validate(account).unwrap(), LockSetActor::Engram)
+            .unwrap();
+        let mut row = store.read_recovery_lock().unwrap().unwrap();
+        row.verdict = Some(LockVerdict {
+            reason: LockVerdictReason::OwnKeyDiffers,
+            entry_sha256: [33; 32],
+        });
+        store.write_recovery_lock(&row).unwrap();
+        let surface = Arc::into_inner(surface)
+            .unwrap()
+            .with_recovery_lock_health(dir);
+        let fleet = Arc::new(crate::federation::hub_recovery_key::FleetRecovery::default());
+        fleet.set_for_test(Some(&"c".repeat(32)), false);
+        surface.set_fleet_recovery(fleet);
+        let findings = || surface.recovery_health_details().collect::<Vec<_>>();
+        let with_wrap = findings();
+        assert_eq!(
+            with_wrap.iter().map(|(code, _)| *code).collect::<Vec<_>>(),
+            [
+                "recovery_lock_wrong_entry",
+                "recovery_key_differs_from_fleet",
+            ]
+        );
+        let reassurance = "Your 24 words still open this computer's backup.";
+        assert!(with_wrap[0].1.ends_with(reassurance));
+
+        let own_wrap = dir
+            .join("recovery")
+            .join(format!("master-key.{}.wrapped", store.key_id().to_hex()));
+        std::fs::remove_file(own_wrap).unwrap();
+        assert!(
+            findings()[0].1.ends_with(reassurance),
+            "a probe must use the cached file check"
+        );
+        surface.refresh_health();
+        assert!(
+            !findings()[0].1.contains(reassurance),
+            "the lock file isn't the own wrap"
+        );
+        assert!(
+            store
+                .live_recovery_status(dir, (None, false))
+                .unwrap()
+                .coverage
+                .recovery_opens_with
+                .len()
+                == 1
+        );
+
+        let changed = RecoveryKey::new([42; 32]);
+        store
+            .stage_recovery_key(RecoveryChange::Replaced, &changed)
+            .unwrap();
+        store.publish_recovery_wrap(dir, &changed).unwrap();
+        store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+        surface.refresh_health();
+        assert_eq!(
+            findings().iter().map(|(code, _)| *code).collect::<Vec<_>>(),
+            ["recovery_key_differs_from_fleet"]
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_lock_health_refresh_suppresses_fleet_advice_only_with_coverage() {
+        use credentials_core::recovery::{
+            lock_entry::LockEntry,
+            lock_row::{LockSetActor, LockVerdict, LockVerdictReason},
+            RecoveryKey,
+        };
+
+        let (surface, store, _, root) = tmp_surface_with_store(11);
+        let dir = root.path();
+        let account = "01K00000000000000000000080";
+        let other_account = "01K00000000000000000000081";
+        let entry = LockEntry::build(account, &RecoveryKey::new([41; 32]), None, None).unwrap();
+        let entry = entry.validate(account).unwrap();
+        store
+            .accept_recovery_lock(dir, &entry, LockSetActor::Engram)
+            .unwrap();
+        let surface = Arc::into_inner(surface)
+            .unwrap()
+            .with_recovery_health_details(None, true)
+            .with_recovery_lock_health(dir);
+        let fleet = Arc::new(crate::federation::hub_recovery_key::FleetRecovery::default());
+        fleet.set_for_test(Some(entry.recovery_key_id()), false);
+        surface.set_fleet_recovery(fleet);
+        let findings = || {
+            surface
+                .recovery_health_details()
+                .map(|(code, _)| code)
+                .collect::<Vec<_>>()
+        };
+        assert!(findings().is_empty());
+
+        let mut row = store.read_recovery_lock().unwrap().unwrap();
+        row.peer_contradicts_accepted = true;
+        row.verdict = Some(LockVerdict {
+            reason: LockVerdictReason::PeerDiffers,
+            entry_sha256: entry.link().body_sha256,
+        });
+        store.write_recovery_lock(&row).unwrap();
+        assert!(findings().is_empty(), "a probe must use the cached verdict");
+        surface.refresh_health();
+        assert_eq!(
+            findings(),
+            ["recovery_lock_wrong_entry", "recovery_key_elsewhere"]
+        );
+
+        store
+            .drop_recovery_lock_for_other_account(dir, other_account)
+            .unwrap();
+        surface.refresh_health();
+        assert_eq!(findings(), ["recovery_key_elsewhere"]);
     }
 
     /// A wedged/dead refresher must fail the probe CLOSED: if no refresh has completed

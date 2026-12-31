@@ -1,7 +1,36 @@
-use crate::causes::{code, fact};
+use crate::causes::{code, fact, Code};
 use cortexkit_causes::{Cause, Started};
+use credentials_core::recovery::lock_row::{LockVerdictReason, RecoveryLockHealth};
 use credentials_core::store::AccountDifference;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
+
+pub(super) fn recovery_lock_finding(
+    health: RecoveryLockHealth,
+) -> Option<(Code, Cow<'static, str>)> {
+    let (code, text) = match health.verdict? {
+        LockVerdictReason::OwnKeyDiffers | LockVerdictReason::PeerDiffers => {
+            let detail = "The entry for your recovery key in the cloud backup isn't yours. \
+                          Somebody may control one of your computers. \
+                          Check the computers in your backup, and remove any that you don't know.";
+            let text = if health.own_wrap_opens {
+                Cow::Owned(format!("{detail} Your 24 words still open this computer's backup."))
+            } else {
+                Cow::Borrowed(detail)
+            };
+            (code!("recovery_lock_wrong_entry"), text)
+        }
+        LockVerdictReason::EntryWaits => (
+            code!("recovery_lock_needs_person"),
+            Cow::Borrowed("Your account's recovery key doesn't open this computer's backup yet. Should it?"),
+        ),
+        LockVerdictReason::KnownIdOtherHalves => (
+            code!("recovery_lock_needs_person"),
+            Cow::Borrowed("The entry in your cloud backup doesn't match your recovery key. Nothing changes on this computer."),
+        ),
+    };
+    Some((code, text))
+}
 
 /// Decorate an application refusal without changing the existing error fields.
 pub(super) fn with_refusal_cause(mut reply: Value) -> Value {

@@ -51,6 +51,14 @@ pub struct LockVerdict {
     pub reason: LockVerdictReason,
 }
 
+/// Backup coverage and the stored verdict, checked while the vault is open.
+#[derive(Clone, Copy, Default)]
+pub struct RecoveryLockHealth {
+    pub verdict: Option<LockVerdictReason>,
+    pub own_wrap_opens: bool,
+    pub lock_file_opens: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RecoveryLockRow {
     pub account_id: String,

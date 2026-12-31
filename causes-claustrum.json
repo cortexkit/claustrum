@@ -205,6 +205,16 @@
       "about": "This recovery key doesn’t open the backup. Check that the key belongs to the selected backup."
     },
     {
+      "code": "recovery_lock_needs_person",
+      "group": "settings",
+      "about": "The recovery key in your cloud backup hasn't been accepted for this computer. Nothing changes on this computer."
+    },
+    {
+      "code": "recovery_lock_wrong_entry",
+      "group": "settings",
+      "about": "The entry for your recovery key in the cloud backup isn't yours. Somebody may control one of your computers. Check the computers in your backup, and remove any that you don't know."
+    },
+    {
       "code": "recovery_write_failed",
       "group": "disk",
       "about": "The vault couldn’t finish checking or saving its recovery data. Check disk space and folder permissions, then restart the vault."

@@ -14,7 +14,12 @@ use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
     contract::{MODULE_ID, STORAGE_NAMESPACE},
-    recovery::{RecoveryChange, RecoveryChangeActor, RecoveryKey},
+    recovery::{
+        lock_acceptance::{LockPeer, LockPeerSnapshot, LockSyncInput, LockSyncState},
+        lock_entry::LockEntry,
+        lock_row::LockSetActor,
+        RecoveryChange, RecoveryChangeActor, RecoveryKey,
+    },
     resolver::{self, KeySource, ResolverConfig},
     secret::Secret,
     store::{mint_handle, EncryptedStore},
@@ -1108,6 +1113,178 @@ async fn recover_beside_a_closed_vault_opens_the_same_process() {
     daemon.stop().await;
     vault.assert_logged_once("the vault is closed and waits for its key");
     vault.assert_logged_once("the vault is unlocked and starts");
+}
+
+const LOCK_ACCOUNT: &str = "01K00000000000000000000080";
+
+fn assert_recovery_findings(health: &serde_json::Value, expected: &[&str]) {
+    let codes = health["causes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|cause| cause["code"].as_str())
+        .filter(|code| code.starts_with("recovery_"))
+        .collect::<Vec<_>>();
+    assert_eq!(codes, expected, "{health}");
+}
+
+#[tokio::test]
+async fn recovery_lock_health_keeps_the_stored_reason_across_restarts() {
+    let accepted = LockEntry::build(LOCK_ACCOUNT, &RecoveryKey::new([41; 32]), None, None).unwrap();
+    let newer = LockEntry::build(LOCK_ACCOUNT, &RecoveryKey::new([42; 32]), None, None).unwrap();
+    let vault = Vault::new("lock-findings-restart", false, |vault, store| {
+        store
+            .accept_recovery_lock(
+                &vault.config.data_dir,
+                &accepted.validate(LOCK_ACCOUNT).unwrap(),
+                LockSetActor::Engram,
+            )
+            .unwrap();
+    });
+    let data_dir = &vault.config.data_dir;
+    let sync = |entry: &LockEntry, peers: &[LockPeer<'_>]| {
+        vault
+            .store()
+            .sync_recovery_lock(
+                data_dir,
+                LockSyncInput {
+                    account_id: LOCK_ACCOUNT,
+                    entries: std::slice::from_ref(entry),
+                    copy_recovery_key_id: None,
+                    can_add: false,
+                },
+                None,
+                &LockPeerSnapshot {
+                    paired_computers: Some(peers.len()),
+                    complete: true,
+                    peers,
+                },
+            )
+            .unwrap()
+            .state
+    };
+
+    assert_eq!(sync(&newer, &[]), LockSyncState::NeedsPerson);
+    let mut daemon = vault.start().await;
+    let health = daemon.health().await;
+    assert_recovery_findings(&health, &["recovery_lock_needs_person"]);
+    assert_eq!(
+        health["detail"],
+        "Your account's recovery key doesn't open this computer's backup yet. Should it?"
+    );
+    daemon.stop().await;
+
+    let newer_verified = newer.validate(LOCK_ACCOUNT).unwrap();
+    let other_halves = "00".repeat(32);
+    let peer = |id| LockPeer {
+        recovery_key_id: Some(id),
+        halves_sha256: Some(&other_halves),
+    };
+    assert_eq!(
+        sync(&newer, &[peer(newer_verified.recovery_key_id())]),
+        LockSyncState::NeedsPerson
+    );
+    let mut daemon = vault.start().await;
+    let health = daemon.health().await;
+    assert_recovery_findings(&health, &["recovery_lock_needs_person"]);
+    assert_eq!(health["detail"], "The entry in your cloud backup doesn't match your recovery key. Nothing changes on this computer.");
+    daemon.stop().await;
+
+    let accepted_verified = accepted.validate(LOCK_ACCOUNT).unwrap();
+    assert_eq!(
+        sync(&accepted, &[peer(accepted_verified.recovery_key_id())]),
+        LockSyncState::WrongEntry
+    );
+    let mut daemon = vault.start().await;
+    let health = daemon.health().await;
+    assert_recovery_findings(
+        &health,
+        &["recovery_lock_wrong_entry", "recovery_key_absent"],
+    );
+    assert_eq!(health["detail"], format!(
+        "The entry for your recovery key in the cloud backup isn't yours. Somebody may control one of your computers. \
+         Check the computers in your backup, and remove any that you don't know.; {NO_RECOVERY}"
+    ));
+    daemon.stop().await;
+
+    // The person's approval replaces the contradicted entry and clears the question.
+    let digest = newer_verified.halves().halves_sha256();
+    assert_eq!(
+        sync(
+            &newer,
+            &[
+                peer(accepted_verified.recovery_key_id()),
+                LockPeer {
+                    recovery_key_id: Some(newer_verified.recovery_key_id()),
+                    halves_sha256: Some(&digest)
+                },
+            ]
+        ),
+        LockSyncState::NeedsPerson
+    );
+    let mut daemon = vault.start().await;
+    assert_recovery_findings(
+        &daemon.health().await,
+        &["recovery_lock_needs_person", "recovery_key_absent"],
+    );
+    daemon.stop().await;
+    vault
+        .store()
+        .accept_recovery_lock(
+            data_dir,
+            &newer_verified,
+            LockSetActor::Person("recovery-test"),
+        )
+        .unwrap();
+    let mut daemon = vault.start().await;
+    let health = daemon.health().await;
+    assert_recovery_findings(&health, &[]);
+    assert!(health.get("detail").is_none(), "{health}");
+    daemon.stop().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn recovery_lock_health_offers_recovery_when_the_master_key_is_missing() {
+    let vault = Vault::new("closed-with-only-lock", false, |vault, store| {
+        let entry =
+            LockEntry::build(LOCK_ACCOUNT, &RecoveryKey::new([43; 32]), None, None).unwrap();
+        store
+            .accept_recovery_lock(
+                &vault.config.data_dir,
+                &entry.validate(LOCK_ACCOUNT).unwrap(),
+                LockSetActor::Engram,
+            )
+            .unwrap();
+    });
+    assert!(!vault.wrap.exists());
+    assert!(vault.wrap.with_extension("locked").exists());
+
+    // Model a missing system credential, not a missing operator-supplied key file.
+    let KeySource::OperatorPath { path } = &vault.config.source else {
+        unreachable!()
+    };
+    fs::remove_file(path).unwrap();
+    fs::write(
+        vault.config.data_dir.join("key-source"),
+        "version:1\nsystem-credential\n",
+    )
+    .unwrap();
+    let mut daemon = vault.start().await;
+    let health = daemon.health().await;
+    assert_eq!(health["metrics"]["locked"], "key_missing");
+    assert_eq!(
+        health["causes"][0]["code"], "key_missing_recoverable",
+        "{health}"
+    );
+    assert!(
+        health["summary"]
+            .as_str()
+            .unwrap()
+            .contains("ck auth recover"),
+        "{health}"
+    );
+    daemon.stop().await;
 }
 
 /// An empty vault whose key is gone can start again beside its running module. The command

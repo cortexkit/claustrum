@@ -848,6 +848,35 @@ fn phone_deadline_keeps_observation_but_not_mutation_and_admitted_commit_finishe
     );
 }
 
+/// Everything that a refused take-back has touched goes back, the observation included.
+#[test]
+fn a_refused_take_back_of_a_bot_key_writes_nothing() {
+    let (_root, store, _) = setup("phone-take-back-refused");
+    run(&store, Some("pair-A"), &PhoneOperation::List).unwrap();
+    let before = snapshot(&store);
+    let observed = || {
+        store
+            .store
+            .with_conn(|conn| {
+                let query = "SELECT observed_at_ms FROM secret_phone_observations";
+                conn.query_row(query, [], |r| r.get::<_, i64>(0))
+            })
+            .unwrap()
+    };
+    let first = observed();
+    let take_back = PhoneOperation::KeyTakeBack {
+        id: "apikey:telegram-bot".into(),
+        incarnation: "0".repeat(32),
+        eligible: Box::new(|_| true),
+    };
+    assert_eq!(
+        store.secret_phone_operation(FP, Some("pair-A"), 9999, &take_back, || true, || 9999),
+        Err(SecretError::NotFound)
+    );
+    assert_eq!(snapshot(&store), before);
+    assert_eq!(observed(), first);
+}
+
 #[test]
 fn an_older_phone_pairing_lookup_cannot_replace_a_newer_observation() {
     let (_root, store, _) = setup("phone-observation-order");

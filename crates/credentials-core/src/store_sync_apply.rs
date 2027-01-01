@@ -2131,8 +2131,19 @@ mod tests {
         assert_eq!(count(&store, "sync_replace_notes"), 0);
         assert_eq!(store.credential_incarnation(id).unwrap(), incarnation);
 
-        let no_peer = list(2, &[], &[]);
-        assert_eq!(receive(&store, A, 2, &no_peer), SyncApplyOutcome::Applied);
+        // The same for an item of a newer vault that this one can't read.
+        let mut newer = credential(Y, A, id, 2, b"another fixture");
+        newer["value"]["newer_member"] = json!(true);
+        let unread = list(2, &[newer], &[]);
+        assert_eq!(receive(&store, A, 2, &unread), SyncApplyOutcome::Applied);
+        assert!(matches!(
+            store.take_back_field_key(id, &incarnation, "test", || true),
+            Err(StoreOpError::NotFound)
+        ));
+        assert_eq!(store.credential_incarnation(id).unwrap(), incarnation);
+
+        let no_peer = list(3, &[], &[]);
+        assert_eq!(receive(&store, A, 3, &no_peer), SyncApplyOutcome::Applied);
         assert_eq!(
             store
                 .sync_items_for("credential", id)
@@ -2141,6 +2152,15 @@ mod tests {
                 .len(),
             1
         );
+        store
+            .fenced_write(|tx| {
+                tx.execute(
+                    "INSERT INTO sync_live_peer_refs (domain, name, item_id, version, owner)
+                     VALUES ('credential', ?1, ?2, 1, ?3)",
+                    params![id, Y, A],
+                )
+            })
+            .unwrap();
         store
             .take_back_field_key(id, &incarnation, "operator_app:alfonso-desktop", || true)
             .unwrap();

@@ -1,7 +1,7 @@
 # Chat bot key samples
 
-`desktop.json` records the three `login.providers` rows, the `connect.describe`
-reply for those providers, one successful create and one wrong-form refusal per
+`desktop.json` records the `connect.describe` reply for the three providers
+(`login.providers` doesn't have them), one successful create and one wrong-form refusal per
 provider, the resulting `connectors.list` rows, and the scoped read as
 `reserved:wernicke` with a `chat-bot` read declaration. `phone.json` records a
 successful sealed `key.deposit` by a paired phone.

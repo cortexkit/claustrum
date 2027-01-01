@@ -1450,7 +1450,7 @@ pub(crate) fn advertise_media_choice(
     row
 }
 
-/// The `login.providers` reply, sorted by id. Named-field entries use `key.create`;
+/// The `login.providers` reply, sorted by id. Token-key entries use `key.create`;
 /// the other entries can start with their own provider key and default id.
 ///
 /// Each login or API-key entry is probed with `resolve`, so the list cannot offer

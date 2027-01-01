@@ -11,9 +11,11 @@ pub(crate) fn reply(
     connected: &CatalogConnections,
 ) -> Value {
     let list = crate::login_daemon::providers_with_media_choice(connected.media_keys_for_new_keys);
-    let rows = list["providers"]
+    let mut rows = list["providers"]
         .as_array()
-        .expect("catalog providers is an array");
+        .expect("catalog providers is an array")
+        .clone();
+    rows.extend(crate::token_key_create::chat_bot_rows());
     let providers: Map<String, Value> = providers
         .iter()
         .map(|id| {

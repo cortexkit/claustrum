@@ -249,10 +249,9 @@ async fn chat_bot_key_samples_pin_forms_refusals_and_canonical_scoped_payload() 
             json!({"user_token":slack("xoxb"),"bot_token":slack("xoxp"),"app_token":slack("xapp")}),
         ),
     ] {
-        let row = rows.iter().find(|row| row["id"] == id).unwrap();
-        assert_eq!(
-            row,
-            &json!({"id":id,"provider":provider,"mode":"key","display_name":label,"device_option":false,"account_id":"none","fields":expected_fields})
+        assert!(
+            rows.iter().all(|row| row["id"] != id),
+            "every app offers this list for adding a key"
         );
         assert_eq!(
             describe["providers"][provider],
@@ -273,7 +272,7 @@ async fn chat_bot_key_samples_pin_forms_refusals_and_canonical_scoped_payload() 
         let (_, create) = created(&rig, params(provider), id).await;
         cases.insert(
             provider.into(),
-            json!({"login.providers":row,"key.create":create,"wrong_form":wrong}),
+            json!({"key.create":create,"wrong_form":wrong}),
         );
     }
     let connected = call(&rig, "connect.describe", json!({"providers":ids})).await;
@@ -285,10 +284,7 @@ async fn chat_bot_key_samples_pin_forms_refusals_and_canonical_scoped_payload() 
         assert_eq!(row["category"], "chat_bot");
         assert_eq!(row["kind"], "api_key");
         assert_eq!(row["provider"], provider);
-        assert_eq!(
-            row["name"],
-            cases[provider]["login.providers"]["display_name"]
-        );
+        assert_eq!(row["name"], describe["providers"][provider]["display_name"]);
         row["incarnation"] = json!("<incarnation>");
         row.as_object_mut().unwrap().remove("added_at_ms");
         cases.get_mut(provider).unwrap()["connectors.list"] = row;

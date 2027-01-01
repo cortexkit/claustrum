@@ -222,17 +222,19 @@ pub(crate) fn provider_rows(setting: MediaKeysForNewKeys) -> impl Iterator<Item 
         .token_keys
         .iter()
         .map(move |row| provider_row(row, setting))
-        .chain(FIELD_KEY_PROVIDERS.iter().map(|row| {
-            json!({
-                "id": row.default_id,
-                "provider": row.key,
-                "display_name": row.display_name,
-                "mode": "key",
-                "device_option": false,
-                "account_id": "none",
-                "fields": row.fields,
-            })
-        }))
+}
+
+/// What `connect.describe` says about a chat bot. `login.providers` leaves these out: a bot is
+/// set up together with its Fonso, and every app offers that whole list for adding a key.
+pub(crate) fn chat_bot_rows() -> impl Iterator<Item = Value> {
+    FIELD_KEY_PROVIDERS.iter().map(|row| {
+        json!({
+            "provider": row.key,
+            "display_name": row.display_name,
+            "mode": "key",
+            "fields": row.fields,
+        })
+    })
 }
 
 fn provider_row(row: &TokenKeyProvider, setting: MediaKeysForNewKeys) -> Value {

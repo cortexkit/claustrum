@@ -7091,9 +7091,9 @@ strings. Each must pass the MCP address rules in § 21, or the request yields
 
 The display name and mode (`browser`, `device` or `key`) come from
 `login.providers`. If both a sign-in and key row share an id, the key row wins.
-`fields` appears for any row that advertises it in `login.providers`, including
-the single named fields for Telegram and Discord. An id with no listed row
-gets only `{"unknown":true}`.
+The chat bot providers `telegram-bot`, `discord-bot` and `slack-bot` are described
+here only. `fields` appears for them, also where it has one entry, and for any row
+that advertises it in `login.providers`. Any other id gets only `{"unknown":true}`.
 `client` is copied from the chosen row: `"own"` means a first sign-in to a new id
 needs the person's own OAuth app client ID and secret, and re-consent (signing in
 again on an existing id) omits them and reuses the saved client. The member is
@@ -10338,27 +10338,30 @@ plugin's time. A failed last-use write does not change the call's reply.
 ### `login.providers`
 
 Returns `{"providers": [...], "gateway"?: {...}}`. `providers` has one row per
-sign-in the desktop can start, plus the rows with named key fields, sorted by `id`. Several rows may share a
+sign-in the desktop can start, plus the token-key row, sorted by `id`. Several rows may share a
 `provider` (for example `chatgpt:openai` and `apikey:openai`). A row is listed
 when `login.start` with that `provider` and `id` would start it, supplying `resource`
 when required. The daemon
 does not serve the Cursor, Devin, Snowflake, and DigitalOcean
 sign-in drivers, so those rows are absent. Gemini CLI (`oauth:google`, provider
 `google`) and Antigravity (`antigravity:google`, provider `antigravity`) are
-`browser` rows, and `apikey:google` is a `key` row. App Store Connect and the
-chat bot providers use [`key.create`](#keycreate) instead of `login.start`.
+`browser` rows, and `apikey:google` is a `key` row. App
+Store Connect is the exception to the `login.start` rule and uses
+[`key.create`](#keycreate). The list leaves out the chat bot providers: a bot is set
+up together with its Fonso, and apps offer this list for adding any key. Their forms
+come from [`connect.describe`](#connectdescribe).
 
 | Field | Value |
 |---|---|
 | `id` | The entry's default login id. For `mcp`, `oauth:mcp` is the base id; omit `id` at start to derive an id from the server host. |
-| `provider` | The provider name for `login.start`, or for `key.create` on a named-fields row. |
+| `provider` | The provider name for `login.start`. |
 | `display_name` | The API-key entry's name, or the login's connector name, falling back to `provider`. |
 | `mode` | `key`, `device` or `browser`. `key` and `device` match `login.start`'s `mode`; `browser` covers its `loopback` and `paste` modes. |
 | `device_option` | `true` when a `browser` row also accepts `device: true`. |
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
 | `key_url?` | Single-field `key` rows: the provider's `https` page where a person makes the key. Absent when the vault knows only documentation or a page on a host that a person can't recognise. For GitHub it opens the token form with the needed read permissions filled in. Show it beside the key field. |
 | `note?` | Single-field `key` rows: a sentence to read before entering the key (today only `apikey:google`). Absent for every other row, never `null` or empty. Show it above the key field, as it is. |
-| `fields?` | Named-fields key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
+| `fields?` | Token-key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
 | `media_choice?` | `true` for a `key` row whose default groups include `media-provider` while `media_keys_for_new_keys` is `"ask"`. Omitted for all other rows, including all rows at `"automatic"`. |
 | `resource_required?` | `true` only for `mcp`: ask for a server URL and send it as `login.start`'s `resource`. Omitted on all other rows. |
 | `client?` | `"own"` when the sign-in uses the person's own OAuth app (today `google-workspace` and `slack`). A first sign-in to a new id needs their client ID and secret, sent as `login.start`'s `client_id` and `client_secret`. Re-consent, signing in again on an existing id with `replace: true`, omits both and reuses the saved client. Absent for every other row. Ignore values you do not know. |
@@ -10393,9 +10396,6 @@ the create.
 | `supabase` | `oauth:supabase` | Supabase | `browser` | `false` | `none` |
 | `mcp` | `oauth:mcp:<host>` | MCP server | `browser` | `false` | `none` |
 | `appstoreconnect` | `tokenkey:appstoreconnect` | App Store Connect | `key` | `false` | `none` |
-| `telegram-bot` | `apikey:telegram-bot` | Telegram bot | `key` | `false` | `none` |
-| `discord-bot` | `apikey:discord-bot` | Discord bot | `key` | `false` | `none` |
-| `slack-bot` | `apikey:slack-bot` | Slack bot | `key` | `false` | `none` |
 
 App Store Connect's field order is `issuer_id` (Issuer ID, `text`, 36 bytes),
 `key_id` (Key ID, `text`, 10 bytes), and `private_key` (Private key (.p8),
@@ -16220,7 +16220,7 @@ in `connectors.list`. Omit the field for normal creation. `false`, `null`, anoth
 provider, a connection reference or replacement with this field gives
 `invalid_params` (permanent). Never retry a local-only save without the field.
 
-`fields` contains exactly the names advertised by `login.providers`. For App
+`fields` contains exactly the names advertised by `connect.describe`. For App
 Store Connect, `issuer_id` is a lowercase hyphenated UUID and `key_id` is 10
 uppercase ASCII letters or digits. `private_key` is the UTF-8 text of a PKCS#8
 P-256 PEM-encoded private key, not a local file path; the vault signs a test

@@ -93,15 +93,17 @@ async fn gateway_create_refuses_unstamped_route_before_parameter_validation() {
 async fn apikey_create_refuses_catalog_provider_even_with_a_label() {
     let rig = key_rig();
     bind_desktop(&rig).await;
-    for (name, id) in [
-        ("openai", "apikey:openai"),
-        ("openai:work", "apikey:openai:work"),
+    for (name, id, login_id) in [
+        ("openai", "apikey:openai", "apikey:openai"),
+        ("openai:work", "apikey:openai:work", "apikey:openai"),
+        (
+            "telegram-bot:clio",
+            "apikey:telegram-bot:clio",
+            "apikey:telegram-bot",
+        ),
     ] {
         let captured = refused(&rig, "apikey.create", named(name), "catalog_provider").await;
-        assert_eq!(
-            captured["body"]["result"]["error"]["login_id"],
-            "apikey:openai"
-        );
+        assert_eq!(captured["body"]["result"]["error"]["login_id"], login_id);
         assert!(matches!(rig.store.meta(id), Err(StoreOpError::NotFound)));
     }
 }

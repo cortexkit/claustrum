@@ -1016,6 +1016,26 @@ mod tests {
         assert!(!set(&["web-search".into()]).unwrap());
     }
 
+    /// An older vault let a person register any service, also one that the catalog has by now.
+    #[test]
+    fn a_service_registered_before_it_was_a_chat_bot_decides_nothing() {
+        let row = |service: &str| RegisteredProvider {
+            service: service.into(),
+            categories: vec!["llm-provider".into()],
+            provider_ids: Vec::new(),
+            created_at_ms: 0,
+            hosts: Vec::new(),
+            auth_header: None,
+            auth_scheme: None,
+            fusiform_provider_id: None,
+        };
+        let rows = [row("telegram-bot"), row("custom")];
+        let found =
+            |id| RegisteredProvider::for_uncatalogued_id(&rows, id).map(|row| &*row.service);
+        assert_eq!(found("apikey:telegram-bot:clio"), None);
+        assert_eq!(found("apikey:custom:clio"), Some("custom"));
+    }
+
     #[test]
     fn registered_provider_validation_and_catalog_precedence_apply_before_writes() {
         let (_root, store) = taxonomy_tests::rig("registered-validation", 193);
@@ -1049,6 +1069,11 @@ mod tests {
             .iter()
             .map(|row| row.key)
             .chain([crate::catalog::MCP_REMOTE_SERVICE])
+            .chain(
+                crate::catalog::FIELD_KEY_PROVIDERS
+                    .iter()
+                    .map(|row| row.key),
+            )
         {
             let error = set(key, &[], &[]).unwrap_err();
             assert!(

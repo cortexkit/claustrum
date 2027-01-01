@@ -385,6 +385,37 @@ impl Prepared {
     }
 }
 
+/// `ck account relay connect` writes these two. They sync, so a lost computer can have a copy.
+/// Only the terminal lists entries of their kind.
+fn github_connection(id: &str) -> Option<&'static str> {
+    match id {
+        "relay:github" => Some("GitHub connection of your CortexKit account"),
+        "relay:github-apps" => Some("GitHub connection of your Fonsos' own bots"),
+        _ => None,
+    }
+}
+
+/// What a person calls this credential. The terminal's `name` is the id, because its commands take
+/// that one. `None` if nothing better than the id is known.
+fn terminal_label(
+    id: &str,
+    kind: &str,
+    has_gateway: bool,
+    provider_ids: &[String],
+) -> Option<String> {
+    use crate::connectors::{gateway_vendor_and_name, row_name, token_key_provider};
+    if let Some(name) = github_connection(id) {
+        return Some(name.into());
+    }
+    if let Some((vendor, name)) = has_gateway.then(|| gateway_vendor_and_name(id)).flatten() {
+        let vendor = row_name(&format!("apikey:{vendor}"), kind, None, &[vendor.into()]).0;
+        let vendor = vendor.strip_prefix("apikey:").unwrap_or(&vendor);
+        return Some(format!("{vendor} gateway {name}"));
+    }
+    let label = row_name(id, kind, token_key_provider(id, kind), provider_ids).0;
+    (!id.starts_with(&label)).then_some(label)
+}
+
 fn project(
     items: Vec<CopiesItem>,
     terminal: bool,
@@ -413,6 +444,11 @@ fn project(
                     row_name(&id, kind, token, &provider_ids).0
                 };
                 let mut row = json!({"domain":"credential", "id": id, "name": name, "kind": kind});
+                if terminal {
+                    if let Some(label) = terminal_label(&id, kind, has_gateway, &provider_ids) {
+                        row["label"] = json!(label);
+                    }
+                }
                 if let Some(provider) = provider
                     .as_deref()
                     .or_else(|| (!terminal).then(|| token.map(|p| p.key)).flatten())

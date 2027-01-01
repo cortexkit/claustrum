@@ -74,11 +74,19 @@ fn render(reply: &Value) -> Result<String, CliError> {
         let name = row["name"]
             .as_str()
             .ok_or_else(|| CliError::Io("The vault did not return a readable checklist.".into()))?;
-        let mut line = format!("  {}", name.escape_debug());
+        let mut line = match row["label"].as_str() {
+            Some(label) => format!("  {} ({})", label.escape_debug(), name.escape_debug()),
+            None => format!("  {}", name.escape_debug()),
+        };
         if let Some(computer) = row["computer"].as_str() {
             line.push_str(&format!(" (on {})", computer.escape_debug()));
         }
         lines.push(line);
+        if let Some(source) = row["id"].as_str().and_then(|id| id.strip_prefix("relay:")) {
+            if matches!(source, "github" | "github-apps") {
+                lines.push(format!("    Replace it on the computer where you connected GitHub: run `ck account relay connect {source} --rotate`. If that is the computer you removed, its removal has ended it."));
+            }
+        }
     }
     lines.push(INCOMPLETE.to_owned());
     Ok(lines.join("\n"))
@@ -87,6 +95,21 @@ fn render(reply: &Value) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_checklist_says_what_a_person_calls_each_key() {
+        let body = json!({"items": [
+            {"domain":"credential","id":"apikey:openai:build","name":"apikey:openai:build","label":"OpenAI","kind":"api_key"},
+            {"domain":"credential","id":"relay:github","name":"relay:github","label":"GitHub connection of your CortexKit account","kind":"opaque"},
+            {"domain":"credential","id":"relay:github-apps","name":"relay:github-apps","label":"Bots","kind":"opaque"},
+            {"domain":"credential","id":"relay:other","name":"relay:other","kind":"opaque"},
+            {"domain":"credential","id":"opaque:own","name":"opaque:own","kind":"opaque"},
+        ], "more":false});
+        assert_eq!(
+            render(&body).unwrap(),
+            "Keys and passwords to change\n  OpenAI (apikey:openai:build)\n  GitHub connection of your CortexKit account (relay:github)\n    Replace it on the computer where you connected GitHub: run `ck account relay connect github --rotate`. If that is the computer you removed, its removal has ended it.\n  Bots (relay:github-apps)\n    Replace it on the computer where you connected GitHub: run `ck account relay connect github-apps --rotate`. If that is the computer you removed, its removal has ended it.\n  relay:other\n  opaque:own\nThis list may be incomplete. Check other computers too."
+        );
+    }
 
     #[test]
     fn copies_checklist_names_the_computer_and_never_promises_an_all_clear() {

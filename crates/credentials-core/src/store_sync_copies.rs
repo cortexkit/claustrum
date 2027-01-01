@@ -202,7 +202,9 @@ impl EncryptedStore {
                 for pin in &evidence.0 {
                     match pin {
                         Pin::Credential { id, incarnation } => {
-                            if !runtime.contains(id) {
+                            // Every vault makes this entry itself. It holds only the relay's public
+                            // address, so a lost computer gives nobody a reason to change it.
+                            if id != CORTEXKIT_GITHUB_RECORD_ID && !runtime.contains(id) {
                                 items.extend(self.copies_credential(
                                     conn,
                                     id,

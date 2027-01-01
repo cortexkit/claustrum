@@ -129,6 +129,56 @@ fn list_n(n: usize) -> Value {
 }
 
 #[test]
+fn copies_for_the_terminal_keep_the_id_and_say_what_a_person_calls_it() {
+    let rows = |terminal| {
+        let item = |id: &str, kind, has_gateway| CopiesItem::Credential {
+            id: id.to_owned(),
+            kind,
+            provider_ids: Vec::new(),
+            provider: None,
+            has_gateway,
+        };
+        let items = vec![
+            item("apikey:anthropic-gw-test", "api_key", true),
+            item("apikey:openai:build", "api_key", false),
+            item("relay:github", "opaque", false),
+            item("relay:github-apps", "opaque", false),
+            item("opaque:own", "opaque", false),
+        ];
+        project(items, terminal, &Default::default(), &Default::default())["items"].clone()
+    };
+    let terminal = rows(true);
+    let shown: Vec<_> = terminal
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            assert_eq!(row["name"], row["id"]);
+            (row["id"].as_str().unwrap(), row["label"].as_str())
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("apikey:anthropic-gw-test", Some("Anthropic gateway test")),
+            ("apikey:openai:build", Some("OpenAI")),
+            ("opaque:own", None),
+            (
+                "relay:github",
+                Some("GitHub connection of your CortexKit account")
+            ),
+            (
+                "relay:github-apps",
+                Some("GitHub connection of your Fonsos' own bots")
+            ),
+        ]
+    );
+    let apps = rows(false);
+    let apps = apps.as_array().unwrap();
+    assert!(apps.iter().all(|row| row.get("label").is_none()));
+}
+
+#[test]
 fn copies_limits_the_sorted_reply_to_two_hundred() {
     for (count, more) in [(200, false), (201, true)] {
         let reply = list_n(count);

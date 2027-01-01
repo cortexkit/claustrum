@@ -240,6 +240,51 @@ fn copies_evidence_never_maps_a_peer_item_by_a_local_only_or_lent_name() {
 }
 
 #[test]
+fn copies_list_has_the_github_connections_but_not_the_relays_public_address() {
+    let (_root, store) = rig("copies-github", 72);
+    let record = VaultRecord::new_static(CredentialKind::Opaque, "opaque", b"own".to_vec(), None);
+    let ids = [
+        CORTEXKIT_GITHUB_RECORD_ID,
+        "relay:github",
+        "relay:github-apps",
+    ];
+    let held: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            store.create(id, &record).unwrap();
+            let (item, version) = live_owned(&store, id);
+            json!({"item_id":item, "version":version})
+        })
+        .collect();
+    let mut peer_list = list(1, &[], &[]);
+    peer_list["for_you"]["held"] = json!(held);
+    assert_eq!(receive(&store, A, 1, &peer_list), SyncApplyOutcome::Applied);
+    let proof = capture(&store, A, "pair").unwrap();
+    // Only the terminal lists entries of this kind.
+    assert!(credential_ids(&store, &proof).is_empty());
+    let terminal = CopiesListAccess {
+        caller: CopiesListCaller::Terminal,
+        ..access()
+    };
+    let listed = store
+        .list_copies_evidence(&proof, &terminal)
+        .unwrap()
+        .unwrap();
+    let mut listed: Vec<_> = listed
+        .iter()
+        .map(|item| match item {
+            CopiesItem::Credential { id, kind, .. } => (id.as_str(), *kind),
+            CopiesItem::Secret { .. } => panic!("expected a credential"),
+        })
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [("relay:github", "opaque"), ("relay:github-apps", "opaque")]
+    );
+}
+
+#[test]
 fn copies_evidence_does_not_pin_a_credential_classified_as_runtime_at_check_time() {
     let (_root, store) = rig("copies-runtime", 71);
     let record = VaultRecord::new_static(CredentialKind::ApiKey, "local", b"own".to_vec(), None);

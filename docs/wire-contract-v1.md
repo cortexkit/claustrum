@@ -7398,9 +7398,15 @@ pairing that matters is between that computer and the surviving vault.
    hour, on either wall time or running time.
 
 Each item has `domain`, `name`, and `kind`. A `credential` also has `id` as in the
-caller's inventory, and `provider` when that inventory names one. The credential
+caller's inventory, and `provider` when that inventory names one. The
+terminal's `name` is the id; if a readable name is known, its rows also have
+`label`. The credential
 kinds are `api_key` and `token_key` (keys to change), `account` (a sign-in to end at
-its provider), and `dsn` and `opaque` (other saved credentials listed by the terminal).
+its provider), and `dsn` and `opaque` (other saved credentials, listed by the terminal only).
+There, `relay:github` and `relay:github-apps` are the keys of the GitHub connections, which no
+company has given to the person. Each belongs to the computer that connected GitHub: removing that
+one ends it. Otherwise `ck account relay connect github --rotate` (or `github-apps`) on that computer
+replaces it. `opaque:cortexkit-github` holds only a public address; vaults up to 0.14.0 list it.
 The `secret` kinds are `agent_api_key`, `site_login`, and `local_program`. Only
 `local_program` has `computer`, the display name for the computer whose program uses
 the password. If a reader doesn't know a kind, show the item's name anyway.

@@ -30,11 +30,8 @@ pub(crate) fn reply(
                     if id != mcp::GENERIC_ADAPTER_NAME {
                         value["connected"] = json!(connected.providers.contains(id));
                     }
-                    if row["fields"]
-                        .as_array()
-                        .is_some_and(|fields| fields.len() > 1)
-                    {
-                        value["fields"] = row["fields"].clone();
+                    if let Some(fields) = row.get("fields") {
+                        value["fields"] = fields.clone();
                     }
                     if let Some(client) = row.get("client") {
                         value["client"] = client.clone();

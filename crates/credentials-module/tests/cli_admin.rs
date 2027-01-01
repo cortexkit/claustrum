@@ -7267,6 +7267,41 @@ group asks once (default No); without a terminal, skip the group.
 }
 
 #[test]
+fn chat_bot_key_group_appears_in_cli_list_status_and_categories() {
+    let vault = GrantCliVault::new("chat-bot-key-cli");
+    vault.bootstrap();
+    let id = "apikey:telegram-bot:work";
+    let put = vault.run(&[
+        "put",
+        "--id",
+        id,
+        "--payload-file",
+        &payload_file(r#"{"bot_token":"fixture"}"#),
+    ]);
+    assert!(
+        put.status.success(),
+        "could not put a chat bot key: {}",
+        String::from_utf8_lossy(&put.stderr)
+    );
+    for command in ["list", "status", "categories"] {
+        let output = vault.run(&[command]);
+        assert!(
+            output.status.success(),
+            "{command} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.lines().any(|line| {
+                line.split_whitespace().any(|word| word == "chat-bot")
+                    && (command == "categories" || line.contains(id))
+            }),
+            "{command} omitted the chat-bot group: {stdout}"
+        );
+    }
+}
+
+#[test]
 fn category_cli_lists_mutates_reclassifies_and_renders_category_grants() {
     let vault = GrantCliVault::new("category-cli");
     vault.bootstrap();

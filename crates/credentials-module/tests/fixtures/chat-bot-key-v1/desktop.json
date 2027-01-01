@@ -1,0 +1,348 @@
+{
+  "connect.describe": {
+    "providers": {
+      "discord-bot": {
+        "connected": false,
+        "display_name": "Discord bot",
+        "fields": [
+          {
+            "kind": "secret",
+            "label": "Bot token",
+            "max_bytes": 512,
+            "name": "bot_token"
+          }
+        ],
+        "mode": "key"
+      },
+      "slack-bot": {
+        "connected": false,
+        "display_name": "Slack bot",
+        "fields": [
+          {
+            "kind": "secret",
+            "label": "User token (xoxp-…)",
+            "max_bytes": 512,
+            "name": "user_token"
+          },
+          {
+            "kind": "secret",
+            "label": "Bot token (xoxb-…)",
+            "max_bytes": 512,
+            "name": "bot_token"
+          },
+          {
+            "kind": "secret",
+            "label": "App-level token (xapp-…)",
+            "max_bytes": 512,
+            "name": "app_token"
+          }
+        ],
+        "mode": "key"
+      },
+      "telegram-bot": {
+        "connected": false,
+        "display_name": "Telegram bot",
+        "fields": [
+          {
+            "kind": "secret",
+            "label": "Bot token",
+            "max_bytes": 512,
+            "name": "bot_token"
+          }
+        ],
+        "mode": "key"
+      }
+    }
+  },
+  "credential.get_scoped": {
+    "body": {
+      "result": {
+        "credential_id": "apikey:slack-bot",
+        "expires_at_ms": null,
+        "payload": [
+          123,
+          34,
+          97,
+          112,
+          112,
+          95,
+          116,
+          111,
+          107,
+          101,
+          110,
+          34,
+          58,
+          34,
+          60,
+          97,
+          112,
+          112,
+          32,
+          116,
+          111,
+          107,
+          101,
+          110,
+          62,
+          34,
+          44,
+          34,
+          98,
+          111,
+          116,
+          95,
+          116,
+          111,
+          107,
+          101,
+          110,
+          34,
+          58,
+          34,
+          60,
+          98,
+          111,
+          116,
+          32,
+          116,
+          111,
+          107,
+          101,
+          110,
+          62,
+          34,
+          44,
+          34,
+          117,
+          115,
+          101,
+          114,
+          95,
+          116,
+          111,
+          107,
+          101,
+          110,
+          34,
+          58,
+          34,
+          60,
+          117,
+          115,
+          101,
+          114,
+          32,
+          116,
+          111,
+          107,
+          101,
+          110,
+          62,
+          34,
+          125
+        ],
+        "record_version": 1
+      }
+    },
+    "frame": "Response"
+  },
+  "providers": {
+    "discord-bot": {
+      "connectors.list": {
+        "category": "chat_bot",
+        "groups": [
+          "chat-bot"
+        ],
+        "id": "apikey:discord-bot",
+        "incarnation": "<incarnation>",
+        "kind": "api_key",
+        "name": "Discord bot",
+        "permissions": [],
+        "provider": "discord-bot",
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "key.create": {
+        "body": {
+          "result": {
+            "id": "apikey:discord-bot",
+            "incarnation": "<incarnation>"
+          }
+        },
+        "frame": "Response"
+      },
+      "login.providers": {
+        "account_id": "none",
+        "device_option": false,
+        "display_name": "Discord bot",
+        "fields": [
+          {
+            "kind": "secret",
+            "label": "Bot token",
+            "max_bytes": 512,
+            "name": "bot_token"
+          }
+        ],
+        "id": "apikey:discord-bot",
+        "mode": "key",
+        "provider": "discord-bot"
+      },
+      "wrong_form": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_field",
+              "field": "bot_token"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "slack-bot": {
+      "connectors.list": {
+        "category": "chat_bot",
+        "groups": [
+          "chat-bot"
+        ],
+        "id": "apikey:slack-bot",
+        "incarnation": "<incarnation>",
+        "kind": "api_key",
+        "name": "Slack bot",
+        "permissions": [],
+        "provider": "slack-bot",
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "key.create": {
+        "body": {
+          "result": {
+            "id": "apikey:slack-bot",
+            "incarnation": "<incarnation>"
+          }
+        },
+        "frame": "Response"
+      },
+      "login.providers": {
+        "account_id": "none",
+        "device_option": false,
+        "display_name": "Slack bot",
+        "fields": [
+          {
+            "kind": "secret",
+            "label": "User token (xoxp-…)",
+            "max_bytes": 512,
+            "name": "user_token"
+          },
+          {
+            "kind": "secret",
+            "label": "Bot token (xoxb-…)",
+            "max_bytes": 512,
+            "name": "bot_token"
+          },
+          {
+            "kind": "secret",
+            "label": "App-level token (xapp-…)",
+            "max_bytes": 512,
+            "name": "app_token"
+          }
+        ],
+        "id": "apikey:slack-bot",
+        "mode": "key",
+        "provider": "slack-bot"
+      },
+      "wrong_form": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_field",
+              "field": "user_token"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "telegram-bot": {
+      "connectors.list": {
+        "category": "chat_bot",
+        "groups": [
+          "chat-bot"
+        ],
+        "id": "apikey:telegram-bot",
+        "incarnation": "<incarnation>",
+        "kind": "api_key",
+        "name": "Telegram bot",
+        "permissions": [],
+        "provider": "telegram-bot",
+        "setup": [
+          {
+            "state": "done",
+            "step": "key",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      },
+      "key.create": {
+        "body": {
+          "result": {
+            "id": "apikey:telegram-bot",
+            "incarnation": "<incarnation>"
+          }
+        },
+        "frame": "Response"
+      },
+      "login.providers": {
+        "account_id": "none",
+        "device_option": false,
+        "display_name": "Telegram bot",
+        "fields": [
+          {
+            "kind": "secret",
+            "label": "Bot token",
+            "max_bytes": 512,
+            "name": "bot_token"
+          }
+        ],
+        "id": "apikey:telegram-bot",
+        "mode": "key",
+        "provider": "telegram-bot"
+      },
+      "wrong_form": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_field",
+              "field": "bot_token"
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  },
+  "v": "ck-chat-bot-key/v1"
+}

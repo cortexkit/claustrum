@@ -1,6 +1,7 @@
 //! The isolated paired-device channel: grammar, an uncached pairing lookup, then dispatch.
 use crate::{
     federation::{self, secret_grant_states, shown_revoke, Lookup, OutboundClient},
+    key_take_back::{self, Owner as KeyOwner, Receipts as KeyReceipts},
     push_keys,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -48,11 +49,12 @@ const MAX_DESCRIBED_PROVIDERS: usize = 32;
 const MAX_DESCRIBED_RESOURCES: usize = 32;
 // THRESHOLD: limit the byte length of a user-supplied credential id suffix.
 const MAX_KEY_LABEL_BYTES: usize = 64;
-pub const PHONE_OPS: [&str; 14] = [
+pub const PHONE_OPS: [&str; 15] = [
     "secret.phone_keys_register",
     "secret.deposit_keys",
     "secret.deposit",
     KEY_DEPOSIT_OP,
+    key_take_back::OP,
     OP_CONNECT_DESCRIBE,
     "secret.approve",
     OP_ACCESS_APPROVE,
@@ -396,7 +398,29 @@ pub(crate) async fn serve_approver_with_page(
     params: &Value,
     page: Option<PageRead<'_>>,
 ) -> PhoneAnswer {
-    serve_with_passkey_and_page(store, client, caller, method, params, None, page).await
+    serve_with_passkey_and_page(store, client, caller, method, params, None, page, None).await
+}
+
+pub(crate) async fn serve_approver_with_key_receipts(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    caller: &federation::ingress::PhoneCaller,
+    method: &str,
+    params: &Value,
+    page: Option<PageRead<'_>>,
+    receipts: Arc<KeyReceipts>,
+) -> PhoneAnswer {
+    serve_with_passkey_and_page(
+        store,
+        client,
+        caller,
+        method,
+        params,
+        None,
+        page,
+        Some(receipts),
+    )
+    .await
 }
 
 type PasskeySealClock = Box<dyn FnOnce() -> i64 + Send>;
@@ -424,9 +448,20 @@ pub(crate) async fn serve_with_passkey(
     params: &Value,
     passkey_seal: Option<PasskeySealContinuation<'_>>,
 ) -> PhoneAnswer {
-    serve_with_passkey_and_page(store, client, caller, method, params, passkey_seal, None).await
+    serve_with_passkey_and_page(
+        store,
+        client,
+        caller,
+        method,
+        params,
+        passkey_seal,
+        None,
+        None,
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_with_passkey_and_page(
     store: Arc<EncryptedStore>,
     client: Option<&OutboundClient>,
@@ -435,6 +470,7 @@ async fn serve_with_passkey_and_page(
     params: &Value,
     passkey_seal: Option<PasskeySealContinuation<'_>>,
     page: Option<PageRead<'_>>,
+    receipts: Option<Arc<KeyReceipts>>,
 ) -> PhoneAnswer {
     let deadline = tokio::time::Instant::now() + PHONE_OP_DEADLINE;
     let device = caller.device();
@@ -459,6 +495,7 @@ async fn serve_with_passkey_and_page(
         },
         passkey_seal,
         page,
+        receipts,
     )
     .await
 }
@@ -613,6 +650,33 @@ pub(crate) async fn serve_with_lookup_and_read(
     lookup: impl std::future::Future<Output = Option<Value>>,
     read: Option<PageRead<'_>>,
 ) -> PhoneAnswer {
+    serve_with_test_lookup(
+        store,
+        fingerprint,
+        peer_build,
+        method,
+        params,
+        deadline,
+        lookup,
+        read,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+pub(crate) async fn serve_with_test_lookup(
+    store: Arc<EncryptedStore>,
+    fingerprint: &str,
+    peer_build: Option<&str>,
+    method: &str,
+    params: &Value,
+    deadline: tokio::time::Instant,
+    lookup: impl std::future::Future<Output = Option<Value>>,
+    read: Option<PageRead<'_>>,
+    receipts: Option<Arc<KeyReceipts>>,
+) -> PhoneAnswer {
     let device = ApproverDevice {
         class: ApproverClass::Phone,
         fingerprint,
@@ -634,6 +698,7 @@ pub(crate) async fn serve_with_lookup_and_read(
             Box::pin(async { answer(Err(SecretError::NotFound)) })
         })),
         read,
+        receipts,
     )
     .await
 }
@@ -649,6 +714,7 @@ async fn serve_with_pairing(
     pairing: impl std::future::Future<Output = Lookup<ApproverPairing>>,
     passkey_seal: Option<PasskeySealContinuation<'_>>,
     page: Option<PageRead<'_>>,
+    receipts: Option<Arc<KeyReceipts>>,
 ) -> PhoneAnswer {
     if method == OP_PASSKEY_SEAL_PHONE && passkey_seal.is_none() {
         return answer(Err(SecretError::NotFound));
@@ -673,7 +739,7 @@ async fn serve_with_pairing(
         || (device.class == ApproverClass::App
             && matches!(
                 method,
-                "secret.deposit" | KEY_DEPOSIT_OP | push_keys::SECRETS_READ
+                "secret.deposit" | KEY_DEPOSIT_OP | key_take_back::OP | push_keys::SECRETS_READ
             ))
     {
         return answer(Err(SecretError::NotFound));
@@ -703,6 +769,7 @@ async fn serve_with_pairing(
             | LIST_OP
             | DELETE_OP
             | KEY_DEPOSIT_OP
+            | key_take_back::OP
             | OP_CONNECT_DESCRIBE
             | "secret.approve"
             | "secret.phone_keys_register"
@@ -716,6 +783,28 @@ async fn serve_with_pairing(
     };
     let op = match op {
         RoutedOperation::Store(op) => *op,
+        RoutedOperation::KeyTakeBack(request) => {
+            let id = request.id.clone();
+            let incarnation = request.incarnation.clone();
+            let fingerprint = device.fingerprint.to_owned();
+            let receipts = receipts.clone();
+            PhoneOperation::KeyTakeBack {
+                id: request.id,
+                incarnation: request.incarnation,
+                eligible: Box::new(move |pairing| {
+                    receipts.as_ref().is_some_and(|receipts| {
+                        receipts.permits(
+                            &KeyOwner::Phone {
+                                fingerprint: fingerprint.clone(),
+                                pairing: pairing.into(),
+                            },
+                            &id,
+                            &incarnation,
+                        )
+                    })
+                }),
+            }
+        }
         // This computer's own keys: neither the secrets home nor the keys the phone
         // registered for secrets matter here.
         RoutedOperation::PushSecrets => {
@@ -778,12 +867,29 @@ async fn serve_with_pairing(
     let class = device.class;
     // Do not timeout the blocking job: it checks admission after acquiring SQLite's
     // write transaction, and an admitted transaction must finish even after the budget.
-    let Ok((op, result)) = tokio::task::spawn_blocking(move || {
+    let Ok((description, result)) = tokio::task::spawn_blocking(move || {
         let device = ApproverDevice {
             class,
             fingerprint: &fingerprint,
         };
         let admit = || before_deadline(tokio::time::Instant::now(), deadline);
+        if let PhoneOperation::KeyDeposit(deposit) = op {
+            let result = store
+                .secret_approver_key_deposit(device, pairing.as_ref(), now, deposit, admit, clock)
+                .map(|(reply, created)| {
+                    if let (true, Some(receipts), Some(pairing)) = (created, &receipts, pairing) {
+                        receipts.saved_from_reply(
+                            KeyOwner::Phone {
+                                fingerprint,
+                                pairing: pairing.id,
+                            },
+                            &reply,
+                        );
+                    }
+                    reply
+                });
+            return (None, result);
+        }
         let result = match shown {
             Some((machine, evidence)) => store.secret_approver_operation_with_shown_revoke(
                 device,
@@ -813,18 +919,33 @@ async fn serve_with_pairing(
         } else {
             result
         };
-        (op, result)
+        if let (
+            PhoneOperation::KeyTakeBack {
+                id, incarnation, ..
+            },
+            Some(receipts),
+        ) = (&op, receipts)
+        {
+            if result.as_ref().is_ok_and(|reply| reply == &json!({})) {
+                receipts.forget(id, incarnation);
+            }
+        }
+        let description = match op {
+            PhoneOperation::ConnectedProviders(_, providers, resources) => {
+                Some((providers, resources))
+            }
+            _ => None,
+        };
+        (description, result)
     })
     .await
     else {
         return answer(Err(SecretError::StoreError));
     };
-    match (op, result) {
+    match (description, result) {
         // The store returns role refusals unchanged; the daemon projects a
         // successful set of connected ids through the same catalog as the desktop.
-        (PhoneOperation::ConnectedProviders(_, providers, resources), Ok(value))
-            if value.get("providers").is_some() =>
-        {
+        (Some((providers, resources)), Ok(value)) if value.get("providers").is_some() => {
             match serde_json::from_value(value) {
                 Ok(connected) => PhoneAnswer::ConnectDescription {
                     providers,
@@ -1006,6 +1127,7 @@ pub(crate) fn parse_connect_describe(params: &Value) -> Result<ConnectDescribePa
 
 enum RoutedOperation {
     Store(Box<PhoneOperation>),
+    KeyTakeBack(key_take_back::Request),
     Passkey(Box<SealParams>),
     PushSecrets,
 }
@@ -1030,6 +1152,9 @@ fn parse_phone_operation(
                 .map(|deposit| store_op(PhoneOperation::KeyDeposit(deposit)))
                 .map_err(PhoneAnswer::Reply)
         }
+        key_take_back::OP => key_take_back::Request::parse(params.clone())
+            .map(RoutedOperation::KeyTakeBack)
+            .ok_or_else(|| params_error(SecretError::NotFound)),
         _ => parse(method, params, class == ApproverClass::App)
             .map(store_op)
             .map_err(params_error),
@@ -1064,6 +1189,8 @@ fn parse_key_deposit(params: &Value) -> Result<KeyDepositEnvelope, SecretError> 
         || !provider_id_valid(provider)
         || label.is_some_and(|label| !valid_label(label))
         || connect_ref.is_some_and(|reference| !valid_connect_ref(reference))
+        || (connect_ref.is_some()
+            && credentials_core::catalog::field_key_provider(provider).is_some())
     {
         return Err(SecretError::InvalidParams);
     }

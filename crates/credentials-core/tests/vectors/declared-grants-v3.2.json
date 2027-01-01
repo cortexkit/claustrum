@@ -659,6 +659,10 @@
       "plain_name": "connector"
     },
     {
+      "category": "chat-bot",
+      "plain_name": "chat bot"
+    },
+    {
       "category": "browser-session",
       "plain_name": "browser sign-in"
     },

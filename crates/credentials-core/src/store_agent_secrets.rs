@@ -19,7 +19,9 @@ mod shown_listing;
 #[path = "store_secret_shown_revoke.rs"]
 mod shown_revoke;
 pub(super) use key_deposit::{deposit_tombstone, SECRET_REPLACEMENT_TARGET};
-pub use key_deposit::{prepare_token_key_fields, KeyDeposit, KeyDepositEnvelope};
+pub use key_deposit::{
+    prepare_field_key_fields, prepare_token_key_fields, KeyDeposit, KeyDepositEnvelope,
+};
 pub use shown_revoke::{ShownRevokeEvidence, ShownRevokeReply, ShownRevokeRequest};
 #[path = "store_connect_describe.rs"]
 mod connect_describe;

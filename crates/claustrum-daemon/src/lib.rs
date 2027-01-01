@@ -76,6 +76,7 @@ mod health_summary;
 mod hub_nats;
 #[path = "federation/hub_tasks.rs"]
 mod hub_tasks;
+mod key_take_back;
 mod launch_args;
 mod limiter;
 mod login_daemon;
@@ -2369,6 +2370,7 @@ impl std::fmt::Debug for ReadRequest {
                 | federation::ingress::OP_CLEAR_CONDITION
                 | secret_phone::OP_ACCESS_APPROVE
                 | secret_phone::KEY_DEPOSIT_OP
+                | key_take_back::OP
                 | secret_copies::CHECK_OP
                 | secret_copies::COPIES_OP
                 | callosum_fleet::DELIVER
@@ -2457,6 +2459,7 @@ fn secret_carrier(
                     | connect_describe::OP
                     | secret_phone::OP_ACCESS_APPROVE
                     | secret_phone::OP_PASSKEY_SEAL_PHONE
+                    | key_take_back::OP
             )
     }) {
         return SecretCarrier::NotRequired;
@@ -2637,6 +2640,13 @@ async fn dispatch_request(
     }
     if matches!(secret_carrier, SecretCarrier::Missing) {
         return send_operator_carrier_required(writer, header).await;
+    }
+    if let (SecretCarrier::Desktop(bind), Some(request)) = (
+        &secret_carrier,
+        method.filter(|request| request.method == key_take_back::OP),
+    ) {
+        let reply = key_take_back::desktop(request.params.clone(), admin, routes, bind).await;
+        return send_route_result(writer, header, reply).await;
     }
     if let (SecretCarrier::Desktop(bind), Some(request)) = (
         &secret_carrier,
@@ -4846,6 +4856,7 @@ mod tests {
                 "sudo-start/v1",
                 "program-input/v1",
                 "token-key-local-create/v1",
+                "key-take-back/v1",
                 "connect-ref-bound/v1",
                 "login-move/v1",
                 "approval-key-rsa/v1",
@@ -5200,7 +5211,8 @@ mod tests {
             ("login.providers", "Show sign-in providers"),
             ("gateway.create", "Add a company AI gateway key"),
             ("apikey.create", "Add a named API key"),
-            ("key.create", "Add or replace a token key"),
+            ("key.create", "Add or replace a key with named fields"),
+            ("key.take_back", "Take back a newly saved chat bot key"),
             ("connectors.watch", "Watch sign-ins and keys"),
             ("permissions.revoke", "Revoke access"),
             ("credential.account_token", "Get a CortexKit account token"),
@@ -8731,6 +8743,7 @@ mod tests {
                     let direct = routed_reply(&surface, &admin, 91, op, json!({})).await;
                     match op {
                         "secret.approve"
+                        | key_take_back::OP
                         | secret_phone::OP_ACCESS_APPROVE
                         | secret_phone::OP_PASSKEY_SEAL_PHONE
                         | secret_phone::LIST_OP
@@ -9753,6 +9766,10 @@ mod tests {
                     "provider": "openai", "enc_b64url": deposit["enc_b64url"],
                     "ciphertext_b64url": deposit["ciphertext_b64url"],
                 }),
+            ),
+            (
+                key_take_back::OP,
+                json!({"id":"apikey:telegram-bot","incarnation":"00000000000000000000000000000000"}),
             ),
             (connect_describe::OP, json!({"providers":["openai"]})),
             (

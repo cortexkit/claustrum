@@ -1408,6 +1408,7 @@ mod connectors_contract {
                 | "gateway.create"
                 | "apikey.create"
                 | "key.create"
+                | "key.take_back"
                 // Desktop picks a same-name key version on the trusted operator carrier.
                 | "sync.resolve"
                 | "operator.request"

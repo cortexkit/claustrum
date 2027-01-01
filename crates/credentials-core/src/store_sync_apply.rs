@@ -2096,6 +2096,68 @@ mod tests {
     }
 
     #[test]
+    fn key_take_back_refuses_a_second_sync_item_and_retires_only_its_owned_item() {
+        let (_root, store) = rig("sync-chat-bot-take-back", 81);
+        let id = "apikey:telegram-bot:work";
+        let provider = crate::catalog::field_key_provider("telegram-bot").unwrap();
+        let incarnation = store
+            .store_field_key_audited(
+                id,
+                provider,
+                b"fixture".to_vec(),
+                false,
+                None,
+                "test",
+                crate::admin_approval::ApprovalGuard::EXEMPT,
+            )
+            .unwrap();
+        let own = text(&store, "SELECT item_id FROM sync_owned_items");
+        let peer = list(1, &[credential(Y, A, id, 1, b"another fixture")], &[]);
+        assert_eq!(receive(&store, A, 1, &peer), SyncApplyOutcome::Applied);
+        assert_eq!(store.credential_incarnation(id).unwrap(), incarnation);
+        assert_eq!(
+            store
+                .sync_items_for("credential", id)
+                .unwrap()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(matches!(
+            store.take_back_field_key(id, &incarnation, "test", || true),
+            Err(StoreOpError::NotFound)
+        ));
+        assert_eq!(count(&store, "sync_retired_items"), 0);
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+        assert_eq!(store.credential_incarnation(id).unwrap(), incarnation);
+
+        let no_peer = list(2, &[], &[]);
+        assert_eq!(receive(&store, A, 2, &no_peer), SyncApplyOutcome::Applied);
+        assert_eq!(
+            store
+                .sync_items_for("credential", id)
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+        store
+            .take_back_field_key(id, &incarnation, "operator_app:alfonso-desktop", || true)
+            .unwrap();
+        assert!(store.get(id).is_err());
+        assert_eq!(count(&store, "sync_owned_items"), 0);
+        assert_eq!(text(&store, "SELECT item_id FROM sync_retired_items"), own);
+        assert_eq!(count(&store, "sync_replace_notes"), 0);
+        assert!(store
+            .read_audit(None)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.op == "remove"
+                && entry.credential_id.as_deref() == Some(id)
+                && entry.actor == "operator_app:alfonso-desktop"));
+    }
+
+    #[test]
     fn sync_resolve_changed_set_refuses_before_retiring_or_writing_notes() {
         let (_root, store) = rig("sync-resolve-changed-set", 81);
         store

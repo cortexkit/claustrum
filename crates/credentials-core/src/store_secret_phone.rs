@@ -186,6 +186,12 @@ pub enum PhoneOperation {
     DepositKeys,
     Deposit(PhoneDeposit),
     KeyDeposit(super::KeyDeposit),
+    KeyTakeBack {
+        id: String,
+        incarnation: String,
+        /// Checks the daemon's process-local receipt after the pairing and writer gates.
+        eligible: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    },
     ConnectedProviders(
         crate::catalog::ProviderCatalog<'static>,
         Vec<String>,
@@ -765,9 +771,35 @@ impl EncryptedStore {
             op,
             page,
             None,
+            None,
             before_deadline,
             clock,
         )
+    }
+
+    /// Return whether this call created a chat bot key, rather than replaying a creation.
+    pub fn secret_approver_key_deposit(
+        &self,
+        device: ApproverDevice<'_>,
+        pairing: Option<&ApproverPairing>,
+        observed_at_ms: i64,
+        deposit: super::KeyDeposit,
+        before_deadline: impl FnOnce() -> bool,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<(Value, bool), SecretError> {
+        let mut created = false;
+        let reply = self.secret_approver_operation_with_inputs(
+            device,
+            pairing,
+            observed_at_ms,
+            &PhoneOperation::KeyDeposit(deposit),
+            FleetPageInputs::default(),
+            None,
+            Some(&mut created),
+            before_deadline,
+            clock,
+        )?;
+        Ok((reply, created))
     }
 
     /// Apply a shown revoke only with the daemon's request-scoped evidence.
@@ -790,6 +822,7 @@ impl EncryptedStore {
             op,
             FleetPageInputs::default(),
             Some((machine, evidence)),
+            None,
             before_deadline,
             clock,
         )
@@ -804,6 +837,7 @@ impl EncryptedStore {
         op: &PhoneOperation,
         page: FleetPageInputs<'_>,
         shown_revoke: Option<(Option<&str>, &ShownRevokeEvidence)>,
+        key_created: Option<&mut bool>,
         before_deadline: impl FnOnce() -> bool,
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
@@ -811,7 +845,9 @@ impl EncryptedStore {
         if device.class == ApproverClass::App
             && matches!(
                 op,
-                PhoneOperation::Deposit(_) | PhoneOperation::KeyDeposit(_)
+                PhoneOperation::Deposit(_)
+                    | PhoneOperation::KeyDeposit(_)
+                    | PhoneOperation::KeyTakeBack { .. }
             )
         {
             return Err(SecretError::NotFound);
@@ -941,7 +977,13 @@ impl EncryptedStore {
             let authority = |signature| super::desktop::ApprovalAuthority::Paired { class: device.class, public_key: &approval_pub, signature };
             match op {
                 PhoneOperation::Deposit(deposit) => self.deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
-                PhoneOperation::KeyDeposit(deposit) => self.key_deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
+                PhoneOperation::KeyDeposit(deposit) => self.key_deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now, key_created),
+                PhoneOperation::KeyTakeBack { id, incarnation, eligible } => {
+                    match self.take_back_field_key_tx(tx, id, incarnation, &device.route_id(), || eligible(pairing_id))? {
+                        Ok(()) => Ok(Ok(json!({}))),
+                        Err(_) => Ok(Err(SecretError::NotFound)),
+                    }
+                }
                 PhoneOperation::ConnectedProviders(catalog, providers, resources) => self.connected_catalog_entries_conn(tx, *catalog, providers, resources.as_deref().unwrap_or_default()).map(|ids| Ok(json!(ids))),
                 PhoneOperation::List => {
                     let mut reply = self.secret_list_tx(tx, op_now, page)?;
@@ -978,6 +1020,7 @@ impl EncryptedStore {
             Ok(match result {
                 // Refusing a new key leaves even the pairing observation unchanged.
                 Err(error @ SecretError::UnusableKey(_)) => Err(error),
+                Err(error @ SecretError::NotFound) if matches!(op, PhoneOperation::KeyTakeBack { .. }) => Err(error),
                 Err(error @ (SecretError::NotFound | SecretError::SyncUpdateNeeded | SecretError::SyncConflictUnresolved | SecretError::StatementOutdated))
                     if matches!(op, PhoneOperation::DeleteCommit { .. }) => Err(error),
                 result => Ok(result),

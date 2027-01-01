@@ -142,6 +142,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         return;
     }
     for folder in [
+        "chat-bot-key-v1",
         "token-key-v1",
         "token-key-v1.1",
         "connect-flow-v1",
@@ -178,6 +179,121 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
             expected
         );
     }
+}
+
+#[tokio::test]
+async fn chat_bot_key_phone_deposit_is_create_only_and_pins_the_reply() {
+    use credentials_core::record::CredentialKind;
+
+    let (rig, _stand) = setup(true, true, confirmed()).await;
+    let keys = register(&rig).await;
+    let mut request = outer(FIRST_DEPOSIT, "telegram-bot");
+    request["label"] = json!("work");
+    let id = "apikey:telegram-bot:work";
+    let token = format!("000000:{}", "_".repeat(30));
+    let plaintext = serde_json::to_vec(&json!({"bot_token":format!(" {token}\n")})).unwrap();
+    for (field, value) in [
+        ("replace", json!(true)),
+        ("media", json!(true)),
+        ("this_computer_only", json!(true)),
+        ("connect_ref", json!("install:card")),
+    ] {
+        let mut bad = request.clone();
+        bad[field] = value;
+        let bad = sealed(&keys, bad, &plaintext, INFO);
+        transport(&paired_phone(&rig, KEY_OP, &bad, NOW).await, "invalid_params");
+    }
+    let request = sealed(&keys, request, &plaintext, INFO);
+    let frame = paired_phone(&rig, KEY_OP, &request, NOW).await;
+    let incarnation = rig.store.credential_incarnation(id).unwrap();
+    assert_eq!(result(&frame), json!({"id":id,"incarnation":incarnation}));
+    assert_eq!(rig.store.categories(id).unwrap(), ["chat-bot"]);
+    assert!(rig.store.provider_ids(id).unwrap().is_empty());
+    let stored = rig.store.get(id).unwrap();
+    assert_eq!(stored.kind, CredentialKind::ApiKey);
+    assert!(stored.payload.expose() == format!(r#"{{"bot_token":"{token}"}}"#).as_bytes());
+    let replay = paired_phone(&rig, KEY_OP, &request, NOW).await;
+    assert_eq!(result(&replay), result(&frame));
+    pin_sample("chat-bot-key-v1", "phone.json", record_sample(&request, &frame));
+}
+
+#[tokio::test]
+async fn key_take_back_phone_receipt_checks_fingerprint_pairing_and_process() {
+    use crate::{key_take_back, secret_phone};
+
+    async fn call_as(
+        rig: &Rig,
+        fingerprint: &str,
+        pairing: &str,
+        receipts: &Arc<key_take_back::Receipts>,
+        method: &str,
+        params: &Value,
+    ) -> Frame {
+        let old = secret_phone::APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
+        let answer = secret_phone::serve_with_test_lookup(
+            Arc::clone(&rig.store), fingerprint, Some("production"), method, params,
+            tokio::time::Instant::now() + secret_phone::PHONE_OP_DEADLINE,
+            async { Some(json!({"devices":[{"class":"phone","fingerprint":fingerprint,"pairing_id":pairing}]})) },
+            None, Some(Arc::clone(receipts)),
+        ).await;
+        secret_phone::APPROVAL_TEST_CLOCK_MS.set(old);
+        let (writer, mut replies) = mpsc::channel(1);
+        let header = Frame::build_with_version(PROTOCOL_VERSION, FrameType::Request,
+            Flags::new(false, Priority::Interactive, false), PHONE_CHANNEL, 1, 1, vec![]).unwrap().header;
+        crate::send_phone_answer(&writer, header, answer).await.unwrap();
+        replies.try_recv().unwrap()
+    }
+
+    let (rig, _stand) = setup(true, true, confirmed()).await;
+    let keys = register(&rig).await;
+    let receipts = &rig.admin.key_receipts;
+    let mut request = outer(FIRST_DEPOSIT, "telegram-bot");
+    request["label"] = json!("undo");
+    let plaintext = serde_json::to_vec(&json!({"bot_token":format!("000000:{}", "_".repeat(30))})).unwrap();
+    let deposit = sealed(&keys, request, &plaintext, INFO);
+    let saved = call_as(&rig, PHONE_FP, "pair-home", receipts, KEY_OP, &deposit).await;
+    let params = result(&saved);
+    assert_eq!(params["id"], "apikey:telegram-bot:undo");
+    let refused = permanent("not_found");
+    let op = key_take_back::OP;
+    assert_eq!(result(&route(&rig, op, params.clone()).await), refused);
+
+    let unrelated = [
+        ("00000000000000000000000000000032", "pair-home"),
+        (PHONE_FP, "pair-again"),
+    ];
+    let (phone_pub, _) = kem::public_half(&keys.0).unwrap();
+    let signer = p256::ecdsa::SigningKey::from_slice(&[21; 32]).unwrap();
+    let registration = json!({
+        "deposit_pub":sc_hex(&phone_pub),
+        "approval_pub":sc_hex(signer.verifying_key().to_encoded_point(false).as_bytes()),
+    });
+    for (fingerprint, pairing) in unrelated {
+        let register = call_as(&rig, fingerprint, pairing, receipts, "secret.phone_keys_register", &registration).await;
+        assert_eq!(result(&register), json!({"status":"stored"}));
+        assert_eq!(result(&call_as(&rig, fingerprint, pairing, receipts, op, &params).await), refused);
+    }
+
+    // A replay after restarting the daemon still returns the creation reply; it cannot
+    // create a receipt in the fresh process or extend the original process's deadline.
+    let restarted = Arc::default();
+    assert_eq!(result(&call_as(&rig, PHONE_FP, "pair-home", &restarted, KEY_OP, &deposit).await), params);
+    assert_eq!(result(&call_as(&rig, PHONE_FP, "pair-home", &restarted, op, &params).await), refused);
+
+    let removed = call_as(&rig, PHONE_FP, "pair-home", receipts, op, &params).await;
+    assert_eq!(result(&removed), json!({}));
+    let repeated = call_as(&rig, PHONE_FP, "pair-home", receipts, op, &params).await;
+    assert_eq!(result(&repeated), refused);
+    let id = params["id"].as_str().unwrap();
+    assert!(rig.store.get(id).is_err());
+    assert!(rig.store.read_audit(None).unwrap().iter().any(|entry| {
+        entry.op == "remove" && entry.credential_id.as_deref() == Some(id)
+            && entry.actor == format!("fed-phone:{PHONE_FP}")
+    }));
+    let request = json!({"id": id, "incarnation":"<incarnation>"});
+    pin_sample("chat-bot-key-v1", "phone-take-back.json", json!({
+        "remove":record_sample(&request, &removed),"repeat":record_sample(&request, &repeated),
+    }));
 }
 
 fn table_count(conn: &rusqlite::Connection, table: &str) -> i64 {

@@ -9,8 +9,12 @@ use ModelVendor::{Anthropic, Google, Meta, Moonshot, OpenAI, XAI};
 #[cfg(test)]
 use ModelVendor::{DeepSeek, Inception, MiniMax, Qwen, Zhipu};
 
+mod field_keys;
 mod sign_in_warning;
 mod token_keys;
+pub use field_keys::{
+    field_key_provider, field_key_provider_for_credential, FieldKeyProvider, FIELD_KEY_PROVIDERS,
+};
 pub use sign_in_warning::{
     new_sign_in_offered, sign_in_warning, sign_in_warning_for_id, ProviderRules, SignInWarning,
     PLAN_RULES_SHOWN,
@@ -33,6 +37,7 @@ pub enum CredentialCategory {
     MediaProvider,
     EmbeddingProvider,
     Connector,
+    ChatBot,
 }
 
 impl CredentialCategory {
@@ -45,6 +50,7 @@ impl CredentialCategory {
         Self::MediaProvider,
         Self::EmbeddingProvider,
         Self::Connector,
+        Self::ChatBot,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -57,6 +63,7 @@ impl CredentialCategory {
             Self::MediaProvider => "media-provider",
             Self::EmbeddingProvider => "embedding-provider",
             Self::Connector => "connector",
+            Self::ChatBot => "chat-bot",
         }
     }
 }
@@ -1544,6 +1551,13 @@ pub fn category_defaults(credential_id: &str) -> Vec<String> {
     if is_mcp_remote_key(credential_id) {
         return vec![CredentialCategory::Connector.as_str().to_owned()];
     }
+    if let Some(row) = field_key_provider_for_credential(credential_id) {
+        return row
+            .categories
+            .iter()
+            .map(|category| category.as_str().to_owned())
+            .collect();
+    }
     let mut categories: Vec<String> = catalog_match(credential_id)
         .map(|entry| {
             entry
@@ -1602,6 +1616,9 @@ pub fn default_provider_ids(credential_id: &str) -> &'static [&'static str] {
 
 /// The service name, not a routing provider id, from the category catalog match.
 pub fn provider(credential_id: &str) -> Option<&'static str> {
+    if let Some(row) = field_key_provider_for_credential(credential_id) {
+        return Some(row.key);
+    }
     match catalog_match(credential_id)? {
         CatalogEntry::ApiKey(entry) => Some(entry.key),
         CatalogEntry::Login(entry) => Some(entry.key),
@@ -3922,6 +3939,7 @@ mod tests {
                 "media-provider",
                 "embedding-provider",
                 "connector",
+                "chat-bot",
             ]
         );
         assert_eq!(
@@ -4797,6 +4815,7 @@ mod tests {
                 "media-provider",
                 "embedding-provider",
                 "connector",
+                "chat-bot",
             ]
         );
         assert_eq!(

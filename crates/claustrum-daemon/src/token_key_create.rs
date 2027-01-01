@@ -1,14 +1,17 @@
-//! Desktop creation of provider-defined, multi-field token keys.
+//! Desktop creation of keys from provider-defined fields.
 
 use std::sync::Arc;
 
 use credentials_core::{
     admin_approval::ApprovalGuard,
-    catalog::{ProviderCatalog, TokenKeyProvider, PROVIDER_CATALOG},
+    catalog::{
+        field_key_provider, field_key_provider_for_credential, FieldKeyProvider, ProviderCatalog,
+        TokenKeyProvider, FIELD_KEY_PROVIDERS, PROVIDER_CATALOG,
+    },
     settings::MediaKeysForNewKeys,
     store::{
-        flow_entries::valid_connect_ref, prepare_token_key_fields, valid_sync_items,
-        EncryptedStore, StoreOpError, SyncResolveCandidate, TokenKeyWriteMode,
+        flow_entries::valid_connect_ref, prepare_field_key_fields, prepare_token_key_fields,
+        valid_sync_items, EncryptedStore, StoreOpError, SyncResolveCandidate, TokenKeyWriteMode,
     },
 };
 use serde::{Deserialize, Deserializer};
@@ -52,13 +55,18 @@ struct Params {
 
 struct Create<'a> {
     id: String,
-    provider: &'a TokenKeyProvider,
+    provider: FormProvider<'a>,
     field_set: Vec<u8>,
     connect_ref: Option<String>,
     media: Option<bool>,
     replace: bool,
     this_computer_only: bool,
     items: Option<Vec<SyncResolveCandidate>>,
+}
+
+enum FormProvider<'a> {
+    Token(&'a TokenKeyProvider),
+    Field(&'static FieldKeyProvider),
 }
 
 impl<'a> Create<'a> {
@@ -90,27 +98,40 @@ impl<'a> Create<'a> {
         {
             return Err(permanent("invalid_params"));
         }
-        let provider = catalog
+        let (provider, default_id, field_set) = if let Some(row) = field_key_provider(&provider) {
+            if connect_ref.is_some() || media.is_some() {
+                return Err(permanent("invalid_params"));
+            }
+            (
+                FormProvider::Field(row),
+                row.default_id,
+                prepare_field_key_fields(row, fields)?,
+            )
+        } else if let Some(row) = catalog
             .token_key_provider(&provider)
             .filter(|row| !row.fields.is_empty())
-            .ok_or_else(|| {
-                if catalog.api_key_provider(&provider).is_some()
-                    || catalog.logins.iter().any(|row| row.key == provider)
-                    || catalog.token_key_provider(&provider).is_some()
-                {
-                    permanent("wrong_provider_mode")
-                } else {
-                    permanent("unknown_provider")
-                }
-            })?;
+        {
+            (
+                FormProvider::Token(row),
+                row.default_id,
+                prepare_token_key_fields(row, fields)?,
+            )
+        } else if catalog.api_key_provider(&provider).is_some()
+            || catalog.logins.iter().any(|row| row.key == provider)
+            || catalog.token_key_provider(&provider).is_some()
+        {
+            return Err(permanent("wrong_provider_mode"));
+        } else {
+            return Err(permanent("unknown_provider"));
+        };
         let id = match label {
-            Some(label) => format!("{}:{label}", provider.default_id),
-            None => provider.default_id.to_owned(),
+            Some(label) => format!("{default_id}:{label}"),
+            None => default_id.to_owned(),
         };
         Ok(Self {
             id,
             provider,
-            field_set: prepare_token_key_fields(provider, fields)?,
+            field_set,
             connect_ref,
             media,
             replace,
@@ -136,6 +157,21 @@ impl<'a> Create<'a> {
             this_computer_only,
             items,
         } = self;
+        let provider = match provider {
+            FormProvider::Token(provider) => provider,
+            FormProvider::Field(provider) => {
+                let incarnation = store.store_field_key_audited(
+                    &id,
+                    provider,
+                    field_set,
+                    replace,
+                    items.as_deref(),
+                    actor,
+                    approval,
+                )?;
+                return Ok(key_created_reply(&id, &incarnation, false));
+            }
+        };
         let providers = provider
             .default_provider_ids
             .iter()
@@ -186,6 +222,17 @@ pub(crate) fn provider_rows(setting: MediaKeysForNewKeys) -> impl Iterator<Item 
         .token_keys
         .iter()
         .map(move |row| provider_row(row, setting))
+        .chain(FIELD_KEY_PROVIDERS.iter().map(|row| {
+            json!({
+                "id": row.default_id,
+                "provider": row.key,
+                "display_name": row.display_name,
+                "mode": "key",
+                "device_option": false,
+                "account_id": "none",
+                "fields": row.fields,
+            })
+        }))
 }
 
 fn provider_row(row: &TokenKeyProvider, setting: MediaKeysForNewKeys) -> Value {
@@ -205,8 +252,11 @@ fn provider_row(row: &TokenKeyProvider, setting: MediaKeysForNewKeys) -> Value {
 }
 
 pub(crate) fn uses_key_create(provider: Option<&str>, id: Option<&str>) -> bool {
-    provider.is_some_and(|key| PROVIDER_CATALOG.token_key_provider(key).is_some())
-        || id.is_some_and(|id| id.starts_with("tokenkey:"))
+    provider.is_some_and(|key| {
+        PROVIDER_CATALOG.token_key_provider(key).is_some() || field_key_provider(key).is_some()
+    }) || id.is_some_and(|id| {
+        id.starts_with("tokenkey:") || field_key_provider_for_credential(id).is_some()
+    })
 }
 
 pub(crate) async fn create(
@@ -242,15 +292,21 @@ pub(crate) async fn create(
     }
     let guard = engine.acquire_admin_lock(&request.id).await;
     let store = Arc::clone(engine.store());
+    let receipts = Arc::clone(&admin.key_receipts);
     let Some(worker) = bind.while_live(&routes.0, || {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            request.write(
+            let remember = !request.replace && matches!(request.provider, FormProvider::Field(_));
+            let reply = request.write(
                 &store,
                 PROVIDER_CATALOG,
                 &format!("conn-{}", route.0),
                 ApprovalGuard::EXEMPT,
-            )
+            )?;
+            if remember {
+                receipts.saved_from_reply(crate::key_take_back::Owner::Desktop, &reply);
+            }
+            Ok(reply)
         })
     }) else {
         return uniform_not_found();
@@ -301,7 +357,7 @@ mod tests {
         let write = |id: &str, connect_ref: Option<&str>, media, replace| {
             Create {
                 id: id.into(),
-                provider: &provider,
+                provider: FormProvider::Token(&provider),
                 field_set: b"fixture-fields".to_vec(),
                 connect_ref: connect_ref.map(str::to_owned),
                 media,

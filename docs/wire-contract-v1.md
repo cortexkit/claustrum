@@ -922,6 +922,7 @@ For a category not in the table, show the raw category name unchanged.
 | `media-provider` | speech and media |
 | `embedding-provider` | embedding models |
 | `connector` | connector |
+| `chat-bot` | chat bot |
 | `browser-session` | browser sign-in |
 | `antigravity-native` | Antigravity |
 | `anthropic-native` | Anthropic |
@@ -5936,6 +5937,7 @@ uses the credential id. Audience grants for `account_token` use
 | `media-provider` | Speech and media keys |
 | `embedding-provider` | Embedding model keys |
 | `connector` | Connector sign-ins |
+| `chat-bot` | Chat bot tokens |
 | `browser-session` | Browser sign-ins |
 | `github-app-native` | GitHub App keys |
 | `anthropic-native` | Claude logins |
@@ -7026,12 +7028,17 @@ HPKE Auth uses the registered phone deposit key and the vault public key from
 compact UTF-8 JSON with the present keys in bytewise order: `connect_ref`,
 `deposit_id`, `label`, `member_id`, `provider`. Omit absent members; no whitespace
 or escapes are needed. Neither deposit operation can open the other's envelope.
-The plaintext is a JSON object mapping field names to strings. For a multi-field
-provider, the names and validation are those of `key.create`. A single-field
-provider takes only `{"key":"…"}`. The phone can seal the key as pasted; the vault
-trims surrounding whitespace before storing it, just as `key.create` does. The
-vault refuses a blank key (including one that becomes empty when trimmed) and
-runs local checks only, not a network probe.
+The plaintext is a JSON object mapping field names to strings. For a provider
+that advertises `fields`, the names and validation are those of `key.create`,
+even on a form with one named field. A static key without advertised fields
+takes only `{"key":"…"}`. The phone can seal the key as pasted; the vault trims
+surrounding whitespace from static keys and encodes D-ID's `username:password`
+as for desktop key entry. A blank key or malformed D-ID pair yields
+`invalid_field` for `key`. These are local checks only, not a network probe.
+
+Chat bot keys do not accept `connect_ref`, `media` or `this_computer_only`.
+`key.deposit` can only create: a phone cannot replace a chat bot entry. Use
+desktop `key.create` with `replace: true` instead.
 
 | Step | Check | Refusal or outcome |
 |---|---|---|
@@ -7050,8 +7057,9 @@ does not write another credential, tombstone, binding or audit row. Creation wri
 the record, provider ids, categories, tombstone and any binding for `connect_ref`
 in one fenced transaction. A `connect_ref_bound` refusal writes none of these, so
 the refused deposit id is not consumed. A successful creation audits `Put` with actor
-`fed-phone:<fingerprint>` and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
-multi-field token key creates `token_key`, and neither makes a token on deposit.
+`fed-phone:<fingerprint>` and one `FlowGrantBind` per grant bound. Static keys,
+including chat bot keys, create `api_key`; App Store Connect creates `token_key`.
+Neither makes a token on deposit.
 With media keys set to `ask`, a deposited key isn't added to the voice-and-media
 group. The result doesn't say so: `media_choice` of [`connect.describe`](#connectdescribe)
 tells the app before it seals the key. Tell the person that voice and media can't use the key
@@ -7083,8 +7091,9 @@ strings. Each must pass the MCP address rules in § 21, or the request yields
 
 The display name and mode (`browser`, `device` or `key`) come from
 `login.providers`. If both a sign-in and key row share an id, the key row wins.
-`fields` appears only for multi-field rows and uses the same objects as
-`login.providers`. An id with no listed row gets only `{"unknown":true}`.
+`fields` appears for any row that advertises it in `login.providers`, including
+the single named fields for Telegram and Discord. An id with no listed row
+gets only `{"unknown":true}`.
 `client` is copied from the chosen row: `"own"` means a first sign-in to a new id
 needs the person's own OAuth app client ID and secret, and re-consent (signing in
 again on an existing id) omits them and reuses the saved client. The member is
@@ -10165,10 +10174,10 @@ and the vault's health counts.
 | `name` | Catalog connector name, matched by the credential id before any `:<label>` suffix, without a trailing ` (API Key)` label. If no catalog connector name is available, use the Model Catalog name of the first matching stored provider id (in ascending order), then the credential id. Capped at 80 characters. The sign-in catalog keeps its full labels. |
 | `label?` | Non-empty suffix after `<kind>:<provider>:` in the credential id; omitted when there is no suffix. |
 | `added_at_ms?` | When the credential was first stored, in Unix milliseconds; for a login shared from another computer, when it was added to this computer. Omitted if the date was not recorded. |
-| `provider?` | Token-key rows only: the token-key catalog provider, such as `appstoreconnect`. A different record kind at a `tokenkey:` id does not match that catalog row. |
+| `provider?` | The provider for a token-key row (`appstoreconnect`) or a chat bot `api_key` row. A different record kind at the catalog id does not match that row. |
 | `resource?` | Exact MCP server URL, as in `credential.list_scoped`: the stored URL for a generic MCP login, or the catalog URL for a hosted MCP login. A copy of a generic MCP login carries the URL its home sent. Omitted when unavailable, including on a copy whose URL is [not known](#hub-login-lists). |
 | `fusiform_provider_id?` | Projected from the API-key catalog row, login catalog row or provider registration, in that order. Subscription logins (including copies) use the [same mapping as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method). Omitted when unmapped or on company AI gateway rows. |
-| `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`. Otherwise the optional login catalog category (Notion and Linear: `connector`, model logins: `ai_models`). Omitted when unknown, including for an ungrouped token key. |
+| `category?` | `llm-provider`, `llm-gateway` or `media-provider` → `ai_models`; otherwise `embedding-provider` → `embeddings`; otherwise `web-search` → `search`; otherwise `cloud-infrastructure` → `infrastructure`; otherwise `connector` → `connector`; otherwise `chat-bot` → `chat_bot`. Otherwise the optional login catalog category (Notion and Linear: `connector`, model logins: `ai_models`). Omitted when unknown, including for an ungrouped token key. |
 | `scopes?` | Sorted granted OAuth scopes on a local Google Workspace, Slack or MCP sign-in, as in `credential.list_scoped`. Omitted when unknown. |
 | `signed_in_at_ms?` | When a person's OAuth sign-in was last saved on this computer, in Unix milliseconds, as in `credential.list_scoped`. Omitted when unknown and on all copies. |
 | `groups` | The record's stored categories (the same values `credential.list_scoped` rows carry as `categories`), sorted ascending; `[]` when none. Copied rows carry the categories the copy stores. |
@@ -10329,28 +10338,27 @@ plugin's time. A failed last-use write does not change the call's reply.
 ### `login.providers`
 
 Returns `{"providers": [...], "gateway"?: {...}}`. `providers` has one row per
-sign-in the desktop can start, plus the token-key row, sorted by `id`. Several rows may share a
+sign-in the desktop can start, plus the rows with named key fields, sorted by `id`. Several rows may share a
 `provider` (for example `chatgpt:openai` and `apikey:openai`). A row is listed
 when `login.start` with that `provider` and `id` would start it, supplying `resource`
 when required. The daemon
 does not serve the Cursor, Devin, Snowflake, and DigitalOcean
 sign-in drivers, so those rows are absent. Gemini CLI (`oauth:google`, provider
 `google`) and Antigravity (`antigravity:google`, provider `antigravity`) are
-`browser` rows, and `apikey:google` is a `key` row. App
-Store Connect is the exception to the `login.start` rule and uses
-[`key.create`](#keycreate).
+`browser` rows, and `apikey:google` is a `key` row. App Store Connect and the
+chat bot providers use [`key.create`](#keycreate) instead of `login.start`.
 
 | Field | Value |
 |---|---|
 | `id` | The entry's default login id. For `mcp`, `oauth:mcp` is the base id; omit `id` at start to derive an id from the server host. |
-| `provider` | The provider name for `login.start`. |
+| `provider` | The provider name for `login.start`, or for `key.create` on a named-fields row. |
 | `display_name` | The API-key entry's name, or the login's connector name, falling back to `provider`. |
 | `mode` | `key`, `device` or `browser`. `key` and `device` match `login.start`'s `mode`; `browser` covers its `loopback` and `paste` modes. |
 | `device_option` | `true` when a `browser` row also accepts `device: true`. |
 | `account_id` | `required` when the key row prompts for an account id (send it as `account_id`), otherwise `none`. |
 | `key_url?` | Single-field `key` rows: the provider's `https` page where a person makes the key. Absent when the vault knows only documentation or a page on a host that a person can't recognise. For GitHub it opens the token form with the needed read permissions filled in. Show it beside the key field. |
 | `note?` | Single-field `key` rows: a sentence to read before entering the key (today only `apikey:google`). Absent for every other row, never `null` or empty. Show it above the key field, as it is. |
-| `fields?` | Token-key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
+| `fields?` | Named-fields key rows only: an ordered list of `{name, label, kind, max_bytes}` objects for the key-entry form. |
 | `media_choice?` | `true` for a `key` row whose default groups include `media-provider` while `media_keys_for_new_keys` is `"ask"`. Omitted for all other rows, including all rows at `"automatic"`. |
 | `resource_required?` | `true` only for `mcp`: ask for a server URL and send it as `login.start`'s `resource`. Omitted on all other rows. |
 | `client?` | `"own"` when the sign-in uses the person's own OAuth app (today `google-workspace` and `slack`). A first sign-in to a new id needs their client ID and secret, sent as `login.start`'s `client_id` and `client_secret`. Re-consent, signing in again on an existing id with `replace: true`, omits both and reuses the saved client. Absent for every other row. Ignore values you do not know. |
@@ -10385,15 +10393,19 @@ the create.
 | `supabase` | `oauth:supabase` | Supabase | `browser` | `false` | `none` |
 | `mcp` | `oauth:mcp:<host>` | MCP server | `browser` | `false` | `none` |
 | `appstoreconnect` | `tokenkey:appstoreconnect` | App Store Connect | `key` | `false` | `none` |
+| `telegram-bot` | `apikey:telegram-bot` | Telegram bot | `key` | `false` | `none` |
+| `discord-bot` | `apikey:discord-bot` | Discord bot | `key` | `false` | `none` |
+| `slack-bot` | `apikey:slack-bot` | Slack bot | `key` | `false` | `none` |
 
 App Store Connect's field order is `issuer_id` (Issuer ID, `text`, 36 bytes),
 `key_id` (Key ID, `text`, 10 bytes), and `private_key` (Private key (.p8),
 `file`, 4096 bytes).
 
-A token-key field with `kind: "text"` in `connect.describe` or `login.providers`
-is a name or identifier that may be shown while typed, never secret material. A
-missing, unknown, or other kind gives no such permission. All fields are still
-protected in transit and storage.
+A field with `kind: "text"` in `connect.describe` or `login.providers` is a name
+or identifier that may be shown while typed, never secret material. A field with
+`kind: "secret"` is text that must be hidden while typed. `kind: "file"` asks for
+a file, not a path string. A missing or unknown kind does not permit showing
+what the person types. All fields are protected in transit and storage.
 
 All eight hosted MCP sign-ins store `oauth` credentials with group and inventory
 category `connector`. Each uses its provider name as the default routing provider
@@ -16215,6 +16227,42 @@ P-256 PEM-encoded private key, not a local file path; the vault signs a test
 input without making a token. The result never echoes input values or decoder
 diagnostics.
 
+#### Chat bot key fields and stored payloads
+
+All fields are `secret` and have `max_bytes: 512`. The table gives form order,
+not payload order. The vault trims surrounding whitespace before local format
+checks, with no network request.
+
+| Provider | Fields in form order | Canonical stored payload |
+|---|---|---|
+| `telegram-bot` | `bot_token` (Bot token) | `{"bot_token":"…"}` |
+| `discord-bot` | `bot_token` (Bot token) | `{"bot_token":"…"}` |
+| `slack-bot` | `user_token` (User token (xoxp-…)), `bot_token` (Bot token (xoxb-…)), `app_token` (App-level token (xapp-…)) | `{"app_token":"…","bot_token":"…","user_token":"…"}` |
+
+Telegram takes 6–20 ASCII digits, a colon and at least 30 characters of
+`A-Za-z0-9_-`. Discord takes three nonempty parts of `A-Za-z0-9_-` separated by
+dots, at least 50 bytes in all. Slack checks the prefix for the field (`xoxp-`,
+`xoxb-` or `xapp-`, optionally preceded by `xoxe.` for a rotating access token),
+followed by only `A-Za-z0-9-`, at least 20 bytes in all. A Slack refresh token
+alone is not accepted. A format refusal names only the field, not the value.
+
+The `api_key` payload is compact UTF-8 JSON with exactly the field names, in
+bytewise order. `credential.get_scoped` serves these bytes unchanged to Chat
+Bots (`reserved:wernicke`) with its declared
+`{"category":"chat-bot","operation":"read"}` grant. `chat-bot` is the sole
+default group. These keys sync as API keys but are not model providers, routing
+providers or automation credentials, and cannot be used with `secret.use`.
+For all three, `media`, `this_computer_only` and `connect_ref` are invalid. The
+success reply is exactly `{id, incarnation}`. Replacement requires an existing
+`api_key` at the selected provider's id and label and issues a new incarnation,
+keeping existing groups. As with other reviewed replacements, synced entries
+require `items`.
+
+[Recorded chat bot key replies](../crates/credentials-module/tests/fixtures/chat-bot-key-v1/README.md)
+cover both forms and the scoped read.
+
+#### Creation and replacement results
+
 The result is `{id, incarnation, media_dropped?, automations_kept?, automations_waiting?}`.
 The automation counts are described under [keeping automations on a replaced key](#keeping-automations-on-a-replaced-key).
 The optional boolean `media`
@@ -16241,15 +16289,15 @@ existing pin to the new incarnation. The operation does not mint a token or writ
 
 | Permanent refusal (`result.error.code`) | Meaning |
 |---|---|
-| `invalid_params` | Malformed request (including non-boolean `media`), invalid label or connection reference, or reference combined with replace. |
+| `invalid_params` | Malformed request (including non-boolean `media`), invalid label or connection reference, reference combined with replace, or a chat bot key with `media`, `this_computer_only` or `connect_ref`. |
 | `unknown_provider` | The provider is not in the catalog. |
-| `wrong_provider_mode` | The provider does not offer a multi-field key. |
+| `wrong_provider_mode` | The provider does not offer a key with named fields. |
 | `invalid_fields` | A field name is missing or extra. |
 | `invalid_field` | A field value is invalid. The `field` member names only the catalog field. |
 | `connect_ref_bound` | The flow-usable key's connection reference already has a live binding. |
 | `exists` | Creation would occupy an id already held by any kind of record. |
-| `not_found` | The id is absent, is not a token key when replacing, or the supplied reviewed sync set is no longer current. |
-| `statement_outdated` | A replacement without `items` names a token key that exists and is synced. Nothing is changed. |
+| `not_found` | The id is absent, has the wrong kind for replacement, or the supplied reviewed sync set is no longer current. |
+| `statement_outdated` | A replacement without `items` names a key that exists and is synced. Nothing is changed. |
 | `sync_update_needed` | A newer vault changed the synced name; this computer must be updated first. |
 | `sync_conflict_unresolved` | A reviewed replacement would remove different live values; resolve them first. |
 
@@ -16259,6 +16307,33 @@ show an ungrouped token key. The original `token-key-v1` recordings are unchange
 The [vault safety settings samples](../crates/credentials-module/tests/fixtures/vault-safety-settings-v1/README.md)
 record `login.providers` at both settings and both media choices at `"ask"`
 through `login.watch` and `apikey.create`.
+
+### `key.take_back`
+
+Vaults advertising `key-take-back/v1` accept the closed object `{id, incarnation}`.
+Send the exact members returned by a successful `key.create` or `key.deposit`
+for a chat bot. The operation has the same trusted desktop admission as
+`key.create` and the same paired-phone preflight as `key.deposit`. Route and
+preflight failures are unchanged. The operation does not ask for “Verify it's
+you”. It is only for abandoning setup, not for managing an existing key.
+
+The current vault process must have created the entry no more than ten minutes
+ago, including time the computer was asleep. It must still have the same
+incarnation. A trusted desktop route can take back a key saved by the trusted
+desktop; a phone can take back only what it saved under the same fingerprint
+and pairing. Replacements, deposit replays and other providers don't grant
+take-back. The vault keeps only the newest 64 receipts in memory and loses them
+on restart. A separate live synced item of the same name also makes the key
+ineligible; a single live sync item must be owned by this computer.
+
+Success is `{}`. The vault removes the record, grants and sync item as in an
+ordinary removal, and audits `Remove` with the caller as actor. All eligibility
+refusals, including a repeated request after success, return `not_found`
+(`permanent`) without saying why. Use the ordinary removal, with its
+confirmation, if a key still needs to be removed after that refusal.
+
+[Recorded replies](../crates/credentials-module/tests/fixtures/chat-bot-key-v1/README.md)
+show both routes and the repeated request.
 
 ## Unsigned desktop samples
 

@@ -6,6 +6,8 @@ pub enum TokenKeyFieldKind {
     /// A non-secret identifier or name that may be shown while entered, never secret material.
     Text,
     File,
+    /// Secret text that the form must hide while it is typed.
+    Secret,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

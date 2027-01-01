@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::agent_secret::SecretError;
-use crate::catalog::{ApiKeyProvider, CredentialCategory, ProviderCatalog, TokenKeyProvider};
+use crate::catalog::{
+    field_key_provider, ApiKeyProvider, CredentialCategory, FieldKeyProvider, ProviderCatalog,
+    TokenKeyProvider,
+};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -20,6 +23,7 @@ pub struct KeyDepositEnvelope {
 
 enum KeyProvider {
     Token(&'static TokenKeyProvider),
+    Field(&'static FieldKeyProvider),
     Static(&'static ApiKeyProvider),
 }
 
@@ -38,6 +42,11 @@ impl KeyDeposit {
         let key = &envelope.provider;
         let provider = if let Some(row) = catalog.token_key_provider(key) {
             KeyProvider::Token(row)
+        } else if let Some(row) = field_key_provider(key) {
+            if envelope.connect_ref.is_some() {
+                return Err(permanent("invalid_params"));
+            }
+            KeyProvider::Field(row)
         } else if let Some(row) = catalog.api_key_provider(key) {
             if row.account_id_prompt.is_some() {
                 return Err(permanent("account_id_required"));
@@ -129,6 +138,34 @@ pub fn prepare_token_key_fields(
     }
 }
 
+pub fn prepare_field_key_fields(
+    provider: &FieldKeyProvider,
+    fields: Map<String, Value>,
+) -> Result<Vec<u8>, Value> {
+    if fields.len() != provider.fields.len()
+        || provider
+            .fields
+            .iter()
+            .any(|field| !fields.contains_key(field.name))
+    {
+        return Err(permanent("invalid_fields"));
+    }
+    let values = provider
+        .fields
+        .iter()
+        .map(|field| {
+            let value = fields[field.name]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| provider.valid_field(field, value))
+                .ok_or_else(|| invalid_field(field.name))?;
+            Ok((field.name, value))
+        })
+        .collect::<Result<BTreeMap<_, _>, Value>>()?;
+    // The form order is for display; the payload orders keys by their bytes.
+    serde_json::to_vec(&values).map_err(|_| SecretError::StoreError.body())
+}
+
 fn decode_fields(plaintext: &[u8]) -> Result<Map<String, Value>, Value> {
     match serde_json::from_slice(plaintext) {
         Ok(Value::Object(fields)) => Ok(fields),
@@ -136,24 +173,27 @@ fn decode_fields(plaintext: &[u8]) -> Result<Map<String, Value>, Value> {
     }
 }
 
-fn single_key(mut fields: Map<String, Value>) -> Result<Vec<u8>, Value> {
+fn single_key(provider: &ApiKeyProvider, mut fields: Map<String, Value>) -> Result<Vec<u8>, Value> {
     if fields.len() != 1 || !fields.contains_key("key") {
         return Err(permanent("invalid_fields"));
     }
     let Some(Value::String(key)) = fields.remove("key") else {
         return Err(invalid_field("key"));
     };
-    let trimmed = key.trim();
-    if trimmed.is_empty() {
+    let key = provider
+        .key_for_storage(&key)
+        .map_err(|_| invalid_field("key"))?;
+    if key.is_empty() {
         return Err(invalid_field("key"));
     }
-    Ok(trimmed.as_bytes().to_vec())
+    Ok(key.as_bytes().to_vec())
 }
 
 impl KeyProvider {
     fn metadata(&self) -> (&str, &[&str], &[CredentialCategory]) {
         match self {
             Self::Token(row) => (row.default_id, row.default_provider_ids, row.categories),
+            Self::Field(row) => (row.default_id, &[], row.categories),
             Self::Static(row) => (row.default_id, row.default_provider_ids, row.categories),
         }
     }
@@ -167,11 +207,17 @@ impl KeyProvider {
                 prepare_token_key_fields(row, fields)?,
                 None,
             )),
-            Self::Static(_) => {
+            Self::Field(row) => Ok(VaultRecord::new_static(
+                CredentialKind::ApiKey,
+                "api_key",
+                prepare_field_key_fields(row, fields)?,
+                None,
+            )),
+            Self::Static(row) => {
                 let record = VaultRecord::new_static(
                     CredentialKind::ApiKey,
                     "api_key",
-                    single_key(fields)?,
+                    single_key(row, fields)?,
                     None,
                 );
                 // This is a local format check, not a provider probe inside the writer.
@@ -191,6 +237,7 @@ impl EncryptedStore {
         sender: &[u8],
         request: &KeyDeposit,
         now: i64,
+        key_created: Option<&mut bool>,
     ) -> rusqlite::Result<Result<Value, SecretError>> {
         let d = &request.envelope;
         let member = match phone::self_member(tx) {
@@ -317,6 +364,9 @@ impl EncryptedStore {
         if let Some(reference) = d.connect_ref.as_deref() {
             self.bind_created_flow_entry_in_tx(tx, request.catalog, &id, reference, &actor)?;
         }
+        if let Some(created) = key_created {
+            *created = matches!(request.provider, KeyProvider::Field(_));
+        }
         Ok(Ok(json!({"id":id,"incarnation":incarnation})))
     }
 }
@@ -324,6 +374,23 @@ impl EncryptedStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn did_phone_deposit_stores_the_basic_pair_encoded() {
+        let provider = KeyProvider::Static(
+            crate::catalog::PROVIDER_CATALOG
+                .api_key_provider("d-id")
+                .unwrap(),
+        );
+        let record = provider
+            .record(br#"{"key":"  example:fixture  "}"#)
+            .unwrap();
+        assert!(record.payload.expose() == b"ZXhhbXBsZTpmaXh0dXJl");
+        assert_eq!(
+            provider.record(br#"{"key":"example:"}"#).err(),
+            Some(invalid_field("key"))
+        );
+    }
 
     #[test]
     fn media_phone_deposit_uses_the_recorded_choice() {
@@ -383,7 +450,7 @@ mod tests {
             let name = SyncName::Credential(&id);
             let write = || {
                 store.fenced_write(|tx| {
-                    store.key_deposit_tx(tx, FINGERPRINT, &sender_pub, &request, 1000)
+                    store.key_deposit_tx(tx, FINGERPRINT, &sender_pub, &request, 1000, None)
                 })
             };
             stop_audit(&store, true);
@@ -453,7 +520,10 @@ mod tests {
             .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect::<Vec<_>>();
-        let key = single_key(decode_fields(&plaintext).unwrap()).unwrap();
+        let openai = crate::catalog::PROVIDER_CATALOG
+            .api_key_provider("openai")
+            .unwrap();
+        let key = single_key(openai, decode_fields(&plaintext).unwrap()).unwrap();
         assert!(key == b"<key>");
     }
 }

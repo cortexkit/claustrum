@@ -782,6 +782,22 @@
             {
               "account_id": "none",
               "device_option": false,
+              "display_name": "Discord bot",
+              "fields": [
+                {
+                  "kind": "secret",
+                  "label": "Bot token",
+                  "max_bytes": 512,
+                  "name": "bot_token"
+                }
+              ],
+              "id": "apikey:discord-bot",
+              "mode": "key",
+              "provider": "discord-bot"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
               "display_name": "DotHoosh",
               "id": "apikey:dothoosh",
               "mode": "key",
@@ -2524,6 +2540,34 @@
             {
               "account_id": "none",
               "device_option": false,
+              "display_name": "Slack bot",
+              "fields": [
+                {
+                  "kind": "secret",
+                  "label": "User token (xoxp-…)",
+                  "max_bytes": 512,
+                  "name": "user_token"
+                },
+                {
+                  "kind": "secret",
+                  "label": "Bot token (xoxb-…)",
+                  "max_bytes": 512,
+                  "name": "bot_token"
+                },
+                {
+                  "kind": "secret",
+                  "label": "App-level token (xapp-…)",
+                  "max_bytes": 512,
+                  "name": "app_token"
+                }
+              ],
+              "id": "apikey:slack-bot",
+              "mode": "key",
+              "provider": "slack-bot"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
               "display_name": "SOKKAN Router",
               "id": "apikey:sokkan",
               "mode": "key",
@@ -2755,6 +2799,22 @@
               "id": "apikey:teamorouter",
               "mode": "key",
               "provider": "teamorouter"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Telegram bot",
+              "fields": [
+                {
+                  "kind": "secret",
+                  "label": "Bot token",
+                  "max_bytes": 512,
+                  "name": "bot_token"
+                }
+              ],
+              "id": "apikey:telegram-bot",
+              "mode": "key",
+              "provider": "telegram-bot"
             },
             {
               "account_id": "none",
@@ -4241,6 +4301,22 @@
             {
               "account_id": "none",
               "device_option": false,
+              "display_name": "Discord bot",
+              "fields": [
+                {
+                  "kind": "secret",
+                  "label": "Bot token",
+                  "max_bytes": 512,
+                  "name": "bot_token"
+                }
+              ],
+              "id": "apikey:discord-bot",
+              "mode": "key",
+              "provider": "discord-bot"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
               "display_name": "DotHoosh",
               "id": "apikey:dothoosh",
               "mode": "key",
@@ -5983,6 +6059,34 @@
             {
               "account_id": "none",
               "device_option": false,
+              "display_name": "Slack bot",
+              "fields": [
+                {
+                  "kind": "secret",
+                  "label": "User token (xoxp-…)",
+                  "max_bytes": 512,
+                  "name": "user_token"
+                },
+                {
+                  "kind": "secret",
+                  "label": "Bot token (xoxb-…)",
+                  "max_bytes": 512,
+                  "name": "bot_token"
+                },
+                {
+                  "kind": "secret",
+                  "label": "App-level token (xapp-…)",
+                  "max_bytes": 512,
+                  "name": "app_token"
+                }
+              ],
+              "id": "apikey:slack-bot",
+              "mode": "key",
+              "provider": "slack-bot"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
               "display_name": "SOKKAN Router",
               "id": "apikey:sokkan",
               "mode": "key",
@@ -6214,6 +6318,22 @@
               "id": "apikey:teamorouter",
               "mode": "key",
               "provider": "teamorouter"
+            },
+            {
+              "account_id": "none",
+              "device_option": false,
+              "display_name": "Telegram bot",
+              "fields": [
+                {
+                  "kind": "secret",
+                  "label": "Bot token",
+                  "max_bytes": 512,
+                  "name": "bot_token"
+                }
+              ],
+              "id": "apikey:telegram-bot",
+              "mode": "key",
+              "provider": "telegram-bot"
             },
             {
               "account_id": "none",

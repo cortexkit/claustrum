@@ -1,5 +1,9 @@
 use super::*;
-use credentials_core::{agent_secret::SecretScope, test_support::secret_page};
+use credentials_core::{
+    agent_secret::SecretScope,
+    audit::{AuditCtx, AuditOp},
+    test_support::secret_page,
+};
 use std::{
     future::Future,
     pin::pin,
@@ -84,6 +88,208 @@ impl Wake for RouteWake {
 }
 
 #[test]
+fn paused_website_keys_wait_only_until_the_shared_ten_second_deadline() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (surface, admin, store, db, _root) = crate::tests::scoped_rig_with_db(246);
+            let admin = Arc::new(
+                Arc::try_unwrap(admin)
+                    .ok()
+                    .unwrap()
+                    .with_fleet_machine(Some(COMPUTER)),
+            );
+            put_basic(&store, "key");
+            store
+                .set_federation_self_member_audited(
+                    &format!("fed-computer:{COMPUTER}"),
+                    AuditCtx::admin(AuditOp::FederationSelfSet),
+                )
+                .unwrap();
+            secret_page::switched(&store, FLEET, false);
+            let aft = principal("aft");
+            let request = params();
+            observe_head_stamp(&store, &stamp(ScopeKind::Head)).unwrap();
+            let call = || {
+                crate::secret_call_route::serve_secret_call(
+                    &surface,
+                    &admin,
+                    Some(&aft),
+                    "secret.use",
+                    &request,
+                )
+            };
+            let mut first = Box::pin(call());
+            let wake = Arc::new(RouteWake(Notify::new()));
+            let waker = Waker::from(Arc::clone(&wake));
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            wake.0.notified().await;
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+
+            tokio::time::advance(Duration::from_millis(9_999)).await;
+            let cards = || {
+                rusqlite::Connection::open(&db)
+                    .unwrap()
+                    .query_row("SELECT count(*) FROM secret_agent_cards", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .unwrap()
+            };
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            assert_eq!(cards(), 0);
+
+            let mut late = Box::pin(call());
+            assert!(late
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            wake.0.notified().await;
+            assert!(late
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            assert_eq!(cards(), 0);
+
+            tokio::time::advance(Duration::from_millis(1)).await;
+            let deadline = tokio::time::Instant::now();
+            let first = body(first.await.unwrap());
+            let late = body(late.await.unwrap());
+            assert_eq!(first["status"], "approval_required");
+            assert!(first["request_id"].is_string());
+            assert_eq!(late, first);
+            assert_eq!(body(call().await.unwrap()), first);
+            assert_eq!(
+                tokio::time::Instant::now(),
+                deadline,
+                "a later call does not start a new wait"
+            );
+            assert_eq!(cards(), 1);
+        });
+}
+
+#[test]
+fn cancelling_a_waiting_website_key_leaves_the_store_and_blocking_thread_free() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (surface, admin, store, db, _root) = crate::tests::scoped_rig_with_db(247);
+            let admin = Arc::new(
+                Arc::try_unwrap(admin)
+                    .ok()
+                    .unwrap()
+                    .with_fleet_machine(Some(COMPUTER)),
+            );
+            put_basic(&store, "key");
+            store
+                .set_federation_self_member_audited(
+                    &format!("fed-computer:{COMPUTER}"),
+                    AuditCtx::admin(AuditOp::FederationSelfSet),
+                )
+                .unwrap();
+            secret_page::switched(&store, FLEET, false);
+            let aft = principal("aft");
+            let request = params();
+            observe_head_stamp(&store, &stamp(ScopeKind::Head)).unwrap();
+            let mut route = Box::pin(crate::secret_call_route::serve_secret_call(
+                &surface,
+                &admin,
+                Some(&aft),
+                "secret.use",
+                &request,
+            ));
+            let wake = Arc::new(RouteWake(Notify::new()));
+            let waker = Waker::from(Arc::clone(&wake));
+            assert!(route
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            wake.0.notified().await;
+            assert!(route
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+
+            // This needs both the only blocking thread and the store writer while the call waits.
+            let writer = Arc::clone(&store);
+            tokio::task::spawn_blocking(move || writer.record_secrets_sync(false))
+                .await
+                .unwrap()
+                .unwrap();
+            drop(route);
+            tokio::time::advance(Duration::from_secs(10)).await;
+            tokio::task::yield_now().await;
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+            let count = rusqlite::Connection::open(db)
+                .unwrap()
+                .query_row("SELECT count(*) FROM secret_agent_cards", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap();
+            assert_eq!(
+                count, 0,
+                "cancelling the call cancels its eventual card filing"
+            );
+        });
+}
+
+#[tokio::test]
+async fn saved_website_sign_in_does_not_get_a_new_card_during_a_fleet_pause() {
+    let (surface, admin, store, db, _root) = crate::tests::scoped_rig_with_db(248);
+    let admin = Arc::new(
+        Arc::try_unwrap(admin)
+            .ok()
+            .unwrap()
+            .with_fleet_machine(Some(COMPUTER)),
+    );
+    put_login(&store, "login");
+    store
+        .set_federation_self_member_audited(
+            &format!("fed-computer:{COMPUTER}"),
+            AuditCtx::admin(AuditOp::FederationSelfSet),
+        )
+        .unwrap();
+    secret_page::switched(&store, FLEET, false);
+    let browser = principal("cerebellum");
+    let request = login_params();
+    let reply = body(
+        crate::secret_call_route::serve_secret_call(
+            &surface,
+            &admin,
+            Some(&browser),
+            "secret.use",
+            &request,
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(reply, SecretError::GrantRevocationsPending.body());
+    let cards = rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM secret_agent_cards", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap();
+    assert_eq!(cards, 0);
+}
+
+#[test]
 fn secret_use_retries_a_paused_fleet_release_after_the_first_book() {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -101,7 +307,7 @@ fn secret_use_retries_a_paused_fleet_release_after_the_first_book() {
             );
             put_basic(&store, "key");
             secret_page::switched(&store, FLEET, false);
-            let incarnation: String = rusqlite::Connection::open(db)
+            let incarnation: String = rusqlite::Connection::open(&db)
                 .unwrap()
                 .query_row(
                     "SELECT incarnation FROM agent_secrets WHERE name = 'key'",
@@ -110,6 +316,7 @@ fn secret_use_retries_a_paused_fleet_release_after_the_first_book() {
                 )
                 .unwrap();
             let request = params();
+            observe_head_stamp(&store, &stamp(ScopeKind::Head)).unwrap();
             let scope = SecretScope::ApiKey {
                 host: request["target"]["host"].as_str().unwrap().into(),
                 path_prefix: Some("/repos/a".into()),
@@ -164,6 +371,14 @@ fn secret_use_retries_a_paused_fleet_release_after_the_first_book() {
                 "the first attempt must wait rather than return the paused reply"
             );
 
+            tokio::time::advance(Duration::from_secs(7)).await;
+            assert!(
+                route
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending(),
+                "the startup wait for a website key does not stop at five seconds"
+            );
             assert!(store.test_answer_fleet_catch_up(FLEET, 10).unwrap());
             assert!(!store.fleet_guard_waiting_for_first_book());
             let reply = body(route.await.unwrap());
@@ -172,6 +387,13 @@ fn secret_use_retries_a_paused_fleet_release_after_the_first_book() {
                 "expected the retried use, got {reply}"
             );
             assert_eq!(reply["location"], "authorization_basic:git");
+            let cards = rusqlite::Connection::open(db)
+                .unwrap()
+                .query_row("SELECT count(*) FROM secret_agent_cards", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap();
+            assert_eq!(cards, 0, "catch-up within the wait did not ask a question");
         });
 }
 

@@ -44,7 +44,7 @@ mod entry_approval;
 pub(super) use entry_approval::approve_openai_automation;
 #[path = "store_fleet_agent_cards.rs"]
 pub(super) mod fleet_agent_cards;
-pub use fleet_agent_cards::{FleetCardMode, OpenCard};
+pub use fleet_agent_cards::{FleetCardMode, FleetCardPolicy, OpenCard};
 #[path = "store_secret_removal.rs"]
 mod removal;
 pub use entry_approval::{

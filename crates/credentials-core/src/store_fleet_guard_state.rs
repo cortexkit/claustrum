@@ -7,6 +7,7 @@ use std::{
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use super::{
     fleet_records::has_unresolved_own_removal, fleet_store::CURRENT_FLEET_SETTING, EncryptedStore,
@@ -187,6 +188,8 @@ struct Live {
     current_change: Option<String>,
     accepted: Observation,
     startup_open: bool,
+    /// The first saved-key use that observed the pause in this process.
+    shared_pause_seen: Option<Instant>,
     watch_update_needed: bool,
     resync_update_needed: bool,
     startup_mark: StartupMark,
@@ -251,6 +254,7 @@ impl FleetGuardGate {
     pub(super) fn fleet_changed(&self, fleet: &str) {
         let mut live = self.live();
         live.fleet_epoch += 1;
+        live.shared_pause_seen = None;
         live.current_change = Some(fleet.into());
         if let Some(initial) = &mut live.initial {
             fleet.clone_into(&mut initial.current);
@@ -374,6 +378,16 @@ impl Live {
 }
 
 impl EncryptedStore {
+    pub(super) fn observe_shared_pause(&self, paused: bool) -> Option<Instant> {
+        let mut live = self.fleet_guard_gate.live();
+        if paused {
+            Some(*live.shared_pause_seen.get_or_insert_with(Instant::now))
+        } else {
+            live.shared_pause_seen = None;
+            None
+        }
+    }
+
     /// Arm the watch only after the opening check and any resulting mark write.
     pub fn start_fleet_guard(&self) -> Result<(), GuardTransitionError> {
         if self.fleet_guard_startup_pending() {

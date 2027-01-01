@@ -131,7 +131,7 @@
             "module": "claustrum",
             "problem": {
               "reason": "catching_up",
-              "text": "Doesn't count yet: this computer is still catching up with your other computers. Until then, requests wait."
+              "text": "Doesn't count yet: this computer is still catching up with your other computers."
             },
             "scope": "fleet-grant",
             "scope_label": "Read an Actions job log",

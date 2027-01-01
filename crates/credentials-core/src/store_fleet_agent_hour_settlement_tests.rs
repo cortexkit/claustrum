@@ -801,3 +801,134 @@ fn local_choices_still_settle_but_an_envelope_cannot_select_the_hour() {
         }
     }
 }
+
+#[test]
+fn a_paused_website_key_releases_once_or_for_the_local_session_after_approval() {
+    for duration in ["once", "session"] {
+        let (_root, store) = vault("paused-website-key-answer");
+        store.fleet_guard_watch_ended(true);
+        let (card, body) = filed(&store, false, FleetCardMode::GrantHour);
+        assert_eq!(body["kind"], "secret_use");
+        let statement = &body["secret_use"]["items"][0]["statement_b64url"];
+        let signed = envelope_issued(
+            &card.request_id,
+            &decoded(statement),
+            duration,
+            &approver_fingerprint(),
+            NOW + 1,
+        );
+        let mut row = allow_record(FILED, &signed);
+        row["secret_use"] = body["secret_use"].clone();
+        page(&store, &row, NOW + 2).unwrap();
+        store
+            .settle_fleet_card_answers_with_clock(&keys(&store, SSH_MACHINE), NOW + 2, || NOW + 2)
+            .unwrap();
+
+        assert!(matches!(
+            ask(&store, NOW + 3, false, FleetCardMode::Unknown),
+            FleetAgentUseAttempt::Done(FleetAgentUse::Released(_))
+        ));
+        let next = ask(&store, NOW + 4, false, FleetCardMode::Unknown);
+        if duration == "once" {
+            assert_ne!(waiting(next), card, "a once answer is used up on release");
+        } else {
+            assert!(matches!(
+                next,
+                FleetAgentUseAttempt::Done(FleetAgentUse::Released(_))
+            ));
+            store.fleet_records_caught_up(FLEET, 10).unwrap();
+            assert!(matches!(
+                ask(&store, NOW + 5, false, FleetCardMode::Unknown),
+                FleetAgentUseAttempt::Done(FleetAgentUse::Released(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_paused_website_key_decline_keeps_its_one_minute_cooldown() {
+    let (_root, store) = vault("paused-website-key-decline");
+    store.fleet_guard_watch_ended(true);
+    let (card, body) = filed(&store, false, FleetCardMode::GrantHour);
+    page(
+        &store,
+        &json!({"kind":"secret_use", "state":"answered", "elicitation_id":FILED,
+        "secret_use":body["secret_use"], "answered_choice_id":"decline"}),
+        NOW + 1,
+    )
+    .unwrap();
+    let scope = asking();
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &scope,
+        agent_id: Some("agent-A"),
+    };
+    let call = agent_call(scope.clone(), api_target("/v1/models"));
+    let ask = |now| {
+        store.fleet_agent_use_with_card_mode(
+            SSH_MACHINE,
+            stamp,
+            &scope,
+            &call,
+            false,
+            FleetCardMode::Unknown,
+            || now,
+        )
+    };
+    assert_eq!(
+        ask(NOW + 60_000).err(),
+        Some(agent_secret::SecretUseRefusal::declined())
+    );
+    assert_ne!(waiting(ask(NOW + 60_001).unwrap()), card);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_paused_website_key_cannot_evict_open_head_cards_at_the_limit() {
+    let (_root, store) = vault("paused-website-key-card-limit");
+    tokio::time::advance(std::time::Duration::from_secs(120)).await;
+    let scope = asking();
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &scope,
+        agent_id: Some("agent-A"),
+    };
+    let mut call = agent_call(scope.clone(), api_target("/v1/models"));
+    let UseTarget::ApiKey { host, .. } = &call.target else {
+        unreachable!()
+    };
+    for n in 0..9 {
+        seed_secret(
+            &store,
+            (&format!("key-{n}"), &format!("{:032x}", n + 100)),
+            (
+                "agent_api_key",
+                &json!({"host":host}),
+                Some("authorization_bearer"),
+            ),
+            agent_secret::SecretMaterial::ApiKey(crate::secret::SecretBytes::new(
+                b"fixture-service-key".to_vec(),
+            )),
+        );
+    }
+    let ask = |call: &SecretUse| {
+        store.fleet_agent_use_with_card_mode(
+            SSH_MACHINE,
+            stamp,
+            &scope,
+            call,
+            false,
+            FleetCardMode::GrantHour,
+            || NOW,
+        )
+    };
+    for n in 0..8 {
+        call.name = format!("key-{n}");
+        waiting(ask(&call).unwrap());
+    }
+    store.fleet_guard_watch_ended(true);
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    call.name = "key-8".into();
+    assert_eq!(
+        ask(&call).err(),
+        Some(agent_secret::SecretError::PendingLimit.into())
+    );
+    assert_eq!(open_cards(&store), 8);
+}

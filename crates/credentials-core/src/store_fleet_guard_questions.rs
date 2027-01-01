@@ -290,6 +290,7 @@ impl Answer {
 
 fn finish_answer(live: &mut Live, answer: Answer) {
     if matches!(answer, Answer::Counted { .. }) {
+        live.shared_pause_seen = None;
         // The notice may arrive before the RPC reply. Its current request proves support too.
         live.resync_update_needed = false;
         if let Some(initial) = &mut live.initial {

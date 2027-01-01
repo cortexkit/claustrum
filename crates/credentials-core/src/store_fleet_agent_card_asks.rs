@@ -81,8 +81,8 @@ pub(in crate::store) struct CountedCard {
     pub request_id: String,
     /// Whether the scope that wants to file a new card asked for this one.
     pub same_scope: bool,
-    /// Whether the person has answered it and the answer is still being checked.
-    pub answered: bool,
+    /// An answer is still being checked, or a pause prevents this call from closing the card.
+    pub protected: bool,
 }
 
 struct Ask {
@@ -141,7 +141,7 @@ impl CardAsks {
             return Err(SecretError::PendingLimit);
         }
         open.iter()
-            .filter(|card| (card.same_scope || !scope_full) && !card.answered)
+            .filter(|card| (card.same_scope || !scope_full) && !card.protected)
             .find(|card| {
                 asks.cards
                     .get(&card.request_id)

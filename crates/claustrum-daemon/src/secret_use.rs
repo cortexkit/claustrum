@@ -57,6 +57,7 @@ pub(crate) enum CardLookup {
 pub(crate) struct CardReadiness {
     pub(crate) own: OwnCardLifetime,
     pub(crate) fleet: FleetCardMode,
+    pub(crate) wait_for_shared_fleet: bool,
 }
 
 /// A call refused before the store decides it. The checks are shared with SSH signing and
@@ -1227,6 +1228,7 @@ pub(crate) fn serve_agent_use_attempt(
     let readiness = CardReadiness {
         own: OwnCardLifetime::TenMinutes,
         fleet: FleetCardMode::Old,
+        wait_for_shared_fleet: false,
     };
     serve_agent_use(
         store, machine, principal, params, fresh_card, readiness, clock,
@@ -1239,13 +1241,16 @@ pub(crate) enum AgentUseAnswer {
     Answer(UseAnswer),
     /// The same wire refusal as an unread local queue, without the fresh-card fallback.
     SharedPaused,
+    WaitForSharedFleet(tokio::time::Instant),
 }
 
 impl AgentUseAnswer {
     pub(crate) fn into_reply(self) -> UseAnswer {
         match self {
             Self::Answer(answer) => answer,
-            Self::SharedPaused => UseAnswer::Reply(SecretError::GrantRevocationsPending.body()),
+            Self::SharedPaused | Self::WaitForSharedFleet(_) => {
+                UseAnswer::Reply(SecretError::GrantRevocationsPending.body())
+            }
         }
     }
 
@@ -1319,6 +1324,11 @@ pub(crate) fn serve_agent_use(
         .as_ref()
         .and_then(|stamp| fleet_stamp(stamp, scope, parent))
         .unwrap_or(VerifiedAgentStamp::Ephemeral);
+    let policy = if readiness.wait_for_shared_fleet {
+        readiness.fleet.wait_for_shared_fleet()
+    } else {
+        readiness.fleet.into()
+    };
     let fleet = match (&call, machine.zip(original_asking.as_ref())) {
         (_, None) if fresh_card => match store.secret_release_mode_is_fleet() {
             Ok(true) => return Ok(Answer(UseAnswer::Reply(OpenCard::approval_required(None)))),
@@ -1326,23 +1336,11 @@ pub(crate) fn serve_agent_use(
             Err(_) => Err(SecretError::StoreError.into()),
         },
         (ParsedUse::Named(call), Some((machine, asking))) => store.fleet_agent_use_with_card_mode(
-            machine,
-            stamp,
-            asking,
-            call,
-            fresh_card,
-            readiness.fleet,
-            &clock,
+            machine, stamp, asking, call, fresh_card, policy, &clock,
         ),
         (ParsedUse::ByTarget(call), Some((machine, asking))) => store
             .fleet_agent_use_by_target_with_card_mode(
-                machine,
-                stamp,
-                asking,
-                call,
-                fresh_card,
-                readiness.fleet,
-                &clock,
+                machine, stamp, asking, call, fresh_card, policy, &clock,
             ),
         (ParsedUse::Named(call), None) => store
             .fleet_agent_use(machine, stamp, call, &clock)
@@ -1353,6 +1351,9 @@ pub(crate) fn serve_agent_use(
     };
     let result = match fleet {
         Ok(FleetAgentUseAttempt::SharedPaused) => return Ok(AgentUseAnswer::SharedPaused),
+        Ok(FleetAgentUseAttempt::WaitForSharedFleet(until)) => {
+            return Ok(AgentUseAnswer::WaitForSharedFleet(until));
+        }
         Ok(FleetAgentUseAttempt::NeedsCardMode) => return Err(CardLookup::FleetMode),
         Ok(FleetAgentUseAttempt::Done(FleetAgentUse::ForwardedMode)) => {
             let used = match call {

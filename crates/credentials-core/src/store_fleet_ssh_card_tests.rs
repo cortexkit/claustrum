@@ -1088,6 +1088,7 @@ fn fleet_card_preparation_refuses_an_agentless_call_without_writing() {
                 },
                 NOW,
                 FleetCardMode::Old,
+                None,
             )
         })
         .unwrap();
@@ -1283,6 +1284,26 @@ fn recorded_sudo_filing_and_phone_answer_replay_byte_for_byte() {
     let answer = recorded_allow("local-v2", "answer", &body);
     assert_settlement(&store, SUDO_MACHINE, answer, Some("once"));
     assert_eq!(use_sudo(&store).unwrap()["status"], "released");
+}
+
+#[test]
+fn paused_fleet_still_files_and_releases_local_ssh_and_sudo() {
+    let (_ssh_root, ssh) = setup("paused-fleet-ssh", SSH_MACHINE);
+    ssh.fleet_guard_watch_ended(true);
+    assert_eq!(sign(&ssh), approval_required());
+    let body = file_sample(&ssh, "local-v2-ssh");
+    let answer = recorded_allow("local-v2-ssh", "answer", &body);
+    assert_settlement(&ssh, SSH_MACHINE, answer, Some("once"));
+    assert_signed(&sign(&ssh));
+
+    let (_sudo_root, sudo) = setup("paused-fleet-sudo", SUDO_MACHINE);
+    seed_sudo(&sudo);
+    sudo.fleet_guard_watch_ended(true);
+    assert_eq!(use_sudo(&sudo), None);
+    let body = file_sample(&sudo, "local-v2");
+    let answer = recorded_allow("local-v2", "answer", &body);
+    assert_settlement(&sudo, SUDO_MACHINE, answer, Some("once"));
+    assert_eq!(use_sudo(&sudo).unwrap()["status"], "released");
 }
 
 #[test]

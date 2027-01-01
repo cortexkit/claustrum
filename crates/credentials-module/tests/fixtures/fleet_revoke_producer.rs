@@ -397,7 +397,7 @@ async fn capture_recovery(
         row["problem"] = json!({
             "reason": "catching_up",
             "text": "Doesn't count yet: this computer is still catching up with your other \
-                     computers. Until then, requests wait.",
+                     computers.",
         });
     }
     assert_eq!(reply, waiting);

@@ -1010,8 +1010,8 @@ for the current account.
 | `1` | `no_account`, `not_declared`, `not_connected`, `refused` |
 
 The shared key remains while any active computer has no key of its own. Once each
-has one, the vault waits 14 days from the newest own key, because a computer that goes
-back to an older version with `ck upgrade --undo` needs the shared one again.
+has one, the vault waits 14 days from the newest own key, because a computer that
+goes back to an older version needs the shared one again.
 It doesn't wait if a computer was removed after the shared key was issued. An older
 or offline computer can keep a shared key in use until it is updated or removed.
 

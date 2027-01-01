@@ -24,6 +24,9 @@ pub(super) const LOOK_TIMEOUT: Duration = Duration::from_secs(60);
 const MACHINE_TICK: Duration = Duration::from_secs(30);
 const HOUR: Duration = Duration::from_secs(3600);
 const DAY: Duration = Duration::from_secs(24 * 3600);
+/// A new key that Service Connections is refused with at once would otherwise be replaced
+/// again and again.
+const MADE_PER_HOUR_LIMIT: usize = 2;
 
 #[cfg(test)]
 #[path = "relay_own_worker_tests.rs"]
@@ -84,7 +87,9 @@ impl Status {
 
 struct Outcome {
     status: Status,
+    /// Look again in an hour instead of a day.
     unfinished: bool,
+    made: bool,
     failure: Option<Failure>,
 }
 
@@ -93,6 +98,7 @@ impl Outcome {
         Self {
             status,
             unfinished,
+            made: false,
             failure: None,
         }
     }
@@ -100,7 +106,8 @@ impl Outcome {
     fn failed(source: RelaySource, shared: bool, failure: Failure) -> Self {
         Self {
             status: Status::stopped(source, shared, failure.reason()),
-            unfinished: shared,
+            unfinished: false,
+            made: false,
             failure: Some(failure),
         }
     }
@@ -294,14 +301,18 @@ impl Worker {
         .map(|_| ())
     }
 
-    async fn look(&self, source: RelaySource, intent: Intent) -> Outcome {
+    /// `may_make` is false when a look in the background has made enough keys for now.
+    async fn look(&self, source: RelaySource, intent: Intent, may_make: bool) -> Outcome {
         let Ok(snapshot) = self.store(move |store| Snapshot::read(store, source)).await else {
             return Outcome::failed(source, false, Failure::Retry(None));
         };
         let local = self.local().await;
         let shared = snapshot.has_shared(&local);
         let own = snapshot.own.clone();
-        match self.reconcile(source, intent, &local, snapshot).await {
+        match self
+            .reconcile(source, intent, may_make, &local, snapshot)
+            .await
+        {
             Ok(result) => result,
             Err(Failure::Removed) => {
                 if let Some(entry) = own {
@@ -325,6 +336,7 @@ impl Worker {
         &self,
         source: RelaySource,
         intent: Intent,
+        may_make: bool,
         local: &LocalMachine,
         mut snapshot: Snapshot,
     ) -> Result<Outcome, Failure> {
@@ -361,20 +373,12 @@ impl Worker {
             input.machine_keys = machine_keys.as_deref();
             match decide(&input) {
                 Decision::Off => {
-                    let live_shared = shared
-                        && input.shared.is_some_and(|ids| {
-                            status
-                                .credentials
-                                .iter()
-                                .any(|row| row.id == ids.credential_id)
-                        });
                     self.unchanged(local, source, true, snapshot.own.clone())
                         .await?;
                     self.set_switch(source, snapshot.own, true, false).await?;
                     return Ok(Outcome::done(
                         Status::off(source, shared),
-                        now.saturating_sub(snapshot.knowledge.off_since_ms.unwrap_or(now)) < DAY_MS
-                            || live_shared,
+                        now.saturating_sub(snapshot.knowledge.off_since_ms.unwrap_or(now)) < DAY_MS,
                     ));
                 }
                 Decision::BackOn { owns_entry } => {
@@ -410,6 +414,12 @@ impl Worker {
                     if let Some(id) = lost {
                         status.credentials.retain(|row| row.id != id);
                     }
+                }
+                Decision::Mint { .. } if !may_make => {
+                    return Ok(Outcome::done(
+                        Status::stopped(source, shared, Reason::Waiting),
+                        true,
+                    ));
                 }
                 Decision::Mint { retire_own } => {
                     return self
@@ -451,15 +461,12 @@ impl Worker {
                         self.remove(source, false, entry).await?;
                         return Ok(Outcome::done(Status::own(source, false, own), false));
                     }
-                    return Ok(Outcome::done(
-                        Status::own(source, shared, own),
-                        work == Shared::Keep,
-                    ));
+                    return Ok(Outcome::done(Status::own(source, shared, own), false));
                 }
                 Decision::Stop(reason) => {
                     return Ok(Outcome::done(
                         Status::stopped(source, shared, reason),
-                        shared || reason == Reason::Waiting,
+                        false,
                     ))
                 }
                 Decision::DropOwn | Decision::ReadStatus => return Err(Failure::Retry(None)),
@@ -538,7 +545,10 @@ impl Worker {
         })
         .await?;
         // The last status predates this child; use the next status to judge the shared key.
-        Ok(Outcome::done(Status::own(source, shared, &id), shared))
+        Ok(Outcome {
+            made: true,
+            ..Outcome::done(Status::own(source, shared, &id), shared)
+        })
     }
 }
 
@@ -573,30 +583,57 @@ fn request_id(now_ms: i64) -> Result<String, Failure> {
     String::from_utf8(encoded.to_vec()).map_err(|_| Failure::Retry(None))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Schedule {
     due: Instant,
-    blocked_until: Option<Instant>,
+    /// After a failure, nothing in the background looks before this.
+    backoff_until: Option<Instant>,
+    /// The service named this time itself, so a person's request waits for it, too.
+    asked_until: Option<Instant>,
+    /// A computer was removed: its copy of a shared key has to end soon.
+    urgent_until: Option<Instant>,
     failures: u32,
+    made: Vec<Instant>,
 }
 
 impl Schedule {
     fn new() -> Self {
         Self {
             due: Instant::now(),
-            blocked_until: None,
+            backoff_until: None,
+            asked_until: None,
+            urgent_until: None,
             failures: 0,
+            made: Vec::new(),
         }
     }
 
     fn wake(&mut self) {
-        self.due = self
-            .blocked_until
-            .map_or_else(Instant::now, |until| until.max(Instant::now()));
+        let now = Instant::now();
+        self.due = self.backoff_until.map_or(now, |until| until.max(now));
+    }
+
+    fn computer_removed(&mut self) {
+        self.urgent_until = Some(Instant::now() + DAY);
+        self.wake();
+    }
+
+    fn person_waits(&self) -> bool {
+        self.asked_until.is_some_and(|until| until > Instant::now())
+    }
+
+    fn may_make(&mut self, intent: Intent) -> bool {
+        self.made.retain(|made| made.elapsed() < HOUR);
+        intent != Intent::Background || self.made.len() < MADE_PER_HOUR_LIMIT
     }
 
     fn finish(&mut self, result: &Outcome) {
-        self.blocked_until = None;
+        let now = Instant::now();
+        self.backoff_until = None;
+        self.asked_until = None;
+        if result.made {
+            self.made.push(now);
+        }
         let delay = match result.failure {
             Some(Failure::Limit) => {
                 self.failures = 0;
@@ -604,31 +641,29 @@ impl Schedule {
             }
             Some(failure) => {
                 self.failures = self.failures.saturating_add(1);
-                let retry = match failure {
-                    Failure::Retry(Some(ms)) => Some(Duration::from_millis(ms)),
-                    _ => None,
-                };
                 let backoff =
                     Duration::from_secs(60 * 2u64.pow(self.failures.saturating_sub(1).min(6)))
                         .min(HOUR);
-                let delay = (backoff + spread(backoff)).min(HOUR);
-                let wait = retry.map_or(delay, |retry| retry.max(delay));
-                self.due = Instant::now()
-                    .checked_add(wait)
-                    .unwrap_or_else(|| Instant::now() + HOUR);
-                self.blocked_until = Some(self.due);
+                let mut wait = (backoff + spread(backoff)).min(HOUR);
+                if let Failure::Retry(Some(ms)) = failure {
+                    let asked = Duration::from_millis(ms).min(DAY);
+                    self.asked_until = Some(now + asked);
+                    wait = wait.max(asked);
+                }
+                self.due = now + wait;
+                self.backoff_until = Some(self.due);
                 return;
             }
             None => {
                 self.failures = 0;
-                if result.unfinished {
+                if result.unfinished || self.urgent_until.is_some_and(|until| until > now) {
                     HOUR
                 } else {
                     DAY
                 }
             }
         };
-        self.due = Instant::now() + delay + spread(delay);
+        self.due = now + delay + spread(delay);
     }
 }
 
@@ -669,7 +704,7 @@ pub(crate) fn run(
             return;
         };
         let worker = Worker::new(Arc::clone(&surface), Arc::new(http), path, None);
-        let mut schedules = [Schedule::new(); 2];
+        let mut schedules = [Schedule::new(), Schedule::new()];
         let mut sign_in = None;
         let mut declared = [false; 2];
         let mut devices = None;
@@ -690,7 +725,7 @@ pub(crate) fn run(
                     let Some(request) = request else { break };
                     if request.reply.is_closed() { continue; }
                     let schedule = &mut schedules[slot(request.source)];
-                    let status = if schedule.blocked_until.is_some_and(|until| until > Instant::now()) {
+                    let status = if schedule.person_waits() {
                         local_status(Arc::clone(surface.store()), worker.local().await, request.source, Some(Reason::Waiting)).await
                     } else {
                         scheduled_look(&worker, schedule, request.source, request.intent).await
@@ -701,13 +736,13 @@ pub(crate) fn run(
                 change = pairings.changed(), if pairings_open => {
                     pairings_open = change.is_ok();
                     if pairings_open && departed(&mut devices, pairings.borrow_and_update().as_deref()) {
-                        schedules.iter_mut().for_each(Schedule::wake);
+                        schedules.iter_mut().for_each(Schedule::computer_removed);
                     }
                 }
                 _ = machine_tick.tick() => {
                     let current = identity(&worker.local().await);
                     if sign_in.as_ref() != Some(&current) {
-                        schedules = [Schedule::new(); 2];
+                        schedules = [Schedule::new(), Schedule::new()];
                         sign_in = Some(current);
                     }
                 }
@@ -737,7 +772,8 @@ async fn scheduled_look(
     source: RelaySource,
     intent: Intent,
 ) -> Status {
-    let result = tokio::time::timeout(LOOK_TIMEOUT, worker.look(source, intent))
+    let may_make = schedule.may_make(intent);
+    let result = tokio::time::timeout(LOOK_TIMEOUT, worker.look(source, intent, may_make))
         .await
         .unwrap_or_else(|_| Outcome::failed(source, false, Failure::Retry(None)));
     schedule.finish(&result);
@@ -766,6 +802,11 @@ pub(super) async fn local_status(
             LocalMachine::Unreadable => return Status::stopped(source, false, Reason::Unreachable),
             _ => {}
         }
+        // `reason` is from the last look, and the declaration can have changed since. Without
+        // one, `ck account` has to work with the shared key, whatever else is known here.
+        if !snapshot.declared {
+            return Status::stopped(source, shared, Reason::NotDeclared);
+        }
         if snapshot.knowledge.off_since_ms.is_some() {
             return Status::off(source, shared);
         }
@@ -784,11 +825,9 @@ pub(super) async fn local_status(
         Status::stopped(
             source,
             shared,
-            reason.unwrap_or(if snapshot.declared {
-                Reason::Waiting
-            } else {
-                Reason::NotDeclared
-            }),
+            reason
+                .filter(|reason| *reason != Reason::NotDeclared)
+                .unwrap_or(Reason::Waiting),
         )
     })
     .await

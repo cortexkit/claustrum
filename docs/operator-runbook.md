@@ -988,10 +988,10 @@ When Service Connections asks for its own GitHub relay key, the vault makes one 
 this computer. It does not copy that key to other computers or include it in a
 portable restore. Removing this computer from the account ends its own key.
 
-Normally, use `ck account relay connect`, `disconnect` and `reconnect` to manage the
-source. After disconnecting `github-apps`, use `reconnect`; registering an existing
-App again doesn't turn it back on. `ck auth list` can still show relay entries while
-the source is off, but Service Connections can't read them until it is on again.
+Normally, use `ck account relay connect` and `disconnect` to manage the source.
+Disconnecting switches it off for all computers of the account, and connecting on one of
+them switches it on again. `ck auth list` can still show relay entries while the source is
+off, but Service Connections can't read them until it is on again.
 
 For support, use `ck auth relay-key <source> ensure|replace|status [--json]` on the
 running vault, with source `github` or `github-apps`. `ensure` asks the vault to look

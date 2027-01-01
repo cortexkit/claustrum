@@ -315,14 +315,14 @@ impl Rig {
 async fn relay_own_worker_obeys_declaration_first_connect_and_source_switch() {
     let rig = Rig::new(false);
     rig.shared(ACCOUNT, Some(PEER));
-    let result = rig.worker.look(SOURCE, Intent::Ensure).await;
+    let result = rig.worker.look(SOURCE, Intent::Ensure, true).await;
     assert_eq!(result.status.reason, Some(Reason::NotDeclared));
     assert!(rig.relay.state.lock().unwrap().operations.is_empty());
 
     let rig = Rig::new(true);
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .reason,
@@ -331,7 +331,11 @@ async fn relay_own_worker_obeys_declaration_first_connect_and_source_switch() {
     assert_eq!(rig.relay.state.lock().unwrap().operations, ["status"]);
     rig.relay.state.lock().unwrap().off = true;
     assert_eq!(
-        rig.worker.look(SOURCE, Intent::Ensure).await.status.state,
+        rig.worker
+            .look(SOURCE, Intent::Ensure, true)
+            .await
+            .status
+            .state,
         "off"
     );
     assert_eq!(
@@ -341,7 +345,7 @@ async fn relay_own_worker_obeys_declaration_first_connect_and_source_switch() {
     rig.relay.state.lock().unwrap().off = false;
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Ensure)
+            .look(SOURCE, Intent::Ensure, true)
             .await
             .status
             .credential_id
@@ -360,7 +364,7 @@ async fn relay_own_scope_hides_both_keys_off_and_watches_the_new_version_after_o
     );
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .state,
@@ -383,7 +387,11 @@ async fn relay_own_scope_hides_both_keys_off_and_watches_the_new_version_after_o
     );
     rig.relay.state.lock().unwrap().off = true;
     assert_eq!(
-        rig.worker.look(SOURCE, Intent::Ensure).await.status.state,
+        rig.worker
+            .look(SOURCE, Intent::Ensure, true)
+            .await
+            .status
+            .state,
         "off"
     );
     let off_view = watched(&rig.surface);
@@ -401,7 +409,7 @@ async fn relay_own_scope_hides_both_keys_off_and_watches_the_new_version_after_o
     rig.relay.state.lock().unwrap().off = false;
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .state,
@@ -421,13 +429,13 @@ async fn relay_own_report_is_version_fenced_and_never_latches_needs_reauth() {
     let rig = Rig::new(true);
     rig.shared(ACCOUNT, Some(PEER));
     rig.own(ACCOUNT, FIRST, KEY);
-    rig.worker.look(SOURCE, Intent::Background).await;
+    rig.worker.look(SOURCE, Intent::Background, true).await;
     let current = rig.store.get(SOURCE.own_id()).unwrap().record_version;
     let before_health = rig.store.health_snapshot().needs_reauth;
     assert_eq!(rig.report(current + 1).await, json!({"accepted":true}));
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .credential_id
@@ -446,7 +454,7 @@ async fn relay_own_report_is_version_fenced_and_never_latches_needs_reauth() {
     rig.relay.state.lock().unwrap().minted = 1;
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .credential_id
@@ -457,7 +465,7 @@ async fn relay_own_report_is_version_fenced_and_never_latches_needs_reauth() {
     assert_eq!(rig.report(current).await, json!({"accepted":true}));
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .credential_id
@@ -473,7 +481,7 @@ async fn relay_own_worker_journals_before_post_and_revokes_a_lost_reply_before_m
     rig.relay.state.lock().unwrap().lose_mint_reply = true;
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .reason,
@@ -481,7 +489,11 @@ async fn relay_own_worker_journals_before_post_and_revokes_a_lost_reply_before_m
     );
     assert!(rig.store.relay_journal(SOURCE).unwrap().is_some());
     assert!(rig.store.get(SOURCE.own_id()).is_err());
-    let result = rig.worker.look(SOURCE, Intent::Background).await.status;
+    let result = rig
+        .worker
+        .look(SOURCE, Intent::Background, true)
+        .await
+        .status;
     assert_eq!(result.credential_id.as_deref(), Some(NEXT));
     assert_eq!(rig.store.relay_journal(SOURCE).unwrap(), None);
     let state = rig.relay.state.lock().unwrap();
@@ -521,7 +533,7 @@ async fn relay_own_restored_foreign_parent_is_never_served_or_revoked_and_good_s
     rig.relay.state.lock().unwrap().minted = 1;
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .credential_id
@@ -568,7 +580,7 @@ async fn relay_own_worker_does_not_remove_a_shared_entry_replaced_while_reading_
                 .unwrap();
         }));
     }
-    rig.worker.look(SOURCE, Intent::Background).await;
+    rig.worker.look(SOURCE, Intent::Background, true).await;
     assert_eq!(
         rig.store.get(SOURCE.shared_id()).unwrap().payload.expose(),
         payload_for(ACCOUNT, NEXT).as_bytes()
@@ -587,7 +599,7 @@ async fn relay_own_worker_keeps_foreign_shared_even_when_status_does_not_have_it
         .unwrap()
         .rows
         .retain(|row| row["id"] != SHARED);
-    let result = rig.worker.look(SOURCE, Intent::Background).await;
+    let result = rig.worker.look(SOURCE, Intent::Background, true).await;
     assert_eq!(result.status.state, "own");
     assert!(!result.status.shared && !result.unfinished);
     assert!(rig.store.get(SOURCE.shared_id()).is_ok());
@@ -602,7 +614,7 @@ async fn relay_own_worker_does_not_delete_on_unreadable_files_or_ambiguous_refus
     std::fs::write(&rig.path, &bytes[..bytes.len() / 2]).unwrap();
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .reason,
@@ -616,7 +628,7 @@ async fn relay_own_worker_does_not_delete_on_unreadable_files_or_ambiguous_refus
         std::fs::set_permissions(&rig.path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(
             rig.worker
-                .look(SOURCE, Intent::Background)
+                .look(SOURCE, Intent::Background, true)
                 .await
                 .status
                 .reason,
@@ -627,7 +639,7 @@ async fn relay_own_worker_does_not_delete_on_unreadable_files_or_ambiguous_refus
     }
     for status in [401, 503] {
         rig.relay.state.lock().unwrap().status_error = Some(status);
-        rig.worker.look(SOURCE, Intent::Replace).await;
+        rig.worker.look(SOURCE, Intent::Replace, true).await;
         assert!(rig.store.get(SOURCE.own_id()).is_ok());
         let state = rig.relay.state.lock().unwrap();
         assert!(state.deleted.is_empty() && state.minted == 0);
@@ -635,7 +647,7 @@ async fn relay_own_worker_does_not_delete_on_unreadable_files_or_ambiguous_refus
     std::fs::remove_file(&rig.path).unwrap();
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .reason,
@@ -651,7 +663,7 @@ async fn relay_own_worker_does_not_delete_on_unreadable_files_or_ambiguous_refus
     rig.relay.state.lock().unwrap().removed = true;
     assert_eq!(
         rig.worker
-            .look(SOURCE, Intent::Background)
+            .look(SOURCE, Intent::Background, true)
             .await
             .status
             .reason,
@@ -684,7 +696,11 @@ async fn relay_own_scoped_wire_recording() {
     let mut recording = String::new();
     for (label, off) in [("on", false), ("off", true), ("on-again", false)] {
         rig.relay.state.lock().unwrap().off = off;
-        let status = rig.worker.look(SOURCE, Intent::Background).await.status;
+        let status = rig
+            .worker
+            .look(SOURCE, Intent::Background, true)
+            .await
+            .status;
         assert_eq!(status.state, if off { "off" } else { "own" });
         let list = serde_json::to_string(&rig.list()).unwrap();
         let own = serde_json::to_string(&rig.read(SOURCE.own_id()).await).unwrap();
@@ -713,4 +729,106 @@ async fn relay_own_scoped_wire_recording() {
             include_str!("../../credentials-module/tests/fixtures/relay-own-key-v1/scoped.jsonl")
         );
     }
+}
+
+#[tokio::test]
+async fn relay_own_background_looks_make_at_most_two_keys_an_hour_and_a_person_can_always() {
+    let rig = Rig::new(true);
+    rig.shared(ACCOUNT, Some(PEER));
+    let result = rig.worker.look(SOURCE, Intent::Background, false).await;
+    assert_eq!(result.status.reason, Some(Reason::Waiting));
+    assert!(result.unfinished && !result.made);
+    assert_eq!(rig.relay.state.lock().unwrap().operations, ["status"]);
+    let result = rig.worker.look(SOURCE, Intent::Background, true).await;
+    assert_eq!(result.status.credential_id.as_deref(), Some(FIRST));
+    assert!(result.made);
+}
+
+#[tokio::test(start_paused = true)]
+async fn relay_own_schedule_counts_only_keys_of_the_last_hour() {
+    let own = || Outcome::done(Status::own(SOURCE, false, FIRST), false);
+    let mut schedule = Schedule::new();
+    for _ in 0..2 {
+        assert!(schedule.may_make(Intent::Background));
+        schedule.finish(&Outcome {
+            made: true,
+            ..own()
+        });
+        schedule.finish(&own());
+        tokio::time::advance(Duration::from_secs(60)).await;
+    }
+    assert!(!schedule.may_make(Intent::Background));
+    assert!(schedule.may_make(Intent::Ensure) && schedule.may_make(Intent::Replace));
+    tokio::time::advance(HOUR - Duration::from_secs(120)).await;
+    assert!(schedule.may_make(Intent::Background));
+}
+
+#[tokio::test(start_paused = true)]
+async fn relay_own_schedule_lets_a_person_ask_after_a_failure_but_not_before_the_service_allows() {
+    let wait = |schedule: &Schedule| schedule.due.duration_since(Instant::now());
+    let failed = |ms| Outcome::failed(SOURCE, false, Failure::Retry(ms));
+    let mut schedule = Schedule::new();
+    for _ in 0..12 {
+        schedule.finish(&failed(None));
+        assert!(!schedule.person_waits());
+    }
+    assert!(wait(&schedule) <= HOUR && wait(&schedule) >= HOUR / 2);
+    // A reason to look sooner doesn't end the pause after failures.
+    schedule.wake();
+    assert!(wait(&schedule) >= HOUR / 2);
+
+    schedule.finish(&failed(Some(120_000)));
+    assert!(schedule.person_waits());
+    tokio::time::advance(Duration::from_secs(121)).await;
+    assert!(!schedule.person_waits());
+    schedule.finish(&failed(Some(u64::MAX)));
+    assert!(wait(&schedule) <= DAY);
+}
+
+#[tokio::test(start_paused = true)]
+async fn relay_own_schedule_looks_daily_and_hourly_only_for_a_day_after_a_removal() {
+    let wait = |schedule: &Schedule| schedule.due.duration_since(Instant::now());
+    let done = |unfinished| Outcome::done(Status::own(SOURCE, true, FIRST), unfinished);
+    let mut schedule = Schedule::new();
+    schedule.finish(&done(false));
+    assert!(wait(&schedule) >= DAY);
+    schedule.finish(&done(true));
+    assert!(wait(&schedule) >= HOUR && wait(&schedule) < DAY / 2);
+    schedule.computer_removed();
+    assert!(wait(&schedule).is_zero());
+    schedule.finish(&done(false));
+    assert!(wait(&schedule) < DAY / 2);
+    tokio::time::advance(DAY).await;
+    schedule.finish(&done(false));
+    assert!(wait(&schedule) >= DAY);
+}
+
+#[tokio::test]
+async fn relay_own_status_follows_the_declaration_of_this_moment() {
+    for declared in [false, true] {
+        let rig = Rig::new(declared);
+        rig.own(ACCOUNT, FIRST, KEY);
+        rig.store
+            .relay_observe_switch(
+                SOURCE,
+                rig.store.relay_entries(SOURCE).unwrap()[0].as_ref(),
+                true,
+                false,
+                NOW,
+            )
+            .unwrap();
+        let status = local_status(
+            Arc::clone(&rig.store),
+            rig.worker.local().await,
+            SOURCE,
+            Some(Reason::NotDeclared),
+        )
+        .await;
+        assert_eq!(status.state, if declared { "off" } else { "none" });
+    }
+    let rig = Rig::new(true);
+    let last = Some(Reason::NotDeclared);
+    let local = rig.worker.local().await;
+    let status = local_status(Arc::clone(&rig.store), local, SOURCE, last).await;
+    assert_eq!(status.reason, Some(Reason::Waiting));
 }

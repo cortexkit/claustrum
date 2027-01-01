@@ -2486,6 +2486,7 @@ pub struct ReadSurface {
     #[cfg(test)]
     pub(crate) fonsos: OnceLock<crate::callosum_fleet::Stub>,
     account_tokens: account_token::AccountTokens,
+    pub(crate) relay_keys: crate::relay_own::RelayKeys,
     pub(crate) policy_tokens: Arc<crate::policy_token::PolicyTokens>,
     pub(crate) watches: crate::watch_scoped::WatchHub,
     started: Instant,
@@ -3307,6 +3308,7 @@ impl ReadSurface {
             #[cfg(test)]
             fonsos: OnceLock::new(),
             account_tokens: account_token::AccountTokens::new(),
+            relay_keys: crate::relay_own::RelayKeys::default(),
             policy_tokens: Arc::default(),
             watches: crate::watch_scoped::WatchHub::default(),
             started: Instant::now(),
@@ -4116,9 +4118,9 @@ impl ReadSurface {
             .store()
             .resolve_handle_with_incarnation(&params.handle)
         {
-            // A handle to the transfer key minted before the fence existed is refused
-            // exactly as an unknown handle.
-            Ok((id, _)) if transfer_key_fenced(&id, TransferKeyAccess::Handle) => {
+            // Managed keys do not honor a bearer handle left by an older vault.
+            Ok((id, _)) if transfer_key_fenced(&id, TransferKeyAccess::Handle)
+                || credentials_core::store::is_relay_own_id(&id) => {
                 return err(ReadError::NotFound)
             }
             Ok(resolved) => resolved,
@@ -4843,7 +4845,7 @@ impl ReadSurface {
         } else {
             return Err(ReadError::NotFound);
         };
-        let snapshot = self
+        let mut snapshot = self
             .engine
             .store()
             .scoped_inventory_snapshot(subject, &caller.declared, include_keys)
@@ -4854,6 +4856,7 @@ impl ReadSurface {
         if snapshot.revocations_pending {
             return Err(ReadError::GrantRevocationsPending);
         }
+        crate::relay_own::filter_inventory(self, self.account_tokens.path().as_deref(), &mut snapshot)?;
         #[cfg(test)]
         self.run_incarnation_hook("inventory-projection");
         Ok((kind, snapshot))
@@ -5065,6 +5068,11 @@ impl ReadSurface {
             Ok(authorization) => authorization,
             Err(code) => return err(code),
         };
+        if let Err(code) = crate::relay_own::require_visible(
+            self, self.account_tokens.path().as_deref(), &params.credential_id, None,
+        ) {
+            return err(code);
+        }
         let providers = match self.engine.store().registered_providers() {
             Ok(providers) => providers,
             Err(error) => return err(map_store_error(&error)),
@@ -5169,6 +5177,12 @@ impl ReadSurface {
                     return err(ReadError::TtlUnsatisfiable);
                 }
                 let record = refreshed.record;
+                if let Err(code) = crate::relay_own::require_visible(
+                    self, self.account_tokens.path().as_deref(), &params.credential_id,
+                    Some((record.record_version, &refreshed.incarnation)),
+                ) {
+                    return err(code);
+                }
                 if !record.kind.payload_gettable() {
                     // A read grant does not authorize exposing key material that the
                     // vault exercises itself.
@@ -5435,6 +5449,16 @@ impl ReadSurface {
         // does not justify that table yet.
         if !matches!(params.provider_status, 401 | 403) {
             return Err(ReadError::ReportStatusNotCredentialDeath);
+        }
+        if let Some(source) = credentials_core::store::RelaySource::from_entry_id(&credential_id)
+            .filter(|source| source.own_id() == credential_id)
+        {
+            if self.store().relay_report_own(source, params.record_version, &incarnation)
+                .map_err(|error| map_store_error(&error))?
+            {
+                self.relay_keys.wake.notify_one();
+            }
+            return Ok(());
         }
         {
             // The actor names the ROUTE CHANNEL, not the consumer. The number is

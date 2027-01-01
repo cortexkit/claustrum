@@ -31,6 +31,7 @@ mod access_request;
 mod access_switches;
 mod account_finish;
 mod account_token_mint;
+mod relay_own;
 mod admin_surface;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/support/app_approval_samples.rs"]

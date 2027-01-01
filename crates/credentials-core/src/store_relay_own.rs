@@ -4,6 +4,10 @@ use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rusqlite::{params, Connection, Transaction};
 
+#[path = "store_relay_own_visibility.rs"]
+mod visibility;
+pub use visibility::RelayKnowledge;
+
 const OWN_PREFIX: &str = "relay-own:";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]

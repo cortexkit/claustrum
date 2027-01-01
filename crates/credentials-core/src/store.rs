@@ -2485,7 +2485,7 @@ pub use github_app_store::{
 #[path = "store_relay_own.rs"]
 mod relay_own;
 pub use relay_own::{
-    check_relay_own_mutation, is_relay_own_id, RelayCredentialIds, RelayEntry, RelaySource,
+    check_relay_own_mutation, is_relay_own_id, RelayCredentialIds, RelayEntry, RelayKnowledge, RelaySource,
 };
 
 #[path = "store_installation_token.rs"]

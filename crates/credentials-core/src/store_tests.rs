@@ -677,6 +677,33 @@ fn relay_own_rows_do_not_count_as_sign_ins_to_renew() {
 }
 
 #[test]
+fn relay_own_visibility_requires_a_verified_version_and_returning_from_off_advances_it() {
+    let (_root, store) = tmp_store(0x71);
+    let source = RelaySource::Github;
+    let account = "1".repeat(26);
+    let key_id = "3".repeat(26);
+    let payload = format!("ckwr_{account}.{}.k.{}.{}", "2".repeat(26), "A".repeat(43), "A".repeat(43));
+    let visible = |own| store.relay_scoped_visible(source, own, Some((&account, &key_id)), None).unwrap();
+    store.relay_write_own(source, None, payload.as_bytes().to_vec()).unwrap();
+    assert!(!visible(true), "a restored opaque row has no binding to this computer");
+    assert!(visible(false));
+    let [Some(entry), _] = store.relay_entries(source).unwrap() else { panic!("own entry missing") };
+    store.relay_verify_own(source, &entry, &account, &key_id).unwrap();
+    assert!(visible(true));
+    assert!(!store.relay_scoped_visible(source, true, Some((&account, "other")), None).unwrap());
+
+    assert!(store.relay_observe_switch(source, Some(&entry), true, 1).unwrap());
+    assert!(!visible(true));
+    assert!(!visible(false));
+    assert!(store.relay_observe_switch(source, Some(&entry), false, 2).unwrap());
+    assert!(visible(true));
+    assert!(visible(false));
+    let record = store.get(source.own_id()).unwrap();
+    assert!(record.record_version > entry.version);
+    assert_eq!(record.payload.expose(), payload.as_bytes());
+}
+
+#[test]
 fn safety_settings_store_distinguishes_absent_unknown_and_failed_reads() {
     use crate::settings::SafetySettings;
     let (_root, store) = tmp_store(7);

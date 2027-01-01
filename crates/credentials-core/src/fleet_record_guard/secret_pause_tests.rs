@@ -146,6 +146,15 @@ fn pause_during_selection(local_once: bool) {
 
 #[tokio::test]
 async fn fresh_worker_asks_locally_during_a_fleet_pause_and_reuses_the_card_afterwards() {
+    fresh_worker_during_a_fleet_pause(false).await;
+}
+
+#[tokio::test]
+async fn an_answer_to_the_local_card_still_counts_when_a_shared_permission_serves_again() {
+    fresh_worker_during_a_fleet_pause(true).await;
+}
+
+async fn fresh_worker_during_a_fleet_pause(answered: bool) {
     let (_dir, _, store) = secret_rig();
     set_scope(&store, ORIGINAL);
     store
@@ -226,11 +235,60 @@ async fn fresh_worker_asks_locally_during_a_fleet_pause_and_reuses_the_card_afte
     catch_up_shared_use(&store);
     assert_eq!(asked(attempt(true, 11)), open);
     assert_eq!(asked_cards(&store), before + 2);
+    if answered {
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute(
+                    "UPDATE secret_agent_cards SET settled_card_id='answer' WHERE request_id=?1",
+                    [&open.request_id],
+                )
+            })
+            .unwrap();
+    }
     assert!(matches!(
         attempt(false, 12),
         FleetAgentUseAttempt::Done(FleetAgentUse::Released(_))
     ));
-    assert_eq!(store.agent_card_withdrawals(12).unwrap(), ["local-card"]);
+    let withdrawn: &[&str] = if answered { &[] } else { &["local-card"] };
+    assert_eq!(store.agent_card_withdrawals(12).unwrap(), withdrawn);
+    let active = store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_query(
+                "SELECT active FROM secret_agent_cards WHERE request_id=?1",
+                [&open.request_id],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(active, answered);
+}
+
+#[test]
+fn a_local_card_is_not_reused_once_the_keys_website_rule_has_changed() {
+    let (_dir, _, store) = secret_rig();
+    set_scope(&store, ORIGINAL);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)",
+                [format!("fed-computer:{MACHINE}")],
+            )
+        })
+        .unwrap();
+    hold_shared_use(&store);
+    let first = match ask_for_sample(&store, 2).unwrap() {
+        FleetAgentUse::ApprovalRequired {
+            card: Some(card), ..
+        } => card,
+        _ => panic!("expected a local card"),
+    };
+    let again = |now| match ask_for_sample(&store, now).unwrap() {
+        FleetAgentUse::ApprovalRequired { card, .. } => card,
+        _ => panic!("expected a question"),
+    };
+    assert_eq!(again(3), Some(first.clone()));
+    set_scope(&store, DRIFTED);
+    assert_ne!(again(4), Some(first));
 }
 
 fn asked(answer: FleetAgentUseAttempt) -> crate::store::OpenCard {

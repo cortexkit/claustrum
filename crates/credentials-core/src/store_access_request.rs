@@ -658,7 +658,7 @@ impl EncryptedStore {
         if !op.has_valid_schema_version() {
             return Ok(Ok(refused("op_version_unsupported", "permanent")));
         }
-        if let Err(error) = op.check_github_app_companion() {
+        if let Err(error) = op.check_managed_credential() {
             return Ok(Ok(AccessRequestOutcome::Reply(
                 AccessPreflightRefusal::Apply(error).reply(),
             )));

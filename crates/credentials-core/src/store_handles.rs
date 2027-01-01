@@ -20,18 +20,22 @@ fn vault_key_id(id: &str) -> Option<VaultKeyId> {
     }
 }
 
-/// Vault keys, GitHub App companions and policy roots stay local even when absent
-/// or awaiting repair, so a sync item cannot claim a reserved name.
+/// Vault-managed records stay local even when absent or awaiting repair, so a sync
+/// item cannot claim a reserved name.
 pub(super) fn vault_managed_credential_id(id: &str) -> bool {
     vault_key_id(id).is_some()
         || super::github_app_store::is_github_app_companion_id(id)
         || super::gh_manifests::is_policy_root_id(id)
+        || is_relay_own_id(id)
 }
 
 pub(super) fn vault_key_mutation_refusal(
     conn: &rusqlite::Connection,
     id: &str,
 ) -> rusqlite::Result<Option<StoreOpError>> {
+    if let Err(refusal) = check_relay_own_mutation(id) {
+        return Ok(Some(refusal));
+    }
     Ok(match vault_key_id(id) {
         Some(VaultKeyId::Sync) => Some(StoreOpError::NotFound),
         Some(VaultKeyId::Deposit)

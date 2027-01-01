@@ -338,6 +338,9 @@ fn excluded_ids_win_over_state_and_nonportable_content_never_becomes_a_key() {
     for id in reserved {
         put(&store, id, &record(ApiKey), "corrupt", false);
     }
+    // An older writer may have left an unmarked row. It is otherwise a portable static key.
+    let own = RelaySource::Github.own_id();
+    put(&store, own, &record(Opaque), "active", false);
     let mut ssh = record(ApiKey);
     ssh.agent_ssh = Some(crate::record::AgentSsh {
         targets: vec![crate::record::AgentSshTarget {
@@ -383,6 +386,7 @@ fn excluded_ids_win_over_state_and_nonportable_content_never_becomes_a_key() {
 
     in_snapshot(&store, |view| {
         for id in reserved.into_iter().chain([
+            own,
             "apikey:ssh",
             "apikey:refreshing",
             "oauth:legacy",

@@ -1736,6 +1736,9 @@ impl Transfers {
                 StoreOpError::GitHubAppCompanionProtected => {
                     TransferRefusal::new("github_app_companion_protected", "permanent")
                 }
+                StoreOpError::RelayOwnKeyProtected(_) => {
+                    TransferRefusal::new("relay_own_key_protected", "permanent")
+                }
                 error @ (StoreOpError::KindMismatch { .. }
                 | StoreOpError::TokenKeyWriteReserved) => TransferRefusal::kind_mismatch(error),
                 StoreOpError::Encode(message)

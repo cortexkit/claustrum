@@ -2792,6 +2792,7 @@ impl EncryptedStore {
             return Err(StoreOpError::PolicyRootProtected);
         }
         check_github_app_companion_id(id)?;
+        check_relay_own_mutation(id)?;
         if !transferable_record(&acceptance.record) {
             return Err(StoreOpError::Encode(
                 "a transfer creates only an api_key, dsn, cookie or opaque record".into(),

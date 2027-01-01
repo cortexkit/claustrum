@@ -166,7 +166,7 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
     }
     op.check_store_mode().map_err(AdminApplyError::Store)?;
     op.charge_allowance().map_err(AdminApplyError::Store)?;
-    op.check_github_app_companion()
+    op.check_managed_credential()
         .map_err(AdminApplyError::Store)
 }
 
@@ -3516,6 +3516,7 @@ pub(crate) fn store_err(e: StoreOpError) -> AdminOutcome {
             | StoreOpError::SecretHomeNotEmpty { .. }
             | StoreOpError::PolicyRootProtected
             | StoreOpError::GitHubAppCompanionProtected
+            | StoreOpError::RelayOwnKeyProtected(_)
             | StoreOpError::PolicyRootAbsent
             | StoreOpError::SigningKeyNotFound
             | StoreOpError::NotSigningKey

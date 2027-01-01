@@ -1328,6 +1328,7 @@ pub enum StoreOpError {
     TransferKeyProtected,
     PolicyRootProtected,
     GitHubAppCompanionProtected,
+    RelayOwnKeyProtected(RelaySource),
     PolicyRootAbsent,
     /// The reserved deposit key is absent, inactive, or undecodable. Bootstrap leaves
     /// an existing key untouched so deposits fail closed; no recovery command exists.
@@ -1602,6 +1603,7 @@ impl std::fmt::Display for StoreOpError {
             ),
             StoreOpError::PolicyRootProtected => f.write_str("policy_root_protected/permanent: the policy root credential id is protected"),
             StoreOpError::GitHubAppCompanionProtected => f.write_str("github_app_companion_protected/permanent: the vault manages GitHub App webhook credentials"),
+            StoreOpError::RelayOwnKeyProtected(source) => write!(f, "relay_own_key_protected/permanent: CortexKit makes this key by itself. To replace it, run `ck account relay connect {} --rotate`.", source.as_str()),
             StoreOpError::PolicyRootAbsent => f.write_str("policy_root_absent/permanent: no usable policy root is configured"),
             StoreOpError::SigningKeyNotFound => f.write_str("signing_key_not_found/permanent: credential not found"),
             StoreOpError::NotSigningKey => f.write_str("not_signing_key/permanent: credential is not a signing key"),
@@ -1716,6 +1718,7 @@ impl StoreOpError {
             StoreOpError::TransferKeyProtected => Some("transfer_key_protected"),
             StoreOpError::PolicyRootProtected => Some("policy_root_protected"),
             StoreOpError::GitHubAppCompanionProtected => Some("github_app_companion_protected"),
+            StoreOpError::RelayOwnKeyProtected(_) => Some("relay_own_key_protected"),
             StoreOpError::PolicyRootAbsent => Some("policy_root_absent"),
             StoreOpError::SigningKeyNotFound => Some("signing_key_not_found"),
             StoreOpError::NotSigningKey => Some("not_signing_key"),
@@ -2477,6 +2480,12 @@ pub use github_app_store::{
     check_github_app_companion_id, is_github_app_companion_id, GitHubAppAttestation,
     GitHubAppCreation, GitHubAppForAgent, GitHubAppInstallMaterial, GitHubAppRelay,
     GitHubAppRelayError, ListedGitHubApp, WaitingGitHubApp, WebhookRotation,
+};
+
+#[path = "store_relay_own.rs"]
+mod relay_own;
+pub use relay_own::{
+    check_relay_own_mutation, is_relay_own_id, RelayCredentialIds, RelayEntry, RelaySource,
 };
 
 #[path = "store_installation_token.rs"]

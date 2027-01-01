@@ -430,6 +430,9 @@ impl HealthAccumulator {
         refresh_adapter: Option<&str>,
         state: RecordState,
     ) {
+        if state == RecordState::NeedsReauth && id.is_some_and(crate::store::is_relay_own_id) {
+            return;
+        }
         self.health.credentials_total += 1;
         let bucket = match state {
             RecordState::Active => {

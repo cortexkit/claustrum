@@ -512,6 +512,28 @@ fn a_synced_cloudflare_key_has_its_account_id_on_the_second_vault() {
 }
 
 #[test]
+fn relay_own_credentials_never_publish_or_accept_a_peer_copy() {
+    let (a, b) = pair();
+    let source = crate::store::RelaySource::Github;
+    let own = source.own_id();
+    let payload = format!("ckwr_{}.{}.k.{}.{}", "1".repeat(26), "2".repeat(26), "A".repeat(43), "A".repeat(43));
+    a.store.relay_write_own(source, None, payload.into_bytes()).unwrap();
+    a.create(OTHER, "control", None);
+    let list = a.send(&b).unwrap();
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert!(value(&list, OTHER).is_object());
+    assert!(matches!(b.store.get(own), Err(StoreOpError::NotFound)));
+
+    let (a, b) = pair();
+    let mut opaque = api_key("legacy-copy", None);
+    opaque["kind"] = json!("opaque");
+    let hostile = incoming(&a, 1, &[(own, 1, opaque.clone()), (source.shared_id(), 1, opaque)]);
+    assert_eq!(a.apply_at(&b, &hostile), SyncApplyOutcome::Applied);
+    assert!(b.store.get(source.shared_id()).is_ok());
+    assert!(matches!(b.store.get(own), Err(StoreOpError::NotFound)));
+}
+
+#[test]
 fn only_a_key_whose_login_asks_for_an_account_id_carries_it() {
     let (a, b) = pair();
     a.create(OTHER, "key", Some(ACCOUNT));

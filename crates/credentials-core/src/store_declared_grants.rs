@@ -24,9 +24,6 @@ const EXACT_INSTALLATION_TOKEN_APPROVAL_TEMPLATE: &str =
     "Get short-lived GitHub tokens to clone repositories through the CortexKit GitHub App";
 const EXACT_READ_APPROVAL_TEMPLATE: &str =
     "Read the sign-in that receives GitHub events through CortexKit's server";
-/// The person's sign-in at the GitHub relay, and the one for the bots' own Apps.
-const GITHUB_RELAY_RECORD_IDS: [&str; 2] = ["relay:github", "relay:github-apps"];
-
 /// Desktop approval templates in the order used by the wire contract.
 pub const DECLARED_GRANT_APPROVAL_TEMPLATES: &[(&str, &str)] = &[
     ("Category `read`", CATEGORY_READ_APPROVAL_TEMPLATE),
@@ -86,7 +83,7 @@ pub fn declared_grant_approval_sentence(grant: &DeclaredGrant) -> Option<String>
             return Some(EXACT_INSTALLATION_TOKEN_APPROVAL_TEMPLATE.to_owned());
         }
         (SelectorKind::Exact, GrantOperation::Read)
-            if GITHUB_RELAY_RECORD_IDS.contains(&grant.selector.as_str()) =>
+            if RelaySource::from_entry_id(&grant.selector).is_some() =>
         {
             return Some(EXACT_READ_APPROVAL_TEMPLATE.to_owned());
         }
@@ -213,10 +210,10 @@ fn exact_is_declarable(module_id: &str, grant: &DeclaredGrant) -> bool {
         GrantOperation::InstallationToken => {
             module_id == "entorhinal" && grant.selector == CORTEXKIT_GITHUB_RECORD_ID
         }
-        // `ck account relay connect` writes these records on one computer and key sync brings
-        // them to the others, where nobody ran the command that adds the hand grant.
+        // Service Connections can use either this computer's relay key or the shared key
+        // synced from another computer, where the original hand grant may have been added.
         GrantOperation::Read => {
-            module_id == "plexus" && GITHUB_RELAY_RECORD_IDS.contains(&grant.selector.as_str())
+            module_id == "plexus" && RelaySource::from_entry_id(&grant.selector).is_some()
         }
         _ => false,
     }

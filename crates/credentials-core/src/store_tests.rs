@@ -650,6 +650,33 @@ fn tmp_store(seed: u8) -> (TestTempDir, EncryptedStore) {
 }
 
 #[test]
+fn relay_own_row_is_opaque_and_marked_in_the_same_write() {
+    let (_root, store) = tmp_store(0x71);
+    for source in RelaySource::ALL {
+        let payload = format!("ckwr_{}.{}.k.{}.{}", "1".repeat(26), "2".repeat(26), "A".repeat(43), "B".repeat(42) + "A").into_bytes();
+        assert_eq!(store.relay_write_own(source, None, payload.clone()).unwrap(), 1);
+        assert!(store.is_this_computer_only(source.own_id()).unwrap());
+        let record = store.get(source.own_id()).unwrap();
+        assert_eq!(record.kind, CredentialKind::Opaque);
+        assert_eq!(record.payload.expose(), &payload);
+        assert!(matches!(store.preflight_remove(source.own_id()), Err(StoreOpError::RelayOwnKeyProtected(found)) if found == source));
+        assert!(matches!(store.create(source.own_id(), &record), Err(StoreOpError::RelayOwnKeyProtected(found)) if found == source));
+    }
+}
+
+#[test]
+fn relay_own_rows_do_not_count_as_sign_ins_to_renew() {
+    let (_root, store) = tmp_store(0x71);
+    let source = RelaySource::Github;
+    let payload = format!("ckwr_{}.{}.k.{}.{}", "1".repeat(26), "2".repeat(26), "A".repeat(43), "A".repeat(43));
+    store.relay_write_own(source, None, payload.into_bytes()).unwrap();
+    store.fenced_write(|tx| tx.execute("UPDATE credentials SET state = 'needs_reauth' WHERE credential_id = ?1", [source.own_id()])).unwrap();
+    let health = store.health_snapshot();
+    assert_eq!(health.needs_reauth, 0);
+    assert!(health.needs_reauth_ids.is_empty());
+}
+
+#[test]
 fn safety_settings_store_distinguishes_absent_unknown_and_failed_reads() {
     use crate::settings::SafetySettings;
     let (_root, store) = tmp_store(7);

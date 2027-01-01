@@ -623,6 +623,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::TransferKeyProtected
         | E::PolicyRootProtected
         | E::GitHubAppCompanionProtected
+        | E::RelayOwnKeyProtected(_)
         | E::PolicyRootAbsent
         | E::SecretSetupIncomplete
         | E::SecretMultiHostDisabled

@@ -2163,14 +2163,15 @@ impl AdminOpBody {
     }
 
     /// Check before dispatch, including operations that never reach the synchronous applier.
-    pub fn check_github_app_companion(&self) -> Result<(), StoreOpError> {
-        // The webhook and signing keys managed by the GitHub App never become
-        // live sync candidates. Resolve must report them like any missing pick.
+    pub fn check_managed_credential(&self) -> Result<(), StoreOpError> {
+        // Vault-managed credentials never become live sync candidates. Resolve
+        // must report them like any missing pick.
         if matches!(self, Self::SyncResolve { .. }) {
             return Ok(());
         }
         if let Some(id) = self.lock_id() {
             crate::store::check_github_app_companion_id(id)?;
+            crate::store::check_relay_own_mutation(id)?;
         }
         Ok(())
     }
@@ -3011,7 +3012,7 @@ fn apply_op(
         )));
     }
     op.check_store_mode()?;
-    op.check_github_app_companion()?;
+    op.check_managed_credential()?;
     // The federation ops that need an awaited outbound call (a peer key lookup, a home
     // fetch, a delivery) cannot run here: `apply` is synchronous and runs wherever a
     // caller holds the write lease, including the offline CLI. They are dispatched by

@@ -223,7 +223,9 @@
         {
           "name": "own_words",
           "type": "choice",
-          "options": ["open"],
+          "options": [
+            "open"
+          ],
           "optional": true
         }
       ]

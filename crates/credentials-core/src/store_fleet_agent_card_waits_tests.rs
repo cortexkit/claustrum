@@ -445,6 +445,7 @@ async fn eight_cards(tag: &str, running: u64) -> Vault {
         root,
         store,
         asks: Asks::Head,
+        coverage: "scope",
     }
 }
 

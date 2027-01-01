@@ -56,6 +56,8 @@ struct Vault {
     root: TestTempDir,
     store: EncryptedStore,
     asks: Asks,
+    /// What the browser asks for with `coverage`.
+    coverage: &'static str,
 }
 
 impl Vault {
@@ -90,14 +92,19 @@ impl Vault {
                 otpauth: None,
             },
         );
-        Self { root, store, asks }
+        let coverage = "scope";
+        Self {
+            root,
+            store,
+            asks,
+            coverage,
+        }
     }
 
     /// The same vault after its program was stopped and started again.
     fn restarted(self) -> Self {
-        let Self { root, store, asks } = self;
-        let store = reopen_caught_up(&root, store, SAMPLE_FLEET);
-        Self { root, store, asks }
+        let store = reopen_caught_up(&self.root, self.store, SAMPLE_FLEET);
+        Self { store, ..self }
     }
 
     fn scope(&self) -> AskingScope {
@@ -119,6 +126,7 @@ impl Vault {
             },
         );
         call.name = LOGIN.into();
+        call.coverage = self.coverage.into();
         call
     }
 
@@ -299,6 +307,33 @@ fn only_use() -> Value {
 fn sign_in() -> Value {
     json!({"id":"sign_in", "effect":"send", "label":"Sign in with this login",
         "definition_digest":SIGN_IN_DIGEST})
+}
+
+/// The browser asked with `agent_and_workers` once and asks with `scope` now. A person who allowed
+/// a login with "Also for its workers" isn't asked again.
+#[tokio::test]
+async fn a_lasting_yes_that_includes_workers_covers_the_fonso_asking_for_itself() {
+    let mut vault = Vault::new("sign-in-workers-then-scope", Asks::Head);
+    vault.coverage = "agent_and_workers";
+    assert_eq!(vault.ask(NOW, false), None);
+    let body = vault.send("el_workers", true);
+    let choices = body["grant"]["alternatives"].as_array().unwrap();
+    let with_workers = (0..choices.len())
+        .find(|index| {
+            let payload = parsed(&alternative(&body, *index).1);
+            payload["rows"][0]["holder"]["workers"] == json!(true)
+        })
+        .expect("a choice for the workers, too");
+    vault.allow_lasting("el_workers", &body, with_workers).await;
+
+    let cards = "SELECT COUNT(*) FROM secret_filed_requests";
+    let asked = count(&vault.store, cards);
+    vault.coverage = "scope";
+    let login = vault.released(NOW + 1);
+    assert_eq!(login["status"], "released", "{login}");
+    let vault = vault.restarted();
+    vault.released(NOW + 2);
+    assert_eq!(count(&vault.store, cards), asked, "nobody is asked again");
 }
 
 /// Compared with what Approvals recorded, only what the vault draws at random may differ.

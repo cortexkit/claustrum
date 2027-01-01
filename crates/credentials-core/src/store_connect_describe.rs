@@ -60,9 +60,11 @@ impl EncryptedStore {
                 .token_key
                 .map(|row| row.key);
             let legacy = legacy_key(catalog, &id);
+            let field = crate::catalog::field_key_provider_for_credential(&id).map(|row| row.key);
             let could_match_provider = token
                 .into_iter()
                 .chain(legacy)
+                .chain(field)
                 .any(|key| wanted.contains(key));
             let stored: Option<String> = row.get(3)?;
             let could_match_resource = stored
@@ -86,7 +88,8 @@ impl EncryptedStore {
                 continue;
             };
             let provider = match record.kind {
-                CredentialKind::ApiKey | CredentialKind::Oauth => legacy,
+                CredentialKind::ApiKey => field.or(legacy),
+                CredentialKind::Oauth => legacy,
                 CredentialKind::TokenKey => token,
                 _ => None,
             };

@@ -1,8 +1,8 @@
-//! Dedicated writes for records whose payload is used to mint a provider token.
+//! Dedicated writes for provider-validated, named key fields.
 
 use super::flow_entries::{FlowPinChange, FlowPinReplacement};
 use super::*;
-use crate::catalog::ProviderCatalog;
+use crate::catalog::{field_key_provider_for_credential, FieldKeyProvider, ProviderCatalog};
 use crate::settings::MediaKeysForNewKeys;
 
 pub enum TokenKeyWriteMode<'a> {
@@ -63,6 +63,61 @@ impl EncryptedStore {
         if !id.starts_with("tokenkey:") {
             return Err(StoreOpError::TokenKeyWriteReserved);
         }
+        let record =
+            VaultRecord::new_static(CredentialKind::TokenKey, "token_key", field_set, None);
+        self.store_catalog_fields_audited(
+            id,
+            record,
+            provider_ids,
+            categories,
+            mode,
+            actor,
+            approval,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_field_key_audited(
+        &self,
+        id: &str,
+        provider: &FieldKeyProvider,
+        field_set: Vec<u8>,
+        replace: bool,
+        items: Option<&[SyncResolveCandidate]>,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<String, StoreOpError> {
+        // The API key carries no provider or routing ids. Its catalog namespace
+        // identifies the provider, including when a label is present.
+        let row = field_key_provider_for_credential(id)
+            .filter(|row| row.key == provider.key)
+            .ok_or(StoreOpError::NotFound)?;
+        let categories = row
+            .categories
+            .iter()
+            .map(|cat| cat.as_str().to_owned())
+            .collect::<Vec<_>>();
+        let record = VaultRecord::new_static(CredentialKind::ApiKey, "api_key", field_set, None);
+        let mode = if replace {
+            TokenKeyWriteMode::ReplaceReviewed { items }
+        } else {
+            TokenKeyWriteMode::Create { media: None }
+        };
+        self.store_catalog_fields_audited(id, record, &[], &categories, mode, actor, approval)
+            .map(|(incarnation, _, _)| incarnation)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store_catalog_fields_audited(
+        &self,
+        id: &str,
+        mut record: VaultRecord,
+        provider_ids: &[String],
+        categories: &[String],
+        mode: TokenKeyWriteMode<'_>,
+        actor: &str,
+        approval: crate::admin_approval::ApprovalGuard<'_>,
+    ) -> Result<(String, bool, FlowPinReplacement), StoreOpError> {
         validate_deposit_credential_id(id)?;
         crate::provider_ids::check_provider_ids(provider_ids)?;
         crate::provider_ids::check_reserved_provider_ids(provider_ids)?;
@@ -82,8 +137,6 @@ impl EncryptedStore {
         let mut categories = categories.to_vec();
         categories.sort_unstable();
         categories.dedup();
-        let mut record =
-            VaultRecord::new_static(CredentialKind::TokenKey, "token_key", field_set, None);
         let replace = matches!(
             mode,
             TokenKeyWriteMode::Replace | TokenKeyWriteMode::ReplaceReviewed { .. }
@@ -113,7 +166,7 @@ impl EncryptedStore {
             let mut pins = FlowPinReplacement::default();
             let media_dropped = match mode {
                 TokenKeyWriteMode::Replace | TokenKeyWriteMode::ReplaceReviewed { .. } => {
-                    pins = match self.replace_token_key_in_tx(tx, id, &mut record, now, actor)? {
+                    pins = match self.replace_catalog_field_record_in_tx(tx, id, &mut record, now, actor)? {
                         Ok(pins) => pins,
                         Err(error) => return Ok(Err(error)),
                     };
@@ -162,13 +215,13 @@ impl EncryptedStore {
             )?;
             Ok(Ok((incarnation, media_dropped, pins)))
         })?;
-        if replace {
+        if replace && record.kind == CredentialKind::TokenKey {
             self.prune_token_key_runtime(id);
         }
         Ok(created)
     }
 
-    fn replace_token_key_in_tx(
+    fn replace_catalog_field_record_in_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
         id: &str,
@@ -187,7 +240,7 @@ impl EncryptedStore {
             return Ok(Err(StoreOpError::NotFound));
         };
         let Ok(Some(previous)) =
-            Self::check_replacement_kind(&self.key, id, version, &blob, CredentialKind::TokenKey)
+            Self::check_replacement_kind(&self.key, id, version, &blob, record.kind)
         else {
             return Ok(Err(StoreOpError::NotFound));
         };

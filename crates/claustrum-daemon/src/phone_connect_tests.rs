@@ -142,6 +142,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         return;
     }
     for folder in [
+        "chat-bot-key-v1",
         "token-key-v1",
         "token-key-v1.1",
         "connect-flow-v1",
@@ -178,6 +179,42 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
             expected
         );
     }
+}
+
+#[tokio::test]
+async fn chat_bot_key_phone_deposit_is_create_only_and_pins_the_reply() {
+    use credentials_core::record::CredentialKind;
+
+    let (rig, _stand) = setup(true, true, confirmed()).await;
+    let keys = register(&rig).await;
+    let mut request = outer(FIRST_DEPOSIT, "telegram-bot");
+    request["label"] = json!("work");
+    let id = "apikey:telegram-bot:work";
+    let token = format!("000000:{}", "_".repeat(30));
+    let plaintext = serde_json::to_vec(&json!({"bot_token":format!(" {token}\n")})).unwrap();
+    for (field, value) in [
+        ("replace", json!(true)),
+        ("media", json!(true)),
+        ("this_computer_only", json!(true)),
+        ("connect_ref", json!("install:card")),
+    ] {
+        let mut bad = request.clone();
+        bad[field] = value;
+        let bad = sealed(&keys, bad, &plaintext, INFO);
+        transport(&paired_phone(&rig, KEY_OP, &bad, NOW).await, "invalid_params");
+    }
+    let request = sealed(&keys, request, &plaintext, INFO);
+    let frame = paired_phone(&rig, KEY_OP, &request, NOW).await;
+    let incarnation = rig.store.credential_incarnation(id).unwrap();
+    assert_eq!(result(&frame), json!({"id":id,"incarnation":incarnation}));
+    assert_eq!(rig.store.categories(id).unwrap(), ["chat-bot"]);
+    assert!(rig.store.provider_ids(id).unwrap().is_empty());
+    let stored = rig.store.get(id).unwrap();
+    assert_eq!(stored.kind, CredentialKind::ApiKey);
+    assert!(stored.payload.expose() == format!(r#"{{"bot_token":"{token}"}}"#).as_bytes());
+    let replay = paired_phone(&rig, KEY_OP, &request, NOW).await;
+    assert_eq!(result(&replay), result(&frame));
+    pin_sample("chat-bot-key-v1", "phone.json", record_sample(&request, &frame));
 }
 
 fn table_count(conn: &rusqlite::Connection, table: &str) -> i64 {

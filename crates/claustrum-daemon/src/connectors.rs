@@ -273,6 +273,7 @@ fn category(groups: &[String], catalog: Option<&str>) -> Option<String> {
         (&["web-search"][..], "search"),
         (&["cloud-infrastructure"][..], "infrastructure"),
         (&["connector"][..], "connector"),
+        (&["chat-bot"][..], "chat_bot"),
     ] {
         if groups.iter().any(|group| names.contains(&group.as_str())) {
             return Some(category.to_owned());
@@ -323,6 +324,8 @@ pub(crate) fn row_name(
 ) -> (String, Option<&'static str>) {
     let (name, catalog_category) = if kind == "token_key" {
         (token_key.map(|provider| provider.display_name), None)
+    } else if let Some(provider) = field_key_provider(id, kind) {
+        (Some(provider.display_name), None)
     } else {
         connector_metadata(id)
     };
@@ -334,6 +337,16 @@ pub(crate) fn row_name(
         name.chars().take(MAX_CONNECTOR_NAME_CHARS).collect(),
         catalog_category,
     )
+}
+
+fn field_key_provider(
+    id: &str,
+    kind: &str,
+) -> Option<&'static credentials_core::catalog::FieldKeyProvider> {
+    if kind != "api_key" {
+        return None;
+    }
+    credentials_core::catalog::field_key_provider_for_credential(id)
 }
 
 /// The vendor and name of a gateway row, from the service part of its id
@@ -524,6 +537,8 @@ fn row(
         value["label"] = json!(label);
     }
     if let Some(provider) = token_key {
+        value["provider"] = json!(provider.key);
+    } else if let Some(provider) = field_key_provider(id, kind) {
         value["provider"] = json!(provider.key);
     }
     // The stored vault groups, the same values `credential.list_scoped` carries as

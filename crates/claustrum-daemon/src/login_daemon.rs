@@ -1235,9 +1235,15 @@ impl KeyCreate {
         {
             return Err(json!({"error":{"code":"gateway_name", "class":"permanent"}}));
         }
-        if let Some(provider) = api_key_provider_for_credential(&id) {
+        if let Some(default_id) = api_key_provider_for_credential(&id)
+            .map(|provider| provider.default_id)
+            .or_else(|| {
+                credentials_core::catalog::field_key_provider_for_credential(&id)
+                    .map(|provider| provider.default_id)
+            })
+        {
             return Err(json!({"error":{
-                "code":"catalog_provider", "class":"permanent", "login_id":provider.default_id,
+                "code":"catalog_provider", "class":"permanent", "login_id":default_id,
             }}));
         }
         Ok(Self {
@@ -1444,7 +1450,7 @@ pub(crate) fn advertise_media_choice(
     row
 }
 
-/// The `login.providers` reply, sorted by id. Token-key entries use `key.create`;
+/// The `login.providers` reply, sorted by id. Named-field entries use `key.create`;
 /// the other entries can start with their own provider key and default id.
 ///
 /// Each login or API-key entry is probed with `resolve`, so the list cannot offer

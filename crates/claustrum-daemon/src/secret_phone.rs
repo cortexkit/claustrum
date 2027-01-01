@@ -1064,6 +1064,8 @@ fn parse_key_deposit(params: &Value) -> Result<KeyDepositEnvelope, SecretError> 
         || !provider_id_valid(provider)
         || label.is_some_and(|label| !valid_label(label))
         || connect_ref.is_some_and(|reference| !valid_connect_ref(reference))
+        || (connect_ref.is_some()
+            && credentials_core::catalog::field_key_provider(provider).is_some())
     {
         return Err(SecretError::InvalidParams);
     }

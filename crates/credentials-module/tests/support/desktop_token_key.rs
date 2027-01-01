@@ -4,6 +4,9 @@ use credentials_core::catalog::PROVIDER_CATALOG;
 use credentials_core::store::TokenKeyReadRequest;
 use p256::pkcs8::{EncodePrivateKey, LineEnding};
 
+#[path = "desktop_chat_bot_key.rs"]
+mod chat_bot_keys;
+
 const PROVIDER: &str = "appstoreconnect";
 const ID: &str = "tokenkey:appstoreconnect";
 const ISSUER: &str = "f143c594-25ec-48d3-992c-523af3a1c423";

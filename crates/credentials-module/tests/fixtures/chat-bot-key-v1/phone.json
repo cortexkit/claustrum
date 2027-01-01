@@ -1,0 +1,17 @@
+{
+  "body": {
+    "result": {
+      "id": "apikey:telegram-bot:work",
+      "incarnation": "<incarnation>"
+    }
+  },
+  "frame": "Response",
+  "params": {
+    "ciphertext_b64url": "<ciphertext_b64url>",
+    "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+    "enc_b64url": "<enc_b64url>",
+    "label": "work",
+    "member_id": "fed-computer:00000000000000000000000000000011",
+    "provider": "telegram-bot"
+  }
+}

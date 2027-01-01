@@ -124,7 +124,9 @@ impl RegisteredProvider {
     /// Find a registered key after the caller has already checked the catalog.
     pub fn for_uncatalogued_id<'a>(rows: &'a [Self], id: &str) -> Option<&'a Self> {
         let service = api_key_service(id)?;
-        if service == crate::catalog::MCP_REMOTE_SERVICE {
+        if service == crate::catalog::MCP_REMOTE_SERVICE
+            || crate::catalog::field_key_provider(service).is_some()
+        {
             return None;
         }
         rows.iter().find(|row| row.service == service)
@@ -148,6 +150,7 @@ pub fn validate_registered_provider_service(service: &str) -> Result<(), StoreOp
     }
     if service == crate::catalog::MCP_REMOTE_SERVICE
         || crate::catalog::api_key_provider(service).is_some()
+        || crate::catalog::field_key_provider(service).is_some()
     {
         return Err(StoreOpError::ServiceInProviderCatalog {
             service: service.to_owned(),

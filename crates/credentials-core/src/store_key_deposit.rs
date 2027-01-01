@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::agent_secret::SecretError;
-use crate::catalog::{ApiKeyProvider, CredentialCategory, ProviderCatalog, TokenKeyProvider};
+use crate::catalog::{
+    field_key_provider, ApiKeyProvider, CredentialCategory, FieldKeyProvider, ProviderCatalog,
+    TokenKeyProvider,
+};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -20,6 +23,7 @@ pub struct KeyDepositEnvelope {
 
 enum KeyProvider {
     Token(&'static TokenKeyProvider),
+    Field(&'static FieldKeyProvider),
     Static(&'static ApiKeyProvider),
 }
 
@@ -38,6 +42,11 @@ impl KeyDeposit {
         let key = &envelope.provider;
         let provider = if let Some(row) = catalog.token_key_provider(key) {
             KeyProvider::Token(row)
+        } else if let Some(row) = field_key_provider(key) {
+            if envelope.connect_ref.is_some() {
+                return Err(permanent("invalid_params"));
+            }
+            KeyProvider::Field(row)
         } else if let Some(row) = catalog.api_key_provider(key) {
             if row.account_id_prompt.is_some() {
                 return Err(permanent("account_id_required"));
@@ -129,6 +138,34 @@ pub fn prepare_token_key_fields(
     }
 }
 
+pub fn prepare_field_key_fields(
+    provider: &FieldKeyProvider,
+    fields: Map<String, Value>,
+) -> Result<Vec<u8>, Value> {
+    if fields.len() != provider.fields.len()
+        || provider
+            .fields
+            .iter()
+            .any(|field| !fields.contains_key(field.name))
+    {
+        return Err(permanent("invalid_fields"));
+    }
+    let values = provider
+        .fields
+        .iter()
+        .map(|field| {
+            let value = fields[field.name]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| provider.valid_field(field, value))
+                .ok_or_else(|| invalid_field(field.name))?;
+            Ok((field.name, value))
+        })
+        .collect::<Result<BTreeMap<_, _>, Value>>()?;
+    // The form order is for display; the payload orders keys by their bytes.
+    serde_json::to_vec(&values).map_err(|_| SecretError::StoreError.body())
+}
+
 fn decode_fields(plaintext: &[u8]) -> Result<Map<String, Value>, Value> {
     match serde_json::from_slice(plaintext) {
         Ok(Value::Object(fields)) => Ok(fields),
@@ -156,6 +193,7 @@ impl KeyProvider {
     fn metadata(&self) -> (&str, &[&str], &[CredentialCategory]) {
         match self {
             Self::Token(row) => (row.default_id, row.default_provider_ids, row.categories),
+            Self::Field(row) => (row.default_id, &[], row.categories),
             Self::Static(row) => (row.default_id, row.default_provider_ids, row.categories),
         }
     }
@@ -167,6 +205,12 @@ impl KeyProvider {
                 CredentialKind::TokenKey,
                 "token_key",
                 prepare_token_key_fields(row, fields)?,
+                None,
+            )),
+            Self::Field(row) => Ok(VaultRecord::new_static(
+                CredentialKind::ApiKey,
+                "api_key",
+                prepare_field_key_fields(row, fields)?,
                 None,
             )),
             Self::Static(row) => {
@@ -334,7 +378,9 @@ mod tests {
                 .api_key_provider("d-id")
                 .unwrap(),
         );
-        let record = provider.record(br#"{"key":"  example:fixture  "}"#).unwrap();
+        let record = provider
+            .record(br#"{"key":"  example:fixture  "}"#)
+            .unwrap();
         assert!(record.payload.expose() == b"ZXhhbXBsZTpmaXh0dXJl");
         assert_eq!(
             provider.record(br#"{"key":"example:"}"#).err(),

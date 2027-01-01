@@ -554,6 +554,7 @@ pub(in crate::store) fn group_label(group: &str) -> Option<&'static str> {
         "media-provider" => "Speech and media keys",
         "embedding-provider" => "Embedding model keys",
         "connector" => "Connector sign-ins",
+        "chat-bot" => "Chat bot tokens",
         "browser-session" => "Browser sign-ins",
         "github-app-native" => "GitHub App keys",
         "anthropic-native" => "Claude logins",
@@ -949,6 +950,7 @@ mod tests {
             ("media-provider", "Speech and media keys"),
             ("embedding-provider", "Embedding model keys"),
             ("connector", "Connector sign-ins"),
+            ("chat-bot", "Chat bot tokens"),
         ];
         assert_eq!(labels.len(), crate::catalog::CredentialCategory::ALL.len());
         for category in crate::catalog::CredentialCategory::ALL {

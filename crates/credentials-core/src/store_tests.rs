@@ -708,6 +708,70 @@ fn relay_own_rows_do_not_count_as_sign_ins_to_renew() {
 }
 
 #[test]
+fn relay_own_entry_keeps_rising_versions_and_changes_only_what_was_read() {
+    let (_root, store) = tmp_store(0x71);
+    let source = RelaySource::Github;
+    let account = "1".repeat(26);
+    let payload = format!(
+        "ckwr_{account}.{}.k.{}.{}",
+        "2".repeat(26),
+        "A".repeat(43),
+        "A".repeat(43)
+    )
+    .into_bytes();
+    let own = || store.relay_entries(source).unwrap()[0].clone();
+    let write = |expected| {
+        store
+            .relay_write_own(source, expected, payload.clone())
+            .unwrap()
+    };
+    assert_eq!(write(None), 1);
+    let first = own().unwrap();
+    assert_eq!(write(Some(&first)), 2);
+    assert!(matches!(
+        store.relay_remove_entry(source, true, &first),
+        Err(StoreOpError::RowChanged)
+    ));
+    let second = own().unwrap();
+    assert_eq!(second.version, 2);
+
+    let incarnation = store.credential_incarnation(source.own_id()).unwrap();
+    let report = |version| {
+        store
+            .relay_report_own(source, version, &incarnation)
+            .unwrap()
+    };
+    assert!(report(2));
+    assert!(!report(1), "a late report about the version before");
+    assert_eq!(
+        store.relay_knowledge(source).unwrap().reported_version,
+        Some(2)
+    );
+
+    store.relay_remove_entry(source, true, &second).unwrap();
+    assert!(own().is_none());
+    assert_eq!(write(None), 3, "a version that somebody could still report");
+
+    let request = "4".repeat(26);
+    let third = own().unwrap();
+    store
+        .relay_set_journal(source, Some(&third), None, Some(&request), None)
+        .unwrap();
+    assert!(matches!(
+        store.relay_finish_mint(
+            source,
+            Some(&third),
+            payload.clone(),
+            &"5".repeat(26),
+            &"3".repeat(26),
+            &request
+        ),
+        Err(StoreOpError::RowChanged)
+    ));
+    assert_eq!(own(), Some(third), "a key of another account");
+}
+
+#[test]
 fn relay_own_visibility_requires_a_verified_version_and_returning_from_off_advances_it() {
     let (_root, store) = tmp_store(0x71);
     let source = RelaySource::Github;

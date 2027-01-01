@@ -29,7 +29,7 @@ pub(crate) const HELP: &str = "ck auth relay-key <source> ensure|replace|status 
 fn parse(args: &[String]) -> Result<(RelayKeyArgs, bool), CliError> {
     let invalid = || {
         CliError::Usage(
-            "use `ck auth relay-key <github|github-apps> ensure|replace|status [--json]`".into(),
+            "usage: ck auth relay-key <github|github-apps> ensure|replace|status [--json]".into(),
         )
     };
     let mut operands = args

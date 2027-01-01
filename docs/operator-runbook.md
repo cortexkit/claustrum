@@ -993,8 +993,9 @@ Disconnecting switches it off for all computers of the account, and connecting o
 them switches it on again. `ck auth list` can still show relay entries while the source is
 off, but Service Connections can't read them until it is on again.
 
-For support, use `ck auth relay-key <source> ensure|replace|status [--json]` on the
-running vault, with source `github` or `github-apps`. `ensure` asks the vault to look
+For support, use `ck auth relay-key github status` on the running vault, or
+`github-apps` in place of `github`, with `--json` if a program reads it. Apart from
+`status` there are `ensure` and `replace`. `ensure` asks the vault to look
 and make its own key if needed. `replace` also ends its previous own key. `status`
 reads what the vault already knows and makes no network call. A look waits at most
 60 seconds and never asks for approval or prints the key. JSON output is one line;

@@ -206,9 +206,7 @@ fn shared_decision<'a>(
         let Some(created) = status
             .credentials
             .iter()
-            .filter(|row| {
-                row.id != shared_id && row.parent_key_id.as_deref() == Some(key.id.as_str())
-            })
+            .filter(|row| row.parent_key_id.as_deref() == Some(key.id.as_str()))
             .map(|row| row.created_ms)
             .max()
         else {
@@ -456,6 +454,22 @@ mod tests {
             shared_step(&status, &removal, 200),
             ready(Shared::Retire("shared"))
         );
+        let removed_before = [key("me", None), key("peer", None), key("removed", Some(99))];
+        assert_eq!(
+            shared_step(&status, &removed_before, 200),
+            ready(Shared::Keep),
+            "the shared key was made after that removal, so the removed computer never had it"
+        );
+        for without_me in [
+            vec![key("peer", None)],
+            vec![key("me", Some(1)), key("peer", None)],
+        ] {
+            assert_eq!(
+                shared_step(&status, &without_me, 60 * DAY_MS),
+                ready(Shared::Keep),
+                "a list without this computer doesn't describe this account"
+            );
+        }
         status.credentials[0].parent_key_id = Some("peer".into());
         assert_eq!(
             shared_step(&status, &removal, 60 * DAY_MS),

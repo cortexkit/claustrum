@@ -523,6 +523,15 @@ mod tests {
         assert!(decode(Value::Null).is_ok());
         assert!(decode(json!("01J00000000000000000000002")).is_ok());
         assert!(decode(json!("a".repeat(64))).is_err());
+        let mut other = body(Some(Value::Null));
+        other["slots"] = json!([]);
+        assert!(
+            serde_json::from_value::<WireStatus>(other)
+                .unwrap()
+                .checked(RelaySource::GithubApps)
+                .is_err(),
+            "a status of the other source"
+        );
     }
 
     #[test]

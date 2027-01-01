@@ -511,6 +511,7 @@ pub struct AdminSurface {
     /// shorten it.
     federation_budget: Duration,
     github_apps: github_app_admin::GitHubAppAdmin,
+    relay_keys: OnceLock<Arc<crate::relay_own::RelayKeys>>,
     github_app_approvals: github_app_approval::AppApprovals,
     phone_requests: OnceLock<Arc<dyn PhoneRecoveryAdmin>>,
     login_data_dir: Option<std::path::PathBuf>,
@@ -926,6 +927,7 @@ impl AdminSurface {
             plan_finished: OnceLock::new(),
             federation_budget: crate::federation::ADMIN_OP_BUDGET,
             github_apps: github_app_admin::GitHubAppAdmin::default(),
+            relay_keys: OnceLock::new(),
             github_app_approvals: Default::default(),
             phone_requests: OnceLock::new(),
             login_data_dir: None,
@@ -1428,6 +1430,10 @@ impl AdminSurface {
     /// first call takes effect; returns whether this one did.
     pub fn attach_remote_reader(&self, reader: Arc<crate::federation::RemoteReader>) -> bool {
         self.remote.set(reader).is_ok()
+    }
+
+    pub(crate) fn attach_relay_keys(&self, keys: Arc<crate::relay_own::RelayKeys>) {
+        let _ = self.relay_keys.set(keys);
     }
 
     pub fn attach_phone_requests(&self, requests: Arc<dyn PhoneRecoveryAdmin>) -> bool {
@@ -2536,6 +2542,15 @@ impl AdminSurface {
                 op @ AdminOpBody::GitHubAppCreateApprove { .. } => no_daemon_admin_path(&op),
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
                     self.github_apps.relay_slot_open(&self.engine).await
+                }
+                AdminOpBody::RelayKey(args) => {
+                    match self.relay_keys.get() {
+                        Some(keys) => match keys.command(&self.engine, args).await {
+                            Some(value) => AdminOutcome::Ok(value),
+                            None => no_daemon_admin_path(&AdminOpBody::RelayKey(args)),
+                        },
+                        None => no_daemon_admin_path(&AdminOpBody::RelayKey(args)),
+                    }
                 }
                 AdminOpBody::GitHubAppCreateComplete {
                     code, agent, slot, ..

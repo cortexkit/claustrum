@@ -296,6 +296,22 @@ pub struct RecoveryTransferStartArgs {
     pub start_id: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayKeyAction {
+    Ensure,
+    Replace,
+    Status,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayKeyArgs {
+    pub v: u32,
+    pub source: crate::store::RelaySource,
+    pub action: RelayKeyAction,
+}
+
 /// One authenticated admin operation. `#[serde(tag = "op")]` so the discriminator
 /// is an `op` string inside the same object the transcript covers.
 #[derive(Clone, Serialize, Deserialize)]
@@ -359,6 +375,8 @@ pub enum AdminOpBody {
     GitHubAppInstallCheck { v: u32, agent: String },
     #[serde(rename = "admin.github_app_relay_slot_open")]
     GitHubAppRelaySlotOpen { v: u32 },
+    #[serde(rename = "admin.relay_key")]
+    RelayKey(RelayKeyArgs),
     /// Ask the person before anything is made at GitHub. The completion then carries the
     /// approval's id instead of asking after the App exists.
     #[serde(rename = "admin.github_app_create_approve")]
@@ -1117,6 +1135,7 @@ impl std::fmt::Debug for AdminOpBody {
             | AdminOpBody::GitHubAppRelaySlotOpen { v } => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
             }
+            AdminOpBody::RelayKey(args) => f.debug_tuple(self.op_name()).field(args).finish(),
             AdminOpBody::RecoveryKeyCreatePrepare { v, replace } => f
                 .debug_struct(self.op_name())
                 .field("v", v)
@@ -1739,6 +1758,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppManifestPrepare { v, .. }
             | AdminOpBody::GitHubAppInstallCheck { v, .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { v }
+            | AdminOpBody::RelayKey(RelayKeyArgs { v, .. })
             | AdminOpBody::RecoveryPasskeyPhoneRequest { v }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { v, .. }
             | AdminOpBody::RecoveryKeyCreatePrepare { v, .. }
@@ -1930,6 +1950,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::RelayKey(_)
             | AdminOpBody::GitHubAppCreateApprove { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
@@ -2085,6 +2106,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::RelayKey(_)
             | AdminOpBody::GitHubAppCreateApprove { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
@@ -2197,6 +2219,7 @@ impl AdminOpBody {
             AdminOpBody::GitHubAppManifestPrepare { .. } => "admin.github_app_manifest_prepare",
             AdminOpBody::GitHubAppInstallCheck { .. } => "admin.github_app_install_check",
             AdminOpBody::GitHubAppRelaySlotOpen { .. } => "admin.github_app_relay_slot_open",
+            AdminOpBody::RelayKey(_) => "admin.relay_key",
             AdminOpBody::RecoveryPasskeyPhoneRequest { .. } => "recovery.passkey_phone_request",
             AdminOpBody::RecoveryPasskeyPhoneStatus { .. } => "recovery.passkey_phone_status",
             AdminOpBody::RecoveryKeyCreatePrepare { .. } => "recovery.key_create_prepare",
@@ -2399,6 +2422,7 @@ impl AdminOpBody {
             | AdminOpBody::SecretSwitchDryRun(_)
             | AdminOpBody::SecretSwitchStart(_)
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::RelayKey(_)
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
             | AdminOpBody::RecoveryKeyCreatePrepare { .. }
@@ -3910,6 +3934,7 @@ fn apply_op(
         }
         // Refused above, before any write: these need the live daemon.
         op @ (AdminOpBody::GitHubAppRelaySlotOpen { .. }
+        | AdminOpBody::RelayKey(_)
         | AdminOpBody::SecretEdit(_)
         | AdminOpBody::ModuleSecretSetAside { .. }
         | AdminOpBody::SecretSwitchDryRun(_)

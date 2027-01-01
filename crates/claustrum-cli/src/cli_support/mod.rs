@@ -2,6 +2,7 @@ pub mod backup_account_file;
 pub mod backup_recover;
 pub mod desktop_confirm_cli;
 pub mod federation_cli;
+pub(crate) mod relay_key_cli;
 pub mod import_detect;
 pub mod make_room;
 pub(crate) mod report;

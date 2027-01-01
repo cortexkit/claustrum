@@ -1250,6 +1250,7 @@ where
     let _account_warnings = AbortOnDrop(tokio::spawn(read_surface::account_warnings::run(
         Arc::clone(&surface),
     )));
+    admin.attach_relay_keys(Arc::clone(&surface.relay_keys));
     let _relay_keys = AbortOnDrop(tokio::spawn(relay_own::run(Arc::clone(&surface), relay_pairings)));
     let _login_end_guard = AbortOnDrop(tokio::spawn(login_end_notice::run(
         Arc::clone(surface.store()),

@@ -377,9 +377,10 @@ pub(crate) fn run(
 ) -> impl std::future::Future<Output = ()> {
     let (sender, mut requests) = mpsc::channel::<OperatorLook>(RelaySource::ALL.len());
     let _ = surface.relay_keys.requests.set(sender);
+    let path = surface.relay_machine_path();
+    let _ = surface.relay_keys.path.set(path.clone());
     async move {
         let Ok(http) = ReqwestTransport::new() else { return };
-        let path = surface.relay_machine_path();
         let worker = Worker::new(Arc::clone(&surface), Arc::new(http), path, None);
         let mut schedules = [Schedule::new(); 2];
         let mut sign_in = None;
@@ -398,7 +399,7 @@ pub(crate) fn run(
                     if request.reply.is_closed() { continue; }
                     let schedule = &mut schedules[slot(request.source)];
                     let status = if schedule.blocked_until.is_some_and(|until| until > Instant::now()) {
-                        local_status(surface.as_ref(), request.source, Some(Reason::Waiting)).await
+                        local_status(Arc::clone(surface.store()), worker.local().await, request.source, Some(Reason::Waiting)).await
                     } else {
                         scheduled_look(&worker, schedule, request.source, request.intent).await
                     };
@@ -445,10 +446,7 @@ async fn scheduled_look(worker: &Worker, schedule: &mut Schedule, source: RelayS
     result.status
 }
 
-pub(super) async fn local_status(surface: &ReadSurface, source: RelaySource, reason: Option<Reason>) -> Status {
-    let store = Arc::clone(surface.store());
-    let path = surface.relay_machine_path();
-    let local = machine(surface.engine(), path.as_deref());
+pub(super) async fn local_status(store: Arc<EncryptedStore>, local: LocalMachine, source: RelaySource, reason: Option<Reason>) -> Status {
     tokio::task::spawn_blocking(move || {
         let Ok(snapshot) = Snapshot::read(&store, source) else { return Status::stopped(source, false, Reason::Unreachable) };
         let shared = snapshot.has_shared(&local);

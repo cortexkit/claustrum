@@ -320,6 +320,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         // It only asks. The effect belongs to the completion, which is checked for itself.
         | GitHubAppCreateApprove { .. }
         | GitHubAppRelaySlotOpen { .. }
+        | RelayKey(_)
         | GitHubAppRelayRetry { .. }
         | GitHubAppWebhookRotate { .. }
         | RecoveryPasskeyPhoneRequest { .. }
@@ -643,6 +644,7 @@ impl AdminOpBody {
             | GitHubAppInstallCheck { .. }
             | GitHubAppCreateApprove { .. }
             | GitHubAppRelaySlotOpen { .. }
+            | RelayKey(_)
             | RecoveryPasskeyPhoneRequest { .. }
             | RecoveryPasskeyPhoneStatus { .. }
             | RecoveryKeyCreatePrepare { .. }

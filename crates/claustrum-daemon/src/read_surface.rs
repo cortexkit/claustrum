@@ -2486,7 +2486,7 @@ pub struct ReadSurface {
     #[cfg(test)]
     pub(crate) fonsos: OnceLock<crate::callosum_fleet::Stub>,
     account_tokens: account_token::AccountTokens,
-    pub(crate) relay_keys: crate::relay_own::RelayKeys,
+    pub(crate) relay_keys: Arc<crate::relay_own::RelayKeys>,
     pub(crate) policy_tokens: Arc<crate::policy_token::PolicyTokens>,
     pub(crate) watches: crate::watch_scoped::WatchHub,
     started: Instant,
@@ -3317,7 +3317,7 @@ impl ReadSurface {
             #[cfg(test)]
             fonsos: OnceLock::new(),
             account_tokens: account_token::AccountTokens::new(),
-            relay_keys: crate::relay_own::RelayKeys::default(),
+            relay_keys: Arc::default(),
             policy_tokens: Arc::default(),
             watches: crate::watch_scoped::WatchHub::default(),
             started: Instant::now(),

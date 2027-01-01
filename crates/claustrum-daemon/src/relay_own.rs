@@ -3,11 +3,12 @@
 use crate::account_token_mint::{candidate_of, verify_machine_key, Machine, VerifiedMachineKey};
 use crate::read_surface::{ReadError, ReadSurface};
 use credentials_core::{
+    admin_ops::{RelayKeyAction, RelayKeyArgs},
     engine::RefreshEngine,
     resolver::{read_owner_only_file, MasterKeyError},
     store::{is_relay_own_id, RelaySource, ScopedInventorySnapshot},
 };
-use std::{io::ErrorKind, path::Path, sync::{Mutex, OnceLock}};
+use std::{io::ErrorKind, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::Duration};
 use tokio::sync::Notify;
 
 #[path = "relay_own_decision.rs"]
@@ -23,6 +24,41 @@ pub(crate) struct RelayKeys {
     pub(crate) wake: Notify,
     requests: OnceLock<tokio::sync::mpsc::Sender<worker::OperatorLook>>,
     last: Mutex<[Option<decision::Reason>; 2]>,
+    path: OnceLock<Option<PathBuf>>,
+}
+
+impl RelayKeys {
+    pub(crate) async fn command(&self, engine: &Arc<RefreshEngine>, args: RelayKeyArgs) -> Option<serde_json::Value> {
+        use decision::{Intent, Reason};
+        let last = || self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[worker::slot(args.source)];
+        let status = async |reason| {
+            let key = Arc::clone(engine);
+            let path = self.path.get().cloned().flatten();
+            let local = tokio::task::spawn_blocking(move || machine(&key, path.as_deref()))
+                .await.unwrap_or(LocalMachine::Unreadable);
+            worker::local_status(Arc::clone(engine.store()), local, args.source, reason).await
+        };
+        let result = if args.action == RelayKeyAction::Status {
+            status(last()).await
+        } else {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            let intent = match args.action {
+                RelayKeyAction::Ensure => Intent::Ensure,
+                RelayKeyAction::Replace => Intent::Replace,
+                RelayKeyAction::Status => unreachable!("handled above"),
+            };
+            match self.requests.get()?.try_send(worker::OperatorLook { source: args.source, intent, reply }) {
+                Ok(()) => match tokio::time::timeout(worker::LOOK_TIMEOUT - Duration::from_secs(1), result).await {
+                    Ok(Ok(reply)) => reply,
+                    Ok(Err(_)) => return None,
+                    Err(_) => status(Some(Reason::Waiting)).await,
+                },
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => status(Some(Reason::Waiting)).await,
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return None,
+            }
+        };
+        serde_json::to_value(result).ok()
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

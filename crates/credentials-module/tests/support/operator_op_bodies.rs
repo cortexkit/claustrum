@@ -78,6 +78,7 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("github_app_install_check", json!({"agent":"fixture"})),
         ("github_app_create_approve", json!({"agent":"fixture"})),
         ("github_app_relay_slot_open", json!({})),
+        ("relay_key", json!({"source":"github","action":"status"})),
         (
             "github_app_create_complete",
             json!({"agent":"fixture","code":"inert"}),

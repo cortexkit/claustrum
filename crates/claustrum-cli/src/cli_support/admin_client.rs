@@ -382,7 +382,9 @@ impl PreparedOp {
             }),
             _ => op.approval_preview(),
         };
-        let timeout = if recovery_wait
+        let timeout = if matches!(op, AdminOpBody::RelayKey(_)) {
+            Duration::from_secs(60)
+        } else if recovery_wait
             || preview.is_some()
             || matches!(
                 op,

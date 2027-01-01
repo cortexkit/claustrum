@@ -27,8 +27,15 @@ pub(crate) const HELP: &str = "ck auth relay-key <source> ensure|replace|status 
        1  no_account, not_declared, not_connected, refused\n";
 
 fn parse(args: &[String]) -> Result<(RelayKeyArgs, bool), CliError> {
-    let invalid = || CliError::Usage("use `ck auth relay-key <github|github-apps> ensure|replace|status [--json]`".into());
-    let mut operands = args.iter().map(String::as_str).filter(|arg| *arg != "--json");
+    let invalid = || {
+        CliError::Usage(
+            "use `ck auth relay-key <github|github-apps> ensure|replace|status [--json]`".into(),
+        )
+    };
+    let mut operands = args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| *arg != "--json");
     let source = match operands.next() {
         Some("github") => RelaySource::Github,
         Some("github-apps") => RelaySource::GithubApps,
@@ -41,11 +48,22 @@ fn parse(args: &[String]) -> Result<(RelayKeyArgs, bool), CliError> {
         _ => return Err(invalid()),
     };
     let json = args.iter().filter(|arg| arg.as_str() == "--json").count();
-    if operands.next().is_some() || json > 1 { return Err(invalid()); }
-    Ok((RelayKeyArgs { v: 1, source, action }, json == 1))
+    if operands.next().is_some() || json > 1 {
+        return Err(invalid());
+    }
+    Ok((
+        RelayKeyArgs {
+            v: 1,
+            source,
+            action,
+        },
+        json == 1,
+    ))
 }
 
-pub(crate) fn guard_args(args: &[String]) -> Result<(), CliError> { parse(args).map(|_| ()) }
+pub(crate) fn guard_args(args: &[String]) -> Result<(), CliError> {
+    parse(args).map(|_| ())
+}
 
 pub(crate) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let (args, json) = parse(args)?;
@@ -56,20 +74,30 @@ pub(crate) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
     let (line, exit) = render(args.source, &result, json)
         .ok_or_else(|| CliError::Io("invalid relay-key reply".into()))?;
     reportln!("{line}")?;
-    if exit == 0 { Ok(()) } else { Err(CliError::Reported(ExitCode::from(exit))) }
+    if exit == 0 {
+        Ok(())
+    } else {
+        Err(CliError::Reported(ExitCode::from(exit)))
+    }
 }
 
 fn render(source: RelaySource, result: &Value, json: bool) -> Option<(String, u8)> {
     let fields = result.as_object()?;
-    if result["v"] != 1 || result["source"].as_str()? != source.as_str() { return None; }
+    if result["v"] != 1 || result["source"].as_str()? != source.as_str() {
+        return None;
+    }
     let shared = result["shared"].as_bool()?;
     let (description, exit) = match result["state"].as_str()? {
         "own" if fields.len() == 5 => {
-            let id = result["credential_id"].as_str().filter(|id| valid_ulid(id))?;
+            let id = result["credential_id"]
+                .as_str()
+                .filter(|id| valid_ulid(id))?;
             (format!("this computer's key is ready ({id})"), 0)
         }
         "off" if fields.len() == 4 => ("switched off for the account".into(), 0),
-        state @ ("shared_only" | "none") if fields.len() == 5 && shared == (state == "shared_only") => {
+        state @ ("shared_only" | "none")
+            if fields.len() == 5 && shared == (state == "shared_only") =>
+        {
             let (why, code) = match result["reason"].as_str()? {
                 "waiting" => ("waiting for the next look", 4),
                 "unreachable" => ("the relay or account could not be reached", 4),
@@ -80,12 +108,20 @@ fn render(source: RelaySource, result: &Value, json: bool) -> Option<(String, u8
                 "refused" => ("the account service or relay refused the request", 1),
                 _ => return None,
             };
-            let state = if shared { "using the shared key" } else { "no usable key" };
+            let state = if shared {
+                "using the shared key"
+            } else {
+                "no usable key"
+            };
             (format!("{state}: {why}"), code)
         }
         _ => return None,
     };
-    let line = if json { serde_json::to_string(result).ok()? } else { format!("{}: {description}", source.as_str()) };
+    let line = if json {
+        serde_json::to_string(result).ok()?
+    } else {
+        format!("{}: {description}", source.as_str())
+    };
     Some((line, exit))
 }
 
@@ -100,10 +136,19 @@ mod tests {
             "relay-key github status --json",
             "relay-key github-apps ensure",
             "relay-key github replace",
-            "relay-key --help",
         ] {
-            assert!(crate::parse_invocation(args.split_ascii_whitespace().map(str::to_owned).collect()).is_ok());
+            assert!(
+                crate::parse_invocation(args.split_ascii_whitespace().map(str::to_owned).collect())
+                    .is_ok(),
+                "valid relay-key arguments refused: {args}"
+            );
         }
+        assert_eq!(
+            crate::requested_help(&["relay-key".into(), "--help".into()])
+                .unwrap()
+                .unwrap(),
+            HELP
+        );
         for args in [
             "relay-key github",
             "relay-key other status",
@@ -111,7 +156,9 @@ mod tests {
             "relay-key github status --json --json",
             "relay-key github status ckwr_synthetic-secret",
         ] {
-            let error = crate::parse_invocation(args.split_ascii_whitespace().map(str::to_owned).collect()).unwrap_err();
+            let error =
+                crate::parse_invocation(args.split_ascii_whitespace().map(str::to_owned).collect())
+                    .unwrap_err();
             assert!(!error.to_string().contains("ckwr_synthetic-secret"));
         }
         assert!(HELP.lines().all(|line| line.len() <= 80));
@@ -124,8 +171,17 @@ mod tests {
         assert_eq!(render(source, &own, true), Some((own.to_string(), 0)));
         let off = json!({"v":1,"source":"github","state":"off","shared":true});
         assert_eq!(render(source, &off, true), Some((off.to_string(), 0)));
-        for (reason, exit) in [("limit", 4), ("waiting", 4), ("unreachable", 4), ("no_account", 1), ("not_declared", 1), ("not_connected", 1), ("refused", 1)] {
-            let row = json!({"v":1,"source":"github","state":"none","shared":false,"reason":reason});
+        for (reason, exit) in [
+            ("limit", 4),
+            ("waiting", 4),
+            ("unreachable", 4),
+            ("no_account", 1),
+            ("not_declared", 1),
+            ("not_connected", 1),
+            ("refused", 1),
+        ] {
+            let row =
+                json!({"v":1,"source":"github","state":"none","shared":false,"reason":reason});
             assert_eq!(render(source, &row, true), Some((row.to_string(), exit)));
         }
         let mut bad = own.clone();
@@ -134,5 +190,47 @@ mod tests {
         let mut bad = own;
         bad["payload"] = json!("ckwr_synthetic-secret");
         assert!(render(source, &bad, true).is_none());
+    }
+
+    #[test]
+    fn relay_key_cli_wire_recording() {
+        let id = "01J00000000000000000000005";
+        let mut recording = String::new();
+        for (action, row) in [
+            (
+                "ensure",
+                json!({"v":1,"source":"github","state":"own","shared":true,"credential_id":id}),
+            ),
+            (
+                "status",
+                json!({"v":1,"source":"github","state":"off","shared":true}),
+            ),
+            (
+                "replace",
+                json!({"v":1,"source":"github","state":"shared_only","shared":true,"reason":"limit"}),
+            ),
+            (
+                "ensure",
+                json!({"v":1,"source":"github","state":"none","shared":false,"reason":"not_declared"}),
+            ),
+        ] {
+            let (line, exit) = render(RelaySource::Github, &row, true).unwrap();
+            recording.push_str(&format!("{}\n", json!({"argv":["relay-key","github",action,"--json"],"exit":exit,"stdout":format!("{line}\n")})));
+        }
+        const RELATIVE: &str = "../credentials-module/tests/fixtures/relay-own-key-v1/cli.jsonl";
+        if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+            std::fs::write(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RELATIVE),
+                &recording,
+            )
+            .unwrap();
+        } else {
+            assert_eq!(
+                recording,
+                include_str!(
+                    "../../../credentials-module/tests/fixtures/relay-own-key-v1/cli.jsonl"
+                )
+            );
+        }
     }
 }

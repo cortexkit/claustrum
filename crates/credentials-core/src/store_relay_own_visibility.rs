@@ -22,33 +22,62 @@ impl RelayKnowledge {
         self.verified = None;
     }
 
-    pub fn own_visible(&self, machine: Option<(&str, &str)>, version: u64, incarnation: &str) -> bool {
-        self.off_since_ms.is_none() && self.verified.as_ref().is_some_and(|verified| {
-            machine == Some((verified.account.as_str(), verified.key_id.as_str()))
-                && version == verified.version && incarnation == verified.incarnation
-        })
+    pub fn own_visible(
+        &self,
+        machine: Option<(&str, &str)>,
+        version: u64,
+        incarnation: &str,
+    ) -> bool {
+        self.off_since_ms.is_none()
+            && self.verified.as_ref().is_some_and(|verified| {
+                machine == Some((verified.account.as_str(), verified.key_id.as_str()))
+                    && version == verified.version
+                    && incarnation == verified.incarnation
+            })
     }
 }
 
-pub(super) fn read_knowledge(conn: &Connection, source: RelaySource) -> rusqlite::Result<RelayKnowledge> {
+pub(super) fn read_knowledge(
+    conn: &Connection,
+    source: RelaySource,
+) -> rusqlite::Result<RelayKnowledge> {
     federation_store::read_setting(conn, &format!("{}.knowledge", source.own_id()))?
-        .map(|value| serde_json::from_str(&value).map_err(|_| rusqlite_err("invalid relay key knowledge")))
-        .transpose().map(Option::unwrap_or_default)
+        .map(|value| {
+            serde_json::from_str(&value).map_err(|_| rusqlite_err("invalid relay key knowledge"))
+        })
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
-pub(super) fn write_knowledge(tx: &Transaction<'_>, source: RelaySource, knowledge: &RelayKnowledge) -> rusqlite::Result<()> {
-    let value = serde_json::to_string(knowledge).map_err(|_| rusqlite_err("cannot encode relay key knowledge"))?;
+pub(super) fn write_knowledge(
+    tx: &Transaction<'_>,
+    source: RelaySource,
+    knowledge: &RelayKnowledge,
+) -> rusqlite::Result<()> {
+    let value = serde_json::to_string(knowledge)
+        .map_err(|_| rusqlite_err("cannot encode relay key knowledge"))?;
     federation_store::write_setting_tx(tx, &format!("{}.knowledge", source.own_id()), &value)
 }
 
-pub(super) fn verified(tx: &Transaction<'_>, source: RelaySource, account: &str, key_id: &str, version: u64) -> rusqlite::Result<()> {
+pub(super) fn verified(
+    tx: &Transaction<'_>,
+    source: RelaySource,
+    account: &str,
+    key_id: &str,
+    version: u64,
+) -> rusqlite::Result<()> {
     let incarnation = tx.query_row(
         "SELECT incarnation FROM credentials WHERE credential_id = ?1",
         [source.own_id()],
         |row| row.get(0),
     )?;
     let mut knowledge = read_knowledge(tx, source)?;
-    let next = VerifiedEntry { account: account.into(), key_id: key_id.into(), version, incarnation };
+    let next = VerifiedEntry {
+        account: account.into(),
+        key_id: key_id.into(),
+        version,
+        incarnation,
+    };
     if knowledge.verified.as_ref() != Some(&next) {
         knowledge.verified = Some(next);
         write_knowledge(tx, source, &knowledge)?;
@@ -58,7 +87,9 @@ pub(super) fn verified(tx: &Transaction<'_>, source: RelaySource, account: &str,
 
 impl EncryptedStore {
     pub fn relay_knowledge(&self, source: RelaySource) -> Result<RelayKnowledge, StoreOpError> {
-        self.store.with_read(|conn| read_knowledge(conn, source)).map_err(StoreOpError::from)
+        self.store
+            .with_read(|conn| read_knowledge(conn, source))
+            .map_err(StoreOpError::from)
     }
 
     pub fn relay_scoped_visible(
@@ -138,15 +169,34 @@ impl EncryptedStore {
                         [id],
                         |row| row.get(0),
                     )?;
-                    let record = credentials::open_credential_read_only(&self.key, id, sql_i64(entry.version)?, &envelope)
-                        .ok().and_then(|bytes| VaultRecord::decode(&bytes).ok());
+                    let record = credentials::open_credential_read_only(
+                        &self.key,
+                        id,
+                        sql_i64(entry.version)?,
+                        &envelope,
+                    )
+                    .ok()
+                    .and_then(|bytes| VaultRecord::decode(&bytes).ok());
                     if let Some(record) = record {
-                        let version = match self.write_relay_own_tx(tx, source, expected, record, AuditOp::Overwrite)? {
+                        let version = match self.write_relay_own_tx(
+                            tx,
+                            source,
+                            expected,
+                            record,
+                            AuditOp::Overwrite,
+                        )? {
                             Ok(version) => version,
                             Err(error) => return Ok(Err(error)),
                         };
-                        credentials::audit_invalidation_tx(tx, id, &self.audit_key, AuditCtx::route_admin(AuditOp::Overwrite, ACTOR))?;
-                        if let Some(tag) = knowledge.verified.as_mut().filter(|tag| tag.version == entry.version && tag.incarnation == entry.incarnation) {
+                        credentials::audit_invalidation_tx(
+                            tx,
+                            id,
+                            &self.audit_key,
+                            AuditCtx::route_admin(AuditOp::Overwrite, ACTOR),
+                        )?;
+                        if let Some(tag) = knowledge.verified.as_mut().filter(|tag| {
+                            tag.version == entry.version && tag.incarnation == entry.incarnation
+                        }) {
                             tag.version = version;
                         }
                     }

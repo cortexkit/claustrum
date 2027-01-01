@@ -2587,11 +2587,11 @@ pub struct HealthSnapshot {
 /// note.
 const HEALTH_STALE_LIMIT: Duration = Duration::from_secs(20);
 
-fn push_u32(out: &mut Vec<u8>, value: usize) {
+pub(crate) fn push_u32(out: &mut Vec<u8>, value: usize) {
     out.extend_from_slice(&(value as u32).to_be_bytes());
 }
 
-fn push_string(out: &mut Vec<u8>, value: &str) {
+pub(crate) fn push_string(out: &mut Vec<u8>, value: &str) {
     push_u32(out, value.len());
     out.extend_from_slice(value.as_bytes());
 }
@@ -2743,10 +2743,10 @@ pub(crate) fn list_scoped_view(
         if credential.shared_copy != Some(true)
             && credential.state != credentials_core::store::RecordState::Corrupt.as_str()
             && credential.refresh_adapter.is_none()
-            && matches!(
+            && (matches!(
                 credential.auth_method.as_deref(),
                 Some("apikey" | "gateway")
-            )
+            ) || credentials_core::store::is_relay_own_id(&credential.id))
         {
             digest_input.push(16);
             push_string(&mut digest_input, &credential.record_version.to_string());
@@ -2768,7 +2768,7 @@ pub(crate) fn project_list_scoped(snapshot: ScopedListSnapshot) -> ListScopedRes
     project_list_scoped_with_providers(snapshot, &[], &HashMap::new(), HashMap::new())
 }
 
-fn project_scoped_inventory(
+pub(crate) fn project_scoped_inventory(
     snapshot: ScopedInventorySnapshot,
     now_ms: u64,
 ) -> (ListScopedResult, Option<u64>) {
@@ -3075,7 +3075,7 @@ fn meets_min_ttl(record: &credentials_core::record::VaultRecord, min_ttl_ms: i64
 /// How a scoped call uses the credential it names, as far as the transfer-key fence
 /// cares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TransferKeyUse {
+pub(crate) enum TransferKeyUse {
     /// Operations with no fleet-key or transfer-key exception.
     Ordinary,
     /// `credential.sign`: only Entorhinal may exercise the fleet record key.
@@ -3095,7 +3095,7 @@ enum TransferKeyUse {
 
 /// How a call reached a credential id, for the transfer-key fence.
 #[derive(Debug, Clone, Copy)]
-enum TransferKeyAccess<'a> {
+pub(crate) enum TransferKeyAccess<'a> {
     /// Through a capability handle.
     Handle,
     /// Through a scoped op, as the resolved principal `kind:id`.
@@ -3120,7 +3120,7 @@ enum TransferKeyAccess<'a> {
 /// `credential.public_key`, plus the `credential.status` and watch held-key digest that
 /// tell it which version to read (see [`TransferKeyUse::AnnounceVersion`]). Everything
 /// else answers the uniform `not_found` or leaves the key out of a list.
-fn transfer_key_fenced(credential_id: &str, access: TransferKeyAccess<'_>) -> bool {
+pub(crate) fn transfer_key_fenced(credential_id: &str, access: TransferKeyAccess<'_>) -> bool {
     if credentials_core::federation::is_bus_key_id(credential_id) {
         return !matches!(
             access,
@@ -4128,8 +4128,10 @@ impl ReadSurface {
             .resolve_handle_with_incarnation(&params.handle)
         {
             // Managed keys do not honor a bearer handle left by an older vault.
-            Ok((id, _)) if transfer_key_fenced(&id, TransferKeyAccess::Handle)
-                || credentials_core::store::is_relay_own_id(&id) => {
+            Ok((id, _))
+                if transfer_key_fenced(&id, TransferKeyAccess::Handle)
+                    || credentials_core::store::is_relay_own_id(&id) =>
+            {
                 return err(ReadError::NotFound)
             }
             Ok(resolved) => resolved,
@@ -4767,63 +4769,11 @@ impl ReadSurface {
         Ok(result)
     }
 
-    #[cfg(test)]
-    pub(crate) fn watch_scoped(
-        &self,
-        caller: &crate::federation::ingress::ScopedCaller,
-        params: &ListScopedParams,
-    ) -> Result<(String, String), ReadError> {
-        self.watch_scoped_with_expiry(caller, params)
-            .map(|(view, keys, _)| (view, keys))
-    }
-
-    pub(crate) fn watch_scoped_with_expiry(
-        &self,
-        caller: &crate::federation::ingress::ScopedCaller,
-        params: &ListScopedParams,
-    ) -> Result<(String, String, Option<u64>), ReadError> {
-        let (kind, mut snapshot) = self.scoped_inventory(caller, params, true)?;
-        let rows_access = TransferKeyAccess::Scoped {
-            kind,
-            id: &snapshot.principal_id,
-            usage: TransferKeyUse::Ordinary,
-        };
-        let keys_access = TransferKeyAccess::Scoped {
-            kind,
-            id: &snapshot.principal_id,
-            usage: TransferKeyUse::AnnounceVersion,
-        };
-        // The transfer key stays out of the view, but callosum watches its version
-        // so it can publish the replacement public key.
-        snapshot
-            .list
-            .rows
-            .retain(|row| !transfer_key_fenced(&row.id, rows_access));
-        let mut keys = std::mem::take(&mut snapshot.key_versions);
-        keys.retain(|(id, _)| !transfer_key_fenced(id, keys_access));
-        let (result, next_expiry) =
-            project_scoped_inventory(snapshot, self.watches.charge_basis_now());
-        keys.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        let mut input = b"claustrum.watch_scoped.keys.v1".to_vec();
-        input.push(1);
-        push_u32(&mut input, keys.len());
-        for (id, version) in keys {
-            push_string(&mut input, &id);
-            input.extend_from_slice(&version.to_be_bytes());
-        }
-        let digest = ring::digest::digest(&ring::digest::SHA256, &input);
-        Ok((
-            result.view,
-            base64::engine::general_purpose::STANDARD.encode(digest.as_ref()),
-            next_expiry,
-        ))
-    }
-
     pub(crate) fn subscribe_writes(&self) -> tokio::sync::watch::Receiver<()> {
         self.engine.store().subscribe_writes()
     }
 
-    fn scoped_inventory(
+    pub(crate) fn scoped_inventory(
         &self,
         caller: &crate::federation::ingress::ScopedCaller,
         params: &ListScopedParams,
@@ -4865,7 +4815,11 @@ impl ReadSurface {
         if snapshot.revocations_pending {
             return Err(ReadError::GrantRevocationsPending);
         }
-        crate::relay_own::filter_inventory(self, self.account_tokens.path().as_deref(), &mut snapshot)?;
+        crate::relay_own::filter_inventory(
+            self,
+            self.account_tokens.path().as_deref(),
+            &mut snapshot,
+        )?;
         #[cfg(test)]
         self.run_incarnation_hook("inventory-projection");
         Ok((kind, snapshot))
@@ -5078,7 +5032,10 @@ impl ReadSurface {
             Err(code) => return err(code),
         };
         if let Err(code) = crate::relay_own::require_visible(
-            self, self.account_tokens.path().as_deref(), &params.credential_id, None,
+            self,
+            self.account_tokens.path().as_deref(),
+            &params.credential_id,
+            None,
         ) {
             return err(code);
         }
@@ -5187,7 +5144,9 @@ impl ReadSurface {
                 }
                 let record = refreshed.record;
                 if let Err(code) = crate::relay_own::require_visible(
-                    self, self.account_tokens.path().as_deref(), &params.credential_id,
+                    self,
+                    self.account_tokens.path().as_deref(),
+                    &params.credential_id,
                     Some((record.record_version, &refreshed.incarnation)),
                 ) {
                     return err(code);
@@ -5462,7 +5421,9 @@ impl ReadSurface {
         if let Some(source) = credentials_core::store::RelaySource::from_entry_id(&credential_id)
             .filter(|source| source.own_id() == credential_id)
         {
-            if self.store().relay_report_own(source, params.record_version, &incarnation)
+            if self
+                .store()
+                .relay_report_own(source, params.record_version, &incarnation)
                 .map_err(|error| map_store_error(&error))?
             {
                 self.relay_keys.wake.notify_one();

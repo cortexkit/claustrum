@@ -31,7 +31,6 @@ mod access_request;
 mod access_switches;
 mod account_finish;
 mod account_token_mint;
-mod relay_own;
 mod admin_surface;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/support/app_approval_samples.rs"]
@@ -51,6 +50,7 @@ mod copied;
 mod desktop_confirm;
 mod doctor;
 mod error_class;
+mod relay_own;
 
 // The daemon starts the sync workers when it has a hub connection.
 macro_rules! sync_worker_modules {
@@ -1251,7 +1251,10 @@ where
         Arc::clone(&surface),
     )));
     admin.attach_relay_keys(Arc::clone(&surface.relay_keys));
-    let _relay_keys = AbortOnDrop(tokio::spawn(relay_own::run(Arc::clone(&surface), relay_pairings)));
+    let _relay_keys = AbortOnDrop(tokio::spawn(relay_own::run(
+        Arc::clone(&surface),
+        relay_pairings,
+    )));
     let _login_end_guard = AbortOnDrop(tokio::spawn(login_end_notice::run(
         Arc::clone(surface.store()),
         outbound.clone(),

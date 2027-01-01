@@ -137,7 +137,10 @@ pub(crate) fn start_observing(
     fleet_recovery: Arc<hub_recovery_key::FleetRecovery>,
     sync_outgoing: Arc<sync_status::OutgoingObservations>,
     transfer: Option<Arc<crate::recovery_transfer::PeerEvidence>>,
-) -> ([AbortOnDrop; 2], watch::Receiver<Option<Arc<sharing::VaultSharingSnapshot>>>) {
+) -> (
+    [AbortOnDrop; 2],
+    watch::Receiver<Option<Arc<sharing::VaultSharingSnapshot>>>,
+) {
     // Pairing reconciliation serves paths that don't use the hub, so start it immediately.
     let (pairings_tx, pairings_rx) = watch::channel(None);
     let relay_pairings = pairings_rx.clone();

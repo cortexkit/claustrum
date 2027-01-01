@@ -653,14 +653,30 @@ fn tmp_store(seed: u8) -> (TestTempDir, EncryptedStore) {
 fn relay_own_row_is_opaque_and_marked_in_the_same_write() {
     let (_root, store) = tmp_store(0x71);
     for source in RelaySource::ALL {
-        let payload = format!("ckwr_{}.{}.k.{}.{}", "1".repeat(26), "2".repeat(26), "A".repeat(43), "B".repeat(42) + "A").into_bytes();
-        assert_eq!(store.relay_write_own(source, None, payload.clone()).unwrap(), 1);
+        let payload = format!(
+            "ckwr_{}.{}.k.{}.{}",
+            "1".repeat(26),
+            "2".repeat(26),
+            "A".repeat(43),
+            "B".repeat(42) + "A"
+        )
+        .into_bytes();
+        assert_eq!(
+            store
+                .relay_write_own(source, None, payload.clone())
+                .unwrap(),
+            1
+        );
         assert!(store.is_this_computer_only(source.own_id()).unwrap());
         let record = store.get(source.own_id()).unwrap();
         assert_eq!(record.kind, CredentialKind::Opaque);
         assert_eq!(record.payload.expose(), &payload);
-        assert!(matches!(store.preflight_remove(source.own_id()), Err(StoreOpError::RelayOwnKeyProtected(found)) if found == source));
-        assert!(matches!(store.create(source.own_id(), &record), Err(StoreOpError::RelayOwnKeyProtected(found)) if found == source));
+        assert!(
+            matches!(store.preflight_remove(source.own_id()), Err(StoreOpError::RelayOwnKeyProtected(found)) if found == source)
+        );
+        assert!(
+            matches!(store.create(source.own_id(), &record), Err(StoreOpError::RelayOwnKeyProtected(found)) if found == source)
+        );
     }
 }
 
@@ -668,9 +684,24 @@ fn relay_own_row_is_opaque_and_marked_in_the_same_write() {
 fn relay_own_rows_do_not_count_as_sign_ins_to_renew() {
     let (_root, store) = tmp_store(0x71);
     let source = RelaySource::Github;
-    let payload = format!("ckwr_{}.{}.k.{}.{}", "1".repeat(26), "2".repeat(26), "A".repeat(43), "A".repeat(43));
-    store.relay_write_own(source, None, payload.into_bytes()).unwrap();
-    store.fenced_write(|tx| tx.execute("UPDATE credentials SET state = 'needs_reauth' WHERE credential_id = ?1", [source.own_id()])).unwrap();
+    let payload = format!(
+        "ckwr_{}.{}.k.{}.{}",
+        "1".repeat(26),
+        "2".repeat(26),
+        "A".repeat(43),
+        "A".repeat(43)
+    );
+    store
+        .relay_write_own(source, None, payload.into_bytes())
+        .unwrap();
+    store
+        .fenced_write(|tx| {
+            tx.execute(
+                "UPDATE credentials SET state = 'needs_reauth' WHERE credential_id = ?1",
+                [source.own_id()],
+            )
+        })
+        .unwrap();
     let health = store.health_snapshot();
     assert_eq!(health.needs_reauth, 0);
     assert!(health.needs_reauth_ids.is_empty());
@@ -682,20 +713,44 @@ fn relay_own_visibility_requires_a_verified_version_and_returning_from_off_advan
     let source = RelaySource::Github;
     let account = "1".repeat(26);
     let key_id = "3".repeat(26);
-    let payload = format!("ckwr_{account}.{}.k.{}.{}", "2".repeat(26), "A".repeat(43), "A".repeat(43));
-    let visible = |own| store.relay_scoped_visible(source, own, Some((&account, &key_id)), None).unwrap();
-    store.relay_write_own(source, None, payload.as_bytes().to_vec()).unwrap();
-    assert!(!visible(true), "a restored opaque row has no binding to this computer");
+    let payload = format!(
+        "ckwr_{account}.{}.k.{}.{}",
+        "2".repeat(26),
+        "A".repeat(43),
+        "A".repeat(43)
+    );
+    let visible = |own| {
+        store
+            .relay_scoped_visible(source, own, Some((&account, &key_id)), None)
+            .unwrap()
+    };
+    store
+        .relay_write_own(source, None, payload.as_bytes().to_vec())
+        .unwrap();
+    assert!(
+        !visible(true),
+        "a restored opaque row has no binding to this computer"
+    );
     assert!(visible(false));
-    let [Some(entry), _] = store.relay_entries(source).unwrap() else { panic!("own entry missing") };
-    store.relay_verify_own(source, &entry, &account, &key_id).unwrap();
+    let [Some(entry), _] = store.relay_entries(source).unwrap() else {
+        panic!("own entry missing")
+    };
+    store
+        .relay_verify_own(source, &entry, &account, &key_id)
+        .unwrap();
     assert!(visible(true));
-    assert!(!store.relay_scoped_visible(source, true, Some((&account, "other")), None).unwrap());
+    assert!(!store
+        .relay_scoped_visible(source, true, Some((&account, "other")), None)
+        .unwrap());
 
-    assert!(store.relay_observe_switch(source, Some(&entry), true, false, 1).unwrap());
+    assert!(store
+        .relay_observe_switch(source, Some(&entry), true, false, 1)
+        .unwrap());
     assert!(!visible(true));
     assert!(!visible(false));
-    assert!(store.relay_observe_switch(source, Some(&entry), false, true, 2).unwrap());
+    assert!(store
+        .relay_observe_switch(source, Some(&entry), false, true, 2)
+        .unwrap());
     assert!(visible(true));
     assert!(visible(false));
     let record = store.get(source.own_id()).unwrap();

@@ -1,0 +1,4 @@
+{"argv":["relay-key","github","ensure","--json"],"exit":0,"stdout":"{\"credential_id\":\"01J00000000000000000000005\",\"shared\":true,\"source\":\"github\",\"state\":\"own\",\"v\":1}\n"}
+{"argv":["relay-key","github","status","--json"],"exit":0,"stdout":"{\"shared\":true,\"source\":\"github\",\"state\":\"off\",\"v\":1}\n"}
+{"argv":["relay-key","github","replace","--json"],"exit":4,"stdout":"{\"reason\":\"limit\",\"shared\":true,\"source\":\"github\",\"state\":\"shared_only\",\"v\":1}\n"}
+{"argv":["relay-key","github","ensure","--json"],"exit":1,"stdout":"{\"reason\":\"not_declared\",\"shared\":false,\"source\":\"github\",\"state\":\"none\",\"v\":1}\n"}

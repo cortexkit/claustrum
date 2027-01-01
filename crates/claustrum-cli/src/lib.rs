@@ -1300,15 +1300,17 @@ fn append_subcommand(path: &mut String, word: &str) -> bool {
 }
 
 fn check_verb(verb: &str) -> Result<(), CliError> {
-    let listed = ["\nverbs:\n", "\nsupport verbs:\n"].into_iter().any(|heading| {
-        USAGE_SHORT
-            .split_once(heading)
-            .expect("usage includes both verb tables")
-            .1
-            .lines()
-            .take_while(|line| !line.is_empty())
-            .any(|line| line.split_whitespace().next() == Some(verb))
-    });
+    let listed = ["\nverbs:\n", "\nsupport verbs:\n"]
+        .into_iter()
+        .any(|heading| {
+            USAGE_SHORT
+                .split_once(heading)
+                .expect("usage includes both verb tables")
+                .1
+                .lines()
+                .take_while(|line| !line.is_empty())
+                .any(|line| line.split_whitespace().next() == Some(verb))
+        });
     if listed || verb == "help" {
         Ok(())
     } else {

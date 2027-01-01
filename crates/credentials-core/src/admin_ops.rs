@@ -2193,7 +2193,11 @@ impl AdminOpBody {
         }
         if let Some(id) = self.lock_id() {
             crate::store::check_github_app_companion_id(id)?;
-            crate::store::check_relay_own_mutation(id)?;
+            // Federation refuses these requests at its own boundary without
+            // disclosing whether the local vault has an entry of that name.
+            if !matches!(self, Self::TransferSend { .. } | Self::RemoteAdd { .. }) {
+                crate::store::check_relay_own_mutation(id)?;
+            }
         }
         Ok(())
     }
@@ -5129,6 +5133,16 @@ mod admin_schema_v2_tests {
         let v1 = ADMIN_OP_SCHEMA_V1;
         let v2 = ADMIN_OP_SCHEMA_V2;
         let variants: Vec<(&str, AdminOpBody, u32, Option<&str>)> = vec![
+            (
+                "RelayKey",
+                AdminOpBody::RelayKey(RelayKeyArgs {
+                    v: v1,
+                    source: crate::store::RelaySource::Github,
+                    action: RelayKeyAction::Status,
+                }),
+                v1,
+                None,
+            ),
             (
                 "SigningPublicKey",
                 AdminOpBody::SigningPublicKey {

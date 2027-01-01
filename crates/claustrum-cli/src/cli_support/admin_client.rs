@@ -389,7 +389,8 @@ impl PreparedOp {
             || matches!(
                 op,
                 AdminOpBody::SecretEdit(_) | AdminOpBody::ModuleSecretSetAside { .. }
-            ) {
+            )
+        {
             APPROVAL_RPC_MAX_WAIT
         } else {
             route_client::RPC_TIMEOUT

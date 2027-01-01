@@ -8,7 +8,12 @@ use credentials_core::{
     resolver::{read_owner_only_file, MasterKeyError},
     store::{is_relay_own_id, RelaySource, ScopedInventorySnapshot},
 };
-use std::{io::ErrorKind, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}, time::Duration};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
 use tokio::sync::Notify;
 
 #[path = "relay_own_decision.rs"]
@@ -28,14 +33,23 @@ pub(crate) struct RelayKeys {
 }
 
 impl RelayKeys {
-    pub(crate) async fn command(&self, engine: &Arc<RefreshEngine>, args: RelayKeyArgs) -> Option<serde_json::Value> {
+    pub(crate) async fn command(
+        &self,
+        engine: &Arc<RefreshEngine>,
+        args: RelayKeyArgs,
+    ) -> Option<serde_json::Value> {
         use decision::{Intent, Reason};
-        let last = || self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[worker::slot(args.source)];
+        let last = || {
+            self.last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)[worker::slot(args.source)]
+        };
         let status = async |reason| {
             let key = Arc::clone(engine);
             let path = self.path.get().cloned().flatten();
             let local = tokio::task::spawn_blocking(move || machine(&key, path.as_deref()))
-                .await.unwrap_or(LocalMachine::Unreadable);
+                .await
+                .unwrap_or(LocalMachine::Unreadable);
             worker::local_status(Arc::clone(engine.store()), local, args.source, reason).await
         };
         let result = if args.action == RelayKeyAction::Status {
@@ -47,13 +61,24 @@ impl RelayKeys {
                 RelayKeyAction::Replace => Intent::Replace,
                 RelayKeyAction::Status => unreachable!("handled above"),
             };
-            match self.requests.get()?.try_send(worker::OperatorLook { source: args.source, intent, reply }) {
-                Ok(()) => match tokio::time::timeout(worker::LOOK_TIMEOUT - Duration::from_secs(1), result).await {
+            match self.requests.get()?.try_send(worker::OperatorLook {
+                source: args.source,
+                intent,
+                reply,
+            }) {
+                Ok(()) => match tokio::time::timeout(
+                    worker::LOOK_TIMEOUT - Duration::from_secs(1),
+                    result,
+                )
+                .await
+                {
                     Ok(Ok(reply)) => reply,
                     Ok(Err(_)) => return None,
                     Err(_) => status(Some(Reason::Waiting)).await,
                 },
-                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => status(Some(Reason::Waiting)).await,
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                    status(Some(Reason::Waiting)).await
+                }
                 Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return None,
             }
         };
@@ -122,11 +147,20 @@ pub(crate) fn require_visible(
     served: Option<(u64, &str)>,
 ) -> Result<(), ReadError> {
     let Some(source) = RelaySource::from_entry_id(id) else {
-        return if is_relay_own_id(id) { Err(ReadError::NotFound) } else { Ok(()) };
+        return if is_relay_own_id(id) {
+            Err(ReadError::NotFound)
+        } else {
+            Ok(())
+        };
     };
     let own = source.own_id() == id;
     let local = own.then(|| machine(surface.engine(), path));
-    match surface.store().relay_scoped_visible(source, own, local.as_ref().and_then(binding), served) {
+    match surface.store().relay_scoped_visible(
+        source,
+        own,
+        local.as_ref().and_then(binding),
+        served,
+    ) {
         Ok(true) => Ok(()),
         Ok(false) => Err(ReadError::NotFound),
         Err(_) => Err(ReadError::StoreError),
@@ -138,16 +172,30 @@ pub(crate) fn filter_inventory(
     path: Option<&Path>,
     snapshot: &mut ScopedInventorySnapshot,
 ) -> Result<(), ReadError> {
-    let has_own = snapshot.list.rows.iter().any(|row| is_relay_own_id(&row.id));
+    let has_own = snapshot
+        .list
+        .rows
+        .iter()
+        .any(|row| is_relay_own_id(&row.id));
     let local = has_own.then(|| machine(surface.engine(), path));
     let machine = local.as_ref().and_then(binding);
     for source in RelaySource::ALL {
-        if !snapshot.list.rows.iter().any(|row| RelaySource::from_entry_id(&row.id) == Some(source))
-            && !snapshot.key_versions.iter().any(|(id, _)| RelaySource::from_entry_id(id) == Some(source))
+        if !snapshot
+            .list
+            .rows
+            .iter()
+            .any(|row| RelaySource::from_entry_id(&row.id) == Some(source))
+            && !snapshot
+                .key_versions
+                .iter()
+                .any(|(id, _)| RelaySource::from_entry_id(id) == Some(source))
         {
             continue;
         }
-        let knowledge = surface.store().relay_knowledge(source).map_err(|_| ReadError::StoreError)?;
+        let knowledge = surface
+            .store()
+            .relay_knowledge(source)
+            .map_err(|_| ReadError::StoreError)?;
         snapshot.list.rows.retain(|row| {
             if row.id == source.own_id() {
                 knowledge.own_visible(machine, row.record_version, &row.incarnation)
@@ -156,9 +204,14 @@ pub(crate) fn filter_inventory(
             }
         });
     }
-    snapshot.list.rows.retain(|row| !is_relay_own_id(&row.id) || RelaySource::from_entry_id(&row.id).is_some());
+    snapshot
+        .list
+        .rows
+        .retain(|row| !is_relay_own_id(&row.id) || RelaySource::from_entry_id(&row.id).is_some());
     // Relay credentials are opaque, not signing keys. Leave their names out of the
     // signing-key digest, even if an old vault stored a relay name with the wrong kind.
-    snapshot.key_versions.retain(|(id, _)| RelaySource::from_entry_id(id).is_none() && !is_relay_own_id(id));
+    snapshot
+        .key_versions
+        .retain(|(id, _)| RelaySource::from_entry_id(id).is_none() && !is_relay_own_id(id));
     Ok(())
 }

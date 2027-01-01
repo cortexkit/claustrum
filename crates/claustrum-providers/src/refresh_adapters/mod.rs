@@ -361,7 +361,9 @@ pub trait HttpTransport: Send + Sync {
         _headers: &[(&str, &str)],
         _max: usize,
     ) -> Result<BoundedHttpResponse, RefreshError> {
-        Err(RefreshError::Transport("HTTP DELETE is unsupported by this transport".into()))
+        Err(RefreshError::Transport(
+            "HTTP DELETE is unsupported by this transport".into(),
+        ))
     }
 
     /// Fetch OAuth discovery metadata or send the initial, unauthenticated MCP probe.

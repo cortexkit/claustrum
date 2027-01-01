@@ -60,6 +60,10 @@ crates/claustrum-daemon/src/phone_connect_tests.rs INLINE_002 example.test
 crates/claustrum-daemon/src/phone_connect_tests.rs INLINE_003 mcp.notion.com
 crates/claustrum-daemon/src/phone_connect_tests.rs INLINE_004 www.googleapis.com
 crates/claustrum-daemon/src/phone_connect_tests.rs INLINE_005 www.googleapis.com
+crates/claustrum-daemon/src/relay_own_http.rs ACCOUNT_KEYS account.cortexkit.io
+crates/claustrum-daemon/src/relay_own_http.rs AUTHORIZE account.cortexkit.io
+crates/claustrum-daemon/src/relay_own_http.rs CHALLENGE account.cortexkit.io
+crates/claustrum-daemon/src/relay_own_http.rs RELAY_ORIGIN hooks.cortexkit.io
 crates/claustrum-daemon/src/secret_home_vectors_tests.rs INLINE_001 x.test
 crates/claustrum-daemon/src/secret_home_vectors_tests.rs INLINE_002 login.example.test
 crates/claustrum-daemon/src/secret_phone_tests.rs INLINE_001 b.test

@@ -205,7 +205,8 @@ impl ReqwestTransport {
         url: &str,
         headers: &[(&str, &str)],
     ) -> Result<reqwest::Response, RefreshError> {
-        self.send_without_body(reqwest::Method::GET, url, headers).await
+        self.send_without_body(reqwest::Method::GET, url, headers)
+            .await
     }
 
     async fn send_without_body(
@@ -319,7 +320,12 @@ impl HttpTransport for ReqwestTransport {
         headers: &[(&str, &str)],
         max: usize,
     ) -> Result<BoundedHttpResponse, RefreshError> {
-        read_bounded_response(self.send_without_body(reqwest::Method::DELETE, url, headers).await?, max).await
+        read_bounded_response(
+            self.send_without_body(reqwest::Method::DELETE, url, headers)
+                .await?,
+            max,
+        )
+        .await
     }
 
     async fn oauth_discovery(
@@ -591,7 +597,10 @@ mod redirect_rules {
 
     #[tokio::test]
     async fn relay_delete_is_bodyless_does_not_redirect_and_bounds_the_reply() {
-        use std::{io::{BufRead, BufReader, Write}, net::TcpListener};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
 
         let transport = ReqwestTransport::new().unwrap();
         for (status, size) in [(307, 0), (200, 8), (200, 9)] {
@@ -600,29 +609,46 @@ mod redirect_rules {
             let server = std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
                 drop(listener);
-                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
                 let mut reader = BufReader::new(&mut stream);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
-                assert_eq!(line, "DELETE /v1/relay/github/credentials/fixture HTTP/1.1\r\n");
+                assert_eq!(
+                    line,
+                    "DELETE /v1/relay/github/credentials/fixture HTTP/1.1\r\n"
+                );
                 let mut authorized = false;
                 loop {
                     line.clear();
                     assert!(reader.read_line(&mut line).unwrap() > 0);
-                    if line == "\r\n" { break; }
+                    if line == "\r\n" {
+                        break;
+                    }
                     let header = line.to_ascii_lowercase();
                     authorized |= line.eq_ignore_ascii_case("authorization: Bearer fixture\r\n");
-                    assert!(!header.starts_with("content-type:") && !header.starts_with("transfer-encoding:"));
-                    assert!(!header.starts_with("content-length:") || header.trim_end() == "content-length: 0");
+                    assert!(
+                        !header.starts_with("content-type:")
+                            && !header.starts_with("transfer-encoding:")
+                    );
+                    assert!(
+                        !header.starts_with("content-length:")
+                            || header.trim_end() == "content-length: 0"
+                    );
                 }
                 assert!(authorized && reader.buffer().is_empty());
                 write!(stream, "HTTP/1.1 {status} Fixture\r\nLocation: http://{address}/target\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").unwrap();
                 stream.write_all(&vec![b'x'; size]).unwrap();
             });
-            let response = transport.delete_bounded(
-                &format!("http://{address}/v1/relay/github/credentials/fixture"),
-                &[("Authorization", "Bearer fixture")], 8,
-            ).await.unwrap();
+            let response = transport
+                .delete_bounded(
+                    &format!("http://{address}/v1/relay/github/credentials/fixture"),
+                    &[("Authorization", "Bearer fixture")],
+                    8,
+                )
+                .await
+                .unwrap();
             server.join().unwrap();
             assert_eq!(response.status, status);
             assert_eq!(response.body, (size <= 8).then(|| vec![b'x'; size]));

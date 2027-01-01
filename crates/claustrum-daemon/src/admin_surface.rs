@@ -2543,15 +2543,13 @@ impl AdminSurface {
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
                     self.github_apps.relay_slot_open(&self.engine).await
                 }
-                AdminOpBody::RelayKey(args) => {
-                    match self.relay_keys.get() {
-                        Some(keys) => match keys.command(&self.engine, args).await {
-                            Some(value) => AdminOutcome::Ok(value),
-                            None => no_daemon_admin_path(&AdminOpBody::RelayKey(args)),
-                        },
+                AdminOpBody::RelayKey(args) => match self.relay_keys.get() {
+                    Some(keys) => match keys.command(&self.engine, args).await {
+                        Some(value) => AdminOutcome::Ok(value),
                         None => no_daemon_admin_path(&AdminOpBody::RelayKey(args)),
-                    }
-                }
+                    },
+                    None => no_daemon_admin_path(&AdminOpBody::RelayKey(args)),
+                },
                 AdminOpBody::GitHubAppCreateComplete {
                     code, agent, slot, ..
                 } => {
@@ -3002,6 +3000,9 @@ impl AdminSurface {
                 home,
                 ..
             } => {
+                if credentials_core::store::is_relay_own_id(&credential_id) {
+                    return refused("not_found", "permanent", None);
+                }
                 if !valid_member_id(&home) {
                     return store_err(StoreOpError::InvalidMemberId);
                 }

@@ -364,3 +364,79 @@ fn put_payload_file_and_stdin_accept_524288_bytes_and_refuse_524289() {
         "over-cap file payload was stored"
     );
 }
+
+/// Chat Bots reads the same JSON, whether a token came from an app or from the terminal.
+#[test]
+fn a_chat_bot_token_is_checked_and_stored_as_its_form() {
+    let fixture = Fixture::new();
+    let telegram = format!("000000:{}", "_".repeat(30));
+    let slack = |prefix: &str| format!("{prefix}{}", "0".repeat(20));
+    let three = serde_json::json!({
+        "user_token": slack("xoxp-"), "bot_token": slack("xoxb-"), "app_token": slack("xapp-"),
+    });
+    let saved = |id: &str, input: &str, more: &[&str]| {
+        let mut args = vec!["put", "--id", id, "--payload-file", "-"];
+        args.extend(more);
+        let output = fixture.put_stdin(&args, input.as_bytes());
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), said)
+    };
+    for (id, input, stored) in [
+        (
+            "apikey:telegram-bot:clio",
+            format!("{telegram}\n"),
+            format!(r#"{{"bot_token":"{telegram}"}}"#),
+        ),
+        (
+            "apikey:telegram-bot:other",
+            format!(r#"{{"bot_token": " {telegram} "}}"#),
+            format!(r#"{{"bot_token":"{telegram}"}}"#),
+        ),
+        ("apikey:slack-bot", three.to_string(), three.to_string()),
+    ] {
+        let (ok, said) = saved(id, &input, &[]);
+        assert!(ok, "{said}");
+        let store = fixture.store();
+        let record = store.get(id).unwrap();
+        assert_eq!(record.kind, CredentialKind::ApiKey);
+        assert!(record.payload.expose() == stored.as_bytes(), "{id}");
+        assert_eq!(store.categories(id).unwrap(), ["chat-bot"]);
+    }
+
+    let mut swapped = three.clone();
+    swapped["app_token"] = three["bot_token"].clone();
+    for (id, input, more, hint) in [
+        (
+            "apikey:telegram-bot:no",
+            slack("xoxb-"),
+            &[][..],
+            "Bot token: this isn't",
+        ),
+        (
+            "apikey:slack-bot:no",
+            slack("xoxb-"),
+            &[],
+            r#""user_token":"#,
+        ),
+        (
+            "apikey:slack-bot:no",
+            swapped.to_string(),
+            &[],
+            "App-level token (xapp-…): this isn't",
+        ),
+        (
+            "apikey:telegram-bot:no",
+            telegram.clone(),
+            &["--kind", "opaque"],
+            "omit --kind",
+        ),
+    ] {
+        let (ok, said) = saved(id, &input, more);
+        assert!(!ok && said.contains(hint), "{id}: {said}");
+        assert!(
+            !said.contains(&telegram) && !said.contains(&slack("xoxb-")),
+            "{said}"
+        );
+        assert!(fixture.store().get(id).is_err());
+    }
+}

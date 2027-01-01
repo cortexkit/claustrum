@@ -954,6 +954,16 @@ command refuses without changing the key or its categories. On other static puts
 repeat `--category` to replace the defaults at creation; change categories on an existing
 record with `ck auth set-category`.
 
+The ids `apikey:telegram-bot`, `apikey:discord-bot` and `apikey:slack-bot`, each with an
+optional `:<label>`, hold a chat bot's tokens for Chat Bots. The command checks the form of each
+token and stores them as the apps do. At a terminal it asks for each one. In a script, give a
+Telegram or Discord token as it is, and Slack's three as one JSON object:
+
+```sh
+ck auth put --id apikey:telegram-bot:<label> --payload-file <file>
+ck auth put --id apikey:slack-bot --payload-file <file>   # {"user_token":"xoxp-…","bot_token":"xoxb-…","app_token":"xapp-…"}
+```
+
 Inline `--payload` input is refused because command-line arguments can expose secrets.
 Use a payload file (`-` for stdin) or `--generate-hex` for scripts, or omit both flags
 at a terminal to enter the value in the hidden interactive prompt. File and stdin

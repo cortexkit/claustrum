@@ -12,6 +12,7 @@ use super::{
     ParsedOptions, RecordIdentity, SetCategoryMode, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1,
     ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
+use credentials_core::catalog::{field_key_provider_for_credential, FieldKeyProvider};
 use credentials_core::gateway::{
     gateway_provider_vendor, normalize_gateway_base_url, normalize_gateway_header_name,
     sort_gateway_headers, GatewayHeader, GatewaySettings,
@@ -231,6 +232,66 @@ fn read_put_payload(
             "--payload-file <path> is required without a terminal for the hidden interactive prompt".to_string(),
         )),
     }
+}
+
+/// A key with named fields, such as a chat bot's tokens, in the form that its module reads.
+/// A file holds a JSON object of the fields, or the plain token if there is only one.
+fn read_field_key(options: &ParsedOptions, row: &FieldKeyProvider) -> Result<Vec<u8>, CliError> {
+    if options
+        .optional("--kind")
+        .is_some_and(|kind| kind != "api_key")
+        || options.optional("--generate-hex").is_some()
+    {
+        return Err(CliError::Usage(format!(
+            "a {} key is an api_key with the service's own tokens; omit --kind and --generate-hex",
+            row.display_name
+        )));
+    }
+    let mut fields = serde_json::Map::new();
+    if let Some(path) = options.optional("--payload-file") {
+        let text = Secret::new(read_key_file(&path)?);
+        match (serde_json::from_str(text.expose()), row.fields) {
+            (Ok(serde_json::Value::Object(object)), _) => fields = object,
+            (_, [only]) => {
+                fields.insert(only.name.into(), text.expose().as_str().into());
+            }
+            _ => return Err(field_key_form(row)),
+        }
+    } else if put_prompt::is_terminal() {
+        for field in row.fields {
+            let value =
+                super::browser_login::password(&dialoguer::theme::SimpleTheme, field.label, false)
+                    .map_err(|error| CliError::Io(format!("reading the key: {error}")))?;
+            fields.insert(field.name.into(), value.into());
+        }
+    } else {
+        return Err(CliError::Usage(
+            "--payload-file <path> is required without a terminal for the hidden interactive prompt".into(),
+        ));
+    }
+    credentials_core::store::prepare_field_key_fields(row, fields).map_err(|refusal| {
+        let wrong = refusal["error"]["field"].as_str();
+        match row.fields.iter().find(|field| Some(field.name) == wrong) {
+            Some(field) => CliError::Usage(format!(
+                "{}: this isn't a token of that kind. Nothing was saved. Copy it again from the service.",
+                field.label
+            )),
+            None => field_key_form(row),
+        }
+    })
+}
+
+fn field_key_form(row: &FieldKeyProvider) -> CliError {
+    let form: serde_json::Map<_, _> = row
+        .fields
+        .iter()
+        .map(|field| (field.name.to_owned(), "…".into()))
+        .collect();
+    CliError::Usage(format!(
+        "a {} key needs a JSON object with exactly these fields: {}",
+        row.display_name,
+        serde_json::Value::Object(form)
+    ))
 }
 
 /// The post-create note when Model Catalog proved it has no models for this
@@ -454,7 +515,9 @@ pub(super) fn cmd_put(
     } else {
         MediaChoice::default()
     };
-    let payload = if generate_hex.is_none() {
+    let payload = if let Some(row) = field_key_provider_for_credential(&id) {
+        read_field_key(&options, row)?
+    } else if generate_hex.is_none() {
         read_put_payload(&options, &id, is_cookie)?
     } else {
         Vec::new()

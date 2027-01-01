@@ -2380,6 +2380,9 @@ fn help_verb(verb: &str) -> String {
                 --this-computer-only marks the key in the same write. On a synced\n\
                 key it keeps the value here and deletes it from your other computers.\n\
                 Replacing a key keeps any existing mark.\n\
+              Chat bots: apikey:telegram-bot[:<label>], apikey:discord-bot[:<label>]\n\
+              and apikey:slack-bot[:<label>] take the service's tokens and check their\n\
+              form. Slack has three; without a terminal, give them as one JSON object.\n\
               Unknown API-key providers ask once for groups and routing ids before\n\
               reading the value. No groups or routing ids is valid; confirmation\n\
               defaults to No. Later keys reuse the answer. Without a terminal, put\n\

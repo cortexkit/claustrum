@@ -13,7 +13,7 @@ use credentials_core::{
         },
         lock_entry::{LockEntry, VerifiedLockEntry},
         lock_row::{RecoveryLockError, RecoveryLockRow},
-        RecoveryRowError,
+        recovery_key_id, RecoveryRowError,
     },
     valid_ulid,
 };
@@ -240,6 +240,29 @@ impl ConfirmParams {
     }
 }
 
+struct Checked {
+    row: RecoveryLockRow,
+    entry: VerifiedLockEntry,
+    /// The recovery key that this computer keeps. It goes on opening the backup.
+    own_id: Option<String>,
+}
+
+/// The account's key takes the place of an earlier one that isn't this computer's own. Whoever
+/// has only those words must read here that they stop working.
+fn summary(checked: &Checked) -> String {
+    let id = checked.entry.recovery_key_id();
+    let own = checked.own_id.as_deref();
+    let too = if own.is_some() { ", too" } else { "" };
+    let mut text =
+        format!("Let your account's recovery key ({id}) open this computer's backup{too}?");
+    let accepted = checked.row.accepted.as_ref();
+    let earlier = accepted.map(|accepted| accepted.recovery_key_id.as_str());
+    if let Some(earlier) = earlier.filter(|earlier| *earlier != id && Some(*earlier) != own) {
+        text.push_str(&format!(" Recovery key {earlier} then no longer opens it."));
+    }
+    text
+}
+
 #[derive(Clone)]
 pub(crate) struct Confirmation {
     surface: Arc<ReadSurface>,
@@ -262,7 +285,13 @@ impl Confirmation {
         }
     }
 
-    pub(crate) async fn precheck(&self, routes: &Arc<RouteEpochs>) -> Result<(), Refusal> {
+    /// Checks that a yes would be accepted now, and returns the question for the person.
+    pub(crate) async fn precheck(
+        &self,
+        routes: &Arc<RouteEpochs>,
+        channel: u16,
+        epoch: u32,
+    ) -> Result<OperatorConfirmRequest, Refusal> {
         let confirmation = self.clone();
         let routes = Arc::clone(routes);
         blocking_task(move || {
@@ -270,22 +299,15 @@ impl Confirmation {
                 .recovery_change_lock()
                 .lock()
                 .map_err(|_| Refusal::Store)?;
-            confirmation.check().map(drop)
+            let summary = summary(&confirmation.check()?);
+            // Leave the kind unset so no safety level can bypass the person's answer.
+            Ok(OperatorConfirmRequest::new(summary, channel, epoch))
         })
         .await
         .unwrap_or(Err(Refusal::Store))
     }
 
-    pub(crate) fn question(&self, channel: u16, epoch: u32) -> OperatorConfirmRequest {
-        let summary = format!(
-            "Let your account's recovery key ({}) open this computer's backup, too?",
-            self.pair.recovery_key_id
-        );
-        // Leave the kind unset so no safety level can bypass the person's answer.
-        OperatorConfirmRequest::new(summary, channel, epoch)
-    }
-
-    fn check(&self) -> Result<(RecoveryLockRow, VerifiedLockEntry), Refusal> {
+    fn check(&self) -> Result<Checked, Refusal> {
         let store = self.surface.store();
         if store
             .has_pending_recovery_key()
@@ -321,11 +343,15 @@ impl Confirmation {
             check_lock_confirmation_entry(&entry, own.as_ref(), &row, peers)
         })
         .map_err(|_| Refusal::EntryChanged)?;
-        Ok((row, entry))
+        Ok(Checked {
+            own_id: own.as_ref().map(recovery_key_id),
+            row,
+            entry,
+        })
     }
 
     pub(crate) fn accept(&self, actor: &str) -> Result<Value, Refusal> {
-        let (row, entry) = self.check()?;
+        let Checked { row, entry, .. } = self.check()?;
         let data_dir = self.data_dir.as_deref().ok_or(Refusal::Store)?;
         self.surface
             .store()
@@ -352,12 +378,13 @@ pub(crate) async fn serve_confirm(
         Err(refusal) => return Some(refusal.body()),
     };
     let confirmation = Confirmation::new(surface, admin, pair);
-    if let Err(refusal) = confirmation.precheck(routes).await {
-        return Some(refusal.body());
-    }
+    let asked = confirmation.precheck(routes, header.channel, header.epoch);
+    let question = match asked.await {
+        Ok(question) => question,
+        Err(refusal) => return Some(refusal.body()),
+    };
 
     bind.while_live(&routes.0, || ())?;
-    let question = confirmation.question(header.channel, header.epoch);
     match confirm_here(admin.desktop_confirmation(), question, CONFIRM).await {
         Ok(()) => (),
         Err(HereRefusal::Declined(_)) => return Some(Refusal::Declined.body()),
@@ -434,6 +461,42 @@ pub(crate) mod tests {
             },
         };
         confirmation.check().is_ok()
+    }
+
+    #[test]
+    fn the_question_names_the_key_that_a_yes_ends() {
+        use credentials_core::recovery::{lock_row::AcceptedLockEntry, RecoveryKey};
+
+        const ACCOUNT: &str = "01K00000000000000000000080";
+        let keys = [41, 42, 43].map(|byte| RecoveryKey::new([byte; 32]));
+        let ids = keys.each_ref().map(recovery_key_id);
+        let [own, earlier, new] = &ids;
+        let asks = |own: Option<&String>, accepted: Option<usize>| {
+            let mut row = RecoveryLockRow::new(ACCOUNT);
+            row.accepted = accepted.map(|key| {
+                let entry = LockEntry::build(ACCOUNT, &keys[key], None, None).unwrap();
+                AcceptedLockEntry {
+                    recovery_key_id: ids[key].clone(),
+                    entry_sha256: entry.validate(ACCOUNT).unwrap().link().body_sha256,
+                    file_sha256: [0; 32],
+                    entry,
+                }
+            });
+            let entry = LockEntry::build(ACCOUNT, &keys[2], None, None).unwrap();
+            let entry = entry.validate(ACCOUNT).unwrap();
+            let own_id = own.cloned();
+            summary(&Checked { row, entry, own_id })
+        };
+        let opens = format!("Let your account's recovery key ({new}) open this computer's backup");
+        let ends = format!("Recovery key {earlier} then no longer opens it.");
+        assert_eq!(asks(None, None), format!("{opens}?"));
+        assert_eq!(asks(None, Some(1)), format!("{opens}? {ends}"));
+        for accepted in [None, Some(0), Some(2)] {
+            assert_eq!(asks(Some(own), accepted), format!("{opens}, too?"));
+        }
+        let longest = asks(Some(own), Some(1));
+        assert_eq!(longest, format!("{opens}, too? {ends}"));
+        assert!(longest.len() <= 200, "the window shows 200 characters");
     }
 
     fn empty_entry() -> Value {

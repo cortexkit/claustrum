@@ -1934,16 +1934,14 @@ impl AdminSurface {
     ) -> AdminOutcome {
         use crate::recovery_lock_route::Refusal;
 
-        if let Err(error) = confirmation.precheck(routes).await {
-            return AdminOutcome::Ok(error.body());
-        }
+        let question = match confirmation.precheck(routes, channel, epoch).await {
+            Ok(question) => question,
+            Err(error) => return AdminOutcome::Ok(error.body()),
+        };
         if self.while_direct(channel, epoch, || ()).is_none() {
             return AdminOutcome::Ok(Refusal::Unavailable.body());
         }
-        let ask = confirm_admin(
-            self.desktop_confirmation(),
-            confirmation.question(channel, epoch),
-        );
+        let ask = confirm_admin(self.desktop_confirmation(), question);
         let answer = match &mut pending {
             Some(pending) => tokio::select! {
                 biased;

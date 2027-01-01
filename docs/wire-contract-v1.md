@@ -13239,7 +13239,11 @@ Send the exact pair from `recovery.status`'s `recovery_lock_waiting`:
 
 The vault asks “Verify it's you” on this computer at every safety level:
 “Let your account's recovery key ({id}) open this computer's backup, too?”
-It substitutes the full recovery key ID. A yes does not authorize another
+It substitutes the full recovery key ID. “, too” is there only if this computer
+keeps a recovery key of its own, which goes on opening the backup. If another key
+of the account opened the backup until now, the yes ends that, and the question
+adds “Recovery key {id} then no longer opens it.” Before the yes, that is the key in
+`recovery_opens_with` which is neither `recovery_key_id` nor the waiting one. A yes does not authorize another
 entry with the same ID. Before accepting, the vault checks the waiting entry
 again against the local account, its own key and the current paired computers.
 An entry that needs a peer's support must still have it in a complete snapshot.

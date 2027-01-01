@@ -109,7 +109,18 @@ impl Vault {
         if checked_id(&done["recovery_key_id"]) != Some(id) {
             return Err(cover_invalid_reply());
         }
-        println!("Your account's recovery key ({id}) now opens this computer's backup, too.");
+        // What opened the backup before the yes, without the key that this computer keeps.
+        let own = status["recovery_key_id"].as_str();
+        let before = status["recovery_opens_with"].as_array();
+        let replaced = before
+            .into_iter()
+            .flatten()
+            .filter_map(|key| checked_id(key));
+        let too = if own.is_some() { ", too" } else { "" };
+        println!("Your account's recovery key ({id}) now opens this computer's backup{too}.");
+        for key in replaced.filter(|key| *key != id && Some(*key) != own) {
+            println!("Recovery key {key} no longer opens it.");
+        }
         Ok(())
     }
 

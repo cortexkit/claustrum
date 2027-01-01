@@ -119,6 +119,32 @@ async fn relay_call(
 }
 
 #[tokio::test]
+async fn recovery_lock_cover_cli_names_the_key_that_no_longer_opens_the_backup() {
+    let (vault, mut daemon, _, _, _, pair) = waiting_lock_on(false).await;
+    let id = pair["recovery_key_id"].as_str().unwrap();
+    let earlier = recovery::recovery_key_id(&RecoveryKey::new([0x42; 32]));
+    daemon.lock_asks = Some(format!(
+        "Let your account's recovery key ({id}) open this computer's backup? \
+         Recovery key {earlier} then no longer opens it."
+    ));
+    let direct = daemon.bind(9, Principal::Direct, None).await;
+    let output = run_cover(&vault, &mut daemon, direct, Some(&pair)).await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "Your account's recovery key ({id}) now opens this computer's backup.\n\
+             Recovery key {earlier} no longer opens it.\n"
+        )
+    );
+    daemon.finish().await;
+}
+
+#[tokio::test]
 async fn recovery_lock_cover_cli_reads_status_and_uses_a_signed_confirmation() {
     let (vault, daemon, _, _, _, pair) = waiting_lock().await;
     daemon.finish().await;

@@ -14,7 +14,7 @@ use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     audit::AuditEntry,
     contract::{MODULE_ID, STORAGE_NAMESPACE},
-    recovery::{self, RecoveryChange, RecoveryChangeActor, RecoveryKey},
+    recovery::{self, lock_row::LockSetActor, RecoveryChange, RecoveryChangeActor, RecoveryKey},
     resolver::{self, KeySource, ResolverConfig},
     secret::Secret,
     store::{read_audit_read_only, EncryptedStore},
@@ -270,13 +270,19 @@ impl Vault {
         )
         .await
         .unwrap();
-        Daemon { child, peer }
+        Daemon {
+            child,
+            peer,
+            lock_asks: None,
+        }
     }
 }
 
 struct Daemon {
     child: Child,
     peer: TcpStream,
+    /// What the vault has to ask about a waiting key, if it isn't the usual question.
+    lock_asks: Option<String>,
 }
 
 impl Daemon {
@@ -422,7 +428,9 @@ impl Daemon {
         let id = pair["recovery_key_id"].as_str().unwrap();
         let mut expected = json!({
             "op":"operator.confirm",
-            "summary":format!("Let your account's recovery key ({id}) open this computer's backup, too?"),
+            "summary":self.lock_asks.clone().unwrap_or_else(|| format!(
+                "Let your account's recovery key ({id}) open this computer's backup, too?"
+            )),
             "route_channel":route.channel, "route_epoch":route.epoch,
         });
         if desktop {
@@ -1019,10 +1027,31 @@ fn yes_here() -> Value {
 }
 
 async fn waiting_lock() -> (Vault, Daemon, Route, Route, RecoveryKey, Value) {
+    waiting_lock_on(true).await
+}
+
+/// The account's first key opens the backup already, and another one waits. The first is this
+/// computer's own key only if `keeps_first`.
+async fn waiting_lock_on(keeps_first: bool) -> (Vault, Daemon, Route, Route, RecoveryKey, Value) {
     let vault = Vault::new("lock-confirm");
     let own = RecoveryKey::new([0x42; 32]);
     let offered = RecoveryKey::new([0x43; 32]);
-    vault.keep(&own);
+    if keeps_first {
+        vault.keep(&own);
+    } else {
+        // Without paired computers to ask, the vault wouldn't take a stranger's key by itself.
+        let entry = credentials_core::recovery::lock_entry::LockEntry::build(
+            LOCK_ACCOUNT,
+            &own,
+            None,
+            None,
+        );
+        let entry = entry.unwrap().validate(LOCK_ACCOUNT).unwrap();
+        vault
+            .store()
+            .accept_recovery_lock(&vault.config.data_dir, &entry, LockSetActor::Engram)
+            .unwrap();
+    }
     vault.sign_in(LOCK_ACCOUNT);
     let mut daemon = vault.start().await;
     let engram = daemon.engram().await;

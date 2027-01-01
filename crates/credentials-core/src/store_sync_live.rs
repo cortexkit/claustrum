@@ -1494,6 +1494,37 @@ impl EncryptedStore {
         })
     }
 
+    /// A receipt for one local creation cannot authorize deleting another sync item.
+    pub(in crate::store) fn prepare_key_take_back_sync_change_tx(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        if !sync_schema_present(tx)? {
+            return Ok(Ok(()));
+        }
+        let name = SyncName::Credential(id);
+        if let Some(own_box) = own_box(tx)? {
+            let item = ItemName::of(tx, name)?;
+            let retained = apply::load_retained(tx, &self.key)?;
+            let live = read_live(tx, &self.key, &own_box, &retained)?;
+            if live.needs_update(&item) {
+                return Ok(Err(StoreOpError::NotFound));
+            }
+            if let Some(candidates) = live.by_name.get(&item) {
+                match candidates.as_slice() {
+                    [only]
+                        if only.stream.is_none() && backings(tx)?.get(&item) == Some(&only.id) => {}
+                    [] => {}
+                    _ => return Ok(Err(StoreOpError::NotFound)),
+                }
+            }
+        }
+        // Even a stale cached peer reference must not turn this into a peer deletion.
+        rebuild_live_peer_refs(tx, name, std::iter::empty())?;
+        Ok(Ok(()))
+    }
+
     fn review_person_sync_change(
         &self,
         tx: &Connection,

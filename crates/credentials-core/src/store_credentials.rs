@@ -2880,44 +2880,91 @@ impl EncryptedStore {
         check_relay_own_mutation(credential_id)?;
         check_github_app_companion_id(credential_id)?;
         self.check_vault_transfer_key_writable(credential_id)?;
-        let audit_key = self.audit_key.clone();
         let handles = self.fenced_write_or_refuse(|tx| {
-            if let Err(error) = fence.check(tx, credential_id)? {
-                return Ok(Err(error));
-            }
-            if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
-                return Ok(Err(error));
-            }
-            if let Err(error) = super::login_moves::check_not_leaving(tx, credential_id)? {
-                return Ok(Err(error));
-            }
-            if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
-                return Ok(Err(StoreOpError::PolicyRootProtected));
-            }
-            if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
-                return Ok(Err(error));
-            }
-            let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
-            let Some(handles) = remove_credential_rows_tx(self, tx, credential_id)? else {
-                return Ok(Ok(None));
-            };
-            append_audit_tx(
-                tx,
-                &audit_key,
-                &AuditRecord {
-                    op: ctx.op,
-                    credential_id: Some(credential_id.to_string()),
-                    payload_hash: None,
-                    actor: ctx.actor.to_string(),
-                    alarm: ctx.alarm,
-                },
-            )?;
-            self.sync_local_finish_tx(tx, sync)?;
-            Ok(Ok(Some(handles)))
+            self.remove_audited_tx(tx, credential_id, ctx, review, fence)
         })?;
         let handles = handles.ok_or(StoreOpError::NotFound)?;
         self.prune_token_key_runtime(credential_id);
         Ok(handles)
+    }
+
+    fn remove_audited_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        credential_id: &str,
+        ctx: AuditCtx<'_>,
+        review: SyncChangeReview<'_>,
+        fence: IncarnationFence<'_>,
+    ) -> rusqlite::Result<Result<Option<usize>, StoreOpError>> {
+        if let Err(error) = fence.check(tx, credential_id)? {
+            return Ok(Err(error));
+        }
+        if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+            return Ok(Err(error));
+        }
+        if let Err(error) = super::login_moves::check_not_leaving(tx, credential_id)? {
+            return Ok(Err(error));
+        }
+        if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
+            return Ok(Err(StoreOpError::PolicyRootProtected));
+        }
+        if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
+            return Ok(Err(error));
+        }
+        let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
+        let Some(handles) = remove_credential_rows_tx(self, tx, credential_id)? else {
+            return Ok(Ok(None));
+        };
+        append_audit_tx(
+            tx,
+            &self.audit_key,
+            &AuditRecord {
+                op: ctx.op,
+                credential_id: Some(credential_id.to_string()),
+                payload_hash: None,
+                actor: ctx.actor.to_string(),
+                alarm: ctx.alarm,
+            },
+        )?;
+        self.sync_local_finish_tx(tx, sync)?;
+        Ok(Ok(Some(handles)))
+    }
+
+    /// Only the daemon's process-local creation receipt can admit this write.
+    pub fn take_back_field_key(
+        &self,
+        id: &str,
+        incarnation: &str,
+        actor: &str,
+        eligible: impl FnOnce() -> bool,
+    ) -> Result<(), StoreOpError> {
+        self.fenced_write_or_refuse(|tx| {
+            self.take_back_field_key_tx(tx, id, incarnation, actor, eligible)
+        })
+    }
+
+    pub(super) fn take_back_field_key_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        incarnation: &str,
+        actor: &str,
+        eligible: impl FnOnce() -> bool,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        if crate::catalog::field_key_provider_for_credential(id).is_none() || !eligible() {
+            return Ok(Err(StoreOpError::NotFound));
+        }
+        if let Err(error) = self.prepare_key_take_back_sync_change_tx(tx, id)? {
+            return Ok(Err(error));
+        }
+        self.remove_audited_tx(
+            tx,
+            id,
+            AuditCtx::route_admin(AuditOp::Remove, actor),
+            SyncChangeReview::Internal,
+            IncarnationFence::expect(incarnation),
+        )
+        .map(|result| result.and_then(|handles| handles.map(|_| ()).ok_or(StoreOpError::NotFound)))
     }
 }
 

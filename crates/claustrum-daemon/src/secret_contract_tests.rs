@@ -2147,11 +2147,17 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
                 };
 
                 for op in crate::secret_phone::PHONE_OPS.into_iter().chain([secret_phone::HOME_OP]) {
-                    let answer = call(op, json!({})).await;
+                    let params = if op == crate::key_take_back::OP {
+                        json!({"id":"apikey:telegram-bot","incarnation":"00000000000000000000000000000000"})
+                    } else {
+                        json!({})
+                    };
+                    let answer = call(op, params).await;
                     if !phone_carrier
                         && matches!(
                             op,
                             "secret.approve"
+                                | crate::key_take_back::OP
                                 | secret_phone::OP_ACCESS_APPROVE
                                 | secret_phone::OP_PASSKEY_SEAL_PHONE
                                 | secret_phone::LIST_OP

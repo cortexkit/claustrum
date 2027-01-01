@@ -237,6 +237,7 @@ impl EncryptedStore {
         sender: &[u8],
         request: &KeyDeposit,
         now: i64,
+        key_created: Option<&mut bool>,
     ) -> rusqlite::Result<Result<Value, SecretError>> {
         let d = &request.envelope;
         let member = match phone::self_member(tx) {
@@ -363,6 +364,9 @@ impl EncryptedStore {
         if let Some(reference) = d.connect_ref.as_deref() {
             self.bind_created_flow_entry_in_tx(tx, request.catalog, &id, reference, &actor)?;
         }
+        if let Some(created) = key_created {
+            *created = matches!(request.provider, KeyProvider::Field(_));
+        }
         Ok(Ok(json!({"id":id,"incarnation":incarnation})))
     }
 }
@@ -446,7 +450,7 @@ mod tests {
             let name = SyncName::Credential(&id);
             let write = || {
                 store.fenced_write(|tx| {
-                    store.key_deposit_tx(tx, FINGERPRINT, &sender_pub, &request, 1000)
+                    store.key_deposit_tx(tx, FINGERPRINT, &sender_pub, &request, 1000, None)
                 })
             };
             stop_audit(&store, true);

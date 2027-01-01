@@ -16308,6 +16308,33 @@ The [vault safety settings samples](../crates/credentials-module/tests/fixtures/
 record `login.providers` at both settings and both media choices at `"ask"`
 through `login.watch` and `apikey.create`.
 
+### `key.take_back`
+
+Vaults advertising `key-take-back/v1` accept the closed object `{id, incarnation}`.
+Send the exact members returned by a successful `key.create` or `key.deposit`
+for a chat bot. The operation has the same trusted desktop admission as
+`key.create` and the same paired-phone preflight as `key.deposit`. Route and
+preflight failures are unchanged. The operation does not ask for “Verify it's
+you”. It is only for abandoning setup, not for managing an existing key.
+
+The current vault process must have created the entry no more than ten minutes
+ago, including time the computer was asleep. It must still have the same
+incarnation. A trusted desktop route can take back a key saved by the trusted
+desktop; a phone can take back only what it saved under the same fingerprint
+and pairing. Replacements, deposit replays and other providers don't grant
+take-back. The vault keeps only the newest 64 receipts in memory and loses them
+on restart. A separate live synced item of the same name also makes the key
+ineligible; a single live sync item must be owned by this computer.
+
+Success is `{}`. The vault removes the record, grants and sync item as in an
+ordinary removal, and audits `Remove` with the caller as actor. All eligibility
+refusals, including a repeated request after success, return `not_found`
+(`permanent`) without saying why. Use the ordinary removal, with its
+confirmation, if a key still needs to be removed after that refusal.
+
+[Recorded replies](../crates/credentials-module/tests/fixtures/chat-bot-key-v1/README.md)
+show both routes and the repeated request.
+
 ## Unsigned desktop samples
 
 Every approval from the trusted desktop asks "Verify it's you"

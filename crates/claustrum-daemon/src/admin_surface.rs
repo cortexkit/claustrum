@@ -527,6 +527,7 @@ pub struct AdminSurface {
     grant_states: Arc<crate::federation::secret_grant_states::GrantStateCache>,
     pub(crate) secret_watch_inputs: crate::secret_watch::Inputs,
     secret_checks: Arc<crate::secret_copies::Checks>,
+    pub(crate) key_receipts: Arc<crate::key_take_back::Receipts>,
     #[cfg(test)]
     grant_state_test_asker:
         OnceLock<Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>>,
@@ -810,13 +811,14 @@ impl AdminSurface {
         } else {
             self.secret_page_read(method)
         };
-        crate::secret_phone::serve_approver_with_page(
+        crate::secret_phone::serve_approver_with_key_receipts(
             Arc::clone(self.engine.store()),
             self.home.outbound(),
             phone,
             method,
             params,
             read,
+            Arc::clone(&self.key_receipts),
         )
         .await
     }
@@ -966,6 +968,7 @@ impl AdminSurface {
             grant_states: Arc::default(),
             secret_watch_inputs: Default::default(),
             secret_checks: Arc::default(),
+            key_receipts: Arc::default(),
             #[cfg(test)]
             grant_state_test_asker: OnceLock::new(),
             engine,

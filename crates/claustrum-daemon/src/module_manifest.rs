@@ -103,6 +103,7 @@ pub(super) fn manifest(
             secret_use::SUDO_START_CAPABILITY.to_owned(),
             credentials_core::sync_seal::PROGRAM_INPUT_CAPABILITY.to_owned(),
             "token-key-local-create/v1".to_owned(),
+            key_take_back::CAPABILITY.to_owned(),
             "connect-ref-bound/v1".to_owned(),
             "login-move/v1".to_owned(),
             "approval-key-rsa/v1".to_owned(),
@@ -372,7 +373,8 @@ pub(super) fn manifest(
             ManagementOperation { name: "login.providers".into(), description: Some("Show the providers available for signing in.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "gateway.create".into(), description: Some("Save a key for a company AI gateway on this device.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "apikey.create".into(), description: Some("Save a named API key on this device.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "key.create".into(), description: Some("Save or replace a key the vault uses to make service tokens.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "key.create".into(), description: Some("Save or replace a service key with named fields.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: key_take_back::OP.into(), description: Some("Remove a chat bot key you just saved.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "connectors.watch".into(), description: Some("Follow changes to saved sign-ins and keys as they happen.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "permissions.revoke".into(), description: Some("Stop a module or plugin from using a sign-in, key or secret.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {

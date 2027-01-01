@@ -296,12 +296,13 @@ async fn phone_passkey_without_daemon_continuation_is_not_found() {
 #[tokio::test]
 async fn phone_allowlist_and_bearers_fail_before_lookup() {
     let (_root, store) = rig("allowlist");
-    assert_eq!(PHONE_OPS.len(), 14);
+    assert_eq!(PHONE_OPS.len(), 15);
     assert!(PHONE_OPS.contains(&OP_PASSKEY_SEAL_PHONE));
     assert!(ATTESTED_PHONE_OPS.contains(&OP_PASSKEY_SEAL_PHONE));
     for method in [
         crate::secret_copies::CHECK_OP,
         crate::secret_copies::COPIES_OP,
+        crate::key_take_back::OP,
     ] {
         assert!(PHONE_OPS.contains(&method));
         assert!(!ATTESTED_PHONE_OPS.contains(&method));
@@ -945,6 +946,7 @@ async fn phone_program_only_deposit_matches_recorded_aad_and_list_on_all_routes(
                     phone_proof: PhoneProof::Unreported,
                 })
             },
+            None,
             None,
             None,
         )

@@ -1,0 +1,23 @@
+{
+  "params": {
+    "id": "apikey:telegram-bot:undo",
+    "incarnation": "<incarnation>"
+  },
+  "repeat": {
+    "body": {
+      "result": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    "frame": "Response"
+  },
+  "reply": {
+    "body": {
+      "result": {}
+    },
+    "frame": "Response"
+  }
+}

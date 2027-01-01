@@ -292,15 +292,21 @@ pub(crate) async fn create(
     }
     let guard = engine.acquire_admin_lock(&request.id).await;
     let store = Arc::clone(engine.store());
+    let receipts = Arc::clone(&admin.key_receipts);
     let Some(worker) = bind.while_live(&routes.0, || {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            request.write(
+            let remember = !request.replace && matches!(request.provider, FormProvider::Field(_));
+            let reply = request.write(
                 &store,
                 PROVIDER_CATALOG,
                 &format!("conn-{}", route.0),
                 ApprovalGuard::EXEMPT,
-            )
+            )?;
+            if remember {
+                receipts.saved_from_reply(crate::key_take_back::Owner::Desktop, &reply);
+            }
+            Ok(reply)
         })
     }) else {
         return uniform_not_found();

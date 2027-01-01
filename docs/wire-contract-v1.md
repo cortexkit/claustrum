@@ -5963,7 +5963,7 @@ cancellations and local removals. The inventory ignores the fleet pause, during 
 fleet grant is in effect, for example after a restore until Connected Devices has delivered
 everything again. Then every `fleet:` row, a secret's too, has the member
 `"problem": {"reason": "catching_up", "text": "Doesn't count yet: this computer is still
-catching up with your other computers. Until then, requests wait."}`. On a computer that was
+catching up with your other computers."}`. On a computer that was
 [removed from the account](#a-computer-that-was-removed-from-the-account) it is instead
 `"problem": {"reason": "computer_removed", "text": "Doesn't count: it was given for a
 CortexKit account that this computer isn't in any more."}`, also while the fleet is paused.
@@ -8038,12 +8038,26 @@ join](#keeping-permissions-after-a-join) already asks to keep this key for the s
 the two members name that card, and the vault files no other. The same reply answers `secret.ssh_sign` and a local
 program such as `sudo`.
 
+<a id="saved-website-keys-while-shared-permissions-are-paused"></a>**Saved website keys while
+shared permissions are paused.** `secret.use` can still release an `agent_api_key` using a
+permission for this computer. If the Fonso needs a new card, the vault first gives the
+[shared pause](#pause-after-recovery-and-adoption) up to 10 seconds from the first saved-key
+use that sees it in this process. If the pause ends in time, normal rules apply. If the pause
+continues, the vault files a `secret_use` card with only "Once" and "For a day", both for this computer. It
+prepares no fleet records. Calls for the same use return the open card, including a head card
+already open when the pause began. A local card stays current after catch-up if the Fonso
+still needs approval; if a shared permission now releases the key, the vault ends the
+matching open local card. Declines, open-card limits and filing failures work as for other
+cards. A computer removed from the account still cannot release a key or ask for a card.
+Saved website logins, including sign-in, keep their previous pause behavior: when shared
+permission is needed they wait rather than getting a new card for this computer.
+
 <a id="how-long-a-request-waits"></a>**How long a request waits.** `expires_at_ms` is the
 `request_expires_at_ms` of its statement:
 
 | Request | It ends |
 |---|---|
-| an API key or a site login, on the vault's own card without a permission from a signed record (`secret_use`): a worker's | after 24 hours |
+| an API key or a site login, on the vault's own card without a permission from a signed record (`secret_use`): a worker's or a key's local card during a pause | after 24 hours |
 | an API key or a site login in forwarded mode, whose caller declares `secret-card-day/v1` | after 24 hours |
 | an API key or a site login in forwarded mode, whose caller doesn't declare it, or on another computer | after 10 minutes |
 | a Fonso's API key or site login on the vault's own card with `grant.hour` | after 24 hours |
@@ -13000,9 +13014,12 @@ pauses the new fleet in the change transaction, including re-adoption after
 `fleet.drop`. Neither an `adopted: false` reply nor an upgrade alone adds a pause.
 The pause survives restart. Accepted grants on a paused fleet are held and
 listed but are not in effect, so redelivered grants cannot take effect before
-the corresponding revokes are redelivered. A call that such a secret or saved-key grant
-covers is refused with `grant_revocations_pending` (`transient`) until the pause ends, and
-`secret.list` shows the grant as `held`.
+the corresponding revokes are redelivered. `secret.list` shows the grants as `held`.
+A Fonso's `secret.use` for a saved website key can use a local permission or ask for
+[approval on this computer](#saved-website-keys-while-shared-permissions-are-paused).
+Other secret calls that need a paused shared grant still get `grant_revocations_pending`
+(`transient`). The pause does not change the rules for the local removal queue, program
+input, sudo, SSH, automations, website sign-in, or GitHub permissions.
 
 Only `fleet.records_caught_up` naming the current fleet clears its pause, and not while a removal
 waits that was signed by a device of an unknown class (see above). The

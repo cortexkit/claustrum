@@ -2,7 +2,7 @@ use super::*;
 use crate::store::{FleetAgentUseAttempt, FleetCardMode};
 
 #[test]
-fn a_pause_seen_during_selection_withholds_the_already_selected_grant() {
+fn a_pause_seen_during_selection_withholds_the_selected_grant_and_asks_locally() {
     pause_during_selection(false);
 }
 
@@ -50,6 +50,10 @@ fn pause_during_selection(local_once: bool) {
             tx.test_execute(
                 "UPDATE fleet_accepted_grants SET provenance = 'operator'",
                 [],
+            )?;
+            tx.test_execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)",
+                [format!("fed-computer:{MACHINE}")],
             )
         })
         .unwrap();
@@ -130,10 +134,8 @@ fn pause_during_selection(local_once: bool) {
             FleetAgentUseAttempt::Done(FleetAgentUse::Released(outcome)) if outcome.reply["location"] == DRIFTED
         ));
     } else {
-        assert!(matches!(
-            answer.unwrap(),
-            FleetAgentUseAttempt::SharedPaused
-        ));
+        let open = asked(answer.unwrap());
+        assert_local_card(&store, &open, 3);
     }
     assert_eq!(
         [&stale, &selected, &paused].map(|key| row_state(&store, key)),
@@ -143,7 +145,7 @@ fn pause_during_selection(local_once: bool) {
 }
 
 #[tokio::test]
-async fn fresh_worker_secret_request_does_not_file_a_local_card_during_a_fleet_pause() {
+async fn fresh_worker_asks_locally_during_a_fleet_pause_and_reuses_the_card_afterwards() {
     let (_dir, _, store) = secret_rig();
     set_scope(&store, ORIGINAL);
     store
@@ -215,18 +217,147 @@ async fn fresh_worker_secret_request_does_not_file_a_local_card_during_a_fleet_p
 
     hold_shared_use(&store);
     let before = asked_cards(&store);
-    // A worker can ask for a local card, so the shared-card check alone does not stop it.
-    assert!(
-        matches!(attempt(true, 4), FleetAgentUseAttempt::SharedPaused),
-        "a fresh request must report the pause instead of falling back to a local card"
-    );
-    assert_eq!(asked_cards(&store), before);
+    let open = asked(attempt(true, 4));
+    assert_local_card(&store, &open, 4);
+    assert_eq!(asked(attempt(false, 5)), open);
+    assert_eq!(asked_cards(&store), before + 2);
     assert_eq!(row_state(&store, &key), (false, Some(3)));
 
     catch_up_shared_use(&store);
+    assert_eq!(asked(attempt(true, 11)), open);
+    assert_eq!(asked_cards(&store), before + 2);
     assert!(matches!(
-        attempt(true, 11),
-        FleetAgentUseAttempt::Done(FleetAgentUse::ApprovalRequired { card: Some(_), .. })
+        attempt(false, 12),
+        FleetAgentUseAttempt::Done(FleetAgentUse::Released(_))
     ));
-    assert!(asked_cards(&store) > before);
+    assert_eq!(store.agent_card_withdrawals(12).unwrap(), ["local-card"]);
+}
+
+fn asked(answer: FleetAgentUseAttempt) -> crate::store::OpenCard {
+    let FleetAgentUseAttempt::Done(FleetAgentUse::ApprovalRequired {
+        card: Some(card), ..
+    }) = answer
+    else {
+        panic!("expected a current approval card");
+    };
+    card
+}
+
+fn assert_local_card(store: &EncryptedStore, card: &crate::store::OpenCard, now: i64) {
+    use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
+    let body = store
+        .claim_agent_card_filing(&card.request_id, now, false, true)
+        .unwrap()
+        .unwrap()
+        .body;
+    assert_eq!(body["kind"], "secret_use");
+    let statement: Value = serde_json::from_slice(
+        &BASE64_URL_SAFE_NO_PAD
+            .decode(
+                body["secret_use"]["items"][0]["statement_b64url"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(statement["durations"], json!(["once", "session"]));
+    store
+        .record_agent_card_filing(&card.request_id, Some("local-card"), false, false)
+        .unwrap();
+    let no_preparations = store.with_fleet_record_transaction(|tx| {
+        tx.test_query(
+            "SELECT head_agent_id IS NULL AND NOT EXISTS (SELECT 1 FROM secret_prepared_records p
+                    WHERE p.request_id=c.request_id) FROM secret_agent_cards c WHERE c.request_id=?1",
+            [&card.request_id], |r| r.get::<_, bool>(0),
+        )
+    }).unwrap();
+    assert!(
+        no_preparations,
+        "local card must not prepare a fleet record"
+    );
+}
+
+#[test]
+fn paused_head_fallback_leaves_open_and_answered_head_cards_and_reuses_its_local_card() {
+    for answered in [false, true] {
+        let (_dir, _, store) = secret_rig();
+        set_scope(&store, ORIGINAL);
+        store.with_fleet_record_transaction(|tx| tx.test_execute(
+            "INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)",
+            [format!("fed-computer:{MACHINE}")],
+        )).unwrap();
+        let head = match ask_for_sample(&store, 2).unwrap() {
+            FleetAgentUse::ApprovalRequired {
+                card: Some(head), ..
+            } => head,
+            _ => panic!("expected a head card"),
+        };
+        if answered {
+            store
+                .with_fleet_record_transaction(|tx| {
+                    tx.test_execute(
+                "UPDATE secret_agent_cards SET settled_card_id='answer' WHERE request_id=?1",
+                [&head.request_id],
+            )
+                })
+                .unwrap();
+        }
+        let head_state = || {
+            store.with_fleet_record_transaction(|tx| tx.test_query(
+            "SELECT c.active,c.settled_card_id,(SELECT count(*) FROM secret_prepared_records p
+                     WHERE p.request_id=c.request_id AND p.active=1),
+                    (SELECT count(*) FROM secret_prepared_records)
+               FROM secret_agent_cards c WHERE c.request_id=?1",
+            [&head.request_id],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
+        )).unwrap()
+        };
+        let before = head_state();
+        assert!(before.0 && before.2 > 0);
+
+        let asking = AskingScope {
+            owner: "reserved:prefrontal".into(),
+            kind: "head".into(),
+            scope_ref: "H".into(),
+            epoch: 2,
+        };
+        let call = website_call(&asking, "x.test");
+        let stamp = VerifiedAgentStamp::Head {
+            scope: &asking,
+            agent_id: Some(AGENT),
+        };
+        let ask = |now, mode| {
+            asked(
+                store
+                    .fleet_agent_use_with_card_mode(
+                        MACHINE,
+                        stamp,
+                        &asking,
+                        &call,
+                        false,
+                        mode,
+                        || now,
+                    )
+                    .unwrap(),
+            )
+        };
+
+        hold_shared_use(&store);
+        let local = ask(3, FleetCardMode::GrantHour);
+        assert_ne!(local, head);
+        assert_local_card(&store, &local, 3);
+        assert_eq!(ask(4, FleetCardMode::Unknown), local);
+        assert_eq!(head_state(), before);
+
+        catch_up_shared_use(&store);
+        assert_eq!(ask(5, FleetCardMode::Unknown), local);
+        assert_eq!(head_state(), before);
+        let normal = ask(local.expires_at_ms, FleetCardMode::GrantHour);
+        let attempt = store
+            .claim_agent_card_filing(&normal.request_id, local.expires_at_ms, false, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(attempt.body["kind"], "grant");
+    }
 }

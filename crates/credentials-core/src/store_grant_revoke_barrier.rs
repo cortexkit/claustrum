@@ -181,7 +181,8 @@ pub(super) enum FleetGrantAdmission {
     QueuePending,
 }
 
-/// A fleet pause must not start a fresh card, even when waiting for the local queue would.
+/// A fleet pause and an unread local queue are different decisions. Callers must not use a
+/// paused shared permission, even if they can ask for a new local one.
 pub(super) fn fleet_grant_admission(
     tx: &rusqlite::Transaction<'_>,
     store: &EncryptedStore,

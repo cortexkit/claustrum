@@ -1123,7 +1123,7 @@ fn catching_up(mut row: Value) -> Value {
     row["problem"] = json!({
         "reason": "catching_up",
         "text": "Doesn't count yet: this computer is still catching up with your other \
-                 computers. Until then, requests wait.",
+                 computers.",
     });
     row
 }

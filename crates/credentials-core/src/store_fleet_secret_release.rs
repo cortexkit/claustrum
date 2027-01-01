@@ -1,15 +1,21 @@
 //! Local secret use against the guard's Applied records, under the vault writer fence.
 
 use super::super::fleet_agent_cards::{
-    self, ssh_destination, ssh_local_use, CardPreparation, CardSubject, FleetCardMode, OpenCard,
+    self, ssh_destination, ssh_local_use, CardPreparation, CardSubject, FleetCardMode,
+    FleetCardPolicy, OpenCard,
 };
 use super::*;
 use crate::fleet_record_guard::{
     fleet_flow_holder_matches, FleetRecordGuard, FleetSecretUse, VerifiedAgentStamp,
 };
 use crate::store::fleet_records::{secrets::permission_mode_is_fleet, FleetRecordTransaction};
-use agent_secret::{FlowIdentity, SecretFlowUse, SecretUseByTarget, UseTarget};
+use agent_secret::{FlowIdentity, SecretFlowUse, SecretScope, SecretUseByTarget, UseTarget};
 use rusqlite::Transaction;
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// THRESHOLD: give a newly observed fleet pause time to clear before asking about a website key.
+const WEBSITE_KEY_PAUSE_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 pub enum FleetAgentUse {
     ForwardedMode,
@@ -28,6 +34,7 @@ pub enum FleetAgentUseAttempt {
     Done(FleetAgentUse),
     NeedsCardMode,
     SharedPaused,
+    WaitForSharedFleet(Instant),
 }
 
 impl FleetAgentUseAttempt {
@@ -35,7 +42,9 @@ impl FleetAgentUseAttempt {
         match self {
             Self::Done(outcome) => Ok(outcome),
             Self::NeedsCardMode => Err(SecretError::StoreError.into()),
-            Self::SharedPaused => Err(SecretError::GrantRevocationsPending.into()),
+            Self::SharedPaused | Self::WaitForSharedFleet(_) => {
+                Err(SecretError::GrantRevocationsPending.into())
+            }
         }
     }
 }
@@ -43,7 +52,7 @@ impl FleetAgentUseAttempt {
 struct CardRequest<'a> {
     asking: &'a AskingScope,
     fresh: bool,
-    mode: FleetCardMode,
+    policy: FleetCardPolicy,
 }
 
 /// What a fleet vault holds for one SSH signature.
@@ -174,7 +183,7 @@ impl EncryptedStore {
         asking_scope: &AskingScope,
         call: &SecretUse,
         fresh_card: bool,
-        mode: FleetCardMode,
+        policy: impl Into<FleetCardPolicy>,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUseAttempt, SecretUseRefusal> {
         self.fleet_agent_use_inner(
@@ -183,7 +192,7 @@ impl EncryptedStore {
             Some(CardRequest {
                 asking: asking_scope,
                 fresh: fresh_card,
-                mode,
+                policy: policy.into(),
             }),
             |_, _| Ok(Ok(ResolvedAgentUse::Named(call))),
             clock,
@@ -199,7 +208,7 @@ impl EncryptedStore {
         asking_scope: &AskingScope,
         call: &SecretUseByTarget,
         fresh_card: bool,
-        mode: FleetCardMode,
+        policy: impl Into<FleetCardPolicy>,
         clock: impl Fn() -> i64,
     ) -> Result<FleetAgentUseAttempt, SecretUseRefusal> {
         self.fleet_agent_use_by_target_inner(
@@ -208,7 +217,7 @@ impl EncryptedStore {
             Some(CardRequest {
                 asking: asking_scope,
                 fresh: fresh_card,
-                mode,
+                policy: policy.into(),
             }),
             call,
             clock,
@@ -300,15 +309,35 @@ impl EncryptedStore {
                 let mut card = None;
                 if let Some(machine) = machine {
                     let guard = FleetRecordGuard::new(machine.into());
-                    let candidates =
-                        guard.fleet_secret_use_candidates(&records, use_time(now)?, |_, row| {
+                    let website_key = matches!(call.target, UseTarget::ApiKey { .. })
+                        && matches!(
+                            record.scope,
+                            SecretScope::ApiKey { .. } | SecretScope::ApiKeyRules { .. }
+                        );
+                    let fleet = if website_key {
+                        records.current_fleet()?
+                    } else {
+                        String::new()
+                    };
+                    let local_question = website_key && !fleet.is_empty() && card_request.is_some();
+                    if website_key && records.computer_was_removed()? {
+                        return Ok(Err(SecretUseRefusal::not_found(
+                            UseRefusalReason::ComputerRemoved,
+                        )));
+                    }
+                    let use_now = use_time(now)?;
+                    let mut shared_paused = local_question && records.fleet_is_paused(&fleet)?;
+                    let candidates = if shared_paused {
+                        Vec::new()
+                    } else {
+                        guard.fleet_secret_use_candidates(&records, use_now, |_, row| {
                             row.subject["kind"] == "secret"
                                 && row.subject["id"] == call.name
                                 && row.holder["kind"] == "agent"
-                        })?;
+                        })?
+                    };
                     let mut selected = None;
                     let mut queue_pending = false;
-                    let mut shared_paused = false;
                     let mut mismatched = Vec::new();
                     for state in candidates {
                         if !stamp.matches(&records, &state.row)?
@@ -343,6 +372,14 @@ impl EncryptedStore {
                             selected = Some(state);
                         }
                     }
+                    if local_question && !shared_paused {
+                        shared_paused = records.fleet_is_paused(&fleet)?;
+                    }
+                    let pause_seen = if local_question {
+                        self.observe_shared_pause(shared_paused)
+                    } else {
+                        None
+                    };
                     let selected = selected.filter(|_| !shared_paused);
                     if let Some(state) = selected {
                         for state in mismatched {
@@ -371,6 +408,19 @@ impl EncryptedStore {
                             ReleaseBy::Agent(call.sender),
                             now,
                         )?;
+                        if let Some(asking) = asking_scope.filter(|_| local_question) {
+                            if let Some(open) = fleet_agent_cards::matching_website_card(
+                                raw,
+                                (&fleet, machine),
+                                asking,
+                                call,
+                                &record,
+                                fleet_agent_cards::WebsiteCardMatch::Close,
+                                now,
+                            )? {
+                                fleet_agent_cards::close(raw, &open.request_id)?;
+                            }
+                        }
                         return Ok(Ok(FleetAgentUseAttempt::Done(FleetAgentUse::Released(
                             SecretUseOutcome {
                                 reply,
@@ -405,19 +455,58 @@ impl EncryptedStore {
                             Err(error) => return Ok(Err(error.into())),
                             Ok(None) => {}
                         }
-                        if shared_paused {
+                        if shared_paused && !local_question {
                             return Ok(Ok(FleetAgentUseAttempt::SharedPaused));
                         }
                         if queue_pending {
                             return Ok(Err(SecretError::GrantRevocationsPending.into()));
                         }
-                        for state in mismatched {
-                            state.hold(&records)?;
+                        if !shared_paused {
+                            for state in mismatched {
+                                state.hold(&records)?;
+                            }
                         }
                         // Approvals would refuse the card, so say why instead of letting the
                         // caller wait for a card nobody can see.
                         if self.port_rule_unsupported(raw, &record.scope)? {
                             return Ok(Err(SecretError::SecretPortUnsupported.into()));
+                        }
+                        if local_question {
+                            let head = if shared_paused {
+                                stamp.preparation_agent_id()
+                            } else {
+                                None
+                            };
+                            card = fleet_agent_cards::matching_website_card(
+                                raw,
+                                (&fleet, machine),
+                                request.asking,
+                                call,
+                                &record,
+                                fleet_agent_cards::WebsiteCardMatch::Reuse { head },
+                                now,
+                            )?;
+                            if let Some(open) = &card {
+                                self.note_agent_card_ask(Some(open), now);
+                                return Ok(Ok(FleetAgentUseAttempt::Done(
+                                    FleetAgentUse::ApprovalRequired {
+                                        name: call.name.clone(),
+                                        incarnation: record.incarnation,
+                                        card,
+                                    },
+                                )));
+                            }
+                            if request.policy.wait_for_shared_fleet {
+                                if let Some(until) =
+                                    pause_seen.map(|since| since + WEBSITE_KEY_PAUSE_WAIT_LIMIT)
+                                {
+                                    if Instant::now() < until {
+                                        return Ok(Ok(FleetAgentUseAttempt::WaitForSharedFleet(
+                                            until,
+                                        )));
+                                    }
+                                }
+                            }
                         }
                         match fleet_agent_cards::prepare(
                             raw,
@@ -428,7 +517,8 @@ impl EncryptedStore {
                             call,
                             CardSubject::Secret(&record),
                             now,
-                            request.mode,
+                            request.policy.mode,
+                            local_question.then_some(shared_paused),
                         )? {
                             Ok(CardPreparation::Done(open)) => {
                                 self.note_agent_card_ask(open.as_ref(), now);
@@ -553,6 +643,7 @@ impl EncryptedStore {
             },
             now,
             FleetCardMode::Old,
+            None,
         )?;
         Ok(filed
             .and_then(|prepared| match prepared {

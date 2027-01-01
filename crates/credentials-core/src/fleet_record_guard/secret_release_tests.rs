@@ -942,17 +942,16 @@ async fn a_removed_computer_releases_no_shared_secret_and_asks_for_none() {
         assert_removed(answer);
     }
     assert_removed(store.fleet_agent_use_fresh_card(MACHINE, head, &asking, &named, || 4));
+    hold_shared_use(&store);
+    for answer in uses(4) {
+        assert_removed(answer);
+    }
     assert_eq!(asked_cards(&store), before, "nobody is asked");
 
     store.record_removal_from_account(false).unwrap();
     assert!(uses(5)
         .into_iter()
         .all(|answer| !matches!(answer, Ok(FleetAgentUse::Released(_)))));
-    assert_eq!(
-        asked_cards(&store),
-        before,
-        "catch-up does not ask for a new card"
-    );
     catch_up_shared_use(&store);
     assert_released(5);
 }
@@ -1194,17 +1193,34 @@ async fn waiting_fleet_card_does_not_release_or_get_replaced_during_a_hold() {
     let before = asked_cards(&store);
     hold_shared_use(&store);
     let paused = Some(SecretError::GrantRevocationsPending.into());
-    assert_eq!(ask_for_sample(&store, 3).err(), paused);
-    assert_eq!(
-        store
-            .fleet_agent_use_fresh_card(MACHINE, stamp, &asking, &call, || 3)
-            .err(),
-        paused
-    );
+    let assert_same_card = |r| {
+        assert!(matches!(r,
+            Ok(FleetAgentUse::ApprovalRequired {card: Some(candidate), ..}) if candidate == card
+        ))
+    };
+    assert_same_card(ask_for_sample(&store, 3));
+    assert_same_card(store.fleet_agent_use_fresh_card(MACHINE, stamp, &asking, &call, || 3));
     assert_eq!(asked_cards(&store), before);
 
     let (key, _) = apply_prepared(&guard, &store, &built, Some(&card.request_id), 4).await;
-    assert_eq!(ask_for_sample(&store, 5).err(), paused);
+    // The head question has been answered, but its shared permission still cannot serve.
+    let Ok(FleetAgentUse::ApprovalRequired {
+        card: Some(local), ..
+    }) = ask_for_sample(&store, 5)
+    else {
+        panic!("expected a local question after the head's answer was applied");
+    };
+    assert_ne!(local.request_id, card.request_id);
+    assert!(
+        store
+            .with_fleet_record_transaction(|tx| tx.test_query(
+                "SELECT active FROM secret_agent_cards WHERE request_id=?1",
+                [&card.request_id],
+                |r| r.get::<_, bool>(0),
+            ))
+            .unwrap(),
+        "asking locally does not close the head card"
+    );
     let attempt = |fresh, now| {
         store.fleet_agent_use_with_card_mode(
             MACHINE,
@@ -1218,10 +1234,11 @@ async fn waiting_fleet_card_does_not_release_or_get_replaced_during_a_hold() {
     };
     assert!(matches!(
         attempt(false, 5),
-        Ok(FleetAgentUseAttempt::SharedPaused)
+        Ok(FleetAgentUseAttempt::Done(FleetAgentUse::ApprovalRequired { card: Some(found), .. }))
+            if found == local
     ));
     assert_eq!(row_state(&store, &key), (false, None));
-    assert_eq!(asked_cards(&store), before);
+    assert_eq!(asked_cards(&store), before + 2);
     catch_up_shared_use(&store);
     assert!(matches!(
         ask_for_sample(&store, 6),

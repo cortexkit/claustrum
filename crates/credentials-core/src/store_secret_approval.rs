@@ -194,7 +194,7 @@ pub(super) fn request_expiries(
 /// Below every shared permission while the fleet is paused. Approvals' contract gives these
 /// words for a module that holds a request back instead of asking the person.
 const CATCHING_UP: &str = "Doesn't count yet: this computer is still catching up with your \
-                           other computers. Until then, requests wait.";
+                           other computers.";
 
 /// Below each permission paused because this computer was removed from the account.
 const COMPUTER_REMOVED: &str = "Doesn't count: it was given for a CortexKit account that this \

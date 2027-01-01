@@ -16,6 +16,10 @@ use credentials_core::store::{EncryptedStore, FleetCardMode, OwnCardLifetime};
 use serde_json::Value;
 use std::{future::Future, sync::Arc};
 use subc_protocol::Principal;
+use tokio::{
+    sync::watch,
+    time::{sleep_until, Instant},
+};
 
 /// What the browser module declares when it reads `sign_in` in the reply that releases a
 /// login. An older one refuses a reply with a member it doesn't know, and the login with it.
@@ -98,6 +102,7 @@ pub(crate) async fn serve_secret_call(
         readiness: CardReadiness {
             own: OwnCardLifetime::Unknown,
             fleet: FleetCardMode::Unknown,
+            wait_for_shared_fleet: true,
         },
     };
     let mut answer = call.serve_when_ready(Deadline::current()).await?;
@@ -152,6 +157,7 @@ impl LocalCall<'_> {
         deadline: Deadline,
     ) -> Result<AgentUseAnswer, ModuleError> {
         let pending = |answer: &Attempt| matches!(answer, Ok(Ok(answer)) if answer.pending_queue());
+        let mut writes = self.store.subscribe_writes();
         loop {
             let answer = deadline
                 .recheck(
@@ -161,17 +167,24 @@ impl LocalCall<'_> {
                 )
                 .await?;
             match answer {
+                Ok(AgentUseAnswer::WaitForSharedFleet(until)) => {
+                    wait_for_fleet(&mut writes, until).await
+                }
                 Ok(answer) => return Ok(answer),
                 Err(lookup) => self.look_up_card(lookup).await,
             }
         }
     }
 
-    /// Make the call without waiting. `fresh_card` asks for a new approval without using any
-    /// permission.
+    /// Make the call without waiting for the local queue. A newly observed shared pause can
+    /// still defer the question. `fresh_card` asks without using any existing permission.
     async fn serve(&mut self, fresh_card: bool) -> Result<AgentUseAnswer, ModuleError> {
+        let mut writes = self.store.subscribe_writes();
         loop {
             match self.attempt(fresh_card).await? {
+                Ok(AgentUseAnswer::WaitForSharedFleet(until)) => {
+                    wait_for_fleet(&mut writes, until).await
+                }
                 Ok(answer) => return Ok(answer),
                 Err(lookup) => self.look_up_card(lookup).await,
             }
@@ -220,6 +233,15 @@ impl LocalCall<'_> {
                 _ => admin.serve_revoke_flow_grants(principal, &params),
             }))
         })
+    }
+}
+
+/// Subscribe before admission and retry on a write so a catch-up cannot pass unnoticed.
+/// The deadline belongs to the pause, not the call, so any retry has the same deadline.
+async fn wait_for_fleet(writes: &mut watch::Receiver<()>, until: Instant) {
+    tokio::select! {
+        _ = sleep_until(until) => {}
+        _ = writes.changed() => {}
     }
 }
 
@@ -295,6 +317,7 @@ mod tests {
             readiness: CardReadiness {
                 own: OwnCardLifetime::Unknown,
                 fleet: FleetCardMode::Unknown,
+                wait_for_shared_fleet: true,
             },
         };
         let Err(lookup @ CardLookup::OwnLifetime) = call.attempt(false).await.unwrap() else {

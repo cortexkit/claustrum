@@ -76,11 +76,134 @@ pub enum FleetCardMode {
     Unknown,
 }
 
+/// A caller that can wait asynchronously may defer a new local question briefly.
+pub struct FleetCardPolicy {
+    pub(super) mode: FleetCardMode,
+    pub(super) wait_for_shared_fleet: bool,
+}
+
+impl From<FleetCardMode> for FleetCardPolicy {
+    fn from(mode: FleetCardMode) -> Self {
+        Self {
+            mode,
+            wait_for_shared_fleet: false,
+        }
+    }
+}
+
+impl FleetCardMode {
+    pub fn wait_for_shared_fleet(self) -> FleetCardPolicy {
+        FleetCardPolicy {
+            mode: self,
+            wait_for_shared_fleet: true,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum CardPreparation {
     Done(Option<OpenCard>),
     NeedsCardMode,
     SharedPaused,
+}
+
+pub(super) enum WebsiteCardMatch<'a> {
+    Reuse { head: Option<&'a str> },
+    Close,
+}
+
+/// A question for the same website-key use, including a local question that outlasted the
+/// pause that led to it. Only an eligible caller can reuse its own head's question.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn matching_website_card(
+    tx: &Transaction<'_>,
+    (fleet, machine): (&str, &str),
+    asking: &AskingScope,
+    call: &SecretUse,
+    record: &Record,
+    kind: WebsiteCardMatch<'_>,
+    now: i64,
+) -> rusqlite::Result<Option<OpenCard>> {
+    let epoch = sql_i64(asking.epoch)?;
+    if latest_asking_epoch(tx, asking)?.is_some_and(|latest| epoch < latest) {
+        return Ok(None);
+    }
+    let (head, close) = match kind {
+        WebsiteCardMatch::Reuse { head } => (head, false),
+        WebsiteCardMatch::Close => (None, true),
+    };
+    let mut query = tx.prepare(concat!(
+        "SELECT c.request_id, CASE WHEN ",
+        has_hour!("c"),
+        " THEN c.expires_at_ms
+                       ELSE COALESCE(c.answer_until_ms,c.expires_at_ms) END,
+                 f.filing_destination, c.covered
+           FROM secret_agent_cards c JOIN secret_filed_requests f USING (request_id)
+          WHERE c.active=1 AND c.fleet_id=?1 AND c.computer_id=?2 AND c.secret_name=?3
+            AND c.incarnation=?4 AND c.local_program=0
+            AND c.asking_owner=?5 AND c.asking_ref=?6 AND c.asking_kind=?7
+            AND c.asking_epoch=?8 AND c.coverage=?9
+            AND COALESCE(c.answer_until_ms,c.expires_at_ms)>?10
+            AND (c.settled_card_id IS NOT NULL OR c.answer_until_ms IS NULL)
+            AND (NOT ?12 OR c.settled_card_id IS NULL)
+            AND (c.head_agent_id IS NULL
+              OR (c.head_agent_id=?11
+                AND (EXISTS (SELECT 1 FROM secret_prepared_records p
+                             WHERE p.request_id=c.request_id AND p.active=1)
+                  OR EXISTS (SELECT 1 FROM secret_pending_answers a
+                             WHERE a.request_id=c.request_id AND a.envelope IS NOT NULL))))
+          ORDER BY c.head_agent_id IS NOT NULL, c.request_id",
+    ))?;
+    let mut rows = query.query(params![
+        fleet,
+        machine,
+        call.name,
+        record.incarnation,
+        asking.owner,
+        asking.scope_ref,
+        asking.kind,
+        epoch,
+        call.coverage,
+        now,
+        head,
+        close,
+    ])?;
+    while let Some(row) = rows.next()? {
+        let destination: Option<String> = row.get(2)?;
+        let covered = crate::store::secret_coverage::covered_column(row, 3)?;
+        if crate::store::secret_coverage::check_local(
+            tx,
+            &record.incarnation,
+            &record.scope,
+            destination.as_deref(),
+            covered.as_deref(),
+            Some(&call.target),
+        )?
+        .allows_use()
+        {
+            return Ok(Some(OpenCard {
+                request_id: row.get(0)?,
+                expires_at_ms: row.get(1)?,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+fn latest_asking_epoch(
+    tx: &Transaction<'_>,
+    asking: &AskingScope,
+) -> rusqlite::Result<Option<i64>> {
+    tx.query_row(
+        "SELECT MAX(epoch) FROM (
+            SELECT asking_epoch AS epoch FROM secret_agent_cards
+             WHERE asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3
+            UNION ALL
+            SELECT highest_epoch FROM secret_head_stamps WHERE owner=?1 AND scope_ref=?2 AND ?3='head'
+         )",
+        params![asking.owner, asking.scope_ref, asking.kind],
+        |r| r.get(0),
+    )
 }
 
 impl OpenCard {
@@ -198,7 +321,8 @@ pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> 
 ///
 /// Keep a pending card's filed bytes intact: direct approval can refuse an old issuer with
 /// `wrong_computer`, while feed settlement still checks the answer against the original
-/// statement digest.
+/// statement digest. While shared use is paused, a new website-key card is local only and
+/// must not close a head card, since its shared answer may still be in transit.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     tx: &Transaction<'_>,
@@ -210,6 +334,7 @@ pub(super) fn prepare(
     subject: CardSubject<'_>,
     now: i64,
     mode: FleetCardMode,
+    website_key_paused: Option<bool>,
 ) -> rusqlite::Result<Result<CardPreparation, SecretUseRefusal>> {
     // Admission may have read forwarded mode just before the vault switched to fleet.
     let Some(agent) = call.agent_id.as_deref() else {
@@ -231,34 +356,28 @@ pub(super) fn prepare(
     } else {
         stamp.and_then(|stamp| stamp.preparation_agent_id())
     };
-    // An identified head's card could replace a shared answer still in transit. A
-    // fleet pause is not permission to file another card. Local-only cards are independent.
-    if head.is_some() && records.fleet_is_paused(&fleet)? {
+    if head.is_some() && website_key_paused.is_none() && records.fleet_is_paused(&fleet)? {
         return Ok(Ok(CardPreparation::SharedPaused));
     }
+    let paused_website_key = website_key_paused == Some(true);
+    let head = if paused_website_key { None } else { head };
     let probe = head.is_some() && mode == FleetCardMode::Unknown;
     let machine = guard.machine_id();
     let epoch = sql_i64(asking.epoch)?;
-    hour::observe_deadline(tx, now, None)?;
-    let latest: Option<i64> = tx.query_row(
-        "SELECT MAX(epoch) FROM (
-            SELECT asking_epoch AS epoch FROM secret_agent_cards
-             WHERE asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3
-            UNION ALL
-            SELECT highest_epoch FROM secret_head_stamps WHERE owner=?1 AND scope_ref=?2 AND ?3='head'
-         )",
-        params![asking.owner, asking.scope_ref, asking.kind],
-        |r| r.get(0),
-    )?;
-    if latest.is_some_and(|latest| epoch < latest) {
+    if !paused_website_key {
+        hour::observe_deadline(tx, now, None)?;
+    }
+    if latest_asking_epoch(tx, asking)?.is_some_and(|latest| epoch < latest) {
         return Ok(Ok(CardPreparation::Done(None)));
     }
-    answers::close_ended_answers(tx, now)?;
+    if !paused_website_key {
+        answers::close_ended_answers(tx, now)?;
+    }
     // A head card whose local answer still awaits its signature check stays current. One whose
     // signed record is held outlives its deadline, like in `sweep_agent_card_filings`.
     tx.execute(
         concat!(
-            "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND (
+            "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND (NOT ?7 OR head_agent_id IS NULL) AND (
            (asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3 AND asking_epoch<?4)
            OR (COALESCE(answer_until_ms,expires_at_ms)<=?5 AND NOT ",
             answers::answer_is_held!("secret_agent_cards"),
@@ -276,7 +395,8 @@ pub(super) fn prepare(
             asking.kind,
             epoch,
             now,
-            fleet
+            fleet,
+            paused_website_key,
         ],
     )?;
     let mut replaced = None;
@@ -289,7 +409,9 @@ pub(super) fn prepare(
         }
     } else {
         // The open card of a join already asks to keep a permission that covers this caller.
-        if let (Some(stamp), CardSubject::Secret(secret)) = (stamp, &subject) {
+        if let (true, Some(stamp), CardSubject::Secret(secret)) =
+            (!paused_website_key, stamp, &subject)
+        {
             for (open, row) in records.asked_secret_rows(
                 &call.name,
                 incarnation,
@@ -362,7 +484,7 @@ pub(super) fn prepare(
     let open = tx
         .prepare(concat!(
             "SELECT request_id, asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3,
-                    settled_card_id IS NOT NULL
+                    settled_card_id IS NOT NULL OR (?6 AND head_agent_id IS NOT NULL)
                FROM secret_agent_cards c WHERE active=1 AND COALESCE(answer_until_ms,expires_at_ms)>?4
                   AND (expires_at_ms>?4 OR NOT ", has_hour!("c"), ")
                   AND (settled_card_id IS NOT NULL OR answer_until_ms IS NULL)
@@ -375,13 +497,14 @@ pub(super) fn prepare(
                 asking.scope_ref,
                 asking.kind,
                 now,
-                probe_exclusion
+                probe_exclusion,
+                paused_website_key,
             ],
             |r| {
                 Ok(CountedCard {
                     request_id: r.get(0)?,
                     same_scope: r.get(1)?,
-                    answered: r.get(2)?,
+                    protected: r.get(2)?,
                 })
             },
         )?
@@ -523,7 +646,7 @@ fn encode(value: &Value) -> rusqlite::Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| rusqlite_err("fleet card encoding failed"))
 }
 
-fn close(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
+pub(super) fn close(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE secret_agent_cards SET active=0 WHERE request_id=?1 AND active=1",
         [id],

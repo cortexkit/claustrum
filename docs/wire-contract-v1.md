@@ -13423,8 +13423,8 @@ recovery words, or key bytes.
 
 The account-token audience `cortexkit-engram:restore` is reserved for
 `reserved:engram`. It uses the `account_token` grant and a 900-second lifetime.
-A Backup and Restore declaration naming this audience requires vault 0.11.0
-or later. See [restore-key-v1](../crates/credentials-module/tests/fixtures/restore-key-v1/),
+Vaults before 0.11.0 don't know this audience: they skip that one entry of a
+declaration, accept the others, and answer `not_found` to a request for the token. See [restore-key-v1](../crates/credentials-module/tests/fixtures/restore-key-v1/),
 [restore-key-stdin-v1.1](../crates/credentials-module/tests/fixtures/restore-key-stdin-v1.1/),
 and [restore-key-earlier-v1](../crates/credentials-module/tests/fixtures/restore-key-earlier-v1/)
 for recorded boundary examples.

@@ -7,15 +7,31 @@ use credentials_core::{
     resolver::{read_owner_only_file, MasterKeyError},
     store::{is_relay_own_id, RelaySource, ScopedInventorySnapshot},
 };
-use std::{io::ErrorKind, path::Path};
+use std::{io::ErrorKind, path::Path, sync::{Mutex, OnceLock}};
 use tokio::sync::Notify;
 
 #[path = "relay_own_decision.rs"]
 mod decision;
+#[path = "relay_own_http.rs"]
+mod http;
+#[path = "relay_own_worker.rs"]
+mod worker;
+pub(crate) use worker::run;
 
 #[derive(Default)]
 pub(crate) struct RelayKeys {
     pub(crate) wake: Notify,
+    requests: OnceLock<tokio::sync::mpsc::Sender<worker::OperatorLook>>,
+    last: Mutex<[Option<decision::Reason>; 2]>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(result, "{byte:02x}");
+    }
+    result
 }
 
 pub(super) enum LocalMachine {

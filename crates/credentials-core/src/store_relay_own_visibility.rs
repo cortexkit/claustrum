@@ -18,6 +18,10 @@ struct VerifiedEntry {
 }
 
 impl RelayKnowledge {
+    pub(super) fn clear_verification(&mut self) {
+        self.verified = None;
+    }
+
     pub fn own_visible(&self, machine: Option<(&str, &str)>, version: u64, incarnation: &str) -> bool {
         self.off_since_ms.is_none() && self.verified.as_ref().is_some_and(|verified| {
             machine == Some((verified.account.as_str(), verified.key_id.as_str()))
@@ -111,6 +115,7 @@ impl EncryptedStore {
         source: RelaySource,
         expected: Option<&RelayEntry>,
         disconnected: bool,
+        owns_entry: bool,
         now: i64,
     ) -> Result<bool, StoreOpError> {
         self.fenced_write_or_refuse(|tx| {
@@ -124,11 +129,14 @@ impl EncryptedStore {
             }
             knowledge.off_since_ms = disconnected.then_some(now);
             if !disconnected {
+                if !owns_entry {
+                    knowledge.clear_verification();
+                }
                 if let Some(entry) = expected.filter(|entry| entry.ids.is_some()) {
-                    let (_, envelope): (i64, Vec<u8>) = tx.query_row(
-                        "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+                    let envelope: Vec<u8> = tx.query_row(
+                        "SELECT envelope FROM credentials WHERE credential_id = ?1",
                         [id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| row.get(0),
                     )?;
                     let record = credentials::open_credential_read_only(&self.key, id, sql_i64(entry.version)?, &envelope)
                         .ok().and_then(|bytes| VaultRecord::decode(&bytes).ok());

@@ -152,6 +152,59 @@ impl EncryptedStore {
         ])).map_err(StoreOpError::from)
     }
 
+    pub fn relay_declared(&self, source: RelaySource) -> Result<bool, StoreOpError> {
+        Ok(self.list_declared_grant_sets()?.covers("plexus", SelectorKind::Exact, source.own_id(), GrantOperation::Read))
+    }
+
+    pub fn relay_entry_unchanged(&self, source: RelaySource, own: bool, expected: Option<&RelayEntry>) -> Result<bool, StoreOpError> {
+        let id = if own { source.own_id() } else { source.shared_id() };
+        self.store.with_read(|conn| unchanged(conn, id, expected)).map_err(StoreOpError::from)
+    }
+
+    pub fn relay_journal(&self, source: RelaySource) -> Result<Option<String>, StoreOpError> {
+        self.store.with_read(|conn| journal(conn, source)).map_err(StoreOpError::from)
+    }
+
+    pub fn relay_set_journal(
+        &self,
+        source: RelaySource,
+        expected: Option<&RelayEntry>,
+        old_request: Option<&str>,
+        new_request: Option<&str>,
+        retired: Option<&str>,
+    ) -> Result<(), StoreOpError> {
+        self.fenced_write_or_refuse(|tx| {
+            if !unchanged(tx, source.own_id(), expected)? || journal(tx, source)?.as_deref() != old_request {
+                return Ok(Err(StoreOpError::RowChanged));
+            }
+            if let Some(id) = retired {
+                audit_remote_end(tx, &self.audit_key, id)?;
+            }
+            federation_store::write_setting_tx(tx, &journal_name(source), new_request.unwrap_or_default())?;
+            Ok(Ok(()))
+        })
+    }
+
+    pub fn relay_remove_entry(&self, source: RelaySource, own: bool, expected: &RelayEntry) -> Result<(), StoreOpError> {
+        let id = if own { source.own_id() } else { source.shared_id() };
+        self.fenced_write_or_refuse(|tx| {
+            if !unchanged(tx, id, Some(expected))? {
+                return Ok(Err(StoreOpError::RowChanged));
+            }
+            let sync = self.sync_local_before_tx(tx, SyncName::Credential(id))?;
+            credentials::remove_credential_rows_tx(self, tx, id)?;
+            self.sync_local_finish_tx(tx, sync)?;
+            audit_remote_end(tx, &self.audit_key, expected.ids.as_ref().map_or(id, |ids| &ids.credential_id))?;
+            if own {
+                let mut knowledge = visibility::read_knowledge(tx, source)?;
+                knowledge.reported_version = None;
+                knowledge.clear_verification();
+                visibility::write_knowledge(tx, source, &knowledge)?;
+            }
+            Ok(Ok(()))
+        })
+    }
+
     /// Only the relay worker uses this writer. The source determines the storage name.
     /// Older vaults do not recognize that name, so set the this-computer-only mark in the
     /// same transaction to keep their key sync from publishing the secret after a rollback.
@@ -161,20 +214,53 @@ impl EncryptedStore {
         expected: Option<&RelayEntry>,
         payload: Vec<u8>,
     ) -> Result<u64, StoreOpError> {
+        self.relay_commit_own(source, expected, payload, None)
+    }
+
+    /// Record the child and spend the local journal in the same commit, so recovery
+    /// cannot revoke a credential after its secret was successfully stored.
+    pub fn relay_finish_mint(
+        &self,
+        source: RelaySource,
+        expected: Option<&RelayEntry>,
+        payload: Vec<u8>,
+        account: &str,
+        key_id: &str,
+        request_id: &str,
+    ) -> Result<u64, StoreOpError> {
+        self.relay_commit_own(source, expected, payload, Some((account, key_id, request_id)))
+    }
+
+    fn relay_commit_own(
+        &self,
+        source: RelaySource,
+        expected: Option<&RelayEntry>,
+        payload: Vec<u8>,
+        mint: Option<(&str, &str, &str)>,
+    ) -> Result<u64, StoreOpError> {
         let record = VaultRecord::new_static(CredentialKind::Opaque, ACTOR, payload, None);
-        let remote_id = RelayCredentialIds::parse(record.payload.expose())
-            .ok_or_else(|| StoreOpError::Encode("malformed relay credential".into()))?.credential_id;
+        let ids = RelayCredentialIds::parse(record.payload.expose())
+            .ok_or_else(|| StoreOpError::Encode("malformed relay credential".into()))?;
         let id = source.own_id();
         self.fenced_write_or_refuse(|tx| {
             if !unchanged(tx, id, expected)? {
                 return Ok(Err(StoreOpError::RowChanged));
+            }
+            if let Some((account, _, request)) = mint {
+                if account != ids.account || journal(tx, source)?.as_deref() != Some(request) {
+                    return Ok(Err(StoreOpError::RowChanged));
+                }
             }
             let op = if expected.is_some() { AuditOp::Overwrite } else { AuditOp::Put };
             let version = match self.write_relay_own_tx(tx, source, expected, record, op)? {
                 Ok(version) => version,
                 Err(error) => return Ok(Err(error)),
             };
-            credentials::audit_invalidation_tx(tx, &remote_id, &self.audit_key, AuditCtx::route_admin(op, ACTOR))?;
+            credentials::audit_invalidation_tx(tx, &ids.credential_id, &self.audit_key, AuditCtx::route_admin(op, ACTOR))?;
+            if let Some((account, key_id, _)) = mint {
+                visibility::verified(tx, source, account, key_id, version)?;
+                federation_store::write_setting_tx(tx, &journal_name(source), "")?;
+            }
             Ok(Ok(version))
         })
     }
@@ -217,4 +303,20 @@ impl EncryptedStore {
         federation_store::write_setting_tx(tx, &name, &version.to_string())?;
         Ok(Ok(version))
     }
+}
+
+fn journal_name(source: RelaySource) -> String {
+    format!("{}.journal", source.own_id())
+}
+
+fn journal(conn: &Connection, source: RelaySource) -> rusqlite::Result<Option<String>> {
+    let value = federation_store::read_setting(conn, &journal_name(source))?.filter(|value| !value.is_empty());
+    if value.as_ref().is_some_and(|id| !crate::valid_ulid(id)) {
+        return Err(rusqlite_err("invalid relay request journal"));
+    }
+    Ok(value)
+}
+
+fn audit_remote_end(tx: &Transaction<'_>, audit_key: &[u8; 32], id: &str) -> rusqlite::Result<()> {
+    credentials::audit_invalidation_tx(tx, id, audit_key, AuditCtx::route_admin(AuditOp::Remove, ACTOR))
 }

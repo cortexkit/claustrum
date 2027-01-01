@@ -3256,6 +3256,15 @@ impl ReadSurface {
         &self.engine
     }
 
+    pub(crate) fn relay_machine_path(&self) -> Option<PathBuf> {
+        self.account_tokens.path()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_relay_machine_path_for_test(&mut self, path: PathBuf) {
+        self.account_tokens.set_path_for_test(path);
+    }
+
     pub(crate) fn store(&self) -> &Arc<credentials_core::store::EncryptedStore> {
         self.engine.store()
     }

@@ -205,7 +205,16 @@ impl ReqwestTransport {
         url: &str,
         headers: &[(&str, &str)],
     ) -> Result<reqwest::Response, RefreshError> {
-        let mut req = self.client.get(url);
+        self.send_without_body(reqwest::Method::GET, url, headers).await
+    }
+
+    async fn send_without_body(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<reqwest::Response, RefreshError> {
+        let mut req = self.client.request(method, url);
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
@@ -302,6 +311,15 @@ impl HttpTransport for ReqwestTransport {
         max: usize,
     ) -> Result<BoundedHttpResponse, RefreshError> {
         read_bounded_response(self.send_get(url, headers).await?, max).await
+    }
+
+    async fn delete_bounded(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        read_bounded_response(self.send_without_body(reqwest::Method::DELETE, url, headers).await?, max).await
     }
 
     async fn oauth_discovery(
@@ -570,6 +588,46 @@ mod tests {
 #[cfg(test)]
 mod redirect_rules {
     use super::*;
+
+    #[tokio::test]
+    async fn relay_delete_is_bodyless_does_not_redirect_and_bounds_the_reply() {
+        use std::{io::{BufRead, BufReader, Write}, net::TcpListener};
+
+        let transport = ReqwestTransport::new().unwrap();
+        for (status, size) in [(307, 0), (200, 8), (200, 9)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                drop(listener);
+                stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, "DELETE /v1/relay/github/credentials/fixture HTTP/1.1\r\n");
+                let mut authorized = false;
+                loop {
+                    line.clear();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" { break; }
+                    let header = line.to_ascii_lowercase();
+                    authorized |= line.eq_ignore_ascii_case("authorization: Bearer fixture\r\n");
+                    assert!(!header.starts_with("content-type:") && !header.starts_with("transfer-encoding:"));
+                    assert!(!header.starts_with("content-length:") || header.trim_end() == "content-length: 0");
+                }
+                assert!(authorized && reader.buffer().is_empty());
+                write!(stream, "HTTP/1.1 {status} Fixture\r\nLocation: http://{address}/target\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").unwrap();
+                stream.write_all(&vec![b'x'; size]).unwrap();
+            });
+            let response = transport.delete_bounded(
+                &format!("http://{address}/v1/relay/github/credentials/fixture"),
+                &[("Authorization", "Bearer fixture")], 8,
+            ).await.unwrap();
+            server.join().unwrap();
+            assert_eq!(response.status, status);
+            assert_eq!(response.body, (size <= 8).then(|| vec![b'x'; size]));
+        }
+    }
 
     #[tokio::test]
     async fn put_and_patch_send_their_body_and_do_not_follow_redirects() {

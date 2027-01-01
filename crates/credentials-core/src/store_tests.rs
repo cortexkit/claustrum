@@ -692,10 +692,10 @@ fn relay_own_visibility_requires_a_verified_version_and_returning_from_off_advan
     assert!(visible(true));
     assert!(!store.relay_scoped_visible(source, true, Some((&account, "other")), None).unwrap());
 
-    assert!(store.relay_observe_switch(source, Some(&entry), true, 1).unwrap());
+    assert!(store.relay_observe_switch(source, Some(&entry), true, false, 1).unwrap());
     assert!(!visible(true));
     assert!(!visible(false));
-    assert!(store.relay_observe_switch(source, Some(&entry), false, 2).unwrap());
+    assert!(store.relay_observe_switch(source, Some(&entry), false, true, 2).unwrap());
     assert!(visible(true));
     assert!(visible(false));
     let record = store.get(source.own_id()).unwrap();

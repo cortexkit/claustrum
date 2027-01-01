@@ -75,7 +75,7 @@ pub(super) enum Decision<'a> {
     Stop(Reason),
     ReadStatus,
     Off,
-    BackOn,
+    BackOn { owns_entry: bool },
     RecoverLost(Option<&'a str>),
     Mint { retire_own: Option<&'a str> },
     Ready { own: &'a str, shared: Shared<'a> },
@@ -107,18 +107,18 @@ pub(super) fn decide<'a>(input: &Look<'a>) -> Decision<'a> {
     if status.disconnected {
         return Decision::Off;
     }
+    let own_live = input.own.and_then(|(_, ids)| ids).and_then(|own| {
+        status.credentials.iter().find(|row| row.id == own.credential_id
+            && row.parent_key_id.as_deref() == Some(key_id))
+    });
     if input.off_since_ms.is_some() {
-        return Decision::BackOn;
+        return Decision::BackOn { owns_entry: own_live.is_some() };
     }
     if let Some(request) = input.journal {
         let lost = status.credentials.iter().find(|row| row.request_id.as_deref() == Some(request)
             && row.parent_key_id.as_deref() == Some(key_id));
         return Decision::RecoverLost(lost.map(|row| row.id.as_str()));
     }
-    let own_live = input.own.and_then(|(_, ids)| ids).and_then(|own| {
-        status.credentials.iter().find(|row| row.id == own.credential_id
-            && row.parent_key_id.as_deref() == Some(key_id))
-    });
     let good = own_live.filter(|_| input.intent != Intent::Replace
         && input.own.map(|(version, _)| version) != input.reported_version);
     if let Some(own) = good {

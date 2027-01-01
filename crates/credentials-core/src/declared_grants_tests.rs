@@ -799,6 +799,8 @@ fn reserved_audiences_admit_only_their_module_and_grants_do_not_cover_each_other
         (BACKUP_READ_AUDIENCE, BACKUP_ENABLE_AUDIENCE, backup),
         (RESTORE_AUDIENCE, BACKUP_READ_AUDIENCE, backup),
         (BACKUP_READ_AUDIENCE, RESTORE_AUDIENCE, backup),
+        (BACKUP_AUDIENCE, RESTORE_AUDIENCE, backup),
+        (RESTORE_AUDIENCE, BACKUP_AUDIENCE, backup),
         (
             COMPUTER_LINK_AUDIENCE,
             "cortexkit-account",
@@ -850,6 +852,7 @@ fn reserved_audiences_admit_only_their_module_and_grants_do_not_cover_each_other
         }
     }
     assert_eq!(account_token_lifetime_s(RESTORE_AUDIENCE), 900);
+    assert_eq!(account_token_lifetime_s(BACKUP_AUDIENCE), 900);
     assert_eq!(account_token_lifetime_s(COMPUTER_LINK_AUDIENCE), 900);
 }
 

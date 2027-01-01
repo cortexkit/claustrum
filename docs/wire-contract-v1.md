@@ -3252,7 +3252,7 @@ machine signing access. Request (optional fields may be omitted):
 `audience` is an exact string. The supported account-service audiences are
 `cortexkit-runners`, `cortexkit-account`, `cortexkit-webhook-relay`, `cortexkit-hub`,
 `cortexkit-account:backup-enable`, `cortexkit-account:backup-read`,
-`cortexkit-engram:restore` and `cortexkit-computer-link`.
+`cortexkit-engram:restore`, `cortexkit-engram:backup` and `cortexkit-computer-link`.
 Authorization uses the same scoped principal resolver as other scoped operations:
 an explicitly presented enrollment token takes precedence over the route-bound
 reserved principal; a bad token never falls back to ambient authority. Unknown,
@@ -3273,6 +3273,10 @@ with a reason; Engram may declare either one. At use time other principals recei
 the uniform `not_found`/`permanent` even with a grant row, without contacting any
 service or showing a prompt. An enrollment token cannot assume Engram's authority.
 A grant for one backup audience does not cover the other.
+
+`cortexkit-engram:backup`, from vault 0.16.0 on, and `cortexkit-engram:restore` are
+reserved in the same way. An older vault skips the unknown entry of a declaration and
+answers `not_found`/`permanent` for the audience, which Engram treats as having no token.
 
 `cortexkit-computer-link` admits only `reserved:callosum`, in the same way
 (`computer_link_audience_reserved`/`permanent`). With this token and a signature of its

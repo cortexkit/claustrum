@@ -13,7 +13,8 @@ use credentials_core::{
     refresh_adapters::HttpTransport,
     store::{
         account_token_audience_admits, AuthEventPrincipal, GrantOperation,
-        ACCOUNT_IDENTITY_AUDIENCE, BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE, RESTORE_AUDIENCE,
+        ACCOUNT_IDENTITY_AUDIENCE, BACKUP_AUDIENCE, BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE,
+        RESTORE_AUDIENCE,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -244,7 +245,7 @@ impl ReadSurface {
         if params.audience == BACKUP_ENABLE_AUDIENCE
             || (matches!(
                 params.audience.as_str(),
-                BACKUP_READ_AUDIENCE | RESTORE_AUDIENCE
+                BACKUP_READ_AUDIENCE | RESTORE_AUDIENCE | BACKUP_AUDIENCE
             ) && !backup_caller_admitted(caller, params))
         {
             return Err(AccountTokenError::new("not_found", ErrorClass::Permanent));

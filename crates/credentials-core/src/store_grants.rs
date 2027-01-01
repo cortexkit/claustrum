@@ -329,10 +329,11 @@ fn scoped_coverage_conn(
 pub const BACKUP_ENABLE_AUDIENCE: &str = "cortexkit-account:backup-enable";
 pub const BACKUP_READ_AUDIENCE: &str = "cortexkit-account:backup-read";
 pub const RESTORE_AUDIENCE: &str = "cortexkit-engram:restore";
+pub const BACKUP_AUDIENCE: &str = "cortexkit-engram:backup";
 pub const COMPUTER_LINK_AUDIENCE: &str = "cortexkit-computer-link";
 
 /// Account-token audiences accepted by both the exchange and declaration parser.
-pub const ACCOUNT_TOKEN_AUDIENCES: [&str; 8] = [
+pub const ACCOUNT_TOKEN_AUDIENCES: [&str; 9] = [
     "cortexkit-runners",
     "cortexkit-account",
     "cortexkit-webhook-relay",
@@ -340,6 +341,7 @@ pub const ACCOUNT_TOKEN_AUDIENCES: [&str; 8] = [
     BACKUP_ENABLE_AUDIENCE,
     BACKUP_READ_AUDIENCE,
     RESTORE_AUDIENCE,
+    BACKUP_AUDIENCE,
     COMPUTER_LINK_AUDIENCE,
 ];
 
@@ -380,6 +382,13 @@ const RESERVED_ACCOUNT_TOKEN_AUDIENCES: &[ReservedAccountTokenAudience] = &[
         module: "engram",
         refusal: || StoreOpError::BackupAudienceReserved,
         declaration_reason: "cortexkit-engram:restore audience is reserved for reserved:engram",
+        lifetime_s: 900,
+    },
+    ReservedAccountTokenAudience {
+        audience: BACKUP_AUDIENCE,
+        module: "engram",
+        refusal: || StoreOpError::BackupAudienceReserved,
+        declaration_reason: "cortexkit-engram:backup audience is reserved for reserved:engram",
         lifetime_s: 900,
     },
     ReservedAccountTokenAudience {

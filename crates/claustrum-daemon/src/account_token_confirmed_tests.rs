@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 const ENABLE: &str = credentials_core::store::BACKUP_ENABLE_AUDIENCE;
 const READ: &str = credentials_core::store::BACKUP_READ_AUDIENCE;
+const BACKUP: &str = credentials_core::store::BACKUP_AUDIENCE;
 const PROFILE: &str = "cortexkit-account";
 const CHANNEL: u16 = 171;
 const EPOCH: u32 = 1;
@@ -547,6 +548,24 @@ async fn backup_enable_token_samples_regenerate_byte_for_byte() {
 }
 
 #[tokio::test]
+async fn the_running_backup_gets_its_token_without_a_question_and_no_other_module_does() {
+    let mut rig = BackupRig::new(vec![ask(BACKUP, 1), redeem(BACKUP, 900, 1)]);
+    rig.grant(BACKUP);
+    let stand = StandIn::attach(&rig.rig.admin, Ok(confirmed()), None);
+    let served = rig.record(Some(&stand), "served", BACKUP, None, None).await;
+    let cached = rig.record(Some(&stand), "cached", BACKUP, None, None).await;
+    assert_eq!(served["reply_utf8"], cached["reply_utf8"]);
+    assert!(rig.audit_rows().is_empty());
+
+    let mut rig = BackupRig::new(vec![]);
+    let stand = StandIn::attach(&rig.rig.admin, Ok(confirmed()), None);
+    rig.bind("ckbus");
+    rig.plant_grant(BACKUP);
+    rig.record(Some(&stand), "other", BACKUP, Some("not_found"), None)
+        .await;
+}
+
+#[tokio::test]
 async fn backup_enable_prompts_and_redeems_for_each_call_even_with_minimum_ttl() {
     let mut steps = through_prompt(Some(ADDRESS));
     steps.push(redeem(ENABLE, 300, 1));
@@ -649,7 +668,7 @@ async fn backup_enable_rechecks_grant_after_prompt_without_redeeming() {
 async fn backup_audiences_refuse_a_phone_route_even_with_an_enrollment_token() {
     let rig = Rig::new(vec![]);
     let (writer, mut replies) = mpsc::channel(1);
-    for audience in [ENABLE, READ] {
+    for audience in [ENABLE, READ, BACKUP] {
         let mut body = request(audience);
         body["params"]["enrollment_token"] = json!("synthetic bearer");
         let frame = Frame::build_with_version(

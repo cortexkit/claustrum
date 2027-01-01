@@ -4878,7 +4878,8 @@ the recomputed hybrid id, and verify under the current binding's
 `fleet_record_ed25519`, not a signing key supplied by the entry. A vault does
 not publish lists to or read lists from a peer whose sync key has not verified.
 An absent entry is `key_missing`, which appears in sync status but does not
-degrade health or count as a refusal. A present entry that fails verification
+degrade health or count as a refusal. So is a peer that hasn't named its
+`fleet_record_ed25519` yet, because the two computers never connected. A present entry that fails verification
 is `key_unverified` and degrades health. These conditions replace one another,
 and a verified key clears both. The vault verifies again when the entry or
 binding changes and seals anew on a verified recipient key change.

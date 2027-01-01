@@ -787,12 +787,18 @@ impl Worker {
                     binding.box_id.clone(),
                 ));
             }
-            let Some(key) = self
-                .hub
-                .entry(SYNC_BUCKET, &format!("{}.key", binding.box_id))
-                .await
-                .map_err(SyncError::from)?
-            else {
+            // A computer names the key that its entries are checked with when it connects for the
+            // first time. Until then nothing is wrong: it can be one that is switched off while
+            // another device adds this computer.
+            let key = match binding.fleet_record_ed25519 {
+                Some(_) => self
+                    .hub
+                    .entry(SYNC_BUCKET, &format!("{}.key", binding.box_id))
+                    .await
+                    .map_err(SyncError::from)?,
+                None => None,
+            };
+            let Some(key) = key else {
                 self.record_key_condition(&binding, SyncTransportCondition::KeyMissing)
                     .await?;
                 continue;
@@ -2013,6 +2019,42 @@ mod tests {
 
     async fn put_entry(fixture: &Lifecycle, key: &str, value: &[u8]) {
         super::put(&fixture.remote, key, value).await.unwrap();
+    }
+
+    /// Another device added this computer, and that one is switched off: the hub has its entries,
+    /// but it never connected, so nothing can check them yet.
+    #[tokio::test]
+    async fn a_computer_that_never_connected_is_waited_for_quietly() {
+        use credentials_core::store::SyncStatus;
+
+        let dir = TestTempDir::new("hub-sync-never-connected");
+        let mut fixture = Lifecycle::new(&dir).await;
+        fixture.create("opaque:queued");
+        let key = fleet_public(&fixture.b_pem);
+        let report = || {
+            let master = MasterKey::from_bytes([31; 32]);
+            let status = SyncStatus::read(&dir.join("a/store.db"), &master).unwrap();
+            let peer = status.peers.into_iter().find(|peer| peer.fingerprint == FP);
+            (status.health, peer.unwrap().conditions)
+        };
+        let listed = roster(true, "pair");
+        let unknown = HubBindings::join(
+            A,
+            &listed,
+            &json!({"peers":[{"fingerprint":FP,"class":"computer","pairing_id":"pair","machine_id":B}]}),
+        )
+        .unwrap();
+        fixture.bindings.send_replace(Some(unknown));
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(report(), ("ok", vec!["key_missing".into()]));
+        assert!(!fixture.worker.store.sync_degraded().unwrap());
+        assert!(fixture.outgoing().await.is_none());
+
+        // It connects, and the sync starts.
+        fixture.bindings.send_replace(Some(binding(&listed, "pair", &key)));
+        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(report(), ("ok", vec![]));
+        assert!(fixture.outgoing().await.is_some());
     }
 
     #[tokio::test]

@@ -7276,7 +7276,7 @@ fn chat_bot_key_group_appears_in_cli_list_status_and_categories() {
         "--id",
         id,
         "--payload-file",
-        &payload_file(r#"{"bot_token":"fixture"}"#),
+        &payload_file(&format!("000000:{}", "_".repeat(30))),
     ]);
     assert!(
         put.status.success(),

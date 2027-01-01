@@ -136,18 +136,20 @@ fn decode_fields(plaintext: &[u8]) -> Result<Map<String, Value>, Value> {
     }
 }
 
-fn single_key(mut fields: Map<String, Value>) -> Result<Vec<u8>, Value> {
+fn single_key(provider: &ApiKeyProvider, mut fields: Map<String, Value>) -> Result<Vec<u8>, Value> {
     if fields.len() != 1 || !fields.contains_key("key") {
         return Err(permanent("invalid_fields"));
     }
     let Some(Value::String(key)) = fields.remove("key") else {
         return Err(invalid_field("key"));
     };
-    let trimmed = key.trim();
-    if trimmed.is_empty() {
+    let key = provider
+        .key_for_storage(&key)
+        .map_err(|_| invalid_field("key"))?;
+    if key.is_empty() {
         return Err(invalid_field("key"));
     }
-    Ok(trimmed.as_bytes().to_vec())
+    Ok(key.as_bytes().to_vec())
 }
 
 impl KeyProvider {
@@ -167,11 +169,11 @@ impl KeyProvider {
                 prepare_token_key_fields(row, fields)?,
                 None,
             )),
-            Self::Static(_) => {
+            Self::Static(row) => {
                 let record = VaultRecord::new_static(
                     CredentialKind::ApiKey,
                     "api_key",
-                    single_key(fields)?,
+                    single_key(row, fields)?,
                     None,
                 );
                 // This is a local format check, not a provider probe inside the writer.
@@ -326,6 +328,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn did_phone_deposit_stores_the_basic_pair_encoded() {
+        let provider = KeyProvider::Static(
+            crate::catalog::PROVIDER_CATALOG
+                .api_key_provider("d-id")
+                .unwrap(),
+        );
+        let record = provider.record(br#"{"key":"  example:fixture  "}"#).unwrap();
+        assert!(record.payload.expose() == b"ZXhhbXBsZTpmaXh0dXJl");
+        assert_eq!(
+            provider.record(br#"{"key":"example:"}"#).err(),
+            Some(invalid_field("key"))
+        );
+    }
+
+    #[test]
     fn media_phone_deposit_uses_the_recorded_choice() {
         use crate::settings::{MediaKeysForNewKeys, SafetySettings};
         use crate::store::sync_local::tests::{count, item_meta, item_value, stop_audit};
@@ -453,7 +470,10 @@ mod tests {
             .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect::<Vec<_>>();
-        let key = single_key(decode_fields(&plaintext).unwrap()).unwrap();
+        let openai = crate::catalog::PROVIDER_CATALOG
+            .api_key_provider("openai")
+            .unwrap();
+        let key = single_key(openai, decode_fields(&plaintext).unwrap()).unwrap();
         assert!(key == b"<key>");
     }
 }

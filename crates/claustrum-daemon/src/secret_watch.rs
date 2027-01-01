@@ -1,4 +1,4 @@
-//! A held invalidation stream for the trusted desktop's Secrets page.
+//! `secret.watch`: tells the trusted desktop's open Secrets page when to read it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -203,7 +203,7 @@ impl LastUseNotices {
             self.deferred_until = self.allowed_at.filter(|end| *end > Instant::now());
         }
         if let Some(end) = self.deferred_until {
-            // Further repeat releases coalesce here instead of starting more reads.
+            // Uses of a key until then count as one, and start no reads of their own.
             tokio::time::sleep_until(end).await;
             self.deferred_until = None;
         }

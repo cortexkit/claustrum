@@ -278,8 +278,9 @@ impl EncryptedStore {
     }
 
     /// Only the relay worker uses this writer. The source determines the storage name.
-    /// Older vaults do not recognize that name, so set the this-computer-only mark in the
-    /// same transaction to keep their key sync from publishing the secret after a rollback.
+    /// A vault from before these keys doesn't know that name, and somebody can go back to it
+    /// with `ck upgrade --undo`. The this-computer-only mark, set in the same transaction,
+    /// keeps its key sync from sending the secret to other computers.
     pub fn relay_write_own(
         &self,
         source: RelaySource,
@@ -289,8 +290,8 @@ impl EncryptedStore {
         self.relay_commit_own(source, expected, payload, None)
     }
 
-    /// Record the child and spend the local journal in the same commit, so recovery
-    /// cannot revoke a credential after its secret was successfully stored.
+    /// Store the new credential and clear the note about its request in the same commit, so
+    /// the next look cannot take it for a lost one and revoke it.
     pub fn relay_finish_mint(
         &self,
         source: RelaySource,

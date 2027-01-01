@@ -236,7 +236,8 @@ impl LocalCall<'_> {
     }
 }
 
-/// Subscribe before admission and retry on a write so a catch-up cannot pass unnoticed.
+/// The caller subscribes before it asks the store, so a pause that ends meanwhile still
+/// wakes this wait.
 /// The deadline belongs to the pause, not the call, so any retry has the same deadline.
 async fn wait_for_fleet(writes: &mut watch::Receiver<()>, until: Instant) {
     tokio::select! {

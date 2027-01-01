@@ -163,7 +163,7 @@ pub(super) fn decide<'a>(input: &Look<'a>) -> Decision<'a> {
     if status.credentials.is_empty() && input.intent == Intent::Background {
         return Decision::Stop(Reason::Waiting);
     }
-    // A manually copied alias still belongs to the shared retirement rule.
+    // If the same credential is also the shared one, `shared_decision` says when it ends.
     let distinct = own_live.filter(|row| {
         !input
             .shared

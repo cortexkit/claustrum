@@ -401,11 +401,19 @@ fn declared_grants_vectors() -> serde_json::Value {
         .take(4)
         .map(|(shape, template)| json!({"shape":shape,"template":template}))
         .collect();
-    let category_names: Vec<_> = DECLARED_GRANT_CATEGORY_NAMES
-        .iter()
-        .map(|(category, plain_name)| json!({"category":category,"plain_name":plain_name}))
+    // Versions before 3.3 predate chat bots.
+    let category_names: Vec<_> = category_names()
+        .into_iter()
+        .filter(|row| row["category"] != "chat-bot")
         .collect();
     json!({"version":3,"templates":templates,"category_names":category_names,"cases":cases})
+}
+
+fn category_names() -> Vec<serde_json::Value> {
+    DECLARED_GRANT_CATEGORY_NAMES
+        .iter()
+        .map(|(category, plain_name)| json!({"category":category,"plain_name":plain_name}))
+        .collect()
 }
 
 fn declared_grants_v3_1_vectors() -> serde_json::Value {
@@ -485,24 +493,47 @@ fn declared_grants_v3_2_vectors() -> serde_json::Value {
     emitted
 }
 
-#[test]
-fn declared_grants_v3_2_vectors_add_the_relay_sign_ins() {
+fn declared_grants_v3_3_vectors() -> serde_json::Value {
+    let mut emitted = declared_grants_v3_2_vectors();
+    emitted["version"] = json!(3.3);
+    emitted["category_names"] = json!(category_names());
+    let bots = json!({"v":1,"grants":[{"category":"chat-bot","operation":"read"}]});
+    let cases = emitted["cases"].as_array_mut().unwrap();
+    cases.push(declared_grant_case("chat-bot-tokens", "wernicke", bots));
+    emitted
+}
+
+fn check_pinned(version: &str, vectors: &serde_json::Value) {
     use sha2::{Digest, Sha256};
 
-    let bytes = serde_json::to_vec_pretty(&declared_grants_v3_2_vectors()).unwrap();
+    let name = format!("declared-grants-v{version}.json");
+    let bytes = serde_json::to_vec_pretty(vectors).unwrap();
     let pinned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/declared-grants-v3.2.json");
-    let sums_path = pinned.with_file_name("declared-grants-v3.2.SHA256SUMS");
-    let sums = format!("{:x}  declared-grants-v3.2.json\n", Sha256::digest(&bytes));
+        .join("tests/vectors")
+        .join(&name);
+    let sums_path = pinned.with_file_name(format!("declared-grants-v{version}.SHA256SUMS"));
+    let sums = format!("{:x}  {name}\n", Sha256::digest(&bytes));
     if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
         std::fs::write(&pinned, bytes).unwrap();
         std::fs::write(&sums_path, &sums).unwrap();
-        println!("emitted declared-grant v3.2 cases including the relay sign-ins");
+        println!("emitted {name}");
     } else {
-        let expected = std::fs::read(&pinned).expect("pinned declared-grant v3.2 vectors");
-        assert_eq!(bytes, expected, "declared-grant v3.2 vectors changed");
+        assert!(
+            bytes == std::fs::read(&pinned).unwrap(),
+            "{name} has changed"
+        );
         assert_eq!(std::fs::read_to_string(&sums_path).unwrap(), sums);
     }
+}
+
+#[test]
+fn declared_grants_v3_2_vectors_add_the_relay_sign_ins() {
+    check_pinned("3.2", &declared_grants_v3_2_vectors());
+}
+
+#[test]
+fn declared_grants_v3_3_vectors_add_chat_bots() {
+    check_pinned("3.3", &declared_grants_v3_3_vectors());
 }
 
 /// Key sync brings the relay's records to computers where nobody gave a hand grant.

@@ -891,7 +891,7 @@ reference, and after the reference is removed.
 
 #### Approval wording
 
-The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v3.2.json` and its companion `declared-grants-v3.2.SHA256SUMS`. The published v1, v2, v3 and v3.1 samples remain byte-identical. V1's parser cases and legacy approval wording are still checked against live code; v2 and v3 are checked against their published checksums. Regenerate v3.2 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v3_2_vectors_add_the_relay_sign_ins`.
+The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v3.3.json` and its companion `declared-grants-v3.3.SHA256SUMS`. The published v1, v2, v3, v3.1 and v3.2 samples remain byte-identical. V1's parser cases and legacy approval wording are still checked against live code; v2 and v3 are checked against their published checksums. Regenerate v3.3 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v3_3_vectors_add_chat_bots`.
 
 The following is **the vault's approval text** for desktop daemon-approval screens.
 Substitute the category's plain name from the table below and the literal audience;

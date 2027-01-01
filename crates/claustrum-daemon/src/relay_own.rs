@@ -10,6 +10,9 @@ use credentials_core::{
 use std::{io::ErrorKind, path::Path};
 use tokio::sync::Notify;
 
+#[path = "relay_own_decision.rs"]
+mod decision;
+
 #[derive(Default)]
 pub(crate) struct RelayKeys {
     pub(crate) wake: Notify,

@@ -18,7 +18,6 @@ use crate::admin_surface::AdminSurface;
 use crate::federation::secret_grant_states::{
     matches_status_request, GrantStateAsker, GrantStateCache, GrantStateClock, ShownPairings,
 };
-use crate::federation::RouteCaller;
 use crate::read_surface::{ReadError, ReadSurface};
 use crate::secret_phone::{limit_shown_grants, SecretPage};
 use crate::ModuleError;
@@ -43,10 +42,6 @@ fn admitted(admin: &AdminSurface, header: EnvelopeHeader) -> bool {
     admin
         .capture_operator_bind(header.channel, header.epoch)
         .is_some()
-        && matches!(
-            admin.route_caller(header.channel),
-            RouteCaller::Principal(_)
-        )
 }
 
 pub(crate) async fn admit(

@@ -236,6 +236,37 @@ async fn secret_watch_publishes_one_hundred_uses_in_two_notices_ten_seconds_apar
     );
 }
 
+/// A use can also be seen first by a read that something else on the vault started.
+#[tokio::test(start_paused = true)]
+async fn secret_watch_holds_a_use_back_when_an_unrelated_write_finds_it() {
+    let rig = Rig::new();
+    rig.grant(60_000);
+    let mut stream = rig.open().await;
+    notice(&mut stream, 1).await;
+    let now = rig.now.load(Ordering::SeqCst);
+    rig.store.secret_use_last_use(GRANT, now);
+    let first = notice(&mut stream, 2).await;
+    let window = Instant::now();
+    rig.db()
+        .execute(
+            "UPDATE secret_grants SET last_use_ms=?1 WHERE grant_id=?2",
+            rusqlite::params![now + 1, GRANT],
+        )
+        .unwrap();
+    let mut completed = rig.surface.watches.completed.subscribe();
+    let reads = *completed.borrow_and_update();
+    rig.store.signal_clock_change();
+    completed.wait_for(|count| *count > reads).await.unwrap();
+    tokio::task::yield_now().await;
+    assert!(
+        matches!(stream.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        "a use alone went out before its ten seconds"
+    );
+    let second = notice(&mut stream, 3).await;
+    assert_eq!(window.elapsed(), LAST_USE_NOTICE_MIN_INTERVAL);
+    assert_ne!(first["version"], second["version"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn secret_watch_ignores_noop_changes_and_idle_never_writes_or_recomputes() {
     let rig = Rig::new();
@@ -541,6 +572,8 @@ const REVOKE: &str = "00000000000000000000000000000030";
 struct Relay {
     attempt: AtomicUsize,
     mode: AtomicUsize,
+    /// What the other computer itself answers about its permissions, and after how long.
+    direct: Mutex<Option<(&'static str, Duration)>>,
 }
 
 impl GrantStateAsker for Relay {
@@ -555,8 +588,24 @@ impl GrantStateAsker for Relay {
         Box::pin(async { Some(BTreeMap::from([(PEER.to_owned(), PEER.to_owned())])) })
     }
 
-    fn ask(&self, _: String, _: Value) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
-        Box::pin(async { None })
+    fn ask(
+        &self,
+        _: String,
+        request: Value,
+    ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
+        let direct = *self.direct.lock().unwrap();
+        Box::pin(async move {
+            let (state, delay) = direct?;
+            tokio::time::sleep(delay).await;
+            let states: Vec<_> = request["params"]["records"]
+                .as_array()?
+                .iter()
+                .map(|record| {
+                    json!({"grant_id":record["grant_id"],"record_digest":record["record_digest"],"state":state})
+                })
+                .collect();
+            Some(json!({ "states": states }))
+        })
     }
 
     fn relay_catalog(&self, _: Duration) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
@@ -665,6 +714,64 @@ async fn secret_watch_shares_relay_rechecks_and_keeps_status_on_timeout() {
         !completed.has_changed().unwrap(),
         "finished removals kept the timer armed"
     );
+}
+
+fn rig_with_a_permission_elsewhere(direct: (&'static str, Duration)) -> (Rig, Arc<Relay>) {
+    let rig = Rig::new();
+    seed::switched(&rig.store, FLEET, true);
+    let scope = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: None,
+        location: "header:X-Api-Key".into(),
+    };
+    seed::keep_inert_copy(
+        &rig.store,
+        FLEET,
+        seed::agent_grant_input(
+            CHECKED_ONE,
+            PEER,
+            NAME,
+            &scope,
+            "fixture-agent",
+            false,
+            None,
+        ),
+        1,
+    );
+    let relay = Arc::new(Relay::default());
+    *relay.direct.lock().unwrap() = Some(direct);
+    rig.admin.attach_grant_state_test_asker(relay.clone());
+    (rig, relay)
+}
+
+#[tokio::test(start_paused = true)]
+async fn secret_watch_notices_another_computers_answer_that_came_late() {
+    let late = Duration::from_secs(5);
+    let (rig, _relay) = rig_with_a_permission_elsewhere(("live", late));
+    let writes = rig.store.subscribe_writes();
+    let mut stream = rig.open().await;
+    let before = notice(&mut stream, 1).await;
+    let after = notice(&mut stream, 2).await;
+    assert_ne!(before["version"], after["version"]);
+    assert!(!writes.has_changed().unwrap(), "only the answer woke it");
+}
+
+#[tokio::test(start_paused = true)]
+async fn secret_watch_asks_another_computer_again_when_its_answer_is_old() {
+    let (rig, relay) = rig_with_a_permission_elsewhere(("live", Duration::ZERO));
+    let mut stream = rig.open().await;
+    let before = notice(&mut stream, 1).await;
+    *relay.direct.lock().unwrap() = Some(("held", Duration::ZERO));
+    rig.now.fetch_add(GRANT_STATE_FRESH_MS, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_millis(GRANT_STATE_FRESH_MS as u64)).await;
+    assert!(matches!(
+        stream.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    rig.now.fetch_add(1, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let after = notice(&mut stream, 2).await;
+    assert_ne!(before["version"], after["version"]);
 }
 
 #[tokio::test(start_paused = true)]

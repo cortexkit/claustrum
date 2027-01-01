@@ -1399,6 +1399,7 @@ mod connectors_contract {
                 | "permissions.revoke"
                 | "connectors.list"
                 | "connectors.watch"
+                | crate::secret_watch::OP
                 | OP_ADMIN_CHALLENGE
                 | OP_ADMIN_OP
                 // The trusted desktop is admitted by the daemon's signed-app stamp, not a grant.

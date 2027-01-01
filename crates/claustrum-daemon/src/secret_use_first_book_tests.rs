@@ -381,7 +381,14 @@ fn secret_use_retries_a_paused_fleet_release_after_the_first_book() {
             );
             assert!(store.test_answer_fleet_catch_up(FLEET, 10).unwrap());
             assert!(!store.fleet_guard_waiting_for_first_book());
+            let caught_up = tokio::time::Instant::now();
             let reply = body(route.await.unwrap());
+            // The clock is paused: it moves only if nothing but a timer could wake the call.
+            assert_eq!(
+                caught_up.elapsed(),
+                Duration::ZERO,
+                "the end of the pause wakes the call, not the end of its ten seconds"
+            );
             assert_eq!(
                 reply["status"], "released",
                 "expected the retried use, got {reply}"

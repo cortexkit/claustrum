@@ -127,7 +127,7 @@ pub(crate) fn start(
     fleet_recovery: Arc<hub_recovery_key::FleetRecovery>,
     sync_outgoing: Arc<sync_status::OutgoingObservations>,
 ) -> [AbortOnDrop; 2] {
-    start_observing(store, outbound, hub, fleet_recovery, sync_outgoing, None)
+    start_observing(store, outbound, hub, fleet_recovery, sync_outgoing, None).0
 }
 
 pub(crate) fn start_observing(
@@ -137,9 +137,13 @@ pub(crate) fn start_observing(
     fleet_recovery: Arc<hub_recovery_key::FleetRecovery>,
     sync_outgoing: Arc<sync_status::OutgoingObservations>,
     transfer: Option<Arc<crate::recovery_transfer::PeerEvidence>>,
-) -> [AbortOnDrop; 2] {
+) -> (
+    [AbortOnDrop; 2],
+    watch::Receiver<Option<Arc<sharing::VaultSharingSnapshot>>>,
+) {
     // Pairing reconciliation serves paths that don't use the hub, so start it immediately.
     let (pairings_tx, pairings_rx) = watch::channel(None);
+    let relay_pairings = pairings_rx.clone();
     fleet_recovery.observe_lock_pairings(pairings_rx.clone());
     let sharing = tokio::spawn(sharing::run_observing(
         Arc::clone(&store),
@@ -199,7 +203,7 @@ pub(crate) fn start_observing(
             ),
         );
     });
-    [AbortOnDrop(sharing), AbortOnDrop(tasks)]
+    ([AbortOnDrop(sharing), AbortOnDrop(tasks)], relay_pairings)
 }
 
 #[cfg(test)]

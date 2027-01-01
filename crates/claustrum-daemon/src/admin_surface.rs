@@ -166,7 +166,7 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
     }
     op.check_store_mode().map_err(AdminApplyError::Store)?;
     op.charge_allowance().map_err(AdminApplyError::Store)?;
-    op.check_github_app_companion()
+    op.check_managed_credential()
         .map_err(AdminApplyError::Store)
 }
 
@@ -511,6 +511,7 @@ pub struct AdminSurface {
     /// shorten it.
     federation_budget: Duration,
     github_apps: github_app_admin::GitHubAppAdmin,
+    relay_keys: OnceLock<Arc<crate::relay_own::RelayKeys>>,
     github_app_approvals: github_app_approval::AppApprovals,
     phone_requests: OnceLock<Arc<dyn PhoneRecoveryAdmin>>,
     login_data_dir: Option<std::path::PathBuf>,
@@ -926,6 +927,7 @@ impl AdminSurface {
             plan_finished: OnceLock::new(),
             federation_budget: crate::federation::ADMIN_OP_BUDGET,
             github_apps: github_app_admin::GitHubAppAdmin::default(),
+            relay_keys: OnceLock::new(),
             github_app_approvals: Default::default(),
             phone_requests: OnceLock::new(),
             login_data_dir: None,
@@ -1428,6 +1430,10 @@ impl AdminSurface {
     /// first call takes effect; returns whether this one did.
     pub fn attach_remote_reader(&self, reader: Arc<crate::federation::RemoteReader>) -> bool {
         self.remote.set(reader).is_ok()
+    }
+
+    pub(crate) fn attach_relay_keys(&self, keys: Arc<crate::relay_own::RelayKeys>) {
+        let _ = self.relay_keys.set(keys);
     }
 
     pub fn attach_phone_requests(&self, requests: Arc<dyn PhoneRecoveryAdmin>) -> bool {
@@ -2537,6 +2543,13 @@ impl AdminSurface {
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
                     self.github_apps.relay_slot_open(&self.engine).await
                 }
+                AdminOpBody::RelayKey(args) => match self.relay_keys.get() {
+                    Some(keys) => match keys.command(&self.engine, args).await {
+                        Some(value) => AdminOutcome::Ok(value),
+                        None => no_daemon_admin_path(&AdminOpBody::RelayKey(args)),
+                    },
+                    None => no_daemon_admin_path(&AdminOpBody::RelayKey(args)),
+                },
                 AdminOpBody::GitHubAppCreateComplete {
                     code, agent, slot, ..
                 } => {
@@ -2987,6 +3000,9 @@ impl AdminSurface {
                 home,
                 ..
             } => {
+                if credentials_core::store::is_relay_own_id(&credential_id) {
+                    return refused("not_found", "permanent", None);
+                }
                 if !valid_member_id(&home) {
                     return store_err(StoreOpError::InvalidMemberId);
                 }
@@ -3516,6 +3532,7 @@ pub(crate) fn store_err(e: StoreOpError) -> AdminOutcome {
             | StoreOpError::SecretHomeNotEmpty { .. }
             | StoreOpError::PolicyRootProtected
             | StoreOpError::GitHubAppCompanionProtected
+            | StoreOpError::RelayOwnKeyProtected(_)
             | StoreOpError::PolicyRootAbsent
             | StoreOpError::SigningKeyNotFound
             | StoreOpError::NotSigningKey

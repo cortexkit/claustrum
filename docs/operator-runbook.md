@@ -982,6 +982,37 @@ never writes or refreshes tokens. It opens the store read-only without a lease, 
 the daemon can keep running. The check needs the operator master key and network
 access to GitHub.
 
+### A computer's own key for GitHub events
+
+When Service Connections asks for its own GitHub relay key, the vault makes one on
+this computer. It does not copy that key to other computers or include it in a
+portable restore. Removing this computer from the account ends its own key.
+
+Normally, use `ck account relay connect`, `disconnect` and `reconnect` to manage the
+source. After disconnecting `github-apps`, use `reconnect`; registering an existing
+App again doesn't turn it back on. `ck auth list` can still show relay entries while
+the source is off, but Service Connections can't read them until it is on again.
+
+For support, use `ck auth relay-key <source> ensure|replace|status [--json]` on the
+running vault, with source `github` or `github-apps`. `ensure` asks the vault to look
+and make its own key if needed. `replace` also ends its previous own key. `status`
+reads what the vault already knows and makes no network call. A look waits at most
+60 seconds and never asks for approval or prints the key. JSON output is one line;
+it includes `credential_id` only for `own`, and `reason` only when there is no good
+own key and the source is not off. `shared` says whether the vault has a shared key
+for the current account.
+
+| Exit | State or reason |
+| --- | --- |
+| `0` | `own`, `off` |
+| `4` | `waiting`, `unreachable`, `limit` |
+| `1` | `no_account`, `not_declared`, `not_connected`, `refused` |
+
+The shared key remains while any active computer has no key of its own. Once each
+has one, the vault waits 14 days from the newest own key to leave time for an undo.
+It doesn't wait if a computer was removed after the shared key was issued. An older
+or offline computer can keep a shared key in use until it is updated or removed.
+
 ### GitHub bots on a new computer
 
 Each Fonso can have its own GitHub bot. A new computer signs nothing for it. You

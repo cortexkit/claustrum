@@ -983,6 +983,7 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
         "logout" => cmd_logout(&global, &args),
         "remove" => cmd_remove(&global, &args),
         "status" => cmd_status(&global, &args),
+        "relay-key" => cli_support::relay_key_cli::cmd(&global, &args),
         "sync" => cli_support::sync_cli::cmd(&global, &args, &options),
         "rotate-master-key" => cmd_rotate_master_key(&global),
         "mint-handle" => cmd_mint_handle(&global, &args),
@@ -1175,7 +1176,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         ],
         "transfer" => &["--replace"],
         "move" => &["--all", "--cancel", "--drop-handles", "--json"],
-        "list" | "status" => &["--json"],
+        "list" | "status" | "relay-key" => &["--json"],
         "verify-audit" => &["--store"],
         "grants" => &["--declared"],
         "provider-report" => &["--missing"],
@@ -1299,13 +1300,17 @@ fn append_subcommand(path: &mut String, word: &str) -> bool {
 }
 
 fn check_verb(verb: &str) -> Result<(), CliError> {
-    let listed = USAGE_SHORT
-        .split_once("\nverbs:\n")
-        .expect("usage includes a verb table")
-        .1
-        .lines()
-        .take_while(|line| !line.is_empty())
-        .any(|line| line.split_whitespace().next() == Some(verb));
+    let listed = ["\nverbs:\n", "\nsupport verbs:\n"]
+        .into_iter()
+        .any(|heading| {
+            USAGE_SHORT
+                .split_once(heading)
+                .expect("usage includes both verb tables")
+                .1
+                .lines()
+                .take_while(|line| !line.is_empty())
+                .any(|line| line.split_whitespace().next() == Some(verb))
+        });
     if listed || verb == "help" {
         Ok(())
     } else {
@@ -1450,6 +1455,7 @@ fn scan_verb_args(
             }
             let allows_operand = match path.as_str() {
                 "set-providers" => true,
+                "relay-key" => true,
                 "set-identity" | "set-category" => args.is_empty(),
                 "transfer accept" | "transfer reject" | "federation self" | "ssh-key allow"
                 | "ssh-key deny" | "secret home set" => !positional,
@@ -1493,6 +1499,7 @@ fn scan_verb_args(
     if !help_command {
         match command.as_str() {
             "module-secret" => module_secret_cli::guard_args(&args)?,
+            "relay-key" => cli_support::relay_key_cli::guard_args(&args)?,
             "ssh-key" => {
                 parse_ssh_key_op(&args)?;
             }
@@ -1625,6 +1632,9 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        unlock              open a vault with its password after a restart (Linux)\n\
        key                 show where the vault keeps its key, or set its password\n\
      \n\
+     support verbs:\n\
+       relay-key           check or replace this computer's GitHub relay key\n\
+     \n\
      See login, put and import help for when new keys ask about voice and media.\n\
      \n\
      GLOBAL FLAGS\n\
@@ -1701,6 +1711,7 @@ fn help_verb(verb: &str) -> String {
         return keys_cli::policy_root_help(verb).to_string();
     }
     let body = match verb {
+        "relay-key" => cli_support::relay_key_cli::HELP,
         "ssh-key" => {
             "ck auth ssh-key <allow|deny> [flags]\n\
              ck auth ssh-key allow <id> --target [user@]host[:port]...\n\

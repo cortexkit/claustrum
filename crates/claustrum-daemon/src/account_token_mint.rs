@@ -106,9 +106,9 @@ pub(crate) struct VerifiedMachineKey {
     pub(crate) account: String,
     #[allow(dead_code)] // Only the daemon's confirmed exchange uses the label.
     pub(crate) label: String,
-    credential_id: String,
-    key_id: String,
-    pem: credentials_core::secret::Secret<Vec<u8>>,
+    pub(crate) credential_id: String,
+    pub(crate) key_id: String,
+    pub(crate) pem: credentials_core::secret::Secret<Vec<u8>>,
 }
 
 pub(crate) struct Candidate {

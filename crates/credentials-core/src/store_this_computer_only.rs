@@ -306,7 +306,7 @@ impl EncryptedStore {
         Ok(Ok(()))
     }
 
-    fn mark_written_credential_tx(
+    pub(super) fn mark_written_credential_tx(
         &self,
         tx: &Transaction<'_>,
         id: &str,
@@ -405,6 +405,7 @@ impl EncryptedStore {
         actor: &str,
         approval: admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
+        check_relay_own_mutation(id)?;
         self.fenced_write_or_refuse(|tx| {
             let old = match name_target(tx, &self.key, SyncName::Credential(id), row)? {
                 Ok(old) => old,

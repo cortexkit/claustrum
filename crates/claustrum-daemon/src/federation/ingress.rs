@@ -1015,6 +1015,9 @@ fn remote_read_grant_covers(
     pairing_id: &str,
     credential_id: &str,
 ) -> Result<bool, StoreOpError> {
+    if credentials_core::store::is_relay_own_id(credential_id) {
+        return Ok(false);
+    }
     let current: Vec<_> = grants
         .iter()
         .filter(|grant| {
@@ -1060,7 +1063,9 @@ impl RemoteWatchProjection {
             rows: candidates
                 .into_iter()
                 .filter_map(|candidate| {
-                    if is_vault_transfer_id(&candidate.credential_id) || !candidate.is_refreshable()
+                    if is_vault_transfer_id(&candidate.credential_id)
+                        || credentials_core::store::is_relay_own_id(&candidate.credential_id)
+                        || !candidate.is_refreshable()
                     {
                         return None;
                     }

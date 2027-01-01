@@ -354,6 +354,18 @@ pub trait HttpTransport: Send + Sync {
             .map(|response| BoundedHttpResponse::from_response(response, max))
     }
 
+    /// Send a DELETE with headers but no body, and preserve the status on overflow.
+    async fn delete_bounded(
+        &self,
+        _url: &str,
+        _headers: &[(&str, &str)],
+        _max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        Err(RefreshError::Transport(
+            "HTTP DELETE is unsupported by this transport".into(),
+        ))
+    }
+
     /// Fetch OAuth discovery metadata or send the initial, unauthenticated MCP probe.
     /// A redirect must be returned to the caller, not followed by the transport.
     async fn oauth_discovery(

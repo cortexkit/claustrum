@@ -326,6 +326,7 @@ fn every_admin_variant_matches_the_widening_table() {
         (WideningClass::Never, "secret_switch_dry_run secret_switch_status secret_switch_start"),
         (WideningClass::Never, "sync_resolve sync_clear_condition"),
         (WideningClass::Never, "secret_edit"),
+        (WideningClass::Never, "relay_key"),
         (WideningClass::Never, "set_this_computer_only"),
     ];
     let mut tested = BTreeSet::new();
@@ -360,6 +361,7 @@ fn every_admin_variant_matches_the_widening_table() {
                     fields = json!({"v": 2, "grant_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV"});
                 }
                 "secret_switch_status" => fields = json!({"v": 2}),
+                "relay_key" => fields = json!({"source":"github","action":"status"}),
                 "secret_switch_dry_run" | "secret_switch_start" => {
                     fields = json!({"v": 2, "confirmed_readers": []});
                 }

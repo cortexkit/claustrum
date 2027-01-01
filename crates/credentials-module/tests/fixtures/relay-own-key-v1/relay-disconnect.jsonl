@@ -1,0 +1,8 @@
+{"name":"disconnect","request":{"method":"POST","path":"/v1/relay/github/disconnect"},"status":200,"body":"{\"disconnected\":true}"}
+{"name":"status-disconnected","request":{"method":"GET","path":"/v1/relay/github/status"},"status":200,"body":"{\"source\":\"github\",\"credentials\":[],\"installations\":[],\"consumer\":{\"connected\":false,\"connected_at\":null,\"last_close\":null},\"disconnected\":true}"}
+{"name":"disconnect-repeated","request":{"method":"POST","path":"/v1/relay/github/disconnect"},"status":200,"body":"{\"disconnected\":true}"}
+{"name":"reconnect","request":{"method":"POST","path":"/v1/relay/github/reconnect"},"status":200,"body":"{\"disconnected\":false}"}
+{"name":"status-reconnected","request":{"method":"GET","path":"/v1/relay/github/status"},"status":200,"body":"{\"source\":\"github\",\"credentials\":[],\"installations\":[],\"consumer\":{\"connected\":false,\"connected_at\":null,\"last_close\":null}}"}
+{"name":"apps-disconnect","request":{"method":"POST","path":"/v1/relay/github-apps/disconnect"},"status":200,"body":"{\"disconnected\":true}"}
+{"name":"apps-status-disconnected","request":{"method":"GET","path":"/v1/relay/github-apps/status"},"status":200,"body":"{\"source\":\"github-apps\",\"credentials\":[],\"installations\":[],\"consumer\":{\"connected\":false,\"connected_at\":null,\"last_close\":null},\"disconnected\":true,\"slots\":[]}"}
+{"name":"mint-disconnected","request":{"method":"POST","path":"/v1/relay/github/credentials"},"status":409,"body":"{\"error\":\"source_disconnected\"}"}

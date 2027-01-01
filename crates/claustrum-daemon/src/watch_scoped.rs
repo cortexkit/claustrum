@@ -6,12 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use subc_protocol::{Flags, Frame, FrameType, Priority};
 use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 
-use crate::read_surface::{ErrorBody, ListScopedParams, ReadError, ReadSurface};
+use crate::read_surface::{
+    project_scoped_inventory, push_string, push_u32, transfer_key_fenced, ErrorBody,
+    ListScopedParams, ReadError, ReadSurface, TransferKeyAccess, TransferKeyUse,
+};
 use crate::{send, wrap_result, ModuleError};
 
 /// How many watches may be open at the same time in the whole vault. A refused program takes
@@ -28,6 +32,60 @@ pub(crate) const MAX_WATCHES: usize = 512;
 const MAX_SNAPSHOTS: usize = 64;
 const COALESCE: Duration = Duration::from_millis(250);
 const MAX_SNAPSHOT_RETRY_SECONDS: u64 = 30;
+
+impl ReadSurface {
+    #[cfg(test)]
+    pub(crate) fn watch_scoped(
+        &self,
+        caller: &crate::federation::ingress::ScopedCaller,
+        params: &ListScopedParams,
+    ) -> Result<(String, String), ReadError> {
+        self.watch_scoped_with_expiry(caller, params)
+            .map(|(view, keys, _)| (view, keys))
+    }
+
+    pub(crate) fn watch_scoped_with_expiry(
+        &self,
+        caller: &crate::federation::ingress::ScopedCaller,
+        params: &ListScopedParams,
+    ) -> Result<(String, String, Option<u64>), ReadError> {
+        let (kind, mut snapshot) = self.scoped_inventory(caller, params, true)?;
+        let rows_access = TransferKeyAccess::Scoped {
+            kind,
+            id: &snapshot.principal_id,
+            usage: TransferKeyUse::Ordinary,
+        };
+        let keys_access = TransferKeyAccess::Scoped {
+            kind,
+            id: &snapshot.principal_id,
+            usage: TransferKeyUse::AnnounceVersion,
+        };
+        // The transfer key stays out of the view, but callosum watches its version
+        // so it can publish the replacement public key.
+        snapshot
+            .list
+            .rows
+            .retain(|row| !transfer_key_fenced(&row.id, rows_access));
+        let mut keys = std::mem::take(&mut snapshot.key_versions);
+        keys.retain(|(id, _)| !transfer_key_fenced(id, keys_access));
+        let (result, next_expiry) =
+            project_scoped_inventory(snapshot, self.watches.charge_basis_now());
+        keys.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        let mut input = b"claustrum.watch_scoped.keys.v1".to_vec();
+        input.push(1);
+        push_u32(&mut input, keys.len());
+        for (id, version) in keys {
+            push_string(&mut input, &id);
+            input.extend_from_slice(&version.to_be_bytes());
+        }
+        let digest = ring::digest::digest(&ring::digest::SHA256, &input);
+        Ok((
+            result.view,
+            base64::engine::general_purpose::STANDARD.encode(digest.as_ref()),
+            next_expiry,
+        ))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Stop {

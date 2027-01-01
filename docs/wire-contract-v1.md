@@ -699,6 +699,7 @@ get no declared grants. `origin` is recorded but does not gate admission.
 | `{"audience":"<audience>","operation":"account_token"}` | `account_token` |
 | `{"exact":"opaque:cortexkit-github","operation":"installation_token"}` | `installation_token`, only for `reserved:entorhinal` |
 | `{"exact":"relay:github","operation":"read"}`, `{"exact":"relay:github-apps","operation":"read"}` | `read`, only for `reserved:plexus` |
+| `{"exact":"relay-own:github","operation":"read"}`, `{"exact":"relay-own:github-apps","operation":"read"}` | `read`, only for `reserved:plexus` |
 
 The operation string is checked against this closed set before other entry validation.
 Other strings are skipped with reason `operation`, even when they are valid hand-grant
@@ -707,12 +708,37 @@ operations: `sign`, `open`, `seal` and `policy_token` are not declarable, and
 declarable only in entorhinal's declaration and only with that exact selector; another
 principal, selector kind or exact id is skipped with reason `operation`.
 `read` of an exact id is declarable only in plexus's declaration and only for
-`relay:github` and `relay:github-apps`, the sign-ins for GitHub events; any other is
-skipped with reason `selector`. `ck account relay connect github` and
-`ck account relay connect github-apps` store these records on one computer. Key sync
-brings them to the others, where nobody ran those commands. They then
-appear in `credential.list_scoped` and `auth.watch_scoped` as with a hand grant. A record
-that doesn't exist is absent there. An older vault skips only these entries.
+the four relay ids in the table; any other is skipped with reason `selector`.
+`ck account relay connect` writes the shared `relay:<source>` record on one computer,
+and key sync brings it to the others. The vault makes and keeps `relay-own:<source>`
+on this computer. The own record is opaque and holds the exact credential returned by
+the relay. It is marked this-computer-only, never syncs or transfers, and is omitted
+from portable restore and the list of keys a lost computer had. Other vaults cannot
+add, read or list these ids through federation, even through a category grant. A
+restore by a vault from before this version can bring the entry along; the updated
+vault doesn't use it and replaces it.
+An older vault that knows the shared ids skips only the unfamiliar exact declarations.
+
+A scoped read of an own record works only after this vault has minted or verified that
+version for its own account machine key. That proof survives a restart even when the
+network is unavailable. Use the own record if available and the shared record otherwise.
+When the vault knows a source is switched off (`disconnected: true` at the relay), both
+records are absent in `credential.list_scoped` and `auth.watch_scoped`, and
+`credential.get_scoped` returns `not_found` for either one. The declarations are unchanged,
+and `ck auth list` still shows the entries. The off state persists across a restart.
+On return, the own entry gets a new `record_version` even if its payload is unchanged.
+The scoped inventory digest includes that version, so a watch still sees the change
+if the off and on updates were combined before delivery.
+`credential.report_auth_failure` keeps its normal reply. For an own key, a report naming
+its current version wakes reconciliation instead of marking the key `needs_reauth`;
+an older version has no effect.
+
+The operator command uses `admin.relay_key` v1 with `source` (`github` or
+`github-apps`) and `action` (`ensure`, `replace` or `status`). Its result always has
+`v`, `source`, `state` and `shared`. Only `own` includes `credential_id`; only
+`shared_only` and `none` include `reason`. See the
+[operator runbook](operator-runbook.md#a-computers-own-key-for-github-events) for
+the command's exit codes.
 Every whitelisted entry must also pass the same full-tuple validation as `ck auth grant`
 for the reserved module, selector kind, selector and operation. Category names must satisfy
 the vault's category-name grammar; `deposit` is valid only for `browser-session`.
@@ -7407,10 +7433,11 @@ terminal's `name` is the id; if a readable name is known, its rows also have
 `label`. The credential
 kinds are `api_key` and `token_key` (keys to change), `account` (a sign-in to end at
 its provider), and `dsn` and `opaque` (other saved credentials, listed by the terminal only).
-There, `relay:github` and `relay:github-apps` are the keys of the GitHub connections, which no
-company has given to the person. Each belongs to the computer that connected GitHub: removing that
-one ends it. Otherwise `ck account relay connect github --rotate` (or `github-apps`) on that computer
-replaces it. `opaque:cortexkit-github` holds only a public address; vaults up to 0.14.0 list it.
+There, `relay:github` and `relay:github-apps` are the shared keys of the GitHub connections.
+Each belongs to the computer that connected GitHub: removing that one ends it.
+The computer-owned `relay-own:` keys do not appear in this list; removing the computer
+that made one ends it at the relay. `opaque:cortexkit-github` holds only a public address;
+vaults up to 0.14.0 list it.
 The `secret` kinds are `agent_api_key`, `site_login`, and `local_program`. Only
 `local_program` has `computer`, the display name for the computer whose program uses
 the password. If a reader doesn't know a kind, show the item's name anyway.

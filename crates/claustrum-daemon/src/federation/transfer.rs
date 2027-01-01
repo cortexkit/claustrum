@@ -1389,6 +1389,9 @@ impl Transfers {
             return Err(TransferRefusal::abandoned(&row));
         }
         // The key can have been marked after the first attempt to send it.
+        if credentials_core::store::is_relay_own_id(&row.credential_id) {
+            return Err(TransferRefusal::ineligible(Ineligible::ThisComputerOnly));
+        }
         if self
             .store
             .is_this_computer_only(&row.credential_id)
@@ -1401,6 +1404,9 @@ impl Transfers {
 
     /// The versioned body for `credential_id`, refused unless the record may leave.
     fn outgoing_body(&self, credential_id: &str) -> Result<TransferBody, TransferRefusal> {
+        if credentials_core::store::is_relay_own_id(credential_id) {
+            return Err(TransferRefusal::ineligible(Ineligible::ThisComputerOnly));
+        }
         if is_vault_transfer_id(credential_id) {
             return Err(TransferRefusal::ineligible(Ineligible::TransferKey));
         }
@@ -1735,6 +1741,9 @@ impl Transfers {
                 }
                 StoreOpError::GitHubAppCompanionProtected => {
                     TransferRefusal::new("github_app_companion_protected", "permanent")
+                }
+                StoreOpError::RelayOwnKeyProtected(_) => {
+                    TransferRefusal::ineligible(Ineligible::ThisComputerOnly)
                 }
                 error @ (StoreOpError::KindMismatch { .. }
                 | StoreOpError::TokenKeyWriteReserved) => TransferRefusal::kind_mismatch(error),

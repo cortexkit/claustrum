@@ -1444,6 +1444,139 @@ async fn remote_rig(
     (root, vaults, a, b)
 }
 
+#[tokio::test]
+async fn relay_own_names_stay_local_on_every_federation_door_without_the_mark() {
+    use credentials_core::federation::{NewOutgoingTransfer, SealedTransfer};
+    use credentials_core::{seal, RecordBinding};
+
+    let (_root, vaults, a, b) = remote_rig("relay-own-custody", LOGIN_ID, "anthropic").await;
+    let own_login = "relay-own:github";
+    let own_static = "relay-own:github-apps";
+    let key = MasterKey::from_bytes(MASTER_KEY);
+    let db = rusqlite::Connection::open(vaults.a.data_dir.join("store.db")).unwrap();
+    // Model an older vault's unmarked rows, including a login that would otherwise
+    // qualify for category-based remote reads and listings.
+    for (id, record) in [
+        (own_login, login_record("anthropic")),
+        (
+            own_static,
+            VaultRecord::new_static(CredentialKind::Opaque, "fixture", b"fixture".to_vec(), None),
+        ),
+    ] {
+        let envelope = seal(
+            &key,
+            &record.encode().unwrap(),
+            &RecordBinding {
+                credential_id: id,
+                record_version: 1,
+            },
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO credentials (credential_id, record_version, key_id, state, envelope, updated_at_ms, created_at_ms, created_by) VALUES (?1, 1, ?2, 'active', ?3, 0, 0, 'operator')",
+            rusqlite::params![id, hex(key.key_id().as_bytes()), envelope],
+        )
+        .unwrap();
+        assert!(a.store().get(id).is_ok());
+        assert!(!a.store().is_this_computer_only(id).unwrap());
+    }
+    db.execute(
+        "INSERT INTO credential_categories (credential_id, category) VALUES (?1, ?2)",
+        (own_login, CATEGORY),
+    )
+    .unwrap();
+    a.store()
+        .create_member_grant_audited(
+            &b.member,
+            MemberGrantOperation::RemoteRead,
+            &MemberGrantSelector::Category(CATEGORY.into()),
+            PAIRING,
+        )
+        .unwrap();
+
+    let transfer_id = "12".repeat(16);
+    a.store()
+        .commit_outgoing_transfer_audited(&NewOutgoingTransfer {
+            transfer_id: transfer_id.clone(),
+            receiver_member: b.member.clone(),
+            credential_id: own_static.into(),
+            sealed: SealedTransfer {
+                enc: vec![0],
+                ciphertext: vec![0],
+                aad: vec![0],
+            },
+            created_at_ms: wall_ms(),
+        })
+        .unwrap();
+    for (op, code, detail) in [
+        (
+            AdminOpBody::TransferSend {
+                v: ADMIN_OP_SCHEMA_V2,
+                credential_id: own_static.into(),
+                to: b.member.clone(),
+            },
+            "transfer_ineligible",
+            "reason=this_computer_only",
+        ),
+        (
+            AdminOpBody::TransferResume {
+                v: ADMIN_OP_SCHEMA_V2,
+                transfer_id,
+            },
+            "transfer_ineligible",
+            "reason=this_computer_only",
+        ),
+        (
+            AdminOpBody::RemoteAdd {
+                v: ADMIN_OP_SCHEMA_V2,
+                credential_id: own_login.into(),
+                home: b.member.clone(),
+            },
+            "not_found",
+            "permanent",
+        ),
+    ] {
+        let answer = refusal(a.run(&op).await);
+        assert!(
+            answer.contains(code) && answer.contains(detail),
+            "{}: {answer}",
+            op.op_name()
+        );
+    }
+
+    let pem = b.store().get(VAULT_TRANSFER_ID).unwrap();
+    let (_, recipient_key_id) =
+        credentials_core::kem::public_half(std::str::from_utf8(pem.payload.expose()).unwrap())
+            .unwrap();
+    for (id, visible) in [(LOGIN_ID, true), (own_login, false)] {
+        let aad = json!({"credential_id":id,"requester":b.member,"home":a.member,"nonce":"00112233445566778899aabbccddeeff","recipient_key_id":recipient_key_id}).to_string();
+        let HomeAnswer::Reply(reply) = a
+            .admin
+            .home()
+            .serve(&b.member, OP_REMOTE_TOKEN, &json!({"aad":aad}))
+            .await
+        else {
+            panic!("expected a remote token reply");
+        };
+        if visible {
+            assert!(reply["ciphertext"].is_string());
+        } else {
+            assert_eq!(reply["error"]["code"], "not_found");
+        }
+    }
+    let rows = a
+        .admin
+        .home()
+        .remote_watch_projection(&b.member, PAIRING)
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.credential_id.as_str())
+            .collect::<Vec<_>>(),
+        [LOGIN_ID]
+    );
+}
+
 fn reader(b: &Vault, fixture: &VaultFixture, adapters: &[&str]) -> Arc<RemoteReader> {
     let reader = RemoteReader::new(
         Arc::clone(&b.home_store.store),
@@ -1991,6 +2124,11 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "wall_deadline.rs",
         "process_name.rs",
         "read_surface.rs",
+        "relay_own.rs",
+        "relay_own_decision.rs",
+        "relay_own_http.rs",
+        "relay_own_worker.rs",
+        "relay_own_worker_tests.rs",
         "own_record_state.rs",
         "own_record_state_tests.rs",
         "copilot_usage.rs",

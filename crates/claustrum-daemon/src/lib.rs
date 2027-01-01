@@ -50,6 +50,7 @@ mod copied;
 mod desktop_confirm;
 mod doctor;
 mod error_class;
+mod relay_own;
 
 // The daemon starts the sync workers when it has a hub connection.
 macro_rules! sync_worker_modules {
@@ -1195,7 +1196,7 @@ where
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());
     let hub = start_hub(Arc::clone(&hub_health));
-    let _sharing_guards = hub_tasks::start_observing(
+    let (_sharing_guards, relay_pairings) = hub_tasks::start_observing(
         Arc::clone(surface.store()),
         outbound.clone(),
         async move {
@@ -1248,6 +1249,11 @@ where
     ));
     let _account_warnings = AbortOnDrop(tokio::spawn(read_surface::account_warnings::run(
         Arc::clone(&surface),
+    )));
+    admin.attach_relay_keys(Arc::clone(&surface.relay_keys));
+    let _relay_keys = AbortOnDrop(tokio::spawn(relay_own::run(
+        Arc::clone(&surface),
+        relay_pairings,
     )));
     let _login_end_guard = AbortOnDrop(tokio::spawn(login_end_notice::run(
         Arc::clone(surface.store()),

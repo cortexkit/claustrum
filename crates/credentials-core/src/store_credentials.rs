@@ -340,6 +340,7 @@ fn mcp_login_id_in_use(
 }
 
 fn check_overwrite_input(credential_id: &str, record: &VaultRecord) -> Result<(), StoreOpError> {
+    check_relay_own_mutation(credential_id)?;
     refuse_token_key_deposit(credential_id, record.kind)?;
     check_github_app_companion_id(credential_id)?;
     refuse_incoming_agent_ssh(record)?;
@@ -814,6 +815,7 @@ impl EncryptedStore {
             RecordIdentity,
         ) -> rusqlite::Result<Result<T, StoreOpError>>,
     ) -> Result<(T, bool), StoreOpError> {
+        check_relay_own_mutation(credential_id)?;
         check_github_app_companion_id(credential_id)?;
         // A retry as create must not bypass the write check for the vault's
         // active transfer key.
@@ -869,6 +871,7 @@ impl EncryptedStore {
         credential_id: &str,
         record: &VaultRecord,
     ) -> Result<VaultRecord, StoreOpError> {
+        check_relay_own_mutation(credential_id)?;
         refuse_token_key_deposit(credential_id, record.kind)?;
         Self::prepare_create_record_after_token_check(credential_id, record.clone())
     }
@@ -877,6 +880,7 @@ impl EncryptedStore {
         credential_id: &str,
         mut record: VaultRecord,
     ) -> Result<VaultRecord, StoreOpError> {
+        check_relay_own_mutation(credential_id)?;
         if !token_keys::token_key_kind_matches_id(credential_id, record.kind) {
             return Err(StoreOpError::TokenKeyWriteReserved);
         }
@@ -891,6 +895,7 @@ impl EncryptedStore {
         credential_id: &str,
         record: VaultRecord,
     ) -> Result<VaultRecord, StoreOpError> {
+        check_relay_own_mutation(credential_id)?;
         check_github_app_companion_id(credential_id)?;
         refuse_token_key_deposit(credential_id, record.kind)?;
         let record = Self::prepare_create_record_after_token_check(credential_id, record)?;
@@ -2802,6 +2807,7 @@ impl EncryptedStore {
     /// This reads only existence and protection state, and does not replace the
     /// checks in `remove_audited` after the operator answers.
     pub fn preflight_remove(&self, credential_id: &str) -> Result<(), StoreOpError> {
+        check_relay_own_mutation(credential_id)?;
         check_github_app_companion_id(credential_id)?;
         self.check_vault_transfer_key_writable(credential_id)?;
         self.store
@@ -2871,6 +2877,7 @@ impl EncryptedStore {
         review: SyncChangeReview<'_>,
         fence: IncarnationFence<'_>,
     ) -> Result<usize, StoreOpError> {
+        check_relay_own_mutation(credential_id)?;
         check_github_app_companion_id(credential_id)?;
         self.check_vault_transfer_key_writable(credential_id)?;
         let audit_key = self.audit_key.clone();
@@ -3253,6 +3260,7 @@ impl EncryptedStore {
         approval: crate::admin_approval::ApprovalGuard<'_>,
         fence: IncarnationFence<'_>,
     ) -> Result<bool, StoreOpError> {
+        check_relay_own_mutation(credential_id)?;
         // Reactivation is the one state op that would put the transfer key back into
         // service, so it is refused by the fence even when the key is already `Active`
         // and the transition would change nothing: the answer to "reactivate the transfer

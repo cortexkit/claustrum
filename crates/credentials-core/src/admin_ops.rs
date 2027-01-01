@@ -296,6 +296,22 @@ pub struct RecoveryTransferStartArgs {
     pub start_id: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayKeyAction {
+    Ensure,
+    Replace,
+    Status,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayKeyArgs {
+    pub v: u32,
+    pub source: crate::store::RelaySource,
+    pub action: RelayKeyAction,
+}
+
 /// One authenticated admin operation. `#[serde(tag = "op")]` so the discriminator
 /// is an `op` string inside the same object the transcript covers.
 #[derive(Clone, Serialize, Deserialize)]
@@ -359,6 +375,8 @@ pub enum AdminOpBody {
     GitHubAppInstallCheck { v: u32, agent: String },
     #[serde(rename = "admin.github_app_relay_slot_open")]
     GitHubAppRelaySlotOpen { v: u32 },
+    #[serde(rename = "admin.relay_key")]
+    RelayKey(RelayKeyArgs),
     /// Ask the person before anything is made at GitHub. The completion then carries the
     /// approval's id instead of asking after the App exists.
     #[serde(rename = "admin.github_app_create_approve")]
@@ -1117,6 +1135,7 @@ impl std::fmt::Debug for AdminOpBody {
             | AdminOpBody::GitHubAppRelaySlotOpen { v } => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
             }
+            AdminOpBody::RelayKey(args) => f.debug_tuple(self.op_name()).field(args).finish(),
             AdminOpBody::RecoveryKeyCreatePrepare { v, replace } => f
                 .debug_struct(self.op_name())
                 .field("v", v)
@@ -1739,6 +1758,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppManifestPrepare { v, .. }
             | AdminOpBody::GitHubAppInstallCheck { v, .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { v }
+            | AdminOpBody::RelayKey(RelayKeyArgs { v, .. })
             | AdminOpBody::RecoveryPasskeyPhoneRequest { v }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { v, .. }
             | AdminOpBody::RecoveryKeyCreatePrepare { v, .. }
@@ -1930,6 +1950,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::RelayKey(_)
             | AdminOpBody::GitHubAppCreateApprove { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
@@ -2085,6 +2106,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::RelayKey(_)
             | AdminOpBody::GitHubAppCreateApprove { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
@@ -2163,14 +2185,19 @@ impl AdminOpBody {
     }
 
     /// Check before dispatch, including operations that never reach the synchronous applier.
-    pub fn check_github_app_companion(&self) -> Result<(), StoreOpError> {
-        // The webhook and signing keys managed by the GitHub App never become
-        // live sync candidates. Resolve must report them like any missing pick.
+    pub fn check_managed_credential(&self) -> Result<(), StoreOpError> {
+        // Vault-managed credentials never become live sync candidates. Resolve
+        // must report them like any missing pick.
         if matches!(self, Self::SyncResolve { .. }) {
             return Ok(());
         }
         if let Some(id) = self.lock_id() {
             crate::store::check_github_app_companion_id(id)?;
+            // Federation refuses these requests at its own boundary without
+            // disclosing whether the local vault has an entry of that name.
+            if !matches!(self, Self::TransferSend { .. } | Self::RemoteAdd { .. }) {
+                crate::store::check_relay_own_mutation(id)?;
+            }
         }
         Ok(())
     }
@@ -2196,6 +2223,7 @@ impl AdminOpBody {
             AdminOpBody::GitHubAppManifestPrepare { .. } => "admin.github_app_manifest_prepare",
             AdminOpBody::GitHubAppInstallCheck { .. } => "admin.github_app_install_check",
             AdminOpBody::GitHubAppRelaySlotOpen { .. } => "admin.github_app_relay_slot_open",
+            AdminOpBody::RelayKey(_) => "admin.relay_key",
             AdminOpBody::RecoveryPasskeyPhoneRequest { .. } => "recovery.passkey_phone_request",
             AdminOpBody::RecoveryPasskeyPhoneStatus { .. } => "recovery.passkey_phone_status",
             AdminOpBody::RecoveryKeyCreatePrepare { .. } => "recovery.key_create_prepare",
@@ -2398,6 +2426,7 @@ impl AdminOpBody {
             | AdminOpBody::SecretSwitchDryRun(_)
             | AdminOpBody::SecretSwitchStart(_)
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::RelayKey(_)
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
             | AdminOpBody::RecoveryKeyCreatePrepare { .. }
@@ -3011,7 +3040,7 @@ fn apply_op(
         )));
     }
     op.check_store_mode()?;
-    op.check_github_app_companion()?;
+    op.check_managed_credential()?;
     // The federation ops that need an awaited outbound call (a peer key lookup, a home
     // fetch, a delivery) cannot run here: `apply` is synchronous and runs wherever a
     // caller holds the write lease, including the offline CLI. They are dispatched by
@@ -3909,6 +3938,7 @@ fn apply_op(
         }
         // Refused above, before any write: these need the live daemon.
         op @ (AdminOpBody::GitHubAppRelaySlotOpen { .. }
+        | AdminOpBody::RelayKey(_)
         | AdminOpBody::SecretEdit(_)
         | AdminOpBody::ModuleSecretSetAside { .. }
         | AdminOpBody::SecretSwitchDryRun(_)
@@ -5103,6 +5133,16 @@ mod admin_schema_v2_tests {
         let v1 = ADMIN_OP_SCHEMA_V1;
         let v2 = ADMIN_OP_SCHEMA_V2;
         let variants: Vec<(&str, AdminOpBody, u32, Option<&str>)> = vec![
+            (
+                "RelayKey",
+                AdminOpBody::RelayKey(RelayKeyArgs {
+                    v: v1,
+                    source: crate::store::RelaySource::Github,
+                    action: RelayKeyAction::Status,
+                }),
+                v1,
+                None,
+            ),
             (
                 "SigningPublicKey",
                 AdminOpBody::SigningPublicKey {

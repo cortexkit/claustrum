@@ -110,10 +110,15 @@ impl AccountTokens {
         }
         super::now_ms()
     }
-    fn path(&self) -> Option<PathBuf> {
+    pub(crate) fn path(&self) -> Option<PathBuf> {
         self.machine_path
             .clone()
             .or_else(|| machine_state_path(cfg!(windows), |name| std::env::var_os(name)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_path_for_test(&mut self, path: PathBuf) {
+        self.machine_path = Some(path);
     }
 }
 

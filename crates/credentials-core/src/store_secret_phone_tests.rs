@@ -921,6 +921,11 @@ fn phone_list_sweeps_only_after_current_registration() {
         .unwrap();
     assert_eq!(projected["grants"].as_array().unwrap().len(), 3);
     assert_eq!(projected["edit_keeps"]["permissions"], 1);
+    let desktop = store
+        .secret_desktop_list_snapshot(Default::default(), 1000)
+        .unwrap();
+    assert_eq!(desktop["secrets"][0]["grants"].as_array().unwrap().len(), 2);
+    assert_eq!(desktop["secrets"][0]["edit_keeps"]["permissions"], 2);
     assert_eq!(snapshot(&store), before);
     assert_eq!(
         run(&store, None, &PhoneOperation::List),

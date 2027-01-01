@@ -12,15 +12,15 @@ use crate::store::fleet_records::{
 };
 
 impl EncryptedStore {
-    pub(super) fn attach_shown_grants(
+    pub(super) fn project_shown_grants(
         &self,
         tx: &rusqlite::Transaction<'_>,
         page: FleetPageInputs<'_>,
         now: i64,
         reply: &mut Value,
-    ) -> Option<ShownRetirement<'_>> {
+    ) {
         if reply["mode"] != "fleet" {
-            return None;
+            return;
         }
         let now = u64::try_from(now).unwrap_or_default();
         let records = FleetRecordTransaction::for_read(tx, self);
@@ -42,8 +42,21 @@ impl EncryptedStore {
             reply["shown_grants"] =
                 Value::Array(kept.rows.into_iter().map(|(_, row)| row).collect());
         }
-        records
-            .shown_retirement(self, page.machine, page.shown_groups, statuses?)
+    }
+
+    pub(super) fn attach_shown_grants(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        page: FleetPageInputs<'_>,
+        now: i64,
+        reply: &mut Value,
+    ) -> Option<ShownRetirement<'_>> {
+        self.project_shown_grants(tx, page, now, reply);
+        if reply["mode"] != "fleet" || page.shown_groups.is_empty() {
+            return None;
+        }
+        FleetRecordTransaction::for_read(tx, self)
+            .shown_retirement(self, page.machine, page.shown_groups, page.shown_statuses?)
             .ok()
             .flatten()
     }

@@ -147,6 +147,7 @@ pub(super) fn manifest(
             cortexkit_role_agent_data::PROVIDES.to_owned(),
             "secret-delete-elsewhere/v1".to_owned(),
             secret_copies::CAPABILITY.to_owned(),
+            secret_watch::CAPABILITY.to_owned(),
             credentials_core::sync_seal::SECRET_EDIT_CAPABILITY.to_owned(),
             module_secret::SET_ASIDE_CAPABILITY.to_owned(),
         ],
@@ -168,6 +169,7 @@ pub(super) fn manifest(
     )]))
     .operation_delivery(BTreeMap::from([
         ("connectors.watch".to_owned(), OperationDelivery::WATCH),
+        (secret_watch::OP.to_owned(), OperationDelivery::WATCH),
         (manifest::OP_BOT_GRANTS_WATCH.to_owned(), OperationDelivery::WATCH),
     ]))
     // `provenance` carries the ONE fact this build actually knows about itself.
@@ -339,6 +341,7 @@ pub(super) fn manifest(
             ManagementOperation { name: "access.approve".into(), description: Some("Allow a plugin to use the requested sign-in or key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on the phone or a Desktop.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: secret_watch::OP.into(), description: Some("Follow changes to saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: secret_copies::CHECK_OP.into(), description: Some("Check what a paired computer reported having.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: secret_copies::COPIES_OP.into(), description: Some("List keys and passwords to change after removal.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
@@ -749,6 +752,8 @@ pub(super) fn manifest(
     let mut manifest = builder
         .operation_requires("connectors.watch", vec!["connectors.list".to_owned()])
         .expect("connectors.watch requires a declared inventory read")
+        .operation_requires(secret_watch::OP, vec![secret_phone::LIST_OP.to_owned()])
+        .expect("secret.watch requires the declared Secrets page read")
         .operation_requires("secret.deposit", vec!["secret.deposit_keys".to_owned()])
         .expect("secret.deposit requires declared deposit keys")
         .operation_requires("key.deposit", vec!["secret.deposit_keys".to_owned()])

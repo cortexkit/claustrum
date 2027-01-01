@@ -964,15 +964,24 @@ impl EncryptedStore {
         });
     }
 
-    /// Ordinary repeat releases do not need an audit transition or a writer-fence wakeup.
+    /// Only Secrets page watches need to hear about a repeat release's new timestamp.
     pub fn secret_use_last_use(&self, id: &str, now: i64) {
-        let _ = self.store.with_conn(|conn| {
+        let changed = self.store.with_conn(|conn| {
+            let mut changed = 0;
             let tx = conn.unchecked_transaction()?;
             for table in ["secret_grants", "secret_flow_grants"] {
-                tx.execute(&format!("UPDATE {table} SET last_use_ms=MAX(COALESCE(last_use_ms,0),?2) WHERE grant_id=?1"), rusqlite::params![id,now])?;
+                changed += tx.execute(&format!("UPDATE {table} SET last_use_ms=MAX(COALESCE(last_use_ms,0),?2) WHERE grant_id=?1 AND (last_use_ms IS NULL OR last_use_ms < ?2)"), rusqlite::params![id,now])?;
             }
-            tx.commit()
+            tx.commit()?;
+            Ok(changed != 0)
         });
+        if matches!(changed, Ok(true)) {
+            self.secret_last_use.send_replace(());
+        }
+    }
+
+    pub fn subscribe_secret_last_use(&self) -> tokio::sync::watch::Receiver<()> {
+        self.secret_last_use.subscribe()
     }
 
     pub fn secret_use(

@@ -525,6 +525,7 @@ pub struct AdminSurface {
     fleet_machine: Option<String>,
     /// The other computers' latest grant-state reports for the Secrets page's copies.
     grant_states: Arc<crate::federation::secret_grant_states::GrantStateCache>,
+    pub(crate) secret_watch_inputs: crate::secret_watch::Inputs,
     secret_checks: Arc<crate::secret_copies::Checks>,
     #[cfg(test)]
     grant_state_test_asker:
@@ -881,6 +882,33 @@ impl AdminSurface {
             .await
     }
 
+    pub(crate) async fn secret_watch_page(
+        &self,
+    ) -> (
+        Arc<crate::secret_phone::SecretPage>,
+        Option<tokio::time::Instant>,
+    ) {
+        self.secret_watch_inputs
+            .page(
+                self.engine.store(),
+                &self.grant_states,
+                self.grant_state_asker(),
+                self.fleet_machine.clone(),
+                self.secret_peer_updates(),
+            )
+            .await
+    }
+
+    pub(crate) fn secret_peer_updates(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.home
+            .outbound()
+            .map(|client| client.subscribe_peer_key_updates())
+    }
+
+    pub(crate) fn secret_report_updates(&self) -> tokio::sync::watch::Receiver<()> {
+        self.grant_states.subscribe()
+    }
+
     fn grant_state_asker(
         &self,
     ) -> Option<Arc<dyn crate::federation::secret_grant_states::GrantStateAsker>> {
@@ -936,6 +964,7 @@ impl AdminSurface {
             sync_outgoing: Arc::default(),
             fleet_machine: None,
             grant_states: Arc::default(),
+            secret_watch_inputs: Default::default(),
             secret_checks: Arc::default(),
             #[cfg(test)]
             grant_state_test_asker: OnceLock::new(),
@@ -1280,6 +1309,16 @@ impl AdminSurface {
 
     /// Capture operator authority from the bind that accepted this frame.
     pub fn capture_operator_bind(&self, channel: u16, epoch: u32) -> Option<OperatorBind> {
+        self.while_desktop_bound(channel, epoch, |bind| bind)
+    }
+
+    /// Keep a desktop bind live through a synchronous hand-off to the route writer.
+    pub(crate) fn while_desktop_bound<T>(
+        &self,
+        channel: u16,
+        epoch: u32,
+        publish: impl FnOnce(OperatorBind) -> T,
+    ) -> Option<T> {
         let binds = self.binds.lock();
         let bound = binds.get(&channel).filter(|bound| bound.epoch == epoch)?;
         OperatorBind::capture(
@@ -1290,6 +1329,7 @@ impl AdminSurface {
             bound.scope_present,
             bound.federated_scope,
         )
+        .map(publish)
     }
 
     pub(crate) fn admits_restore_entry(&self, channel: u16, epoch: u32) -> bool {

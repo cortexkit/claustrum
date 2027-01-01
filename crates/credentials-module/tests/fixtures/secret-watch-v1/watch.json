@@ -1,0 +1,46 @@
+{
+  "replies": [
+    {
+      "body": {
+        "epoch": "00000000000000000000000000000000",
+        "kind": "changed",
+        "seq": 1,
+        "version": "0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "case": "initial",
+      "frame": "StreamData"
+    },
+    {
+      "body": {
+        "epoch": "00000000000000000000000000000000",
+        "kind": "changed",
+        "seq": 2,
+        "version": "0000000000000000000000000000000000000000000000000000000000000002"
+      },
+      "case": "permission_granted",
+      "frame": "StreamData"
+    },
+    {
+      "body": {
+        "epoch": "00000000000000000000000000000000",
+        "kind": "changed",
+        "seq": 3,
+        "version": "0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "case": "permission_expired",
+      "frame": "StreamData"
+    },
+    {
+      "body": {
+        "code": "operator_carrier_required",
+        "message": "This operation needs the Alfonso desktop app on a route the daemon trusts."
+      },
+      "case": "unstamped_direct",
+      "frame": "Error"
+    }
+  ],
+  "request": {
+    "method": "secret.watch",
+    "params": {}
+  }
+}

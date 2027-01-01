@@ -51,6 +51,7 @@ pub(super) fn fleet_list(
     page: FleetPageInputs<'_>,
     now: i64,
     mut secrets: Vec<Value>,
+    hide_expired_local: bool,
 ) -> rusqlite::Result<Value> {
     let records = FleetRecordTransaction::for_read(tx, store);
     // Before the catch-up completes this vault may not yet hold every grant that serves
@@ -68,7 +69,8 @@ pub(super) fn fleet_list(
         "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use, {sign_in},
                 settlement_destination, covered
          FROM secret_grants WHERE secret_name = ?1 AND incarnation = ?2
-           AND asking_member_id = '' AND duration IN ('once', 'session')"
+           AND asking_member_id = '' AND duration IN ('once', 'session')
+           AND (NOT ?4 OR expires_at_ms > ?3)"
     ))?;
     for secret in &mut secrets {
         let name = secret["name"].as_str().expect("secret name").to_owned();
@@ -96,25 +98,29 @@ pub(super) fn fleet_list(
                 listed.extend(own_grant(grant));
             }
             let live = records.current_secret_scope(&name)?.map(|(_, scope)| scope);
-            let rows = local.query_map([&name, &incarnation], |r| {
-                let mut grant = local_grant(r, removed)?;
-                if let Some(live) = &live {
-                    let destination: Option<String> = r.get(7)?;
-                    let covered = secret_coverage::covered_column(r, 8)?;
-                    let view = secret_coverage::listed_local(
-                        tx,
-                        &incarnation,
-                        live,
-                        destination.as_deref(),
-                        covered.as_deref(),
-                    )?;
-                    if let Some(covers) = view.covers(live, None) {
-                        grant.1["covers"] = covers;
+            let rows = local.query_map(
+                rusqlite::params![name, incarnation, now, hide_expired_local],
+                |r| {
+                    let mut grant = local_grant(r, removed)?;
+                    if let Some(live) = &live {
+                        let destination: Option<String> = r.get(7)?;
+                        let covered = secret_coverage::covered_column(r, 8)?;
+                        let view = secret_coverage::listed_local(
+                            tx,
+                            &incarnation,
+                            live,
+                            destination.as_deref(),
+                            covered.as_deref(),
+                        )?;
+                        if let Some(covers) = view.covers(live, None) {
+                            grant.1["covers"] = covers;
+                        }
+                        permissions +=
+                            usize::from(view.any() && !removed && r.get::<_, i64>(2)? > now);
                     }
-                    permissions += usize::from(view.any() && !removed && r.get::<_, i64>(2)? > now);
-                }
-                Ok(grant)
-            })?;
+                    Ok(grant)
+                },
+            )?;
             for row in rows {
                 listed.push(row?);
             }
@@ -143,7 +149,7 @@ pub(super) fn fleet_list(
     if !complete {
         return Ok(reply);
     }
-    let ssh_keys = ssh_keys(tx, removed)?;
+    let ssh_keys = ssh_keys(tx, removed, now, hide_expired_local)?;
     if !ssh_keys.is_empty() {
         reply["ssh_keys"] = json!(ssh_keys);
     }
@@ -255,15 +261,21 @@ fn local_grant(r: &rusqlite::Row<'_>, removed: bool) -> rusqlite::Result<Sorted>
 }
 
 /// SSH keys with the local `once` or `session` signing grants settled here, by key.
-fn ssh_keys(tx: &rusqlite::Transaction<'_>, removed: bool) -> rusqlite::Result<Vec<Value>> {
+fn ssh_keys(
+    tx: &rusqlite::Transaction<'_>,
+    removed: bool,
+    now: i64,
+    hide_expired_local: bool,
+) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = tx.prepare(
         "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use, 0 + 0,
                 secret_name, incarnation
          FROM secret_grants WHERE secret_name GLOB 'signing:*' AND local_use IS NOT NULL
            AND asking_member_id = '' AND duration IN ('once', 'session')
+           AND (NOT ?2 OR expires_at_ms > ?1)
          ORDER BY secret_name, grant_id",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map(rusqlite::params![now, hide_expired_local], |r| {
         let raw: String = r.get(5)?;
         let local: Value =
             serde_json::from_str(&raw).map_err(|_| rusqlite_err("invalid stored local use"))?;

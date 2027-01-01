@@ -43,7 +43,7 @@ use subc_protocol::{
 use subc_transport::{authenticate_client, connection_file, read_frame, write_frame};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, Notify, Semaphore};
 
 /// A consumer-facing forwarded call (B's remote read, B's forwarded report) must
 /// finish end to end in this long, because the Rust client gives the reply frame 3 s.
@@ -707,6 +707,7 @@ struct Inner {
     connector: AsyncMutex<()>,
     bindings: Mutex<HashMap<String, Arc<Binding>>>,
     peer_keys: Mutex<Option<WatchedPeerKeys>>,
+    peer_key_updates: watch::Sender<()>,
     opens: Semaphore,
     next_corr: std::sync::atomic::AtomicU64,
     /// Runs between a subscription taking its binding and registering its stream,
@@ -779,6 +780,7 @@ impl OutboundClient {
                 connector: AsyncMutex::new(()),
                 bindings: Mutex::new(HashMap::new()),
                 peer_keys: Mutex::new(None),
+                peer_key_updates: watch::channel(()).0,
                 opens: Semaphore::new(MAX_OPENS_AT_ONCE),
                 next_corr: std::sync::atomic::AtomicU64::new(1),
                 #[cfg(test)]
@@ -789,15 +791,25 @@ impl OutboundClient {
 
     #[allow(dead_code, reason = "fed by the daemon's hub binding task")]
     pub fn set_watched_peer_keys(&self, subscription: &Subscription, body: Option<Arc<Value>>) {
-        *self
+        let mut keys = self
             .inner
             .peer_keys
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = body.map(|body| WatchedPeerKeys {
+            .unwrap_or_else(|p| p.into_inner());
+        let changed = keys.as_ref().map(|keys| &keys.body) != body.as_ref();
+        *keys = body.map(|body| WatchedPeerKeys {
             link: Arc::downgrade(&subscription.link),
             stream: subscription.key,
             body,
         });
+        if changed {
+            self.inner.peer_key_updates.send_replace(());
+        }
+    }
+
+    /// Wake readers of the Connected Devices roster when the existing key feed changes.
+    pub fn subscribe_peer_key_updates(&self) -> watch::Receiver<()> {
+        self.inner.peer_key_updates.subscribe()
     }
 
     pub fn watched_peer_keys(&self) -> Option<Arc<Value>> {

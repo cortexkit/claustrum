@@ -469,6 +469,34 @@ impl EncryptedStore {
         self.secret_local_list_with(page, clock, false)
     }
 
+    /// Project the desktop list without sweeping grants, retiring shown observations,
+    /// or refreshing program places. Expired permissions are filtered by the same SQL
+    /// that assembles the ordinary list.
+    pub fn secret_desktop_list_snapshot(
+        &self,
+        page: FleetPageInputs<'_>,
+        now: i64,
+    ) -> Result<Value, SecretError> {
+        self.store
+            .with_conn(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                if let Some(refusal) =
+                    super::operator::serving_home_role_conn(&tx).phone_deposit_refusal()
+                {
+                    return Ok(refusal);
+                }
+                let mut reply = self.secret_list_rows_tx(&tx, now, page, true)?;
+                super::secret_program_places::attach_cached_programs(
+                    &tx,
+                    page.machine,
+                    &mut reply,
+                )?;
+                self.project_shown_grants(&tx, page, now, &mut reply);
+                Ok(Ok(reply))
+            })
+            .map_err(|_| SecretError::StoreError)?
+    }
+
     pub fn secret_terminal_list_with(
         &self,
         page: FleetPageInputs<'_>,
@@ -530,7 +558,7 @@ impl EncryptedStore {
         page: FleetPageInputs<'_>,
     ) -> rusqlite::Result<Value> {
         sweep(tx, &self.audit_key, now)?;
-        let mut reply = self.secret_list_rows_tx(tx, now, page)?;
+        let mut reply = self.secret_list_rows_tx(tx, now, page, false)?;
         super::secret_program_places::attach_cached_programs(tx, page.machine, &mut reply)?;
         Ok(reply)
     }
@@ -540,6 +568,7 @@ impl EncryptedStore {
         tx: &rusqlite::Transaction<'_>,
         now: i64,
         page: FleetPageInputs<'_>,
+        hide_expired_local: bool,
     ) -> rusqlite::Result<Value> {
         let SecretRows {
             mut secrets,
@@ -556,9 +585,9 @@ impl EncryptedStore {
             }
         }
         let mut reply = if crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
-            fleet_listing::fleet_list(self, tx, page, now, secrets)?
+            fleet_listing::fleet_list(self, tx, page, now, secrets, hide_expired_local)?
         } else {
-            list(tx, now, secrets)?
+            list(tx, now, secrets, hide_expired_local)?
         };
         if let Some(rows) = reply["secrets"].as_array_mut() {
             sync::attach_edit_sync_status(tx, &self.key, page.paired, rows)?;
@@ -599,7 +628,8 @@ impl EncryptedStore {
                 machine,
                 ..FleetPageInputs::default()
             };
-            let mut list = self.secret_list_rows_tx(&tx, now_ms(), page)?;
+            // A refused edit still describes stored grants, including rows not yet swept.
+            let mut list = self.secret_list_rows_tx(&tx, now_ms(), page, false)?;
             super::secret_program_places::attach_cached_programs(&tx, machine, &mut list)?;
             Ok(["secrets", "program_secrets"].into_iter().find_map(|rows| {
                 list.get_mut(rows)?
@@ -1463,9 +1493,10 @@ fn list(
     tx: &rusqlite::Transaction<'_>,
     now: i64,
     mut secrets: Vec<Value>,
+    hide_expired_local: bool,
 ) -> rusqlite::Result<Value> {
     use super::{fleet_records::secrets::secret_scope, secret_coverage};
-    let mut grants = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use,settlement_destination,covered,asking_member_id='' AND (duration='permanent' OR expires_at_ms>?2) FROM secret_grants WHERE incarnation=?1 ORDER BY grant_id")?;
+    let mut grants = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use,settlement_destination,covered,asking_member_id='' AND (duration='permanent' OR expires_at_ms>?2) FROM secret_grants WHERE incarnation=?1 AND (NOT ?3 OR duration='permanent' OR expires_at_ms>?2) ORDER BY grant_id")?;
     let mut flows = tx.prepare("SELECT grant_id,flow_id,flow_version,flow_install_id,methods,last_use_ms,destination,covered,asking_member_id='' FROM secret_flow_grants WHERE incarnation=?1 ORDER BY grant_id")?;
     for secret in &mut secrets {
         let (mut permissions, mut automations) = (0, 0);
@@ -1477,25 +1508,28 @@ fn list(
             secret_scope(tx, secret["name"].as_str().expect("name"))?.map(|(_, scope)| scope);
         secret["grants"] = Value::Array(
             grants
-                .query_map(rusqlite::params![incarnation, now], |row| {
-                    let mut grant = listed_agent_grant(row)?;
-                    if let Some(live) = &live {
-                        let destination: Option<String> = row.get(10)?;
-                        let covered = secret_coverage::covered_column(row, 11)?;
-                        let view = secret_coverage::listed_local(
-                            tx,
-                            &incarnation,
-                            live,
-                            destination.as_deref(),
-                            covered.as_deref(),
-                        )?;
-                        if let Some(covers) = view.covers(live, None) {
-                            grant["covers"] = covers;
+                .query_map(
+                    rusqlite::params![incarnation, now, hide_expired_local],
+                    |row| {
+                        let mut grant = listed_agent_grant(row)?;
+                        if let Some(live) = &live {
+                            let destination: Option<String> = row.get(10)?;
+                            let covered = secret_coverage::covered_column(row, 11)?;
+                            let view = secret_coverage::listed_local(
+                                tx,
+                                &incarnation,
+                                live,
+                                destination.as_deref(),
+                                covered.as_deref(),
+                            )?;
+                            if let Some(covers) = view.covers(live, None) {
+                                grant["covers"] = covers;
+                            }
+                            permissions += usize::from(view.any() && row.get(12)?);
                         }
-                        permissions += usize::from(view.any() && row.get(12)?);
-                    }
-                    Ok(grant)
-                })?
+                        Ok(grant)
+                    },
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?,
         );
         // A flow grant answers a different question: "which installed flow version may
@@ -1525,8 +1559,8 @@ fn list(
         secret["edit_keeps"] = json!({"permissions": permissions, "automations": automations});
     }
     let mut ssh_keys: Vec<Value> = Vec::new();
-    let mut stmt = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use,secret_name,incarnation FROM secret_grants WHERE secret_name GLOB 'signing:*' AND local_use IS NOT NULL ORDER BY secret_name,grant_id")?;
-    let rows = stmt.query_map([], |r| {
+    let mut stmt = tx.prepare("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,last_use_ms,agent_id,local_use,secret_name,incarnation FROM secret_grants WHERE secret_name GLOB 'signing:*' AND local_use IS NOT NULL AND (NOT ?2 OR duration='permanent' OR expires_at_ms>?1) ORDER BY secret_name,grant_id")?;
+    let rows = stmt.query_map(rusqlite::params![now, hide_expired_local], |r| {
         let raw: String = r.get(9)?;
         let local: Value =
             serde_json::from_str(&raw).map_err(|_| rusqlite_err("invalid stored local use"))?;

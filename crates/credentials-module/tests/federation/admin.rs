@@ -2034,6 +2034,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "org_learner.rs",
         "watch_scoped.rs",
         "watch_scoped_tests.rs",
+        "secret_watch.rs",
+        "secret_watch_tests.rs",
         "grant_revoke_wait.rs",
         "grant_revocations_pending_samples.rs",
         "grant_revoke_consumer.rs",

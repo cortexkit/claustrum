@@ -285,6 +285,7 @@ pub(crate) async fn run_binding_feed_observing(
                     _ = tokio::time::sleep_until(first_notice_by), if peer_keys.is_none() => break,
                 }
             }
+            client.set_watched_peer_keys(&subscription, None);
         }
         if let Some(transfer) = transfer {
             transfer.peers_observed(None);

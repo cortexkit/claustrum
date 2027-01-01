@@ -1855,6 +1855,7 @@ pub struct EncryptedStore {
     #[cfg(feature = "test-support")]
     fixture_root: std::sync::OnceLock<crate::test_support::TestTempDir>,
     writes: tokio::sync::watch::Sender<()>,
+    secret_last_use: tokio::sync::watch::Sender<()>,
     replacement: replacement::ReplacementRuntime,
     grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier,
     fleet_guard_gate: fleet_guard_state::FleetGuardGate,
@@ -1876,7 +1877,7 @@ pub struct EncryptedStore {
     active_sync_sends: std::sync::Arc<AtomicU64>,
     /// Whether Approvals and Agent Foundational Toolkit on this computer read a rule with a port or an IP
     /// address.
-    port_rules_ready: AtomicBool,
+    port_rules_ready: tokio::sync::watch::Sender<bool>,
     key: MasterKey,
     key_id: KeyId,
     // The audit-chain HMAC key, held in a zeroizing buffer so it is scrubbed from memory
@@ -2651,6 +2652,7 @@ impl EncryptedStore {
             store,
             opened_at_ms,
             writes: tokio::sync::watch::channel(()).0,
+            secret_last_use: tokio::sync::watch::channel(()).0,
             replacement: Default::default(),
             grant_revoke_barrier: grant_revoke_barrier::GrantRevokeBarrier::default(),
             fleet_guard_gate: fleet_guard_state::FleetGuardGate::default(),
@@ -2671,7 +2673,7 @@ impl EncryptedStore {
             mapping_gate_writes: Mutex::new(()),
             token_keys: Mutex::default(),
             active_sync_sends: Default::default(),
-            port_rules_ready: AtomicBool::new(false),
+            port_rules_ready: tokio::sync::watch::channel(false).0,
             key,
             key_id,
             audit_key,

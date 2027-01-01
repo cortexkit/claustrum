@@ -30,7 +30,10 @@ use credentials_core::{
     },
 };
 use serde_json::{json, Value};
-use tokio::time::{timeout_at, Instant};
+use tokio::{
+    sync::watch,
+    time::{timeout_at, Instant},
+};
 
 use super::{
     hub_binding::{computers_by_machine, shown_computers_by_machine},
@@ -151,13 +154,37 @@ fn parse_reply(records: &[RecordKey], reply: &Value) -> Option<Vec<AnsweredRecor
 type PendingRemovals = BTreeMap<RecordKey, BTreeSet<String>>;
 type StatusLookup<'a> = (&'a RecordKey, &'a BTreeSet<String>);
 
-pub(super) fn status_request<'a>(records: impl IntoIterator<Item = &'a RecordKey>) -> Value {
+pub(crate) fn status_request<'a>(records: impl IntoIterator<Item = &'a RecordKey>) -> Value {
     json!({
         "method": STATUS_METHOD,
         "params": {"records": records.into_iter().map(|key| json!({
             "id": key.id, "digest": key.digest,
         })).collect::<Vec<_>>()},
     })
+}
+
+pub(crate) fn matches_status_request(request: &Value, reply: &Value) -> bool {
+    let Some(records) = request["params"]["records"].as_array() else {
+        return false;
+    };
+    let Some(rows) = reply["records"].as_array() else {
+        return false;
+    };
+    let identities = |values: &[Value]| -> Option<BTreeSet<(String, String)>> {
+        values
+            .iter()
+            .map(|row| {
+                Some((
+                    row["id"].as_str()?.to_owned(),
+                    row["digest"].as_str()?.to_owned(),
+                ))
+            })
+            .collect()
+    };
+    reply.get("error").is_none()
+        && rows.len() == records.len()
+        && identities(records).is_some_and(|expected| identities(rows) == Some(expected))
+        && rows.iter().all(|row| row["known"].is_boolean())
 }
 
 fn parse_status_reply(records: &[StatusLookup<'_>], reply: &Value) -> Option<BTreeSet<CopyKey>> {
@@ -296,6 +323,19 @@ pub trait GrantStateAsker: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send>> {
         Box::pin(async { None })
     }
+
+    fn relay_status_by(
+        &self,
+        request: Value,
+        limit: Instant,
+    ) -> Pin<Box<dyn Future<Output = Option<Value>> + Send + '_>> {
+        Box::pin(async move {
+            let budget = limit.saturating_duration_since(Instant::now());
+            timeout_at(limit, self.relay_status(request, budget))
+                .await
+                .ok()?
+        })
+    }
 }
 
 /// The daemon's asker: a member-route call over the outbound client.
@@ -415,7 +455,7 @@ impl GrantStateAsker for OutboundAsker {
     }
 }
 
-pub(super) fn supports_relay(catalog: &Value) -> bool {
+pub(crate) fn supports_relay(catalog: &Value) -> bool {
     use crate::supervisor_catalog::{module_id, modules, provides};
 
     let mut callosum = modules(catalog)
@@ -443,16 +483,10 @@ async fn relayed_ends(
         if budget.is_zero() {
             break;
         }
-        let result = timeout_at(
-            limit,
-            asker.relay_status(status_request(batch.iter().map(|(key, _)| *key)), budget),
-        )
-        .await;
-        if let Some(ends) = result
-            .ok()
-            .flatten()
-            .and_then(|reply| parse_status_reply(batch, &reply))
-        {
+        let result = asker
+            .relay_status_by(status_request(batch.iter().map(|(key, _)| *key)), limit)
+            .await;
+        if let Some(ends) = result.and_then(|reply| parse_status_reply(batch, &reply)) {
             ended.extend(ends);
         }
     }
@@ -469,10 +503,14 @@ async fn relay_page(
         ),
     >,
     store: Arc<EncryptedStore>,
-    clock: &GrantStateClock,
-    machine: Option<&str>,
+    options: RelayRead<'_>,
     limit: Instant,
-) -> (BTreeSet<CopyKey>, shown_grant_states::Evidence) {
+) -> (BTreeSet<CopyKey>, shown_grant_states::Evidence, bool) {
+    let RelayRead {
+        clock,
+        machine,
+        settle,
+    } = options;
     let supports = || async {
         let budget = limit.saturating_duration_since(Instant::now());
         !budget.is_zero()
@@ -504,6 +542,16 @@ async fn relay_page(
         let supported = ended.is_some();
         (ended.unwrap_or_default(), shown, supported)
     };
+    let pending_shown: Vec<_> = groups
+        .iter()
+        .filter(|group| group.can_query())
+        .flat_map(|group| {
+            group
+                .members()
+                .iter()
+                .map(|member| member.grant.key.clone())
+        })
+        .collect();
     let evidence = if probes.is_empty() {
         if supported {
             shown_grant_states::collect(asker, shown_grant_states::batches(groups), machine, limit)
@@ -522,17 +570,36 @@ async fn relay_page(
             limit,
         )
         .await;
-        let now = u64::try_from(clock()).unwrap_or_default();
-        let task = tokio::task::spawn_blocking(move || {
-            shown_grant_states::settle(&store, &probes, roster.as_ref(), &applied, now);
-        });
-        let _ = timeout_at(limit, task).await;
+        if settle {
+            let now = u64::try_from(clock()).unwrap_or_default();
+            let task = tokio::task::spawn_blocking(move || {
+                shown_grant_states::settle(&store, &probes, roster.as_ref(), &applied, now);
+            });
+            let _ = timeout_at(limit, task).await;
+        }
         evidence
     };
-    (ended, evidence)
+    let still_pending = pending.iter().any(|(key, computers)| {
+        computers.iter().any(|computer| {
+            !ended.contains(&CopyKey {
+                key: key.clone(),
+                computer: computer.clone(),
+            })
+        })
+    }) || pending_shown.iter().any(|key| {
+        evidence.statuses.get(key)
+            != Some(&credentials_core::store::fleet_records::ShownStatus::Ended)
+    });
+    (ended, evidence, still_pending)
 }
 
 pub type GrantStateClock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+struct RelayRead<'a> {
+    clock: &'a GrantStateClock,
+    machine: Option<&'a str>,
+    settle: bool,
+}
 
 pub(super) fn wait_limit() -> Instant {
     Instant::now() + Duration::from_millis(GRANT_STATE_WAIT_LIMIT_MS)
@@ -566,12 +633,25 @@ pub(crate) async fn delete_target_roster(
 }
 
 /// The latest report per copy, held only in daemon memory.
-#[derive(Default)]
 pub struct GrantStateCache {
     reports: Mutex<GrantStateReports>,
+    updates: watch::Sender<()>,
+}
+
+impl Default for GrantStateCache {
+    fn default() -> Self {
+        Self {
+            reports: Mutex::default(),
+            updates: watch::channel(()).0,
+        }
+    }
 }
 
 impl GrantStateCache {
+    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+        self.updates.subscribe()
+    }
+
     fn reports(&self) -> MutexGuard<'_, GrantStateReports> {
         self.reports.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -597,6 +677,17 @@ impl GrantStateCache {
         clock: GrantStateClock,
         machine: Option<String>,
     ) -> SecretPage {
+        self.read_page(store, asker, clock, machine, true).await.0
+    }
+
+    pub(crate) async fn read_page(
+        self: &Arc<Self>,
+        store: Arc<EncryptedStore>,
+        asker: Option<Arc<dyn GrantStateAsker>>,
+        clock: GrantStateClock,
+        machine: Option<String>,
+        settle: bool,
+    ) -> (SecretPage, bool) {
         let limit = wait_limit();
         let listing_store = Arc::clone(&store);
         let listing =
@@ -633,17 +724,17 @@ impl GrantStateCache {
                         .or_default()
                         .insert(key.computer.clone());
                 }
-                // Keep asking directly about pending removals, even if a status from
-                // Connected Devices ended the previous page's removal indicator.
+                // The ordinary list rechecks a pending removal directly, even if the relay
+                // reported an end. A watch shares the observation and reuses a fresh report.
                 if report.is_none_or(|report| {
                     !report.fresh_at(now)
-                        || (copy.removed && report.state != ReportedGrantState::Absent)
+                        || (settle && copy.removed && report.state != ReportedGrantState::Absent)
                 }) {
                     stale.entry(key.computer).or_default().push(key.key);
                 }
             }
         }
-        let (paired, (relayed_ends, evidence)) = if let Some(asker) = asker {
+        let (paired, (relayed_ends, evidence, still_pending)) = if let Some(asker) = asker {
             let checked = async {
                 if listed.is_empty() {
                     BTreeMap::new()
@@ -682,8 +773,11 @@ impl GrantStateCache {
                     &pending,
                     snapshot,
                     Arc::clone(&store),
-                    &clock,
-                    machine.as_deref(),
+                    RelayRead {
+                        clock: &clock,
+                        machine: machine.as_deref(),
+                        settle
+                    },
                     limit
                 )
             )
@@ -696,14 +790,17 @@ impl GrantStateCache {
             .filter(|(key, _)| listed.contains(key))
             .map(|(key, report)| (key.clone(), report.clone()))
             .collect();
-        SecretPage {
-            machine,
-            reports,
-            paired,
-            relayed_ends,
-            shown_groups: evidence.groups,
-            shown_statuses: evidence.statuses,
-        }
+        (
+            SecretPage {
+                machine,
+                reports,
+                paired,
+                relayed_ends,
+                shown_groups: evidence.groups,
+                shown_statuses: evidence.statuses,
+            },
+            still_pending,
+        )
     }
 
     async fn refresh_direct(
@@ -736,19 +833,27 @@ impl GrantStateCache {
                     };
                     let received_at_ms = clock();
                     let mut reports = cache.reports();
+                    let mut changed = false;
                     for (key, state, sync, local) in states {
-                        reports.insert(
+                        let new = GrantStateReport {
+                            state,
+                            sync,
+                            local,
+                            received_at_ms,
+                        };
+                        let old = reports.insert(
                             CopyKey {
                                 computer: computer.clone(),
                                 key,
                             },
-                            GrantStateReport {
-                                state,
-                                sync,
-                                local,
-                                received_at_ms,
-                            },
+                            new.clone(),
                         );
+                        // The newest report for a name supplies its sync state, so even
+                        // an identical answer may move ahead of another grant's report.
+                        changed |= old.as_ref() != Some(&new);
+                    }
+                    if changed {
+                        cache.updates.send_replace(());
                     }
                 }));
             }

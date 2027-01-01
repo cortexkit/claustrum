@@ -4420,9 +4420,9 @@ asker's copies don't already hold. A vault without this op (an older build) answ
 {"states":[{"grant_id":"01010101010101010101010101010101","record_digest":"0aaca0a882bd40109c1a7c5be4a7b9ebd0b692f16839795dc7bd49e6a31e6b90","state":"live","local":true},{"grant_id":"63636363636363636363636363636363","record_digest":"abababababababababababababababababababababababababababababababab","state":"absent"}]}
 ```
 
-The asking vault calls this op only while it lists the Secrets page (`secret.list`) in
-fleet mode. It asks each paired computer it holds copies for whose last report is older
-than five minutes, and about a removed copy on every listing until its computer reports
+The asking vault calls this op while it reads the Secrets page in fleet mode for
+`secret.list` or `secret.watch`. It asks each paired computer it holds copies for whose last report is older
+than five minutes. An ordinary list also asks about a removed copy until its computer reports
 `absent`, in parallel, and waits at most 2 seconds in total
 (`GRANT_STATE_WAIT_LIMIT_MS`). A later answer is kept for the next listing. Reports live
 in daemon memory only, per (computer, record id, digest), and are dropped with the copy;
@@ -4433,7 +4433,8 @@ Only while a listed inert copy awaits removal, the vault also checks whether Con
 Devices advertises `fleet-record-status-guards/v1` in its live catalog capabilities. If
 so, it reads `callosum.fleet_record_status` for those grant ids and digests, in batches
 of at most 64. This is a unary lookup alongside the direct refresh, within the same
-2-second listing budget. It does not poll, watch, or cache the relayed results.
+2-second listing budget. An ordinary list does not poll, watch, or cache the relayed
+results. The desktop watch shares and rechecks them as described under `secret.watch`.
 
 ### Transfers: delivery, body v1 and sender action
 
@@ -7368,6 +7369,48 @@ No additional fields are accepted. This does not admit a direct caller to the ph
 or desktop route. The operator gets the desktop page, including its expiry sweep and
 current reports from other computers. If the vault cannot identify this computer in
 fleet mode, it refuses the operator read. An incomplete `catch_up` is not an empty list.
+
+##### `secret.watch`
+
+A vault advertising `secret-watch/v1` in `capabilities.provides` accepts
+`secret.watch {}` on the trusted, directly bound Alfonso Desktop route used for
+`secret.list`. Unlike `secret.list`, a paired phone cannot subscribe; it gets the
+ordinary `not_found` response. Unlike `connectors.watch`, neither a phone nor
+`reserved:cingulate` can subscribe. Other callers without the desktop bind get
+`operator_carrier_required`, as for `secret.list`. The desktop bind is checked
+again before every notice.
+
+This query uses the same held stream, watch limits, burst coalescing, retries,
+cancellation, replacement, route teardown and drain behavior as
+[`connectors.watch`](#16-vault-connectors-connectorslist-connectorswatch). Its first
+`StreamData` frame has `seq:1`; subsequent notices increment `seq` only when the
+projected listing changes. Notices can be dropped under load. Re-read `secret.list`
+after a notice, including the first notice; the stream never carries rows.
+
+```json
+{"kind":"changed","epoch":"<process epoch>","seq":1,"version":"<opaque version>"}
+```
+
+Within the same process, `version` identifies the full `secret.list` result, not
+just the set of saved keys. It is a digest keyed with a random process key; both
+the version and the process epoch change on restart, even if the listing is
+unchanged. Do not compare versions across epochs.
+Notices for changes only to last-use times are limited to one every 10 seconds:
+the first goes out immediately, and later uses are grouped at the end of the window
+unless another change sends the latest times sooner.
+
+Expiring permissions can change the version without a write. The watch reads the
+same stored computer names and pairing and grant evidence as the desktop page.
+It also rechecks outstanding relay evidence shared by all open watches every 30
+seconds while it can change the page. A grant-status change known only to Connected
+Devices can take up to 30 seconds to be picked up; a failed check retains the last
+known status. Computer names change when the ordinary listing's name cache updates.
+The watch reads the supervisor catalog on open. A change to whether Approvals and
+the toolkit support port rules is noticed when the catalog is next read.
+The watch does not edit the store or make or settle approvals. If reading the page
+would itself settle a shown removal, the watch sees that change once the background
+sender has committed the settlement. The recordings are in
+`crates/credentials-module/tests/fixtures/secret-watch-v1/`.
 
 ##### `secret.copies_check` and `secret.copies`
 

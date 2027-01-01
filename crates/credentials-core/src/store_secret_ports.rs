@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::agent_secret::{SecretError, SecretScope, SecretSender};
-use std::sync::atomic::Ordering;
 
 impl EncryptedStore {
     /// Record whether Approvals and Agent Foundational Toolkit on this computer both declare
@@ -11,7 +10,18 @@ impl EncryptedStore {
     /// from the supervisor's catalog. It starts as `false`, so the offline command line,
     /// which can't ask, saves no such secret.
     pub fn set_port_rules_ready(&self, ready: bool) {
-        self.port_rules_ready.store(ready, Ordering::SeqCst);
+        self.port_rules_ready.send_if_modified(|previous| {
+            if *previous == ready {
+                return false;
+            }
+            *previous = ready;
+            true
+        });
+    }
+
+    /// Observe the in-memory capability recorded from the supervisor's catalog.
+    pub fn subscribe_port_rules(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.port_rules_ready.subscribe()
     }
 
     /// Whether this scope names a port or an IP address that this vault can't use yet.
@@ -31,8 +41,8 @@ impl EncryptedStore {
             fleet_record_guard::secret_permission::records_sign_ports,
             store::fleet_records::secrets::permission_mode_is_fleet,
         };
-        Ok(self.port_rules_ready.load(Ordering::SeqCst)
-            && (!permission_mode_is_fleet(conn)? || records_sign_ports()))
+        let ready = *self.port_rules_ready.borrow();
+        Ok(ready && (!permission_mode_is_fleet(conn)? || records_sign_ports()))
     }
 
     /// The non-443 targets of readable API keys that Agent Foundational Toolkit can use.

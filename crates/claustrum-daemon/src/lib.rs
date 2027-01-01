@@ -137,6 +137,7 @@ mod secret_phone;
 mod secret_ports;
 mod secret_switch_preflight;
 mod secret_use;
+mod secret_watch;
 #[cfg(test)]
 #[path = "../../credentials-module/tests/fixtures/secrets_page_fleet_producer.rs"]
 mod secrets_page_fleet_samples;
@@ -2054,11 +2055,12 @@ async fn handle_frame(
             // Register subscriptions before reading the next ingress frame, so a
             // following CANCEL or route close cannot race ahead of registration.
             // Opening only spawns the SQLite work; it never waits on the reactor.
-            if request
-                .body
-                .as_ref()
-                .is_ok_and(|request| request.method == "connectors.watch")
-            {
+            if request.body.as_ref().is_ok_and(|request| {
+                matches!(
+                    request.method.as_str(),
+                    "connectors.watch" | secret_watch::OP
+                )
+            }) {
                 serve_read_request(
                     request,
                     &route,
@@ -2721,7 +2723,9 @@ async fn dispatch_request(
         return send_route_result(writer, header, uniform_not_found()).await;
     }
     if method.as_ref().is_some_and(|request| {
-        connectors::is_op(&request.method) || plugin_reads::is_op(&request.method)
+        connectors::is_op(&request.method)
+            || request.method == secret_watch::OP
+            || plugin_reads::is_op(&request.method)
     }) {
         return serve_read_request(
             decoded,
@@ -3458,6 +3462,16 @@ async fn serve_read_request_inner(
         method @ ("connectors.list" | "connectors.watch") => {
             return connectors::serve(header, writer, surface, admin, method, &request.params)
                 .await;
+        }
+        secret_watch::OP => {
+            secret_watch::open(
+                header,
+                writer.clone(),
+                Arc::clone(surface),
+                Arc::clone(admin),
+                request.params,
+            );
+            return Ok(());
         }
         method if plugin_reads::is_op(method) => {
             return plugin_reads::serve(header, writer, surface, admin, method, &request.params)
@@ -5129,6 +5143,7 @@ mod tests {
             ),
             ("access.approve", "Approve a plugin's access"),
             ("secret.list", "List secrets"),
+            (secret_watch::OP, "Watch saved secrets"),
             ("secret.copies_check", "Check for copies"),
             ("secret.copies", "List keys and passwords to change"),
             ("secret.delete", "Delete a secret"),
@@ -5406,6 +5421,10 @@ mod tests {
         let manifest = manifest("claustrum", None);
         assert_eq!(manifest.operation_titles, expected);
         let expected_requires = BTreeMap::from([
+            (
+                secret_watch::OP.to_owned(),
+                vec![secret_phone::LIST_OP.to_owned()],
+            ),
             (
                 "connectors.watch".to_owned(),
                 vec!["connectors.list".to_owned()],

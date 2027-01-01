@@ -17,7 +17,7 @@ use crate::{send, wrap_result, ModuleError};
 /// How many watches may be open at the same time in the whole vault. A refused program takes
 /// the answer for a lack of permission and may never come back, so the limit only has to
 /// stop a runaway, never a real installation. A program can keep one watch for each of the
-/// three things that can be watched: a hundred plugins come to 300 at most.
+/// things that can be watched: a hundred plugins come to a few hundred subscriptions at most.
 ///
 /// An idle watch keeps its task, its last two digests and a few channel ends. That is
 /// estimated at 4 KB from the sizes of those parts, so about 2 MB for all of them.
@@ -67,6 +67,7 @@ pub(crate) struct WatchHub {
 impl Default for WatchHub {
     fn default() -> Self {
         process_epoch();
+        crate::secret_watch::process_key();
         Self {
             entries: Arc::default(),
             snapshots: Arc::new(Semaphore::new(MAX_SNAPSHOTS)),
@@ -97,6 +98,7 @@ enum Inventory {
         params: Arc<ListScopedParams>,
     },
     Connectors(Arc<crate::admin_surface::AdminSurface>),
+    Secrets(Arc<crate::admin_surface::AdminSurface>),
     BotGrants,
 }
 
@@ -215,6 +217,16 @@ impl WatchHub {
         admin: Arc<crate::admin_surface::AdminSurface>,
     ) -> bool {
         self.open_inventory(surface, writer, header, Inventory::Connectors(admin))
+    }
+
+    pub(crate) fn open_secrets(
+        &self,
+        surface: Arc<ReadSurface>,
+        writer: mpsc::Sender<Frame>,
+        header: subc_protocol::EnvelopeHeader,
+        admin: Arc<crate::admin_surface::AdminSurface>,
+    ) -> bool {
+        self.open_inventory(surface, writer, header, Inventory::Secrets(admin))
     }
 
     pub(crate) fn open_bot_grants(
@@ -337,13 +349,21 @@ async fn emit(
     ty: FrameType,
     body: Vec<u8>,
 ) -> Result<(), ModuleError> {
+    send(writer, watch_frame(header, ty, body)?).await
+}
+
+pub(crate) fn watch_frame(
+    header: subc_protocol::EnvelopeHeader,
+    ty: FrameType,
+    body: Vec<u8>,
+) -> Result<Frame, ModuleError> {
     let flags = Flags::new(false, Priority::Interactive, false);
     let flags = if ty == FrameType::StreamData {
         flags.with_admission_class(subc_protocol::AdmissionClass::Sheddable)
     } else {
         flags
     };
-    let frame = Frame::build_with_version(
+    Frame::build_with_version(
         header.ver,
         ty,
         flags,
@@ -352,8 +372,7 @@ async fn emit(
         header.corr,
         body,
     )
-    .map_err(|error| ModuleError::Message(error.to_string()))?;
-    send(writer, frame).await
+    .map_err(|error| ModuleError::Message(error.to_string()))
 }
 
 struct Subscription {
@@ -393,12 +412,27 @@ impl Subscription {
         let mut seq = 0u64;
         let mut next_expiry_ms = None;
         let mut retry_backoff = crate::federation::hub::Backoff::default();
+        let (mut peer_keys, mut reports) = match &self.inventory {
+            Inventory::Secrets(admin) => (
+                admin.secret_peer_updates(),
+                Some(admin.secret_report_updates()),
+            ),
+            _ => (None, None),
+        };
+        let mut port_rules = matches!(self.inventory, Inventory::Secrets(_))
+            .then(|| self.surface.store().subscribe_port_rules());
+        let mut last_use = crate::secret_watch::LastUseNotices::new(
+            matches!(self.inventory, Inventory::Secrets(_))
+                .then(|| self.surface.store().subscribe_secret_last_use()),
+        );
+        let mut relay_due = None;
         let observes_readiness = matches!(
             self.inventory,
             Inventory::Scoped { .. } | Inventory::BotGrants
         );
         loop {
             let mut retry_delay = None;
+            last_use.start_read();
             // Cancellation wins over a ready snapshot/send. Dropping a blocking
             // worker cannot stop SQLite, but it can prevent publishing its result.
             let stopped = &mut self.stopped;
@@ -416,33 +450,61 @@ impl Subscription {
                             return Ok(false);
                         }
                     }
+                    let secret_admin = match &inventory {
+                        Inventory::Secrets(admin) => Some(Arc::clone(admin)),
+                        _ => None,
+                    };
+                    let secret_page = if let Some(admin) = &secret_admin {
+                        if !crate::secret_watch::admit(header, &writer, admin).await? {
+                            return Ok(false);
+                        }
+                        if seq == 0 {
+                            crate::secret_watch::refresh_catalog(surface.store(), admin).await;
+                            if let Some(port_rules) = &mut port_rules { port_rules.borrow_and_update(); }
+                        }
+                        let (page, due) = admin.secret_watch_page().await;
+                        relay_due = due;
+                        Some(page)
+                    } else { None };
                     let snapshot = snapshot(snapshots, move || match inventory {
                         Inventory::Scoped { caller, params } => surface.watch_scoped_with_expiry(&caller, &params)
-                            .map(|(view, keys, expiry)| (json!({"view":view, "keys":keys}), expiry, false)),
+                            .map(|(view, keys, expiry)| (json!({"view":view, "keys":keys}), expiry, false, None)),
                         Inventory::Connectors(_) => crate::connectors::list(surface.store(), surface.watches.charge_basis_now()).and_then(|(reply, expiry)| {
-                            reply["version"].as_str().map(|version| (json!({"version":version}), expiry, false)).ok_or(ReadError::StoreError)
+                            reply["version"].as_str().map(|version| (json!({"version":version}), expiry, false, None)).ok_or(ReadError::StoreError)
                         }),
+                        Inventory::Secrets(admin) => crate::secret_watch::snapshot(surface.store(), &secret_page.expect("secret page"), admin.secret_watch_inputs.now()),
                         Inventory::BotGrants => crate::manifest::bot_grants_snapshot(&surface).map(|view| {
-                            (json!({"mode": view.mode, "generation": view.generation}), view.next_expiry_ms, view.shared_paused)
+                            (json!({"mode": view.mode, "generation": view.generation}), view.next_expiry_ms, view.shared_paused, None)
                         }),
                     }).await;
                     match snapshot {
-                        Ok((values, expiry, shared_paused)) => {
+                        Ok((values, expiry, shared_paused, without_use)) => {
+                            if secret_admin.is_some() && values.get("error").is_some() {
+                                crate::send_route_result(&writer, header, wrap_result(values)).await?;
+                                return Ok(false);
+                            }
                             retry_backoff.reset();
                             next_expiry_ms = expiry;
                             // Bot bindings stay listed through a pause, but watchers still
                             // need a wake to revisit use. Neither the wire shape nor the
                             // inventory generation changes solely because of readiness.
                             let next = (values, shared_paused);
-                            if last.as_ref() != Some(&next) {
+                            if last.as_ref() != Some(&next) && last_use.publishable(without_use.as_deref()) {
                                 seq += 1;
                                 let mut notice = next.0.clone();
                                 notice["kind"] = json!("changed");
                                 notice["epoch"] = json!(process_epoch());
                                 notice["seq"] = json!(seq);
                                 let body = serde_json::to_vec(&notice).map_err(ModuleError::Json)?;
-                                emit(&writer, header, FrameType::StreamData, body).await?;
+                                if let Some(admin) = secret_admin {
+                                    if !crate::secret_watch::publish(&writer, header, &admin, body).await? {
+                                        return Ok(false);
+                                    }
+                                } else {
+                                    emit(&writer, header, FrameType::StreamData, body).await?;
+                                }
                                 last = Some(next);
+                                last_use.published(without_use);
                             }
                             Ok(true)
                         }
@@ -468,8 +530,14 @@ impl Subscription {
                 _ = self.stopped.changed() => break,
                 result = self.writes.changed() => { if result.is_err() { break; } }
                 result = self.readiness.changed(), if observes_readiness => { if result.is_err() { break; } }
-                _ = crate::wall_deadline::reached(next_expiry_ms, || match self.inventory {
+                _ = crate::secret_watch::update(&mut peer_keys) => {}
+                _ = crate::secret_watch::update(&mut reports) => {}
+                _ = crate::secret_watch::update(&mut port_rules) => {}
+                _ = last_use.changed() => continue,
+                _ = async { tokio::time::sleep_until(relay_due.expect("relay status due")).await }, if relay_due.is_some() => { relay_due = None; }
+                _ = crate::wall_deadline::reached(next_expiry_ms, || match &self.inventory {
                     Inventory::Scoped { .. } | Inventory::Connectors(_) => self.surface.watches.charge_basis_now(),
+                    Inventory::Secrets(admin) => admin.secret_watch_inputs.now().max(0) as u64,
                     _ => self.surface.watches.bot_grants_now(),
                 }) => { next_expiry_ms = None; }
                 _ = wait_for_retry(retry_delay) => continue,
@@ -480,6 +548,15 @@ impl Subscription {
                 _ = tokio::time::sleep(COALESCE) => {}
             }
             self.writes.borrow_and_update();
+            if let Some(peer_keys) = &mut peer_keys {
+                peer_keys.borrow_and_update();
+            }
+            if let Some(reports) = &mut reports {
+                reports.borrow_and_update();
+            }
+            if let Some(port_rules) = &mut port_rules {
+                port_rules.borrow_and_update();
+            }
         }
         self.finish().await
     }

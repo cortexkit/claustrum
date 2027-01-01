@@ -162,9 +162,7 @@ pub(super) async fn read_batch<'a>(
         return None;
     }
     let request = status_request(grants.iter().map(|grant| &grant.key));
-    let reply = timeout_at(limit, asker.relay_status(request, budget))
-        .await
-        .ok()??;
+    let reply = asker.relay_status_by(request, limit).await?;
     parse_batch(grants, &reply)
 }
 
@@ -406,13 +404,9 @@ pub(super) async fn collect_with_revokes(
         .chain(grants.iter().map(|grant| &grant.key))
         .collect();
     let reply = if status_supported && !remaining().is_zero() {
-        timeout_at(
-            limit,
-            asker.relay_status(status_request(keys.iter().copied()), remaining()),
-        )
-        .await
-        .ok()
-        .flatten()
+        asker
+            .relay_status_by(status_request(keys.iter().copied()), limit)
+            .await
     } else {
         None
     };

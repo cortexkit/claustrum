@@ -2299,6 +2299,16 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
                 let answer = sc_dispatch(&surface, &admin, app.clone(), op, json!({})).await;
                 assert_eq!(answer, not_found, "fed-app {op} {member:?}/{phone:?}");
             }
+            // Served to phones on this route. Elsewhere it's the desktop's own operation.
+            if matches!(
+                manage_matrix_expected(true, member, phone),
+                SecretCell::Served
+            ) {
+            let op = crate::key_take_back::OP;
+            let params = json!({"id":"apikey:telegram-bot","incarnation":"0".repeat(32)});
+            let answer = sc_dispatch(&surface, &admin, app, op, params).await;
+            assert_eq!(answer, not_found, "fed-app {op} {member:?}/{phone:?}");
+            }
         }
     }
 

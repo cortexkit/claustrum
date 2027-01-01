@@ -6,7 +6,7 @@ use credentials_core::{
 };
 use std::{
     future::Future,
-    pin::pin,
+    pin::{pin, Pin},
     task::{Context, Wake, Waker},
     time::Duration,
 };
@@ -87,6 +87,20 @@ impl Wake for RouteWake {
     }
 }
 
+/// Poll a call until it waits for the shared permissions. The runtime has one blocking thread, so
+/// an empty task there ends after everything that the call started. Waiting for the call's own
+/// waker instead would hang on a call that got its answer within one poll: the paused clock would
+/// then jump to the call's deadline.
+async fn reach_the_wait(mut call: Pin<&mut impl Future>) {
+    for _ in 0..4 {
+        assert!(call
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        tokio::task::spawn_blocking(|| {}).await.unwrap();
+    }
+}
+
 #[test]
 fn paused_website_keys_wait_only_until_the_shared_ten_second_deadline() {
     tokio::runtime::Builder::new_current_thread()
@@ -124,17 +138,7 @@ fn paused_website_keys_wait_only_until_the_shared_ten_second_deadline() {
                 )
             };
             let mut first = Box::pin(call());
-            let wake = Arc::new(RouteWake(Notify::new()));
-            let waker = Waker::from(Arc::clone(&wake));
-            assert!(first
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending());
-            wake.0.notified().await;
-            assert!(first
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending());
+            reach_the_wait(first.as_mut()).await;
 
             tokio::time::advance(Duration::from_millis(9_999)).await;
             let cards = || {
@@ -145,22 +149,11 @@ fn paused_website_keys_wait_only_until_the_shared_ten_second_deadline() {
                     })
                     .unwrap()
             };
-            assert!(first
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending());
+            reach_the_wait(first.as_mut()).await;
             assert_eq!(cards(), 0);
 
             let mut late = Box::pin(call());
-            assert!(late
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending());
-            wake.0.notified().await;
-            assert!(late
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending());
+            reach_the_wait(late.as_mut()).await;
             assert_eq!(cards(), 0);
 
             tokio::time::advance(Duration::from_millis(1)).await;
@@ -214,17 +207,7 @@ fn cancelling_a_waiting_website_key_leaves_the_store_and_blocking_thread_free() 
                 "secret.use",
                 &request,
             ));
-            let wake = Arc::new(RouteWake(Notify::new()));
-            let waker = Waker::from(Arc::clone(&wake));
-            assert!(route
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending());
-            wake.0.notified().await;
-            assert!(route
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending());
+            reach_the_wait(route.as_mut()).await;
 
             // This needs both the only blocking thread and the store writer while the call waits.
             let writer = Arc::clone(&store);
@@ -408,7 +391,6 @@ fn secret_use_retries_a_paused_fleet_release_after_the_first_book() {
 fn check_program_request_after_first_book(watch_refused: bool) {
     use credentials_core::audit::{AuditCtx, AuditOp};
     use std::{
-        pin::Pin,
         sync::atomic::{AtomicUsize, Ordering},
         task::Poll,
     };

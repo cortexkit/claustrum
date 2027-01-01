@@ -2431,7 +2431,7 @@ pub mod grant_revoke;
 pub use bot_grants_view::{BotGrantBinding, BotGrantsSnapshot};
 #[path = "store_fleet.rs"]
 mod fleet_store;
-pub use fleet_store::BusHubTlsRotation;
+pub use fleet_store::{is_alone_read_only, BusHubTlsRotation};
 
 #[path = "store_declared_grants.rs"]
 mod declared_grants;

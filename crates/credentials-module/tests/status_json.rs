@@ -742,6 +742,22 @@ fn status_says_in_one_line_why_secret_permissions_have_not_moved_and_what_to_run
         .set_authorization_mode_for_test("grants")
         .unwrap();
     assert!(line().unwrap().contains("Agents and Projects"));
+
+    let holders = |members: &str| {
+        db.execute("DELETE FROM fleet_epochs", []).unwrap();
+        db.execute(
+            "INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, state, created_at_ms)
+             VALUES ('', 1, x'00', 'a', ?1, 'current', 1)",
+            [members],
+        )
+        .unwrap();
+    };
+    holders(r#"["a"]"#);
+    assert_eq!(line(), None, "nobody else's computer could see them");
+    for members in [r#"["a","b"]"#, "damaged"] {
+        holders(members);
+        assert!(line().is_some(), "{members}");
+    }
     db.execute("UPDATE secret_permission_state SET mode = 'fleet'", [])
         .unwrap();
     assert_eq!(line(), None);

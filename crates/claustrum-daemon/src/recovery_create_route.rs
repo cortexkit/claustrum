@@ -879,7 +879,7 @@ mod tests {
         let codes = || {
             rig.surface
                 .recovery_health_details()
-                .map(|(code, _)| code)
+                .map(|(cause, _)| cause.code)
                 .collect::<Vec<_>>()
         };
         assert_eq!(codes(), ["recovery_key_absent"]);

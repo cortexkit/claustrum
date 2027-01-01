@@ -548,7 +548,7 @@ fn damaged_health() -> HealthAnswer {
             metrics: Some(json!({ "damaged": "store_damaged" })),
             summary: Some(STORE_DAMAGE_ADVICE.into()),
         },
-        [crate::causes::code!("store_damaged")],
+        [crate::causes::fact(crate::causes::code!("store_damaged"))],
     )
 }
 
@@ -566,7 +566,7 @@ fn locked_health(vault: &ClosedVault) -> HealthAnswer {
             metrics: Some(json!({ "locked": vault.metric() })),
             summary: Some(summary),
         },
-        [code],
+        [crate::causes::fact(code)],
     )
 }
 

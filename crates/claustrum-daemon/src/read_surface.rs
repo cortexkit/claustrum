@@ -69,9 +69,10 @@ use credentials_core::StoredGatewaySettings;
 use subc_protocol::Principal;
 
 use crate::app_causes::recovery_lock_finding;
-use crate::causes::{code, Code};
+use crate::causes::{code, fact};
 use crate::federation::sync_status::{self, HealthNotice};
 use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
+use cortexkit_causes::Cause;
 
 #[path = "account_token.rs"]
 mod account_token;
@@ -3415,7 +3416,7 @@ impl ReadSurface {
 
     pub(crate) fn recovery_health_details(
         &self,
-    ) -> impl Iterator<Item = (Code, Cow<'static, str>)> {
+    ) -> impl Iterator<Item = (Cause, Cow<'static, str>)> {
         let lock = self
             .health
             .lock()
@@ -3449,8 +3450,7 @@ impl ReadSurface {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        [
-            recovery_lock_finding(lock),
+        let others = [
             heal_error.map(|error| {
                 let code = match error {
                     RecoveryHealError::UnopenablePending => code!("recovery_change_unfinished"),
@@ -3467,9 +3467,11 @@ impl ReadSurface {
                     "your other computers keep a different recovery key: see ck auth status",
                 ),
             )),
-        ]
-        .into_iter()
-        .flatten()
+        ];
+        let others = others.into_iter().flatten();
+        recovery_lock_finding(lock)
+            .into_iter()
+            .chain(others.map(|(code, text)| (fact(code), text)))
     }
 
     /// The remote reader, so the daemon can attach its outbound client at startup.

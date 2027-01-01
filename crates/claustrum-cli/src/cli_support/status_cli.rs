@@ -841,7 +841,11 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     {
         reportln!("saved keys: {text}")?;
     }
-    if let Some(line) = db.as_ref().and_then(|db| {
+    // The line is about a person's other computers, so their first one doesn't need it.
+    let others = db
+        .as_ref()
+        .filter(|db| !credentials_core::store::is_alone_read_only(db));
+    if let Some(line) = others.and_then(|db| {
         // A report without a schema version came from the running vault.
         let running = store_schema.is_none().then_some(global);
         crate::cli_support::secret_switch_cli::automatic_move_line(db, running)

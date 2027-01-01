@@ -58,6 +58,22 @@ fn current_fleet(conn: &rusqlite::Connection) -> Result<String, FleetError> {
     Ok(read_fleet_setting(conn, CURRENT_FLEET_SETTING)?.unwrap_or_default())
 }
 
+/// Whether the current group key went to this computer alone, as on a person's first one.
+/// `false` also when that isn't known, for example before the first key or with a damaged list.
+pub fn is_alone_read_only(conn: &rusqlite::Connection) -> bool {
+    let holders = || -> Result<String, FleetError> {
+        Ok(conn.query_row(
+            "SELECT members_json FROM fleet_epochs WHERE fleet = ?1 AND state = 'current'",
+            [current_fleet(conn)?],
+            |r| r.get(0),
+        )?)
+    };
+    holders()
+        .ok()
+        .and_then(|stored| serde_json::from_str::<BTreeSet<String>>(&stored).ok())
+        .is_some_and(|holders| holders.len() == 1)
+}
+
 fn fleet_has_rows(conn: &rusqlite::Connection, fleet: &str) -> Result<bool, FleetError> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM fleet_epochs WHERE fleet = ?1)

@@ -1,5 +1,5 @@
-use crate::causes::{code, fact, Code};
-use cortexkit_causes::{Cause, Started};
+use crate::causes::{code, fact};
+use cortexkit_causes::{Cause, Started, Value as CauseValue};
 use credentials_core::recovery::{
     lock_row::{LockVerdictReason, RecoveryLockHealth},
     lock_wrong_entry, LOCK_ENTRY_MISMATCH,
@@ -10,24 +10,27 @@ use std::borrow::Cow;
 
 pub(super) fn recovery_lock_finding(
     health: RecoveryLockHealth,
-) -> Option<(Code, Cow<'static, str>)> {
-    let (code, text) = match health.verdict? {
+) -> Option<(Cause, Cow<'static, str>)> {
+    Some(match health.verdict? {
         LockVerdictReason::OwnKeyDiffers | LockVerdictReason::PeerDiffers => {
-            let text = lock_wrong_entry(health.own_wrap_opens);
-            (code!("recovery_lock_wrong_entry"), Cow::Owned(text))
+            let mut cause = fact(code!("recovery_lock_wrong_entry"));
+            if health.own_wrap_opens {
+                // The sentence that calms the person has to reach every language.
+                cause = cause.with_value("own_words", CauseValue::String("open".into()));
+            }
+            (cause, Cow::Owned(lock_wrong_entry(health.own_wrap_opens)))
         }
         LockVerdictReason::EntryWaits => (
-            code!("recovery_lock_needs_person"),
+            fact(code!("recovery_lock_needs_person")),
             Cow::Borrowed(
                 "Your account's recovery key doesn't open this computer's backup yet. Should it?",
             ),
         ),
         LockVerdictReason::KnownIdOtherHalves => (
-            code!("recovery_lock_needs_person"),
+            fact(code!("recovery_lock_mismatch")),
             Cow::Borrowed(LOCK_ENTRY_MISMATCH),
         ),
-    };
-    Some((code, text))
+    })
 }
 
 /// Decorate an application refusal without changing the existing error fields.

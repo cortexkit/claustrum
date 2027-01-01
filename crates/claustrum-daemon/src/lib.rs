@@ -899,7 +899,7 @@ async fn serve_roaming_refusal(
             metrics: Some(json!({ "storeReadable": false })),
             summary: Some(summary.clone()),
         },
-        [causes::code!("vault_in_roaming_folder")],
+        [causes::fact(causes::code!("vault_in_roaming_folder"))],
     ))
     .map_err(ModuleError::Json)?;
     let mut error = ErrorBody::new("vault_in_roaming_folder", summary);
@@ -17155,7 +17155,10 @@ mod tests {
         let findings = || surface.recovery_health_details().collect::<Vec<_>>();
         let with_wrap = findings();
         assert_eq!(
-            with_wrap.iter().map(|(code, _)| *code).collect::<Vec<_>>(),
+            with_wrap
+                .iter()
+                .map(|(cause, _)| cause.code.as_str())
+                .collect::<Vec<_>>(),
             [
                 "recovery_lock_wrong_entry",
                 "recovery_key_differs_from_fleet",
@@ -17163,6 +17166,14 @@ mod tests {
         );
         let reassurance = "Your 24 words still open this computer's backup.";
         assert!(with_wrap[0].1.ends_with(reassurance));
+        let own_words = |found: &[(cortexkit_causes::Cause, _)]| {
+            serde_json::to_value(&found[0].0).unwrap()["values"]["own_words"].clone()
+        };
+        assert_eq!(own_words(&with_wrap), "open");
+        cortexkit_causes::CauseList::parse(credentials_core::causes::PUBLISHED)
+            .unwrap()
+            .allows(&with_wrap[0].0)
+            .unwrap();
 
         let own_wrap = dir
             .join("recovery")
@@ -17177,6 +17188,7 @@ mod tests {
             !findings()[0].1.contains(reassurance),
             "the lock file isn't the own wrap"
         );
+        assert!(own_words(&findings()).is_null());
         assert!(
             store
                 .live_recovery_status(dir, (None, false))
@@ -17197,7 +17209,10 @@ mod tests {
             .unwrap();
         surface.refresh_health();
         assert_eq!(
-            findings().iter().map(|(code, _)| *code).collect::<Vec<_>>(),
+            findings()
+                .iter()
+                .map(|(cause, _)| cause.code.as_str())
+                .collect::<Vec<_>>(),
             ["recovery_key_differs_from_fleet"]
         );
     }
@@ -17229,7 +17244,7 @@ mod tests {
         let findings = || {
             surface
                 .recovery_health_details()
-                .map(|(code, _)| code)
+                .map(|(cause, _)| cause.code)
                 .collect::<Vec<_>>()
         };
         assert!(findings().is_empty());

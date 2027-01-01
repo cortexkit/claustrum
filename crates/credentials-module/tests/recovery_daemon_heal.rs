@@ -1186,7 +1186,7 @@ async fn recovery_lock_health_keeps_the_stored_reason_across_restarts() {
     );
     let mut daemon = vault.start().await;
     let health = daemon.health().await;
-    assert_recovery_findings(&health, &["recovery_lock_needs_person"]);
+    assert_recovery_findings(&health, &["recovery_lock_mismatch"]);
     assert_eq!(health["detail"], "The entry in your cloud backup doesn't match your recovery key. Nothing changes on this computer.");
     daemon.stop().await;
 

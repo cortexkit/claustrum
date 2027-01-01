@@ -4,24 +4,23 @@
 
 use std::{sync::Arc, time::Duration};
 
-use cortexkit_causes::{Causes, MAX_CAUSES};
+use cortexkit_causes::{Cause, Causes, MAX_CAUSES};
 use credentials_core::health::VaultHealth;
 use serde_json::json;
 use subc_protocol::session::{HealthAnswer, HealthReport, HealthStatus, ModuleControlResponse};
 
-use crate::causes::{code, Code};
+use crate::causes::{code, fact, Code};
 use crate::federation::sync_status::HealthNotice;
 use crate::hub_nats;
 use crate::read_surface::{HealthSnapshot, ReadSurface};
 
-/// Only fixed catalog codes go on the translated path. Keep names, paths and other
+/// Only fixed catalog causes go on the translated path. Keep names, paths and other
 /// operator diagnostics in the original report, which older readers still use.
-pub(crate) fn answer(report: HealthReport, codes: impl IntoIterator<Item = Code>) -> HealthAnswer {
-    let rows: Vec<_> = codes
-        .into_iter()
-        .take(MAX_CAUSES)
-        .map(crate::causes::fact)
-        .collect();
+pub(crate) fn answer(
+    report: HealthReport,
+    causes: impl IntoIterator<Item = Cause>,
+) -> HealthAnswer {
+    let rows: Vec<_> = causes.into_iter().take(MAX_CAUSES).collect();
     let causes = (!rows.is_empty()).then(|| Causes::new(rows).expect("bounded health causes"));
     HealthAnswer::new(report).with_causes(causes)
 }
@@ -233,9 +232,9 @@ fn quiet_after_start(
 /// in memory; it never opens the store, so a stalled store can't delay it.
 pub(crate) fn probe_report(surface: &ReadSurface) -> HealthAnswer {
     let snapshot = surface.health_snapshot_for_probe();
-    let (mut report, codes) = report_for(surface, &snapshot);
+    let (mut report, causes) = report_for(surface, &snapshot);
     add_sync_health(&mut report, snapshot.sync_notice, snapshot.sync_setting);
-    answer(report, codes)
+    answer(report, causes)
 }
 
 pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlResponse {
@@ -244,7 +243,7 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
         .into()
 }
 
-fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> (HealthReport, Vec<Code>) {
+fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> (HealthReport, Vec<Cause>) {
     use hub_nats::HubHealthStatus;
 
     let hub = snapshot.hub;
@@ -273,6 +272,7 @@ fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> (HealthReport
         quiet_after_start(&mut report, &snapshot.vault, surface.uptime());
     }
     let mut codes = Vec::new();
+    let mut recovery = Vec::new();
     if let HealthReport {
         status,
         detail,
@@ -324,8 +324,8 @@ fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> (HealthReport
                 });
             }
         }
-        for (code, suffix) in surface.recovery_health_details() {
-            codes.push(code);
+        for (cause, suffix) in surface.recovery_health_details() {
+            recovery.push(cause);
             match detail {
                 Some(detail) => {
                     detail.push_str("; ");
@@ -359,7 +359,8 @@ fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> (HealthReport
             metrics.insert("hub".to_string(), json!(hub_metric));
         }
     }
-    (report, codes)
+    let causes = codes.into_iter().map(fact).chain(recovery).collect();
+    (report, causes)
 }
 
 /// Sync advice comes after sign-in and account advice, so the summary still has just
@@ -519,7 +520,11 @@ mod tests {
             .map(|code| code.as_str())
             .take(cortexkit_causes::MAX_CAUSES)
             .collect();
-        let wire = serde_json::to_vec(&super::answer(HealthReport::ok(), codes)).unwrap();
+        let wire = serde_json::to_vec(&super::answer(
+            HealthReport::ok(),
+            codes.into_iter().map(super::fact),
+        ))
+        .unwrap();
         let answer: HealthAnswer = serde_json::from_slice(&wire).unwrap();
         let causes = answer.causes().unwrap();
         assert_eq!(

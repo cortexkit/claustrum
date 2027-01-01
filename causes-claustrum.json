@@ -180,7 +180,8 @@
         {
           "name": "needs_key_id",
           "type": "thing",
-          "of": "recovery_key"
+          "of": "recovery_key",
+          "optional": true
         }
       ]
     },
@@ -205,14 +206,27 @@
       "about": "This recovery key doesn’t open the backup. Check that the key belongs to the selected backup."
     },
     {
+      "code": "recovery_lock_mismatch",
+      "group": "settings",
+      "about": "The entry in your cloud backup doesn't match the recovery key that it names, so this computer can't use it. Nothing changes on this computer."
+    },
+    {
       "code": "recovery_lock_needs_person",
       "group": "settings",
-      "about": "The recovery key in your cloud backup hasn't been accepted for this computer. Nothing changes on this computer."
+      "about": "Your account's recovery key doesn't open this computer's sign-ins and keys in the cloud backup yet. If the key is yours, let it."
     },
     {
       "code": "recovery_lock_wrong_entry",
       "group": "settings",
-      "about": "The entry for your recovery key in the cloud backup isn't yours. Somebody may control one of your computers. Check the computers in your backup, and remove any that you don't know."
+      "about": "The entry for your recovery key in the cloud backup isn't yours. Somebody may control one of your computers. Check the computers in your backup, and remove any that you don't know.",
+      "values": [
+        {
+          "name": "own_words",
+          "type": "choice",
+          "options": ["open"],
+          "optional": true
+        }
+      ]
     },
     {
       "code": "recovery_write_failed",
@@ -253,7 +267,8 @@
         {
           "name": "needs_key_id",
           "type": "thing",
-          "of": "recovery_key"
+          "of": "recovery_key",
+          "optional": true
         }
       ]
     },

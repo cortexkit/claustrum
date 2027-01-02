@@ -1858,8 +1858,8 @@ credential and its default provider ids together. A ChatGPT import, for example,
 to `openai`. Replacing an import keeps its provider ids and fills in catalog defaults only
 if none are stored. On a new deposit, `--provider-id` values take precedence.
 
-Model Runner uses a model key or login only through its provider ids. An upgrade does not
-fill in missing ids on existing records, so `ck auth status` and `ck auth list` name each one
+Model Runner uses a model key or login only through its provider ids. Updating the vault
+does not fill in missing ids on existing records, so `ck auth status` and `ck auth list` name each one
 without any: with the command that adds the catalog's id, or with the sentence that Model
 Runner has no models for that service. You can set the mappings and override detected plan
 tiers explicitly:

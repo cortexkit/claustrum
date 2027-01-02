@@ -254,6 +254,20 @@ pub struct FleetNameCurrent {
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct FleetBegin {
+    pub begun: bool,
+}
+
+// THRESHOLD: a request key names one restore run, for example by its id.
+const MAX_BEGIN_KEY_BYTES: usize = 128;
+
+pub fn valid_begin_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_BEGIN_KEY_BYTES
+        && key.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct FleetList {
     pub current: Option<String>,
     pub fleets: Vec<FleetListEntry>,

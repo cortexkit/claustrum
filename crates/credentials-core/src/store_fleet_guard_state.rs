@@ -269,8 +269,14 @@ impl FleetGuardGate {
         self.live().fleet_epoch
     }
 
-    /// `has_keys` says whether `fleet` has a committed epoch.
-    pub(super) fn allows_epoch_mint(&self, fleet: &str, has_keys: bool) -> bool {
+    /// `has_keys` says whether `fleet` has a committed epoch. `set_aside` is the fleet that this
+    /// vault itself set aside for `fleet`, which then has no name yet.
+    pub(super) fn allows_epoch_mint(
+        &self,
+        fleet: &str,
+        has_keys: bool,
+        set_aside: Option<&str>,
+    ) -> bool {
         let live = self.live();
         let permits = |observed: &BookFleet| match observed {
             // An older Connected Devices may not supply a key book. With no observation,
@@ -280,7 +286,9 @@ impl FleetGuardGate {
             // book can't name it yet. For a named fleet with keys, no name means that this
             // computer left it.
             BookFleet::Null => fleet.is_empty() || !has_keys,
-            BookFleet::Named(named) => named == fleet,
+            // The book repeats the name that this vault gives, so right after `fleet.begin` it
+            // still has the former one.
+            BookFleet::Named(named) => named == fleet || Some(named.as_str()) == set_aside,
         };
         permits(&live.accepted.fleet)
             && live

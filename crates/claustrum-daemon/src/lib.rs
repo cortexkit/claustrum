@@ -3366,7 +3366,7 @@ async fn serve_read_request_inner(
             use credentials_core::fleet_record_guard::Recheck;
             let trigger = match method {
                 "fleet.name_current" | "fleet.adopt" => Some(Recheck::Adopted),
-                "fleet.drop" => Some(Recheck::LocalChange),
+                "fleet.drop" | "fleet.begin" => Some(Recheck::LocalChange),
                 _ => None,
             };
             let _guard_change = if trigger.is_some() {
@@ -4866,6 +4866,7 @@ mod tests {
                 "installation-repositories/v1",
                 "copilot-usage/v1",
                 "own-record-state/v1",
+                "vault-fleet-begin/v1",
                 "bot-binding-proposals-1000/v1",
                 "bot-group-proposals/v1",
                 "flow-install-grants/v1",
@@ -5326,6 +5327,7 @@ mod tests {
             ("fleet.name_current", "Name your computer group"),
             ("fleet.list", "List groups of your computers"),
             ("fleet.adopt", "Use a saved group of your computers"),
+            ("fleet.begin", "Start a new group of your computers"),
             ("fleet.drop", "Remove a saved group of your computers"),
             (
                 "fleet.record_sign",

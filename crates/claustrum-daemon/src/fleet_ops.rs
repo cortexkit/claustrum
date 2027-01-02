@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use credentials_core::fleet::{
-    valid_fleet_id, validate_batch, FleetError, FleetOpenInput, FleetPeer, FleetSealInput,
-    FleetSealer, FleetWrap, MAX_BATCH_ITEMS, MAX_BYTES, MAX_HOLDERS,
+    valid_begin_key, valid_fleet_id, validate_batch, FleetError, FleetOpenInput, FleetPeer,
+    FleetSealInput, FleetSealer, FleetWrap, MAX_BATCH_ITEMS, MAX_BYTES, MAX_HOLDERS,
 };
 use credentials_core::secret::Secret;
 use credentials_core::EncryptedStore;
@@ -19,7 +19,9 @@ use crate::federation::ingress::callosum_lookup;
 use crate::federation::outbound::{OutboundClient, ADMIN_OP_BUDGET};
 use crate::federation::sharing::learn_self_member;
 
-pub const OPS: [&str; 14] = [
+pub const CAPABILITY: &str = "vault-fleet-begin/v1";
+
+pub const OPS: [&str; 15] = [
     "fleet.epoch_seal",
     "fleet.epoch_open",
     "fleet.epoch_seal_batch",
@@ -34,6 +36,7 @@ pub const OPS: [&str; 14] = [
     "fleet.list",
     "fleet.adopt",
     "fleet.drop",
+    "fleet.begin",
 ];
 
 pub fn is_op(method: &str) -> bool {
@@ -221,6 +224,13 @@ struct Import {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Begin {
+    expected_fleet: String,
+    request_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WrapFor {
     member_id: String,
 }
@@ -385,6 +395,7 @@ enum Command {
     List,
     Adopt(String),
     Drop(String),
+    Begin(Begin),
 }
 
 fn command(method: &str, params: &Value, sealer: FleetSealer) -> Result<Command, FleetError> {
@@ -481,6 +492,13 @@ fn command(method: &str, params: &Value, sealer: FleetSealer) -> Result<Command,
         }
         "fleet.adopt" => Command::Adopt(target(params)?),
         "fleet.drop" => Command::Drop(target(params)?),
+        "fleet.begin" => {
+            let p: Begin = parse(params)?;
+            if !valid_fleet_id(&p.expected_fleet) || !valid_begin_key(&p.request_key) {
+                return Err(FleetError::InvalidParams);
+            }
+            Command::Begin(p)
+        }
         _ => return Err(FleetError::NotFound),
     })
 }
@@ -605,20 +623,29 @@ fn execute(
         Command::WrapFor(member) => {
             Ok(json!({"wrap": store.fleet_epoch_wrap_for(&member, peers)?}))
         }
-        Command::NameCurrent(fleet) => wire(store.fleet_name_current(&fleet)?),
+        Command::NameCurrent(fleet) => {
+            let (named, kept) = store.fleet_name_current_on(&fleet, machine, now_ms)?;
+            log_kept(kept.bots, kept.keys);
+            wire(named)
+        }
         Command::List => wire(store.fleet_list()?),
         Command::Adopt(fleet) => {
             let (adopted, kept) = store.fleet_adopt_on(&fleet, machine, now_ms)?;
-            if kept.bots + kept.keys > 0 {
-                tracing::info!(
-                    target: "claustrum",
-                    bots = kept.bots,
-                    keys = kept.keys,
-                    "wrote down which permissions counted before this computer joined another fleet"
-                );
-            }
+            log_kept(kept.bots, kept.keys);
             wire(adopted)
         }
         Command::Drop(fleet) => wire(store.fleet_drop(&fleet)?),
+        Command::Begin(p) => wire(store.fleet_begin(&p.expected_fleet, &p.request_key)?),
+    }
+}
+
+fn log_kept(bots: usize, keys: usize) {
+    if bots + keys > 0 {
+        tracing::info!(
+            target: "claustrum",
+            bots,
+            keys,
+            "wrote down which permissions counted before this computer joined another fleet"
+        );
     }
 }

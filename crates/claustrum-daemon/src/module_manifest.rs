@@ -113,6 +113,7 @@ pub(super) fn manifest(
             "installation-repositories/v1".to_owned(),
             copilot_usage::CAPABILITY.to_owned(),
             own_record_state::CAPABILITY.to_owned(),
+            fleet_ops::CAPABILITY.to_owned(),
             // `manifest.propose_bindings` takes lists of up to 1,000 repositories.
             "bot-binding-proposals-1000/v1".to_owned(),
             "bot-group-proposals/v1".to_owned(),
@@ -557,6 +558,11 @@ pub(super) fn manifest(
             ManagementOperation {
                 name: "fleet.adopt".into(),
                 description: Some("Make one saved group of your computers current on this device.".into()),
+                kind: ManagementOperationKind::Mutate,
+            },
+            ManagementOperation {
+                name: "fleet.begin".into(),
+                description: Some("Save the current group of your computers and start a new one on this device.".into()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {

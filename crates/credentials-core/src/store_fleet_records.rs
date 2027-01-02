@@ -177,11 +177,10 @@ fn pause_fleet(tx: &Transaction<'_>, fleet_id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Apply the store-side effects of a current-fleet change in its caller's transaction.
-pub(super) fn pause_adopted_fleet(
+/// End the revocations that were waiting for a fleet which stops being the current one.
+pub(super) fn refuse_open_revokes(
     tx: &Transaction<'_>,
     previous_fleet: &str,
-    new_fleet: &str,
 ) -> rusqlite::Result<()> {
     let update = if super::read_schema_version(tx)? < super::GRANT_REVOCATION_SCHEMA_VERSION {
         // Before reviewed revocations were introduced, every intent was machine-only.
@@ -199,14 +198,26 @@ pub(super) fn pause_adopted_fleet(
                  AND p.record_digest = i.record_digest AND p.record = i.record)))"
     };
     tx.execute(update, [previous_fleet])?;
+    if super::read_schema_version(tx)? >= super::FLEET_GUARD_STATE_SCHEMA_VERSION {
+        tx.execute(
+            "UPDATE fleet_local_revoke_intents SET refused = 1
+             WHERE fleet_id = ?1 AND state = 'refused' AND refused = 0",
+            [previous_fleet],
+        )?;
+    }
+    Ok(())
+}
+
+/// Apply the store-side effects of a current-fleet change in its caller's transaction.
+pub(super) fn pause_adopted_fleet(
+    tx: &Transaction<'_>,
+    previous_fleet: &str,
+    new_fleet: &str,
+) -> rusqlite::Result<()> {
+    refuse_open_revokes(tx, previous_fleet)?;
     if super::read_schema_version(tx)? < super::FLEET_GUARD_STATE_SCHEMA_VERSION {
         return pause_fleet(tx, new_fleet);
     }
-    tx.execute(
-        "UPDATE fleet_local_revoke_intents SET refused = 1
-         WHERE fleet_id = ?1 AND state = 'refused' AND refused = 0",
-        [previous_fleet],
-    )?;
     super::fleet_guard_state::invalidate_for_guard_pause(
         tx,
         new_fleet,

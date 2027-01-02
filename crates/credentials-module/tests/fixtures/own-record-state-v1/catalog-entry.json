@@ -24,6 +24,7 @@
       "installation-repositories/v1",
       "copilot-usage/v1",
       "own-record-state/v1",
+      "vault-fleet-begin/v1",
       "bot-binding-proposals-1000/v1",
       "bot-group-proposals/v1",
       "flow-install-grants/v1",

@@ -355,7 +355,7 @@ async fn fleet_magic_context_routes_admit_only_single_and_batch_crypto() {
     for op in [
         "fleet.epoch_status", "fleet.epoch_mint", "fleet.epoch_commit",
         "fleet.epoch_discard", "fleet.epoch_import", "fleet.epoch_wrap_for",
-        "fleet.name_current", "fleet.list", "fleet.adopt", "fleet.drop",
+        "fleet.name_current", "fleet.list", "fleet.adopt", "fleet.drop", "fleet.begin",
     ] {
         let unknown = routed_reply(&surface, &admin, 122, op, json!(null)).await;
         assert_eq!(unknown.0, FrameType::Response);
@@ -385,7 +385,7 @@ async fn fleet_prefrontal_routes_admit_only_single_and_batch_crypto() {
     for op in crypto.into_iter().chain([
         "fleet.epoch_status", "fleet.epoch_mint", "fleet.epoch_commit",
         "fleet.epoch_discard", "fleet.epoch_import", "fleet.epoch_wrap_for",
-        "fleet.name_current", "fleet.list", "fleet.adopt", "fleet.drop",
+        "fleet.name_current", "fleet.list", "fleet.adopt", "fleet.drop", "fleet.begin",
     ]) {
         let unknown = routed_reply(&surface, &admin, 122, op, json!(null)).await;
         assert_eq!(unknown.0, FrameType::Response);
@@ -426,6 +426,7 @@ fn fleet_manifest_pins_all_kinds_and_contract_names() {
         "fleet.name_current",
         "fleet.adopt",
         "fleet.drop",
+        "fleet.begin",
     ];
     assert_eq!(fleet_ops::OPS.len(), queries.len() + mutations.len());
     for (op, kind) in queries.into_iter().map(|op| (op, ManagementOperationKind::Query))
@@ -889,5 +890,37 @@ async fn fleet_member_phone_and_refused_routes_cannot_borrow_entorhinal_identity
                 uniform_not_found()
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn fleet_begin_goes_through_the_route_and_keeps_its_parameters_closed() {
+    let (surface, admin, _) = scoped_rig(232);
+    admin.record_bind_at(120, 1, reserved("entorhinal"), "");
+    let op = "fleet.begin";
+    let former = "a".repeat(32);
+    let successor = "c".repeat(32);
+    let params = json!({"expected_fleet":former,"request_key":"run-1"});
+    for (field, value) in [
+        ("expected_fleet", json!("A".repeat(32))), ("expected_fleet", json!(null)),
+        ("request_key", json!("")), ("request_key", json!("a".repeat(129))),
+        ("request_key", json!("with space")), ("request_key", json!(1)), ("fleet", json!(former)),
+    ] {
+        let mut wrong = params.clone();
+        wrong[field] = value;
+        assert_invalid_fleet_params(&surface, &admin, 120, op, wrong).await;
+    }
+    for (op, params, result) in [
+        (op, params.clone(), json!({"begun":false})),
+        ("fleet.name_current", json!({"fleet":former}), json!({"fleet":former,"named":true})),
+        (op, json!({"expected_fleet":successor,"request_key":"run-1"}),
+            json!({"error":{"code":"fleet_name_conflict","class":"permanent"}})),
+        (op, params.clone(), json!({"begun":true})),
+        ("fleet.list", json!({}), json!({"current":null,"fleets":[{"fleet":null,"current_epoch":null,"epochs":[]}]})),
+        ("fleet.name_current", json!({"fleet":successor}), json!({"fleet":successor,"named":true})),
+        (op, params, json!({"begun":false})),
+    ] {
+        let reply = routed_json(&surface, &admin, 120, op, params).await;
+        assert_eq!(reply, json!({"result":result}), "{op}");
     }
 }

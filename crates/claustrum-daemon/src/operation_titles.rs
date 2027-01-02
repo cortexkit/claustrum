@@ -200,6 +200,7 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ("fleet.name_current", "Name your computer group"),
     ("fleet.list", "List groups of your computers"),
     ("fleet.adopt", "Use a saved group of your computers"),
+    ("fleet.begin", "Start a new group of your computers"),
     ("fleet.drop", "Remove a saved group of your computers"),
     (
         "fleet.record_sign",

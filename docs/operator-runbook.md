@@ -3104,6 +3104,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `fleet_removal_ended` | End one recorded removal, because the computer is back in the account; no target or payload. |
 | `fleet_name_current` | Give the unnamed fleet its id and move its epoch and removal rows; no target or payload. |
 | `fleet_adopt` | Make the held fleet current; no target or payload. |
+| `fleet_begin` | Set the named fleet aside as the held one and make an unnamed, empty one current; no target or payload. |
 | `fleet_drop` | Delete the held fleet's epoch and removal rows, keeping removal receipts; no target or payload. |
 | `fleet_desktop_key_register` | The trusted local desktop registers its proven fleet key; no target, payload hash is the new public key's SHA-256 fingerprint. |
 | `fleet_desktop_key_replace` | The trusted local desktop replaces its fleet key after proving the new key; no target, payload hash is the new public key's SHA-256 fingerprint. |

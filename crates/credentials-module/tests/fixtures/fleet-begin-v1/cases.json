@@ -1,0 +1,281 @@
+{
+  "cases": [
+    {
+      "caller": "reserved:callosum",
+      "method": "fleet.begin",
+      "name": "begin_by_connected_devices",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-1"
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    {
+      "caller": "reserved:prefrontal",
+      "method": "fleet.begin",
+      "name": "begin_by_agent_coordination",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-1"
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.begin",
+      "name": "begin_on_an_empty_vault",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-1"
+      },
+      "response": {
+        "begun": false
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.begin",
+      "name": "begin_while_unnamed",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-1"
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_unnamed"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.name_current",
+      "name": "name_the_first_fleet",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "named": true
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.begin",
+      "name": "begin_with_another_fleet",
+      "params": {
+        "expected_fleet": "cccccccccccccccccccccccccccccccc",
+        "request_key": "run-1"
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_name_conflict"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.begin",
+      "name": "begin_while_pending",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-1"
+      },
+      "response": {
+        "error": {
+          "class": "transient",
+          "code": "fleet_epoch_pending"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.begin",
+      "name": "begin",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-1"
+      },
+      "response": {
+        "begun": true
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.list",
+      "name": "list_after_begin",
+      "params": {},
+      "response": {
+        "current": null,
+        "fleets": [
+          {
+            "current_epoch": null,
+            "epochs": [],
+            "fleet": null
+          },
+          {
+            "current_epoch": 1,
+            "epochs": [
+              1
+            ],
+            "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.begin",
+      "name": "begin_again",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-1"
+      },
+      "response": {
+        "begun": false
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.name_current",
+      "name": "name_the_new_fleet",
+      "params": {
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "response": {
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "named": true
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.list",
+      "name": "list_after_naming",
+      "params": {},
+      "response": {
+        "current": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "fleets": [
+          {
+            "current_epoch": 1,
+            "epochs": [
+              1
+            ],
+            "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "current_epoch": 1,
+            "epochs": [
+              1
+            ],
+            "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.begin",
+      "name": "begin_again_after_naming",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-1"
+      },
+      "response": {
+        "begun": false
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.adopt",
+      "name": "undo_after_naming",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "adopted": true,
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.begin",
+      "name": "begin_while_a_fleet_is_held",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-2"
+      },
+      "response": {
+        "error": {
+          "class": "permanent",
+          "code": "fleet_epoch_capacity"
+        }
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.drop",
+      "name": "drop_the_held_fleet",
+      "params": {
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "response": {
+        "dropped": true,
+        "fleet": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.begin",
+      "name": "begin_for_a_second_restore",
+      "params": {
+        "expected_fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_key": "run-2"
+      },
+      "response": {
+        "begun": true
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.adopt",
+      "name": "undo_before_naming",
+      "params": {
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "adopted": true,
+        "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "caller": "reserved:entorhinal",
+      "method": "fleet.list",
+      "name": "list_after_undo",
+      "params": {},
+      "response": {
+        "current": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "fleets": [
+          {
+            "current_epoch": 1,
+            "epochs": [
+              1
+            ],
+            "fleet": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      }
+    }
+  ],
+  "version": "fleet-begin-v1"
+}

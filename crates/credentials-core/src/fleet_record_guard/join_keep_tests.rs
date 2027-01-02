@@ -2068,3 +2068,38 @@ async fn signing_in_decides_only_between_permissions_that_last_equally_long() {
     assert_eq!(card.actions(), ["use"]);
     assert_eq!(card.payloads()[0].1.expires_at_ms(), None);
 }
+
+/// A computer gets its own backup back and starts a new group: its Fonsos are the same ones.
+#[tokio::test]
+async fn a_new_group_after_a_restore_asks_to_keep_the_permissions_once() {
+    let mut rig = full_rig().await;
+    rig.store.fleet_drop(FLEET_B).unwrap();
+    rig.store.fleet_drop(FLEET_C).unwrap();
+    assert!(rig.store.fleet_begin(FLEET, "restore-run").unwrap().begun);
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join_keep"), 0);
+    submit_test_book(&rig.store, json!({"fleet_id": null}));
+    rig.store = restart(rig.store, &rig.descriptor);
+    let (named, kept) = rig
+        .store
+        .fleet_name_current_on(FLEET_B, Some(MACHINE), JOIN)
+        .unwrap();
+    assert!(named.named);
+    assert_eq!(kept, counts(3, 2));
+    submit_test_book(
+        &rig.store,
+        json!({"fleet_id": FLEET_B, "membership": "test"}),
+    );
+    assert!(!rig.make(JOIN), "the new group's records come first");
+    rig.records_arrive(FLEET_B);
+    let mut asked = rig.card("card", JOIN + 1).rows();
+    asked.sort();
+    let whole = full_rig().await;
+    whole.joined();
+    let mut before = whole.card("card", JOIN + 1).rows();
+    before.sort();
+    assert_eq!(asked, before);
+
+    // The restore is undone: the former permissions count again and nobody is asked.
+    assert_eq!(rig.join(FLEET, JOIN + 2), counts(0, 0));
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join_keep"), 0);
+}

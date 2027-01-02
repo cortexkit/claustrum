@@ -7,6 +7,12 @@ use chacha20poly1305::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "store_fleet_begin.rs"]
+mod begin;
+#[cfg(test)]
+#[path = "store_fleet_begin_tests.rs"]
+mod begin_tests;
+
 #[derive(serde::Serialize)]
 pub struct BusHubTlsRotation {
     pub public_key: String,
@@ -78,6 +84,14 @@ fn fleet_has_rows(conn: &rusqlite::Connection, fleet: &str) -> Result<bool, Flee
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM fleet_epochs WHERE fleet = ?1)
              OR EXISTS(SELECT 1 FROM fleet_removals WHERE fleet = ?1)",
+        [fleet],
+        |r| r.get(0),
+    )?)
+}
+
+fn has_pending(conn: &rusqlite::Connection, fleet: &str) -> Result<bool, FleetError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM fleet_epochs WHERE fleet = ?1 AND state = 'pending')",
         [fleet],
         |r| r.get(0),
     )?)
@@ -579,8 +593,25 @@ impl EncryptedStore {
         .map_err(|_| refusal.unwrap_or(FleetError::StoreError))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fleet_name_current(&self, fleet: &str) -> Result<FleetNameCurrent, FleetError> {
+        self.fleet_name_current_on(fleet, None, now_ms())
+            .map(|(named, _)| named)
+    }
+
+    /// Name the unnamed fleet. On a person's first computer nothing counted before. After
+    /// `fleet_begin` the permissions of the fleet that was set aside did, so the same
+    /// transaction writes them down for the card that asks to keep them, as at a join.
+    /// Returns how many it wrote down.
+    pub fn fleet_name_current_on(
+        &self,
+        fleet: &str,
+        machine: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(FleetNameCurrent, fleet_records::JoinCounts), FleetError> {
         check_fleet_id(fleet)?;
+        let now = u64::try_from(now_ms).map_err(|_| FleetError::StoreError)?;
+        let mut kept = fleet_records::JoinCounts::default();
         let named = self.fleet_write_current(fleet, |tx| {
             let current = current_fleet(tx)?;
             if current == fleet {
@@ -609,18 +640,23 @@ impl EncryptedStore {
             }
             tx.execute(
                 "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, ?3)",
-                rusqlite::params![UNNAMED_NAMED_SETTING, fleet, now_ms()],
+                rusqlite::params![UNNAMED_NAMED_SETTING, fleet, now_ms],
             )?;
+            if let Some(former) = begin::set_aside_for_unnamed(tx, &current)? {
+                kept =
+                    crate::fleet_record_guard::note_join(self, tx, machine, &former, fleet, now)?;
+            }
             audit_fleet(tx, &self.audit_key, AuditOp::FleetNameCurrent)?;
             Ok(true)
         })?;
         if named {
             self.grant_revoke_finalization_ready.notify_one();
         }
-        Ok(FleetNameCurrent {
+        let named = FleetNameCurrent {
             fleet: fleet.into(),
             named,
-        })
+        };
+        Ok((named, kept))
     }
 
     pub fn fleet_list(&self) -> Result<FleetList, FleetError> {
@@ -700,7 +736,8 @@ impl EncryptedStore {
         let mut kept = fleet_records::JoinCounts::default();
         let adopted = self.fleet_write_current(fleet, |tx| {
             let current = current_fleet(tx)?;
-            if current.is_empty() {
+            let set_aside = begin::set_aside_for_unnamed(tx, &current)?;
+            if current.is_empty() && set_aside.as_deref() != Some(fleet) {
                 return Err(FleetError::Unnamed);
             }
             if current == fleet {
@@ -709,12 +746,9 @@ impl EncryptedStore {
             if !fleet_has_rows(tx, fleet)? {
                 return Err(FleetError::NotHeld);
             }
-            let pending = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM fleet_epochs WHERE fleet = ?1 AND state = 'pending')",
-                [&current],
-                |r| r.get::<_, bool>(0),
-            )?;
-            if pending {
+            // An unnamed fleet's prepared key goes with the fleet. Whoever undoes a restore
+            // has the former data back and doesn't know that key.
+            if set_aside.is_none() && has_pending(tx, &current)? {
                 return Err(FleetError::EpochPending);
             }
 
@@ -731,6 +765,7 @@ impl EncryptedStore {
 
             kept = crate::fleet_record_guard::note_join(self, tx, machine, &current, fleet, now)?;
             fleet_records::pause_adopted_fleet(tx, &current, fleet)?;
+            begin::return_to_former(tx, fleet)?;
             // An empty former fleet isn't held after adoption and cannot come back.
             if !fleet_has_rows(tx, &current)? {
                 tx.execute(
@@ -1159,7 +1194,11 @@ impl EncryptedStore {
             let rows = rows(tx, &fleet)?;
             let has_keys = rows.iter().any(|r| r.state != "pending");
             if fleet_records::computer_was_removed(tx)?
-                || !self.fleet_guard_gate.allows_epoch_mint(&fleet, has_keys)
+                || !self.fleet_guard_gate.allows_epoch_mint(
+                    &fleet,
+                    has_keys,
+                    begin::set_aside_for_unnamed(tx, &fleet)?.as_deref(),
+                )
             {
                 return Err(FleetError::EpochUnavailable);
             }
@@ -1668,13 +1707,13 @@ mod tests {
     use super::*;
     use crate::test_support::TestTempDir;
 
-    fn id(n: usize) -> String {
+    pub(super) fn id(n: usize) -> String {
         format!("fed-computer:{n:032x}")
     }
 
-    const FLEET_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const FLEET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    const FLEET_C: &str = "cccccccccccccccccccccccccccccccc";
+    pub(super) const FLEET_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    pub(super) const FLEET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    pub(super) const FLEET_C: &str = "cccccccccccccccccccccccccccccccc";
 
     fn select_fleet(store: &EncryptedStore, fleet: &str) {
         store
@@ -1682,12 +1721,12 @@ mod tests {
             .unwrap();
     }
 
-    fn set_self(store: &EncryptedStore, n: usize) {
+    pub(super) fn set_self(store: &EncryptedStore, n: usize) {
         store
             .set_federation_self_member_audited(&id(n), AuditCtx::admin(AuditOp::FederationSelfSet))
             .unwrap();
     }
-    fn rig(label: &str, n: u8) -> (TestTempDir, EncryptedStore) {
+    pub(super) fn rig(label: &str, n: u8) -> (TestTempDir, EncryptedStore) {
         let (root, store) = taxonomy_tests::rig(label, n);
         set_self(&store, usize::from(n));
         store.ensure_fleet_keys(1).unwrap();
@@ -1701,12 +1740,16 @@ mod tests {
             crate::kem::public_half(std::str::from_utf8(record.payload.expose()).unwrap()).unwrap();
         FleetPeer::new(id(n), public.try_into().unwrap()).unwrap()
     }
-    fn commit(store: &EncryptedStore, members: &[String], peers: &[FleetPeer]) -> FleetMint {
+    pub(super) fn commit(
+        store: &EncryptedStore,
+        members: &[String],
+        peers: &[FleetPeer],
+    ) -> FleetMint {
         let mint = store.fleet_epoch_mint(members, peers).unwrap();
         store.fleet_epoch_commit(mint.epoch, &mint.mint_id).unwrap();
         mint
     }
-    fn opened(
+    pub(super) fn opened(
         store: &EncryptedStore,
         sealed: &FleetSealed,
     ) -> Result<crate::secret::Secret<Vec<u8>>, FleetError> {
@@ -1718,7 +1761,7 @@ mod tests {
             b"context",
         )
     }
-    fn audit_len(store: &EncryptedStore) -> usize {
+    pub(super) fn audit_len(store: &EncryptedStore) -> usize {
         store.read_audit(None).unwrap().len()
     }
     fn blobs(store: &EncryptedStore) -> Vec<(u32, Vec<u8>, Vec<String>)> {
@@ -1743,7 +1786,12 @@ mod tests {
         }).unwrap();
     }
 
-    fn seed_held(store: &EncryptedStore, fleet: &str, epochs: usize, members: &[String]) {
+    pub(super) fn seed_held(
+        store: &EncryptedStore,
+        fleet: &str,
+        epochs: usize,
+        members: &[String],
+    ) {
         let current = store.fleet_read(current_fleet).unwrap();
         assert_ne!(fleet, current);
         select_fleet(store, fleet);
@@ -1751,7 +1799,7 @@ mod tests {
         select_fleet(store, &current);
     }
 
-    fn fleet_setting(store: &EncryptedStore, name: &str) -> Option<(String, i64)> {
+    pub(super) fn fleet_setting(store: &EncryptedStore, name: &str) -> Option<(String, i64)> {
         store
             .with_raw_conn(|conn| {
                 conn.query_row(
@@ -1792,7 +1840,7 @@ mod tests {
         assert_eq!(account(), None, "reimport cannot recover a dropped copy");
     }
 
-    fn assert_no_fleet_write<T: std::fmt::Debug + PartialEq>(
+    pub(super) fn assert_no_fleet_write<T: std::fmt::Debug + PartialEq>(
         store: &EncryptedStore,
         expected: Result<T, FleetError>,
         action: impl FnOnce() -> Result<T, FleetError>,
@@ -1811,7 +1859,7 @@ mod tests {
         assert!(!writes.has_changed().unwrap());
     }
 
-    fn assert_fleet_audit(store: &EncryptedStore, before: usize, op: &str) {
+    pub(super) fn assert_fleet_audit(store: &EncryptedStore, before: usize, op: &str) {
         let audit = store.read_audit(None).unwrap();
         assert_eq!(audit.len(), before + 1);
         let entry = &audit[before];

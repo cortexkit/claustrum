@@ -11797,7 +11797,7 @@ about all other moves again only at its next start.
 
 ## 18. Fleet epoch operations
 
-These fourteen management operations use the attested caller identity, never a
+These fifteen management operations use the attested caller identity, never a
 caller name from parameters or a credential grant:
 
 | Caller | Admitted operations |
@@ -11812,7 +11812,7 @@ An unadmitted caller receives exactly
 `{"error":{"code":"not_found","class":"permanent"}}`, even for malformed
 parameters. Admission is method-specific and precedes parameter decoding.
 The four seal/open operations, `fleet.epoch_status` and `fleet.list` are queries;
-the other eight operations mutate state. Epoch secrets never leave the vault in
+the other nine operations mutate state. Epoch secrets never leave the vault in
 plaintext.
 Self below means the vault's local fleet-member identity.
 
@@ -11839,6 +11839,7 @@ refusal stated below, not `invalid_params`.
 | `fleet.list` | `{}` | `{current, fleets:[{fleet, current_epoch, epochs:[epoch,...]},...]}` |
 | `fleet.adopt` | `{fleet}` | `{fleet, adopted}` |
 | `fleet.drop` | `{fleet}` | `{fleet, dropped}` |
+| `fleet.begin` | `{expected_fleet, request_key}` | `{begun}` |
 
 A fleet id is opaque text matching `^[0-9a-f]{32,64}$`. A malformed id, an
 explicit `fleet: null`, or a missing required `fleet` is `invalid_params`.
@@ -11862,7 +11863,9 @@ different fleet, or it names none (`fleet_id: null`) although the current fleet
 has a name and a committed epoch: this computer left that fleet. Losing the watch
 does not undo a known refusal. A first computer's fleet gets its name only after
 its first mint, so an unnamed fleet, or a named one without a committed epoch,
-can mint under `fleet_id: null`. If no book has yet named a fleet or given an
+can mint under `fleet_id: null`. The book repeats the name that this vault gives, so after
+`fleet.begin` a book that still names the fleet that was set aside doesn't stop the unnamed
+one from minting. If no book has yet named a fleet or given an
 explicit `null`, and the computer is not marked removed, minting works as before.
 
 `name_current` names the unnamed fleet, moving its epochs and removals to that
@@ -11888,6 +11891,26 @@ when Self is unset, it refuses `fleet_members_mismatch`. On success
 has epoch or removal rows. In the same transaction the vault writes down the permissions
 that were in effect here, for [one card that asks to keep them](#keeping-permissions-after-a-join).
 If it can't write them down, the call refuses `store_error` and nothing changes.
+After `fleet.begin`, `adopt` also works while the new fleet is still unnamed, but only for the
+fleet that was set aside. The unnamed fleet's keys are deleted with it, a pending one too.
+
+`begin` starts a new fleet in a vault that has one. A vault that advertises
+`vault-fleet-begin/v1` has it. Agents and Projects calls it when a restore has put a lost
+computer's registry onto this computer: the registry then starts a new shared list, and the
+list needs a fleet of its own. (A restore never brings another fleet into the vault.)
+`begun: true` makes `expected_fleet` the held fleet and an unnamed, empty fleet current. Mint,
+commit and `name_current` then work as on a person's first computer, and the first epoch is 1.
+`request_key` names the run, in 1 to 128 visible ASCII characters. `begun: false` writes
+nothing: this `request_key` was the last one used, `expected_fleet` is set aside already and the
+new fleet has no name yet, or the current fleet is unnamed and empty.
+
+It refuses `fleet_name_conflict` if another named fleet is current, `fleet_unnamed` if the
+current fleet is unnamed but has epochs or removals of its own, `fleet_epoch_capacity` if the
+vault holds another fleet already, and `fleet_epoch_pending` during a mint. The vault doesn't
+drop a held fleet by itself, because its keys are lost then; call `drop` first. Permissions of
+the former fleet stop counting at once. When `name_current` names the new fleet, they are
+written down for the same card as after `adopt`. See the
+[recorded samples](../crates/credentials-module/tests/fixtures/fleet-begin-v1/).
 
 `drop` deletes all epoch and removal rows for the held fleet, but keeps removal
 receipts, and replies `dropped: true`. It refuses the current fleet with
@@ -11926,7 +11949,8 @@ commits: for bots, what `bot_grants.active` shows, with the actions that still c
 keys, what a release would find. A kind that the vault doesn't hold in fleet records then
 (bots in `policy` mode or on a vault that doesn't hold the secrets, secret permissions in
 `forwarded` mode) isn't written down. `fleet.name_current` is not a join: permissions move
-to the named fleet and nothing is asked. The bots' own open cards are withdrawn at the join,
+to the named fleet and nothing is asked. Only after `fleet.begin` it counts as one: the list has
+what is in effect in the fleet that was set aside. The bots' own open cards are withdrawn at the join,
 because their records name the former fleet.
 
 Keys are on the list also if the former fleet is paused because its members changed or the key

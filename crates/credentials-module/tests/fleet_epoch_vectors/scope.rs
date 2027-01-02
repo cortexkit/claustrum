@@ -11,23 +11,29 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::Arc};
 
-const F_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const F_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const F_C: &str = "cccccccccccccccccccccccccccccccc";
+pub(super) const F_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const F_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(super) const F_C: &str = "cccccccccccccccccccccccccccccccc";
 
-struct Samples<'a> {
-    store: &'a Arc<EncryptedStore>,
-    fixture: &'a VaultFixture,
-    cases: Vec<Value>,
+pub(super) struct Samples<'a> {
+    pub(super) store: &'a Arc<EncryptedStore>,
+    pub(super) fixture: &'a VaultFixture,
+    pub(super) cases: Vec<Value>,
 }
 
 impl Samples<'_> {
-    async fn record(&mut self, name: &str, method: &str, params: Value, expected: Value) {
+    pub(super) async fn record(
+        &mut self,
+        name: &str,
+        method: &str,
+        params: Value,
+        expected: Value,
+    ) {
         self.record_as("entorhinal", name, method, params, expected)
             .await;
     }
 
-    async fn record_as(
+    pub(super) async fn record_as(
         &mut self,
         caller: &str,
         name: &str,
@@ -50,7 +56,7 @@ impl Samples<'_> {
     }
 }
 
-fn refusal(code: &str, class: &str) -> Value {
+pub(super) fn refusal(code: &str, class: &str) -> Value {
     json!({"error":{"code":code,"class":class}})
 }
 
@@ -70,12 +76,16 @@ fn pinned_open_items(cases: &Value) -> Vec<Value> {
         .clone()
 }
 
-async fn mint(store: &Arc<EncryptedStore>, fixture: &VaultFixture) -> Value {
+pub(super) async fn mint(
+    store: &Arc<EncryptedStore>,
+    fixture: &VaultFixture,
+    members: &[String],
+) -> Value {
     let reply = call(
         store,
         Some(fixture),
         "fleet.epoch_mint",
-        json!({"members":[member(1),member(2)]}),
+        json!({"members":members}),
     )
     .await;
     assert!(reply["mint_id"].is_string(), "fixture mint must succeed");
@@ -221,7 +231,7 @@ async fn fleet_scope_samples_are_producer_generated_and_pinned() {
         )
         .await;
 
-    let pending = mint(&b_store, &b).await;
+    let pending = mint(&b_store, &b, &[member(1), member(2)]).await;
     assert_eq!(
         call(&b_store, None, "fleet.epoch_commit", pending).await,
         json!({"epoch":1,"state":"current"})
@@ -346,7 +356,7 @@ async fn fleet_scope_samples_are_producer_generated_and_pinned() {
         )
         .await;
 
-    let pending = mint(&b_store, &b).await;
+    let pending = mint(&b_store, &b, &[member(1), member(2)]).await;
     assert_eq!(pending["epoch"], 2);
     samples
         .record(

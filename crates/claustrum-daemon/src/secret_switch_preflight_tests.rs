@@ -37,6 +37,8 @@ fn live_peer(fingerprint: &str) -> SyncPeerStatus {
         stream_key: STREAM.into(),
         bound: Some(true),
         last_delivered: Some("4".into()),
+        last_read: Some("3".into()),
+        last_applied: Some("3".into()),
         retained_for_you_floor: Some("4".into()),
         ..SyncPeerStatus::default()
     }
@@ -554,7 +556,7 @@ fn sync_not_live_names_the_computer_for_each_unfinished_stream() {
         readiness.sync = now(sync_status(vec![peer]));
         refusal(&readiness)
     };
-    // No list of the peer has arrived yet.
+    // The peer's list doesn't confirm any of this vault's yet.
     assert_eq!(
         peers(&|peer| peer.retained_for_you_floor = None),
         sync_not_live(PEER)
@@ -607,6 +609,62 @@ fn sync_not_live_names_the_computer_for_each_unfinished_stream() {
     let empty = OutgoingObservations::default();
     let mut readiness = passing(&outgoing);
     readiness.outgoing = &empty;
+    assert_eq!(refusal(&readiness), sync_not_live(PEER));
+}
+
+/// A laptop in a drawer: paired with the person's other computers, but never on since this
+/// one came.
+#[test]
+fn a_computer_that_never_sent_a_list_does_not_hold_the_switch_back() {
+    let outgoing = OutgoingObservations::default();
+    let off = "55555555555555555555555555555555";
+    let mut readiness = passing(&outgoing);
+    let computers = &mut readiness.devices.as_mut().unwrap().value.computers;
+    computers.insert(off.to_owned());
+    assert!(matches!(check(&readiness), Preflight::Ready { .. }));
+
+    let mut with = |change: &dyn Fn(&mut SyncPeerStatus)| {
+        let mut peer = SyncPeerStatus {
+            fingerprint: off.into(),
+            stream_key: "never".into(),
+            bound: Some(true),
+            last_delivered: Some("2".into()),
+            conditions: vec!["key_missing".into()],
+            ..SyncPeerStatus::default()
+        };
+        change(&mut peer);
+        readiness.sync = now(sync_status(vec![live_peer(PEER), peer]));
+        check(&readiness)
+    };
+    assert!(matches!(with(&|_| ()), Preflight::Ready { .. }));
+    // How the store says it once it has written to that computer.
+    assert!(matches!(
+        with(&|peer| peer.last_read = Some("0".into())),
+        Preflight::Ready { .. }
+    ));
+    let refused = |answer| match answer {
+        Preflight::Refused { refusal, .. } => refusal,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        refused(with(&|peer| peer.last_read = Some("1".into()))),
+        sync_not_live(off)
+    );
+    assert_eq!(
+        refused(with(&|peer| peer.last_applied = Some("1".into()))),
+        sync_not_live(off)
+    );
+    assert_eq!(
+        refused(with(&|peer| peer.duplicates = 1)),
+        sync_not_live(off)
+    );
+    // Its list came and this vault refused it.
+    assert_eq!(
+        refused(with(&|peer| peer.conditions.push("list_rejected".into()))),
+        sync_not_live(off)
+    );
+    // Without this vault's own sync state nobody can tell.
+    readiness.sync = None;
     assert_eq!(refusal(&readiness), sync_not_live(PEER));
 }
 

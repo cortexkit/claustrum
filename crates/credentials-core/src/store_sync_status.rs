@@ -60,6 +60,18 @@ pub struct SyncPeerStatus {
     pub secrets_mode: Option<SecretsMode>,
 }
 
+impl SyncPeerStatus {
+    /// Whether nothing of this peer has ever arrived: no list, and no key that this vault
+    /// refused.
+    pub fn never_heard_from(&self) -> bool {
+        // The store writes generation 0 for a peer that it has only sent to.
+        self.last_read.as_deref().unwrap_or("0") == "0"
+            && self.last_applied.is_none()
+            && self.duplicates == 0
+            && self.conditions.iter().all(|reason| reason == KEY_MISSING)
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct SyncHeldRow {
     pub selector: String,

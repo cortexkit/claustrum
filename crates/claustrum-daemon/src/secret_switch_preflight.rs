@@ -459,6 +459,9 @@ impl Readiness<'_> {
     /// Whether the two lists of this vault and paired vault `fingerprint` have met, with
     /// nothing new waiting to be published and nothing unresolved.
     ///
+    /// A computer that this vault never had a list or a key from doesn't count. It can be off for good,
+    /// and if it comes back, it is like one that joins after the switch.
+    ///
     /// It doesn't ask whether the peer has confirmed this vault's newest list. A vault never
     /// writes a list only to confirm one, so when both have gone quiet, the newest list of
     /// one of them, or of both, stays unconfirmed for good.
@@ -471,6 +474,9 @@ impl Readiness<'_> {
             .iter()
             .filter(|peer| peer.fingerprint == fingerprint)
             .collect();
+        if rows.iter().all(|peer| peer.never_heard_from()) {
+            return true;
+        }
         // Conditions and conflicts on an older stream of the same computer count too.
         if rows
             .iter()

@@ -25169,6 +25169,9 @@ mod tests {
     ///   warn!     the lock file for the account's recovery key couldn't be repaired at start:
     ///             the fixed text of `RecoveryLockError`; never a key, an entry or a path
     ///
+    ///   warn!     `--key-path` names a key file that is gone while the key is behind a password:
+    ///             fixed text only; never the path
+    ///
     /// `credential.policy_token` has no log sites. Approvals
     /// signed by a paired device have no operation-specific logs.
     /// GitHub repository access warns on a malformed outbound request (code and
@@ -25303,7 +25306,7 @@ mod tests {
         );
         assert_eq!(
             observed,
-            (0, 4, 3, 79, 0, 0, 2, 2),
+            (0, 4, 3, 80, 0, 0, 2, 2),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, print, other, reports, required). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

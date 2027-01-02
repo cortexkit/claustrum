@@ -334,9 +334,21 @@ async fn the_vault_waits_for_approvals_connected_devices_and_paired_computers() 
 
     let computer = json!({"fingerprint": PEER, "class": "computer", "pairing_id": "p"});
     f.answer(DEVICES, devices(vec![computer]));
+    f.rig
+        .db()
+        .execute(
+            "INSERT INTO sync_peers (fingerprint, stream_key, box, read_generation)
+             VALUES (?1, 'pair', ?1, '3')",
+            [PEER],
+        )
+        .unwrap();
     stays("a paired computer has not applied what this vault sent").await;
 
-    f.answer(DEVICES, devices(vec![]));
+    // Without a list from it, the computer can be one that is off for good.
+    f.rig
+        .db()
+        .execute("UPDATE sync_peers SET read_generation = '0'", [])
+        .unwrap();
     assert!(attempt(&f).await && moved(&f));
 }
 
@@ -390,7 +402,6 @@ async fn the_vault_waits_until_every_app_shows_its_new_cards() {
     let f = ready_vault().await;
     let lacking: &[&str] = &["grant-card-alternatives", "secret-use-envelope"];
     for (why, answer) in [
-        ("no app has been seen", apps(&[])),
         (
             "this computer's app is too old",
             apps(&[("desktop", lacking), ("phone", &[])]),
@@ -419,7 +430,8 @@ async fn the_vault_waits_until_every_app_shows_its_new_cards() {
             "secret-use-envelope"]})
     );
 
-    f.answer(APP_FEATURES, apps(&[("desktop", &[]), ("phone", &[])]));
+    // Nobody has opened an app yet: there is no card to show, so this is no reason to wait.
+    f.answer(APP_FEATURES, apps(&[]));
     assert!(attempt(&f).await && moved(&f));
     // On a vault that has moved the task ends without asking anybody.
     let asked = f.requests(APP_FEATURES).len();
@@ -443,14 +455,17 @@ async fn what_is_missing_is_logged_once_until_it_changes() {
     let _capture = logs.on_this_thread();
     let logged = || reasons(&logs);
     let f = ready_vault().await;
-    f.answer(APP_FEATURES, apps(&[]));
+    f.answer(APP_FEATURES, apps(&[("phone", &["grant-card"])]));
     tokio::time::pause();
     let _task = wait_for_signal(start(&f)).await;
     looked(&f, 0).await;
     for _ in 0..3 {
         at_the_next_look(&f).await;
     }
-    assert_eq!(logged(), ["apps_not_seen/transient"]);
+    assert_eq!(
+        logged(),
+        ["apps_feature_missing/permanent: kind=phone feature=grant-card"]
+    );
 
     f.answer(APP_FEATURES, apps(&[("desktop", &["grant-card"])]));
     for _ in 0..2 {
@@ -459,7 +474,7 @@ async fn what_is_missing_is_logged_once_until_it_changes() {
     assert_eq!(
         logged(),
         [
-            "apps_not_seen/transient",
+            "apps_feature_missing/permanent: kind=phone feature=grant-card",
             "apps_feature_missing/permanent: kind=desktop feature=grant-card"
         ]
     );
@@ -492,11 +507,14 @@ async fn what_is_missing_is_logged_also_while_a_temporary_permission_lasts() {
     looked(&f, 0).await;
     assert!(logged().is_empty(), "nothing else is missing");
 
-    f.answer(APP_FEATURES, apps(&[]));
+    f.answer(APP_FEATURES, apps(&[("phone", &["grant-card"])]));
     for _ in 0..3 {
         at_the_next_look(&f).await;
     }
-    assert_eq!(logged(), ["apps_not_seen/transient"]);
+    assert_eq!(
+        logged(),
+        ["apps_feature_missing/permanent: kind=phone feature=grant-card"]
+    );
     catalog_with(&f, &[old_sender("aft")]);
     for _ in 0..2 {
         at_the_next_look(&f).await;
@@ -504,7 +522,7 @@ async fn what_is_missing_is_logged_also_while_a_temporary_permission_lasts() {
     assert_eq!(
         logged(),
         [
-            "apps_not_seen/transient",
+            "apps_feature_missing/permanent: kind=phone feature=grant-card",
             "sender_capability_missing/permanent: module=aft capability=secret-use-fleet/v1"
         ]
     );

@@ -11346,10 +11346,10 @@ order; the first one that fails names the refusal:
 | `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1`, `secret-use-statement-fleet/v1` or `consent-app-features/v1` (the first missing one is named) |
 | `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Agent Foundational Toolkit), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
 | `apps_unreadable` | | Approvals did not answer `consent.app_features` (below), or this build cannot read the answer |
-| `apps_not_seen` | | No app that answers this person's cards has looked at them in the last 30 days |
+| `apps_not_seen` | | No app that answers this person's cards has looked at them in the last 30 days. The automatic move below ignores this one |
 | `apps_feature_missing` | `kind`, `feature`, `name` (when known) | An app lacks a feature that the vault's new cards need, so Approvals would hide them from it. `kind` is `desktop`, `phone`, `other_computer` or `unknown`; the first app and its first missing feature are named. `name` is the name of the paired device it runs on, 1 to 40 characters |
 | `fleet_delivery_not_ready` | `computer` (member id or `null`) | Connected Devices cannot be read (`null`), or has never reported the current fleet's records caught up to this vault (this computer's id), so an answered card could not arrive |
-| `sync_not_live` | `computer` | The first lists between this vault and a paired one have not both arrived, something waits to be published to it, or it has a sync condition or unresolved conflict |
+| `sync_not_live` | `computer` | The first lists between this vault and a paired one have not both arrived, something waits to be published to it, or it has a sync condition or unresolved conflict. A computer that this vault never had a key or a list from, for example one that is off for good, does not count |
 | `readers_unconfirmed` | `readers` (ids, in list order) | A listed reader is missing from `confirmed_readers` |
 
 For the `apps_*` codes the vault calls Approvals on the route its cards are filed on:
@@ -11435,7 +11435,9 @@ without a command and without a card, when all of these are true:
 4. The vault has a named current fleet, and Connected Devices has sent
    `fleet.records_caught_up` for that fleet at least once. The command does not need a
    named fleet when there is no permission to put on a card; the automatic move does.
-5. Every readiness check in the table above passes, except `readers_unconfirmed`.
+5. Every readiness check in the table above passes, except `readers_unconfirmed` and
+   `apps_not_seen`. The move files no card, so it needs no app yet; waiting for one would let
+   the first permission be given in the old mode, which would then hold the vault there.
    Nobody confirms the readers: every app version that a customer can install reads
    the new forms. On a vault whose secrets are held by another vault, that vault must
    state `fleet` first.

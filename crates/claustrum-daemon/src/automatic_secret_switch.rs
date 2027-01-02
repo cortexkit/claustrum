@@ -28,7 +28,7 @@ use crate::{
     admin_surface::AdminSurface,
     federation::{sync_status::wall_ms, ADMIN_OP_BUDGET},
     secret_switch_preflight::{
-        self as preflight, Observed, Preflight, Readiness, Refusal, READERS,
+        self as preflight, Apps, Observed, Preflight, Readiness, Refusal, READERS,
     },
     ReadSurface,
 };
@@ -243,7 +243,7 @@ async fn gather<'a>(
     admin: &'a AdminSurface,
     outgoing: &'a crate::federation::sync_status::OutgoingObservations,
 ) -> Result<Readiness<'a>, Attempt> {
-    let readiness = preflight::gather(preflight::Inputs {
+    let mut readiness = preflight::gather(preflight::Inputs {
         store: Arc::clone(surface.store()),
         outbound: admin.home().outbound(),
         outgoing,
@@ -253,6 +253,14 @@ async fn gather<'a>(
         deadline: None,
     })
     .await;
+    // This move puts no card before anybody, so it needs no app that has been here already.
+    // It must not wait for one: a Fonso on a new server can ask before the person first opens
+    // an app, and the permission they then give would keep the vault in the old mode.
+    if let Some(apps) = &mut readiness.apps {
+        if apps.value == Apps::NotSeen {
+            apps.value = Apps::Ready;
+        }
+    }
     match preflight::check(&readiness) {
         Preflight::Ready { .. } => Ok(readiness),
         Preflight::Complete { .. } => Err(Attempt::Moved),

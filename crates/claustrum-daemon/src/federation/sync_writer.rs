@@ -13,6 +13,7 @@ use credentials_core::{
         EncryptedStore, StoreOpError, SyncApplyOutcome, SyncTransportCondition, SyncWrite,
         SyncWriteTarget,
     },
+    sync_seal::SecretsMode,
 };
 use tokio::sync::watch;
 
@@ -206,7 +207,13 @@ pub(super) struct Identity {
     key_entry: Vec<u8>,
     pub(super) hybrid_id: String,
     pub(super) fleet_key: [u8; 32],
+    mode: SecretsMode,
 }
+
+/// How long the sync may be quiet while this vault waits to move its secret permissions to
+/// `fleet`. The readiness checks don't trust what a round found more than five minutes ago, and
+/// between computers where nothing changes, nothing else starts a round.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 
 struct Delivery {
     peer: VerifiedPeer,
@@ -387,6 +394,8 @@ struct Progress {
     trusted: BTreeSet<StreamId>,
     delivery: Option<Arc<Delivery>>,
     reset_pending: bool,
+    /// Whether the secret permissions of this vault are still in the old mode.
+    waits_to_switch: bool,
 }
 
 impl Progress {
@@ -558,6 +567,7 @@ impl Worker {
             // paced on its own side.
             let mut outside = false;
             let mut retry = None;
+            let mut look_again = tokio::time::Instant::now() + LOOK_AGAIN;
             loop {
                 if dirty && !outside {
                     if let Some(until) = pace.gate(tokio::time::Instant::now()) {
@@ -568,7 +578,9 @@ impl Worker {
                 if dirty {
                     dirty = false;
                     outside = false;
-                    match self.reconcile().await {
+                    let round = self.reconcile().await;
+                    look_again = tokio::time::Instant::now() + LOOK_AGAIN;
+                    match round {
                         Ok(again) => {
                             if std::mem::take(&mut round_failed) {
                                 tracing::info!(target: "federation", "vault sync round recovered");
@@ -601,6 +613,7 @@ impl Worker {
                         }
                     }
                 }
+                let quiet = retry.is_none() && self.progress.waits_to_switch;
                 let permission_retry = retry.as_ref().is_some_and(|(_, permission)| *permission);
                 let wake = tokio::select! {
                     biased;
@@ -645,6 +658,10 @@ impl Worker {
                         dirty = true;
                         Wake::Again
                     },
+                    _ = tokio::time::sleep_until(look_again), if quiet => {
+                        dirty = true;
+                        Wake::Again
+                    },
                     _ = tokio::task::yield_now(), if dirty => Wake::Again,
                 };
                 match wake {
@@ -678,6 +695,7 @@ impl Worker {
                 fleet_key: sync_restore::own_fleet_key(&signer)?,
                 signer,
                 hybrid_id: public.key_id(),
+                mode,
             }))
         })
         .await
@@ -749,6 +767,7 @@ impl Worker {
         })
         .await
         .map_err(|_| SyncError::Other)?;
+        self.progress.waits_to_switch = identity.mode != SecretsMode::Fleet;
         if self.progress.key_entry != identity.key_entry {
             let material = (identity.hybrid_id.clone(), identity.fleet_key);
             if self.progress.key_material.as_ref() == Some(&material) {
@@ -2497,7 +2516,14 @@ mod tests {
                 Self::start_with(Lifecycle::new(dir).await, hold_live_events)
             }
 
+            /// Vault A has moved its secret permissions already, so it starts no round of
+            /// its own while nothing changes.
             fn start_with(fixture: Lifecycle, hold_live_events: bool) -> Self {
+                switch_secrets(&fixture.worker.store);
+                Self::start_before_the_switch(fixture, hold_live_events)
+            }
+
+            fn start_before_the_switch(fixture: Lifecycle, hold_live_events: bool) -> Self {
                 let Lifecycle {
                     mut worker,
                     stand_in,
@@ -2906,34 +2932,64 @@ mod tests {
                 .flatten()
         }
 
+        /// Commit the vault's switch: an empty inventory prepares nothing, so the commit
+        /// only writes the mode.
+        fn switch_secrets(store: &EncryptedStore) {
+            let guard = credentials_core::fleet_record_guard::FleetRecordGuard::new(A.into());
+            let now = chrono::Utc::now().timestamp_millis();
+            let run = guard
+                .prepare_secret_switch(store, now, &[])
+                .unwrap()
+                .unwrap();
+            guard
+                .commit_secret_switch(store, &run.run_id, now.try_into().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(store.secrets_mode().unwrap(), SecretsMode::Fleet);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_quiet_vault_looks_again_until_its_secret_permissions_have_moved() {
+            let dir = TestTempDir::new("hub-sync-look-again");
+            let rig = Rig::start_before_the_switch(Lifecycle::new(&dir).await, false);
+            let second = Duration::from_secs(1);
+            tokio::time::sleep(LOOK_AGAIN - second).await;
+            let rounds = rig.rounds();
+            let (lists, keys) = (rig.writes(OUTGOING), rig.writes(&rig.own_key));
+            for looks in 1..=3 {
+                tokio::time::sleep(LOOK_AGAIN).await;
+                assert_eq!(rig.rounds(), rounds + looks);
+            }
+            // Such a round finds nothing to send.
+            assert_eq!(rig.writes(OUTGOING), lists);
+            assert_eq!(rig.writes(&rig.own_key), keys);
+            // The readiness checks accept what a round found for five minutes.
+            assert!(LOOK_AGAIN.as_millis() * 2 < crate::secret_switch_preflight::MAX_SOURCE_AGE_MS as u128);
+
+            switch_secrets(&rig.store);
+            rig.settle().await;
+            let rounds = rig.rounds();
+            rig.settle().await;
+            assert_eq!(rig.rounds(), rounds);
+            rig.stop().await;
+        }
+
         #[tokio::test(start_paused = true)]
         async fn the_switch_commit_publishes_the_key_entry_once_more_and_the_peer_records_fleet() {
             let dir = TestTempDir::new("hub-sync-secrets-mode-key");
-            let rig = Rig::start(&dir, false).await;
-            rig.settle().await;
+            let rig = Rig::start_before_the_switch(Lifecycle::new(&dir).await, false);
+            tokio::time::sleep(Duration::from_secs(1)).await;
             assert_eq!(rig.writes(&rig.own_key), 1);
             assert_eq!(rig.key_publications(), 1);
             assert_eq!(
                 peer_recorded_mode(&rig).await,
                 Some(SecretsMode::Forwarded)
             );
-            rig.settle().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
             let lists = rig.writes(OUTGOING);
             let own_writes = rig.writes(&rig.own_key);
 
-            // Commit this vault's switch: an empty inventory prepares nothing, so the
-            // commit only writes the mode.
-            let guard = credentials_core::fleet_record_guard::FleetRecordGuard::new(A.into());
-            let now = chrono::Utc::now().timestamp_millis();
-            let run = guard
-                .prepare_secret_switch(&rig.store, now, &[])
-                .unwrap()
-                .unwrap();
-            guard
-                .commit_secret_switch(&rig.store, &run.run_id, now.try_into().unwrap())
-                .unwrap()
-                .unwrap();
-            assert_eq!(rig.store.secrets_mode().unwrap(), SecretsMode::Fleet);
+            switch_secrets(&rig.store);
 
             // The commit's store write wakes the worker, which publishes the changed
             // entry once on the same connection, and its echo starts nothing more.

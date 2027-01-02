@@ -733,7 +733,22 @@ async fn a_refused_copy_isnt_listed_beside_the_live_one_of_the_same_holder() {
     let (_dir, _, store) = secret_rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
     let refused = keep_copy(&guard, &store, copy_input(8, OTHER, "sample"), 1).await;
-    let second = keep_copy(&guard, &store, copy_input(9, OTHER, "sample"), 2).await;
+    let holder = |n: u8, agent_id: &str, workers| {
+        let mut input = copy_input(n, OTHER, "sample");
+        input.rows[0].holder = Holder::Agent {
+            agent_id: agent_id.into(),
+            workers: Some(workers),
+        };
+        input
+    };
+    let second = keep_copy(&guard, &store, holder(9, AGENT, true), 2).await;
+    let another_fonso = keep_copy(
+        &guard,
+        &store,
+        holder(12, "agent_00000000000000bb", false),
+        5,
+    )
+    .await;
     let another_key = keep_copy(&guard, &store, copy_input(10, OTHER, "second"), 3).await;
     let another_computer = keep_copy(&guard, &store, copy_input(11, THIRD, "sample"), 4).await;
     let listed = |states: &[(&str, &RecordKey, ReportedGrantState)]| {
@@ -753,8 +768,10 @@ async fn a_refused_copy_isnt_listed_beside_the_live_one_of_the_same_holder() {
         shown.sort();
         shown
     };
-    let all = [&refused, &second, &another_key, &another_computer].map(|key| key.id.clone());
-    let others = [&second, &another_key, &another_computer].map(|key| key.id.clone());
+    let others = [&second, &another_key, &another_computer, &another_fonso];
+    let others = others.map(|key| key.id.clone());
+    let mut all = vec![refused.id.clone()];
+    all.extend(others.clone());
     assert_eq!(
         listed(&[(OTHER, &refused, Absent), (OTHER, &second, Live)]),
         others
@@ -771,10 +788,19 @@ async fn a_refused_copy_isnt_listed_beside_the_live_one_of_the_same_holder() {
             (OTHER, &refused, Absent),
             (OTHER, &another_key, Live),
             (THIRD, &another_computer, Live),
+            (OTHER, &another_fonso, Live),
         ],
     ] {
         assert_eq!(listed(&states), all, "{states:?}");
     }
+    // What a person took away is listed as removed, also beside a live one.
+    store
+        .secret_permissions_revoke(&refused.id, "operator", 3)
+        .unwrap();
+    assert_eq!(
+        listed(&[(OTHER, &refused, Absent), (OTHER, &second, Live)]),
+        all
+    );
 }
 
 #[tokio::test]

@@ -456,14 +456,12 @@ fn other_computers(
                         .grants
                         .iter()
                         .filter(|((_, grant), _)| grant["state"] == "live")
-                        .map(|((_, grant), _)| grant["holder"].clone())
+                        .map(|((_, grant), _)| who(grant))
                         .collect();
                     let shown = entry
                         .grants
                         .into_iter()
-                        .filter(|((_, grant), absent)| {
-                            !absent || !served.contains(&grant["holder"])
-                        })
+                        .filter(|((_, grant), absent)| !absent || !served.contains(&who(grant)))
                         .map(|(grant, _)| grant)
                         .collect();
                     value["fleet_grants"] = sorted(shown);
@@ -473,6 +471,15 @@ fn other_computers(
             json!({"computer": computer, "secrets": secrets})
         })
         .collect())
+}
+
+/// The holder without the choice about its workers, which two answers can differ in.
+fn who(grant: &Value) -> Value {
+    let mut holder = grant["holder"].clone();
+    if let Some(holder) = holder.as_object_mut() {
+        holder.remove("workers");
+    }
+    holder
 }
 
 fn same_served_item(here: &Value, there: &Value) -> bool {

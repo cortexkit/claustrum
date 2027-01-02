@@ -12031,8 +12031,10 @@ fn list_providers(vault: &GrantCliVault, id: &str) -> String {
         .lines()
         .find(|line| line.contains(id))
         .unwrap_or_else(|| panic!("{id} missing from:\n{stdout}"));
-    line.split_whitespace()
-        .last()
+    // State, version and id, then the groups and the providers. A note can follow.
+    line.split("  ")
+        .skip_while(|column| !column.ends_with(id))
+        .nth(2)
         .expect("list row has a providers column")
         .to_string()
 }
@@ -12124,6 +12126,40 @@ fn put_keeps_provider_when_stdout_closes_after_the_first_line() {
             credentials_core::store::list_meta_read_only(&vault.data_dir.join("store.db")).unwrap();
         let (_, meta) = rows.iter().find(|(row_id, _)| row_id == id).unwrap();
         assert_eq!(meta.provider_ids, ["xai"], "{id}");
+    }
+}
+
+#[test]
+fn put_does_not_say_created_if_the_named_provider_was_not_saved() {
+    let vault = GrantCliVault::new("put-provider-refused");
+    vault.bootstrap();
+    rusqlite::Connection::open(vault.data_dir.join("store.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_provider BEFORE INSERT ON credential_provider_ids
+             BEGIN SELECT RAISE(ABORT, 'provider insert refused'); END;",
+        )
+        .unwrap();
+    // The catalog has no provider for this service, so the key itself is saved.
+    let id = "apikey:kiro";
+    let payload = payload_file("secret");
+    let put = vault.run(&[
+        "put",
+        "--id",
+        id,
+        "--payload-file",
+        &payload,
+        "--provider-id",
+        "aa",
+    ]);
+    assert!(!put.status.success());
+    assert_eq!(String::from_utf8_lossy(&put.stdout), "");
+    let stderr = String::from_utf8_lossy(&put.stderr);
+    for said in [
+        "note: deposit of apikey:kiro stood",
+        "retry: ck auth set-providers --id apikey:kiro --set aa",
+    ] {
+        assert!(stderr.contains(said), "{stderr}");
     }
 }
 

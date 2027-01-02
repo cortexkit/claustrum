@@ -397,7 +397,9 @@ mod words_stdin {
         let out = command(&vault).arg("--from-backup").output().unwrap();
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty());
-        assert!(out.stderr == b"error: --words-stdin must be used alone with `ck auth recover`\n");
+        let says = "error: --words-stdin must be used alone with `ck auth recover`, or with \
+                    --password-stdin\n";
+        assert!(out.stderr == says.as_bytes());
         assert!(!vault.data.exists());
     }
 

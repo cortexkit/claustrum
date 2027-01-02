@@ -3,7 +3,10 @@
 //! delete them, and the readers that return them.
 
 use super::*;
-use crate::admin_ops::{apply, AdminOpBody, ADMIN_OP_SCHEMA_V2};
+use crate::admin_approval::ApprovalContext;
+use crate::admin_ops::{
+    apply, AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+};
 use crate::oauth::OAuthCredential;
 use crate::provider_ids::{
     ProviderIdRule, MAX_PROVIDER_IDS_PER_CREDENTIAL, MAX_PROVIDER_ID_LEN, MIN_PROVIDER_ID_LEN,
@@ -102,6 +105,165 @@ fn oauth_record() -> VaultRecord {
         },
         b"payload-bytes".to_vec(),
     )
+}
+
+fn admin_create(id: &str, record: VaultRecord, audit_op: AdminAuditOp) -> AdminOpBody {
+    AdminOpBody::Store {
+        v: ADMIN_OP_SCHEMA_V1,
+        id: id.into(),
+        record: Box::new(record),
+        audit_op,
+        mode: StoreMode::Create,
+        items: None,
+        this_computer_only: None,
+    }
+}
+
+#[test]
+fn admin_creates_save_and_audit_provider_defaults_without_a_second_operation() {
+    let (_root, store) = rig("admin-provider-defaults", 27);
+    store
+        .set_registered_provider_audited(
+            "private-models",
+            &ids(&["llm-provider"]),
+            &ids(&["custom-pool"]),
+            AuditCtx::admin(AuditOp::ProviderSet),
+        )
+        .unwrap();
+    for (id, provider, create, expected_ops) in [
+        (
+            "apikey:xai",
+            "xai",
+            admin_create("apikey:xai", api_record(), AdminAuditOp::Put),
+            &["put", "set_providers"][..],
+        ),
+        (
+            "apikey:private-models:work",
+            "custom-pool",
+            AdminOpBody::StoreWithCategories {
+                v: ADMIN_OP_SCHEMA_V1,
+                id: "apikey:private-models:work".into(),
+                record: Box::new(api_record()),
+                categories: ids(&["llm-provider"]),
+                this_computer_only: None,
+            },
+            &["put", "set_category", "set_providers"],
+        ),
+        (
+            "oauth:anthropic:work",
+            "anthropic",
+            AdminOpBody::StoreWithMediaChoice {
+                v: ADMIN_OP_SCHEMA_V2,
+                id: "oauth:anthropic:work".into(),
+                record: Box::new(oauth_record()),
+                audit_op: AdminAuditOp::Login,
+                mode: StoreMode::Create,
+                media: false,
+                items: None,
+                this_computer_only: None,
+            },
+            &["login", "set_providers"],
+        ),
+        (
+            "apikey:xai:imported",
+            "xai",
+            admin_create("apikey:xai:imported", api_record(), AdminAuditOp::Import),
+            &["import", "set_providers"],
+        ),
+    ] {
+        let before = audit_len(&store);
+        apply(&store, create, "operator", ApprovalContext::Offline).unwrap();
+        assert_eq!(store.provider_ids(id).unwrap(), [provider], "{id}");
+        let audit = store.read_audit(None).unwrap();
+        assert_eq!(
+            audit[before..]
+                .iter()
+                .map(|row| row.op.as_str())
+                .collect::<Vec<_>>(),
+            expected_ops,
+            "{id}"
+        );
+        assert_eq!(
+            audit.last().unwrap().credential_id.as_deref(),
+            Some(format!("providers:{id}|{provider}").as_str())
+        );
+        apply(
+            &store,
+            AdminOpBody::SetProviders {
+                v: ADMIN_OP_SCHEMA_V2,
+                credential_id: id.into(),
+                mode: SetProvidersMode::Add,
+                provider_ids: ids(&[provider]),
+                items: None,
+            },
+            "operator",
+            ApprovalContext::Offline,
+        )
+        .unwrap();
+        assert_eq!(audit_len(&store), audit.len(), "no audit for retrying {id}");
+    }
+}
+
+#[test]
+fn admin_create_rolls_back_if_writing_provider_defaults_fails() {
+    let (_root, store) = rig("admin-provider-rollback", 28);
+    store
+        .with_raw_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER refuse_provider_insert BEFORE INSERT ON credential_provider_ids \
+         BEGIN SELECT RAISE(ABORT, 'provider insert refused'); END;",
+            )
+        })
+        .unwrap();
+    let id = "apikey:xai";
+    let before = audit_len(&store);
+    let error = apply(
+        &store,
+        admin_create(id, api_record(), AdminAuditOp::Put),
+        "operator",
+        ApprovalContext::Offline,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("provider insert refused"),
+        "{error}"
+    );
+    assert!(matches!(store.get(id), Err(StoreOpError::NotFound)));
+    assert!(table_rows(&store).is_empty());
+    assert_eq!(audit_len(&store), before);
+}
+
+#[test]
+fn admin_create_skips_provider_defaults_for_legacy_gateways_remote_connectors_and_unknown_imports()
+{
+    let (_root, store) = rig("admin-provider-excluded", 29);
+    store
+        .set_registered_provider_audited(
+            "uncatalogued",
+            &ids(&["llm-provider"]),
+            &ids(&["custom-pool"]),
+            AuditCtx::admin(AuditOp::ProviderSet),
+        )
+        .unwrap();
+    for (id, record, audit_op) in [
+        ("apikey:xai-gw-team", api_record(), AdminAuditOp::Put),
+        (
+            "apikey:mcp-remote:fixture-12345678",
+            api_record(),
+            AdminAuditOp::Put,
+        ),
+        ("apikey:uncatalogued", api_record(), AdminAuditOp::Import),
+    ] {
+        apply(
+            &store,
+            admin_create(id, record, audit_op),
+            "operator",
+            ApprovalContext::Offline,
+        )
+        .unwrap();
+        assert!(store.provider_ids(id).unwrap().is_empty(), "{id}");
+    }
+    assert!(provider_audit(&store).is_empty());
 }
 
 #[test]

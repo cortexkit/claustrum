@@ -2908,6 +2908,16 @@ pub type SyncChangeTarget<'a> = (
     &'a mut Option<Vec<crate::store::SyncResolveCandidate>>,
 );
 
+fn import_provider_defaults(id: &str, op: AuditOp) -> Vec<String> {
+    if op != AuditOp::Import {
+        return Vec::new();
+    }
+    crate::catalog::default_provider_ids(id)
+        .iter()
+        .map(|id| id.to_string())
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_store(
     store: &EncryptedStore,
@@ -2934,7 +2944,7 @@ fn apply_store(
     };
     match mode {
         StoreMode::Create => {
-            let (identity, media_dropped) = store.create_audited_with_identity(
+            let (identity, media_dropped) = store.create_admin_audited_with_identity(
                 id,
                 record,
                 ctx,
@@ -2955,7 +2965,7 @@ fn apply_store(
                 ctx,
                 approval,
                 review,
-                &[],
+                &import_provider_defaults(id, ctx.op),
                 crate::store::LoginReplacement {
                     import_asks: true,
                     ..Default::default()
@@ -3399,14 +3409,15 @@ fn apply_op(
         } => {
             crate::store::refuse_token_key_deposit(&id, record.kind)?;
             crate::store::validate_deposit_credential_id(&id)?;
+            let ctx = AuditCtx::route_admin(audit_op.to_audit_op(), actor);
             let (identity, pins) = store.overwrite_audited_with_identity(
                 &id,
                 &record,
                 !clear_identity,
-                AuditCtx::route_admin(audit_op.to_audit_op(), actor),
+                ctx,
                 approval,
                 crate::store::SyncChangeReview::Person(items.as_deref()),
-                &[],
+                &import_provider_defaults(&id, ctx.op),
                 crate::store::LoginReplacement {
                     keep_granted_scopes: keep_granted_scopes == Some(true),
                     replace_account: replace_account == Some(true),

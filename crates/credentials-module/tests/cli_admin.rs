@@ -654,6 +654,12 @@ fn a_github_app_deposit_lands_oauth_shaped_rather_than_static() {
         row.contains("oauth"),
         "a github_app deposit must be oauth-shaped so it can mint; got: {row}"
     );
+    let rows = credentials_core::store::list_meta_read_only(&data_dir.join("store.db")).unwrap();
+    let (_, meta) = rows
+        .iter()
+        .find(|(id, _)| id == "github_app:probe")
+        .unwrap();
+    assert!(meta.provider_ids.is_empty());
 
     // Both refusals: a github_app record with no client_id could never mint, so it must
     // not be creatable at all, and client_id is meaningless on a static kind.
@@ -8874,6 +8880,7 @@ fn provider_count_failure_keeps_deposit_and_existing_ids_and_retries_add() {
         "extra",
     ]);
     assert!(!replace.status.success());
+    assert!(replace.stdout.is_empty(), "the provider step failed");
     let stderr = String::from_utf8_lossy(&replace.stderr);
     assert!(stderr.contains("deposit of apikey:zai stood"), "{stderr}");
     assert!(
@@ -9462,7 +9469,7 @@ fn github_bot_create_json_streams_from_the_real_command_and_resumes_after_a_lost
 }
 
 #[test]
-fn provider_cli_live_count_refusal_and_deposit_add_order_use_the_route() {
+fn provider_cli_live_count_refusal_and_explicit_deposit_set_order_use_the_route() {
     if std::env::var_os(CLI_BIN_ENV).is_some() {
         return;
     }
@@ -9502,7 +9509,7 @@ fn provider_cli_live_count_refusal_and_deposit_add_order_use_the_route() {
         assert_eq!(writes.len(), 2, "{writes:?}");
         assert_eq!(writes[0]["op"], "admin.store");
         assert_eq!(writes[1]["op"], "admin.set_providers");
-        assert_eq!(writes[1]["mode"], "add");
+        assert_eq!(writes[1]["mode"], "set");
     }
     let key_file = vault.root.join("login-payload");
     std::fs::write(&key_file, "secret").unwrap();
@@ -9528,6 +9535,7 @@ fn provider_cli_live_count_refusal_and_deposit_add_order_use_the_route() {
         assert_eq!(ops.len(), 2, "{ops:?}");
         assert_eq!(ops[0]["op"], "admin.store");
         assert_eq!(ops[1]["op"], "admin.set_providers");
+        assert_eq!(ops[1]["mode"], "set");
         assert_eq!(ops[1]["provider_ids"], serde_json::json!(["bb"]));
     }
     let mut args = vec![
@@ -12027,6 +12035,114 @@ fn list_providers(vault: &GrantCliVault, id: &str) -> String {
         .last()
         .expect("list row has a providers column")
         .to_string()
+}
+
+fn import_chatgpt_fixture(vault: &GrantCliVault, replace: bool) {
+    let path = vault.root.join("auth.json");
+    std::fs::write(
+        &path,
+        br#"{"refresh":"inert-refresh","access":"inert-access","expires":4102444800000}"#,
+    )
+    .unwrap();
+    let mut args = vec![
+        "import",
+        "--source",
+        "opencode",
+        "--id",
+        "chatgpt:openai",
+        "--json",
+        path.to_str().unwrap(),
+    ];
+    if replace {
+        args.push("--replace");
+    }
+    let output = vault.run(&args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn import_chatgpt_saves_the_catalog_provider() {
+    let vault = GrantCliVault::new("chatgpt-import-provider");
+    vault.bootstrap();
+    import_chatgpt_fixture(&vault, false);
+    assert_eq!(list_providers(&vault, "chatgpt:openai"), "openai");
+}
+
+#[test]
+fn import_chatgpt_replacement_keeps_explicit_providers_and_fills_an_empty_set() {
+    let vault = GrantCliVault::new("chatgpt-import-replace-provider");
+    vault.bootstrap();
+    import_chatgpt_fixture(&vault, false);
+    for (provider_ids, expected) in [(&["custom-pool"][..], "custom-pool"), (&[], "openai")] {
+        let mut args = vec!["set-providers", "--id", "chatgpt:openai", "--set"];
+        args.extend_from_slice(provider_ids);
+        assert!(vault.run(&args).status.success());
+        import_chatgpt_fixture(&vault, true);
+        assert_eq!(list_providers(&vault, "chatgpt:openai"), expected);
+    }
+}
+
+#[test]
+fn put_keeps_provider_when_stdout_closes_after_the_first_line() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+
+    let vault = GrantCliVault::new("closed-put-stdout");
+    vault.bootstrap();
+    let payload = payload_file("catalog-test-key");
+    for (id, close_before_first_line) in [("apikey:xai", false), ("apikey:xai:closed", true)] {
+        let mut command = cli();
+        command
+            .args(["put", "--id", id, "--payload-file", &payload])
+            .arg("--data-dir")
+            .arg(&vault.data_dir)
+            .arg("--key-path")
+            .arg(&vault.key_path)
+            .stderr(Stdio::piped());
+        if close_before_first_line {
+            // Guarantee a broken write even if the child gets to the receipt
+            // before the reader is scheduled.
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            command.stdout(writer).output().unwrap();
+        } else {
+            let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+            let mut reader = BufReader::new(child.stdout.take().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, format!("created {id}\n"));
+            drop(reader);
+            child.wait_with_output().unwrap();
+        }
+        let rows =
+            credentials_core::store::list_meta_read_only(&vault.data_dir.join("store.db")).unwrap();
+        let (_, meta) = rows.iter().find(|(row_id, _)| row_id == id).unwrap();
+        assert_eq!(meta.provider_ids, ["xai"], "{id}");
+    }
+}
+
+#[test]
+fn mint_signing_key_does_not_assign_the_service_names_provider_defaults() {
+    let vault = GrantCliVault::new("signing-no-provider-default");
+    vault.bootstrap();
+    let id = "signing:xai";
+    let output = vault.run(&["mint-signing-key", "--id", id]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rows =
+        credentials_core::store::list_meta_read_only(&vault.data_dir.join("store.db")).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, id);
+    assert!(rows[0].1.provider_ids.is_empty());
 }
 
 #[test]

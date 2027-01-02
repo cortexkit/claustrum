@@ -911,7 +911,7 @@ async fn an_openai_device_code_without_an_approval_expires_at_its_end() {
 }
 
 #[tokio::test]
-async fn login_commit_keeps_the_id_lock_across_deposit_and_provider_ids() {
+async fn login_commit_holds_the_id_lock_and_saves_provider_ids_with_the_record() {
     let reached = Arc::new(Notify::new());
     let (release, proceed) = oneshot::channel();
     let proceed = Mutex::new(Some(proceed));
@@ -920,7 +920,7 @@ async fn login_commit_keeps_the_id_lock_across_deposit_and_provider_ids() {
         deposited: Some(Arc::new({
             let reached = reached.clone();
             move |store| {
-                assert!(store.meta(BROWSER_ID).unwrap().provider_ids.is_empty());
+                assert_eq!(store.meta(BROWSER_ID).unwrap().provider_ids, ["openai"]);
                 reached.notify_one();
                 proceed
                     .lock()
@@ -948,7 +948,7 @@ async fn login_commit_keeps_the_id_lock_across_deposit_and_provider_ids() {
         .await,
         json!({})
     );
-    wait_for_event("the deposit before SetProviders", reached.notified()).await;
+    wait_for_event("the completed deposit", reached.notified()).await;
 
     let inspect = rig.admin.login_engine().acquire_admin_lock(BROWSER_ID);
     let mut inspect = std::pin::pin!(inspect);
@@ -969,8 +969,8 @@ async fn login_commit_keeps_the_id_lock_across_deposit_and_provider_ids() {
         crate::admin_surface::AdminAdmission::Exempt(None),
     );
     let mut remove = std::pin::pin!(remove);
-    // Poll once while the deposit worker is held: the real admin dispatch must park on
-    // the id lock instead of removing the record between the two transactions.
+    // Poll once while the deposit worker is held: the real admin dispatch must park
+    // on the id lock instead of removing the record before the login finishes.
     std::future::poll_fn(|cx| {
         assert!(remove.as_mut().poll(cx).is_pending());
         Poll::Ready(())
@@ -1023,7 +1023,7 @@ fn registered_key_fixture() -> &'static ApiKeyProvider {
 }
 
 #[tokio::test]
-async fn provider_ids_failure_is_a_note_not_a_second_deposit() {
+async fn provider_ids_failure_rolls_back_the_login_deposit() {
     let rig = rig(TestHooks {
         key_row: Some(registered_key_fixture()),
         ..TestHooks::default()
@@ -1040,12 +1040,13 @@ async fn provider_ids_failure_is_a_note_not_a_second_deposit() {
     let start = start_unchecked(&rig, false).await;
     let mut watch = watch_waiting(&rig, id(&start), 45).await;
     assert_eq!(complete_key(&rig, &start).await, json!({}));
-    watch_event(&mut watch, 45, json!({"event":"done", "id":REGISTERED_ID, "identity":{}, "notes":["key_unvalidated", "provider_ids_failed"]})).await;
+    watch_event(&mut watch, 45, failure("store_error")).await;
     watch_end(&mut watch, 45).await;
-    let meta = rig.store.meta(REGISTERED_ID).unwrap();
-    assert_eq!(meta.record_version, 1);
-    assert!(meta.provider_ids.is_empty());
-    assert_eq!(audit_count(&rig), before + 1);
+    assert!(matches!(
+        rig.store.meta(REGISTERED_ID),
+        Err(StoreOpError::NotFound)
+    ));
+    assert_eq!(audit_count(&rig), before);
 }
 
 #[tokio::test]

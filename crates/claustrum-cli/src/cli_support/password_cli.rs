@@ -216,7 +216,9 @@ pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result
 fn unlock_json(global: &GlobalArgs, options: &ParsedOptions) -> Result<(), CliError> {
     if !options.has_flag(STDIN_FLAG) {
         return Err(CliError::Usage(
-            "--json needs --password-stdin: nobody is asked here".into(),
+            "--json needs --password-stdin, because nobody is asked here; see \
+             `ck auth unlock --help`"
+                .into(),
         ));
     }
     let error = match unlock(global, options) {

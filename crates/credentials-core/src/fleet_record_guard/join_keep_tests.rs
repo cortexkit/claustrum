@@ -491,17 +491,23 @@ async fn fleet_guard_pause_former_secret_rows_do_not_depend_on_the_order_of_book
 
 #[tokio::test]
 async fn fleet_guard_pause_former_secret_rows_require_valid_stored_catch_up() {
-    for cause in ["hold", "membership", "mark", "recovery", "missing"] {
+    for cause in ["hold", "released hold", "mark", "recovery", "missing"] {
         let mut rig = full_rig().await;
         match cause {
             "hold" => submit_test_book(
                 &rig.store,
                 json!({"fleet_id": FLEET, "membership": "test", "hold": "hold"}),
             ),
-            "membership" => submit_test_book(
-                &rig.store,
-                json!({"fleet_id": FLEET, "membership": "changed"}),
-            ),
+            "released hold" => {
+                for book in [
+                    json!({"fleet_id": FLEET, "membership": "test", "hold": "hold"}),
+                    json!({"fleet_id": FLEET, "membership": "test", "hold": null}),
+                    // A later change of members doesn't clear the doubt.
+                    json!({"fleet_id": FLEET, "membership": "changed"}),
+                ] {
+                    submit_test_book(&rig.store, book);
+                }
+            }
             "mark" => {
                 rig.store = restart(rig.store, &rig.descriptor);
                 rig.store
@@ -531,9 +537,9 @@ async fn fleet_guard_pause_former_secret_rows_require_valid_stored_catch_up() {
             }
             _ => unreachable!(),
         }
-        // A different fleet name alone preserves the old list, but must not restore rows
-        // lost to membership, a bad mark, recovery or a missing catch-up. Leave the hold
-        // standing to test that it prevents the list even without a fleet-name change.
+        // A different fleet name preserves the old list, but must not restore rows lost to
+        // a hold, a bad mark, recovery or a missing catch-up. Leave the hold standing to
+        // test that it prevents the list even without a fleet-name change.
         if cause != "hold" {
             submit_test_book(
                 &rig.store,
@@ -1830,6 +1836,43 @@ fn a_new_owner_cannot_resume_temporary_approvals() {
         rig.store.record_removal_from_account(false).unwrap();
         assert_eq!(left(), if removed { 0 } else { 2 });
     }
+}
+
+/// Somebody takes a computer into another account of theirs and says yes to "Keep its chats,
+/// projects, saved keys and permissions". It was alone in its former group, so the members of
+/// that group have changed, and it hasn't caught up with anybody when it joins the new one.
+#[tokio::test]
+async fn a_computer_moved_to_another_account_is_asked_to_keep_all_its_permissions() {
+    let rig = full_rig().await;
+    rig.store.record_removal_from_account(true).unwrap();
+    submit_test_book(&rig.store, json!({"fleet_id": null}));
+    rig.store.record_removal_from_account(false).unwrap();
+    submit_test_book(
+        &rig.store,
+        json!({"fleet_id": FLEET, "membership": "the new account"}),
+    );
+    assert!(rig
+        .store
+        .with_fleet_record_read(|tx| tx.fleet_is_paused(FLEET))
+        .unwrap());
+
+    assert_eq!(rig.join(FLEET_B, JOIN), counts(3, 2));
+    submit_test_book(
+        &rig.store,
+        json!({"fleet_id": FLEET_B, "membership": "the new account"}),
+    );
+    // Connected Devices lets go of the former group soon after the join.
+    rig.store.fleet_drop(FLEET).unwrap();
+    assert!(!rig.make(JOIN), "the new group's records come first");
+    rig.records_arrive(FLEET_B);
+    let card = rig.card("card", JOIN + 1);
+    let mut asked = card.rows();
+    asked.sort();
+    let whole = full_rig().await;
+    whole.joined();
+    let mut before = whole.card("card", JOIN + 1).rows();
+    before.sort();
+    assert_eq!(asked, before);
 }
 
 #[tokio::test]

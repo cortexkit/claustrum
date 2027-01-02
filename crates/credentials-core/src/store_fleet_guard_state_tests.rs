@@ -1054,7 +1054,7 @@ fn null_and_foreign_books_invalidate_across_restart_without_erasing_the_former_l
         submit(&vault, json!({"membership": "N"}));
         submit(&vault, json!({"fleet_id": null}));
         assert_eq!(cause(&vault, A).as_deref(), Some("membership"));
-        assert!(!former_list(&vault, A));
+        assert!(former_list(&vault, A));
     }
 }
 

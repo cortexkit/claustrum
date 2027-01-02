@@ -116,8 +116,8 @@ impl StandingHold {
     }
 }
 
-/// The reason a stored catch-up no longer authorizes use. Only leaving the fleet named by
-/// the book preserves the old catch-up for the non-authorizing list of permissions to keep.
+/// The reason a stored catch-up no longer authorizes use. Leaving the fleet named by the book and
+/// a change of its members preserve it for the non-authorizing list of permissions to keep.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PauseCause {
     BookFleet,
@@ -695,7 +695,7 @@ fn invalidate(tx: &Transaction<'_>, fleet: &str, cause: PauseCause) -> rusqlite:
     tx.execute(
         "INSERT INTO fleet_paused_fleets (fleet_id, paused, invalidation_cause) VALUES (?1, 1, ?2)
          ON CONFLICT(fleet_id) DO UPDATE SET paused = 1, invalidation_cause = CASE
-           WHEN excluded.invalidation_cause = 'book_fleet'
+           WHEN excluded.invalidation_cause IN ('book_fleet', 'membership')
              THEN COALESCE(fleet_paused_fleets.invalidation_cause, excluded.invalidation_cause)
            ELSE excluded.invalidation_cause END",
         params![fleet, cause.as_str()],
@@ -813,7 +813,11 @@ impl EncryptedStore {
         self.guard_allows(tx, fleet, Use::Current)
     }
 
-    /// The non-authorizing list for a fleet being left ignores the in-process gate.
+    /// The non-authorizing list for a fleet being left ignores the in-process gate. A computer
+    /// that moves to another account leaves the members of its fleet first, so a change of
+    /// members doesn't empty the list. It can then name a permission that was removed elsewhere
+    /// meanwhile, but that counts only after the person allows it again. After a hold, a recovery
+    /// or a wrong mark the stored records themselves are in doubt, so nothing is offered.
     pub fn former_fleet_list_allowed_in(
         &self,
         tx: &Transaction<'_>,
@@ -835,7 +839,9 @@ impl EncryptedStore {
             return Ok(false);
         };
         if usage == Use::FormerList
-            && caught.cause.as_deref() == Some(PauseCause::BookFleet.as_str())
+            && [PauseCause::BookFleet, PauseCause::Membership]
+                .iter()
+                .any(|cause| caught.cause.as_deref() == Some(cause.as_str()))
         {
             return Ok(true);
         }

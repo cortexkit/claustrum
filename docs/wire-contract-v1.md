@@ -11929,6 +11929,11 @@ keys, what a release would find. A kind that the vault doesn't hold in fleet rec
 to the named fleet and nothing is asked. The bots' own open cards are withdrawn at the join,
 because their records name the former fleet.
 
+Keys are on the list also if the former fleet is paused because its members changed or the key
+book names another fleet or none. A computer that moves to another of the person's accounts
+always joins in that state. They are left off after a hold, a recovery or a wrong mark, or if
+the former fleet's records never arrived: the vault's own records are in doubt then.
+
 **When.** After a correlated `fleet.records_caught_up` for the new fleet has ended its
 pause. The vault asks Connected Devices with `callosum.fleet_resync {request}` once the
 watch names the new fleet without a hold.

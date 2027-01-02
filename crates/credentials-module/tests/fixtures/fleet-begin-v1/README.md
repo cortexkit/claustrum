@@ -1,8 +1,8 @@
 # `fleet.begin` v1 samples
 
 `cases.json` records how a vault begins a new fleet when its computer gets the data of a lost
-one back, and how undoing the restore goes back to the former fleet. Each case has the reserved
-caller, method, parameters and response of the real fleet handlers on one encrypted test vault.
+one back, and how undoing the restore goes back to the former fleet. Each case has the module
+that calls, the method, its parameters and the response of the real fleet handlers on one encrypted test vault.
 The contract is in `docs/wire-contract-v1.md`, "Fleet epoch operations".
 
 The cases run in order. Between them, the vault mints and commits a key before

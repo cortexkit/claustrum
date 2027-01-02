@@ -3338,6 +3338,9 @@ fn preparation_refusal(failure: AdminPreparationFailure, typed_not_found: bool) 
                 Decline::Earlier { retry_after_ms } => {
                     refusal.with_detail(&asked_too_soon_detail(retry_after_ms))
                 }
+                Decline::WrongPassword => {
+                    refusal.with_detail(&format!("reason={}", decline.reason()))
+                }
             }
         }
         AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Unavailable(reason)) => {
@@ -4590,6 +4593,11 @@ mod tests {
                 json!({"code":error_codes::OPERATOR_DECLINED,"message":"test refusal",
                     "detail":{"reason":"backoff","retry_after_ms":24_000}}),
                 "approval_declined/permanent: reason=backoff, retry_after_ms=24000",
+            ),
+            (
+                FrameType::Error,
+                error(error_codes::OPERATOR_DECLINED, "not_authenticated"),
+                "approval_declined/permanent: reason=not_authenticated",
             ),
             (
                 FrameType::Error,

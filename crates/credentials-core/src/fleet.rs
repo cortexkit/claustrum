@@ -405,6 +405,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_begin_key_has_1_through_128_visible_ascii_characters() {
+        for (length, valid) in [(0, false), (1, true), (128, true), (129, false)] {
+            assert_eq!(valid_begin_key(&"r".repeat(length)), valid, "{length}");
+        }
+        for key in ["a run", "run\n", "r\u{fc}n", "\u{7f}"] {
+            assert!(!valid_begin_key(key), "{key:?}");
+        }
+        assert!(valid_begin_key("!~"));
+    }
+
+    #[test]
     fn fleet_id_accepts_32_through_64_lowercase_hex_bytes() {
         for size in [32, 33, 63, 64] {
             assert!(valid_fleet_id(&"1a".repeat(32)[..size]));

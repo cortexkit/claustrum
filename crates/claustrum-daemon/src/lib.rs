@@ -25416,7 +25416,7 @@ mod tests {
         assert_eq!(
             one_line_sites(include_str!("fleet_ops.rs")),
             [
-                "info target: \"claustrum\", bots = kept.bots, keys = kept.keys, \"wrote down which permissions counted before this computer joined another fleet\"",
+                "info target: \"claustrum\", bots, keys, \"wrote down which permissions counted before this computer joined another fleet\"",
                 "warn target: \"fleet\", %op, %code, class = %error.class(), \"{message}\"",
             ]
         );

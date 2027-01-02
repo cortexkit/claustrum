@@ -393,7 +393,7 @@ impl StartRefusal {
         match refusal {
             HereRefusal::Declined(decline) => Self {
                 asked_too_soon: match decline {
-                    Decline::Now => None,
+                    Decline::Now | Decline::WrongPassword => None,
                     Decline::Earlier { retry_after_ms } => Some(retry_after_ms),
                 },
                 ..Self::new("approval_declined", "permanent", "local")

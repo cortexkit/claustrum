@@ -372,6 +372,7 @@ enum ApprovalRefusal {
     /// Nobody was asked this time, because the last question was a moment ago. Holds how many
     /// milliseconds to wait, if the vault knows it.
     AskedTooSoon(Option<u64>),
+    WrongPassword,
     Unavailable(String),
     Stale,
     RequiresVault,
@@ -479,6 +480,14 @@ fn a_question_that_was_not_asked_again_says_when_to_try_again() {
         );
         assert_eq!(error.exit_code(), ExitCode::from(7));
     }
+    let wrong =
+        CliError::route_refused("approval_declined/permanent: reason=not_authenticated".into());
+    assert_eq!(
+        wrong.to_string(),
+        "refused: approval_declined\n\
+         That password was wrong, so nothing was changed. Run the command again to be asked again."
+    );
+    assert_eq!(wrong.exit_code(), ExitCode::from(7));
     let declined = CliError::route_refused("approval_declined/permanent: reason=person".into());
     assert_eq!(declined.to_string(), "refused: approval_declined");
 }
@@ -540,6 +549,9 @@ impl CliError {
         let refusal = match message {
             "approval_declined/permanent" | "approval_declined/permanent: reason=person" => {
                 ApprovalRefusal::Declined
+            }
+            "approval_declined/permanent: reason=not_authenticated" => {
+                ApprovalRefusal::WrongPassword
             }
             "approval_stale/transient" => ApprovalRefusal::Stale,
             "approval_unavailable/transient" => {
@@ -615,9 +627,11 @@ impl CliError {
             CliError::Recovery { code, .. } => ExitCode::from(*code as u8),
             CliError::PhoneFileNotMade(_) => ExitCode::from(40),
             CliError::PhoneWaitInterrupted => ExitCode::from(130),
-            CliError::Approval(ApprovalRefusal::Declined | ApprovalRefusal::AskedTooSoon(_)) => {
-                ExitCode::from(7)
-            }
+            CliError::Approval(
+                ApprovalRefusal::Declined
+                | ApprovalRefusal::AskedTooSoon(_)
+                | ApprovalRefusal::WrongPassword,
+            ) => ExitCode::from(7),
             CliError::Approval(ApprovalRefusal::Unavailable(_) | ApprovalRefusal::Stale) => {
                 ExitCode::from(8)
             }
@@ -765,6 +779,9 @@ impl std::fmt::Display for CliError {
             CliError::Approval(ApprovalRefusal::AskedTooSoon(wait)) => {
                 write!(f, "refused: approval_declined\n{}", asked_too_soon(*wait))
             }
+            CliError::Approval(ApprovalRefusal::WrongPassword) => {
+                write!(f, "refused: approval_declined\n{WRONG_PASSWORD}")
+            }
             CliError::Approval(ApprovalRefusal::Unavailable(reason)) => {
                 write!(f, "refused: approval_unavailable ({reason})")?;
                 match verify_refusal_sentence(reason) {
@@ -780,6 +797,10 @@ impl std::fmt::Display for CliError {
         }
     }
 }
+
+/// Linux asks for this computer's password.
+const WRONG_PASSWORD: &str =
+    "That password was wrong, so nothing was changed. Run the command again to be asked again.";
 
 /// The service had asked a moment before without a yes, and asks again only after a wait.
 pub(crate) fn asked_too_soon(retry_after_ms: Option<u64>) -> String {

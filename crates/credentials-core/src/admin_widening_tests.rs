@@ -1575,3 +1575,62 @@ fn summary_counts_omitted_keys_and_falls_back_when_ids_are_unsafe_or_unfittable(
         );
     }
 }
+
+#[test]
+fn the_question_about_this_computers_account_key_names_who_uses_it_and_no_ids() {
+    const MACHINE: &str = "signing:ck-account-machine:2";
+    let access = |module: &str, id: &str, operation| WideningEffect::Access {
+        principal: Principal::new("reserved", module),
+        id: id.into(),
+        operation,
+    };
+    let ask = |effects: Vec<WideningEffect>, automations| {
+        let effects = effects.into_iter().collect();
+        summary::render(
+            WideningClass::Reach,
+            &effects,
+            &BTreeMap::new(),
+            automations,
+        )
+        .unwrap()
+    };
+    let devices = || access("callosum", MACHINE, GrantOperation::Read);
+    let bus = || access("ckbus", MACHINE, GrantOperation::AccountToken);
+    assert_eq!(
+        ask(vec![devices()], 0),
+        "Let Connected Devices use this computer's key for your CortexKit account"
+    );
+    assert_eq!(
+        ask(vec![devices(), bus()], 0),
+        "Let Connected Devices and the Message Bus use this computer's key for your CortexKit account"
+    );
+    // Anything else in the same question is shown exactly.
+    for other in [
+        access("callosum", MACHINE, GrantOperation::Sign),
+        access(
+            "callosum",
+            "signing:ck-account-machine:3",
+            GrantOperation::Read,
+        ),
+        access(
+            "callosum",
+            "signing:ck-account-machine:02",
+            GrantOperation::Read,
+        ),
+        access("model-runner", MACHINE, GrantOperation::Read),
+        WideningEffect::Access {
+            principal: Principal::new("enrolled", "callosum"),
+            id: MACHINE.into(),
+            operation: GrantOperation::Read,
+        },
+        WideningEffect::Incomplete {
+            op: "admin.store",
+            ids: BTreeSet::new(),
+        },
+    ] {
+        let question = ask(vec![bus(), other], 0);
+        assert!(question.contains("reserved:ckbus"), "{question}");
+        assert!(question.contains(MACHINE), "{question}");
+    }
+    assert!(ask(vec![devices()], 1).contains(MACHINE));
+}

@@ -14369,7 +14369,10 @@ as the message prefix. For example, a decline is
 `approval_declined/permanent: reason=person` or
 `approval_declined/permanent: reason=backoff, retry_after_ms=<milliseconds>` when
 nobody was asked because the last question was a moment ago (without the second
-part if the service named no wait; before 0.13.0 it was always left out); an
+part if the service named no wait; before 0.13.0 it was always left out), or
+`approval_declined/permanent: reason=not_authenticated` when Linux asked for the
+computer's password and it was wrong (before 0.19.0 that was
+`approval_unavailable/transient: reason=provider_error`); an
 unavailable check is
 `approval_unavailable/transient: reason=<reason>` (including `route_closed`
 when the route is no longer live). Desktop admission errors do not apply to

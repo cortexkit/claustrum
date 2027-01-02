@@ -387,6 +387,9 @@ pub(crate) mod flow {
             "operator_declined" | "approval_declined" if reason == Some("backoff") => {
                 return Some(asked_too_soon(None));
             }
+            "operator_declined" | "approval_declined" if reason == Some("not_authenticated") => {
+                return Some("That password was wrong.".into());
+            }
             "operator_declined" => (matches!(reason, None | Some("person")), reason),
             "operator_presence_unavailable" | "operator_confirm_failed" => (false, reason),
             code => {
@@ -1363,6 +1366,14 @@ pub(crate) mod flow {
                             "detail":{"daemonCode":"operator_declined","reason":"route_closed"}}),
                     )),
                     Some((35, "Verifying it's you didn't complete")),
+                ),
+                (
+                    Some((
+                        FrameType::Error,
+                        json!({"code":"operator_declined","message":"operator confirmation was refused",
+                            "detail":{"daemonCode":"operator_declined","reason":"not_authenticated"}}),
+                    )),
+                    Some((35, "Not recovered. That password was wrong.")),
                 ),
                 (
                     Some((

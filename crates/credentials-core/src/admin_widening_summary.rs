@@ -216,6 +216,52 @@ fn plural(number: usize, one: &str, many: &str) -> String {
     format!("{number} {}", if number == 1 { one } else { many })
 }
 
+/// The parts of CortexKit that work with this computer's account key, by the names people know.
+fn account_key_part(principal: &Principal) -> Option<&'static str> {
+    if principal.kind != "reserved" {
+        return None;
+    }
+    match principal.id.as_str() {
+        "callosum" => Some("Connected Devices"),
+        "ckbus" => Some("the Message Bus"),
+        "entorhinal" => Some("Fonsos and Projects"),
+        _ => None,
+    }
+}
+
+/// Everybody on "Careful" meets this question while adding a computer to their account, so it
+/// has no key id or module id. Only for what belongs to that step: another program, another key
+/// or another use of this one gets the exact wording.
+fn account_key(effects: &[&WideningEffect]) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut key = None;
+    for effect in effects {
+        let WideningEffect::Access {
+            principal,
+            id,
+            operation: GrantOperation::Read | GrantOperation::AccountToken,
+        } = effect
+        else {
+            return None;
+        };
+        if !crate::account_approval::is_machine_key(id) || *key.get_or_insert(id) != id {
+            return None;
+        }
+        let part = account_key_part(principal)?;
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    let who = match parts.as_slice() {
+        [] => return None,
+        [only] => (*only).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    Some(format!(
+        "Let {who} use this computer's key for your CortexKit account"
+    ))
+}
+
 /// The question for a key that gets new groups. `None` when it can't be shown in full
 /// on one line; the caller then keeps the general wording.
 pub(super) fn added_groups(
@@ -355,6 +401,11 @@ pub(super) fn render(
     });
     if let Some(question) = enrollment_grants(&known, incomplete) {
         return Some(question);
+    }
+    if !incomplete && automations == 0 {
+        if let Some(question) = account_key(&known) {
+            return Some(question);
+        }
     }
     // A single principal and permission can be stated once, followed by its keys.
     let shared_access = known.first().and_then(|first| match first {

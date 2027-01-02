@@ -56,6 +56,8 @@ pub(crate) enum Decline {
     /// The service had asked a moment before without a yes, so it didn't ask again. It names
     /// how long it waits until it does.
     Earlier { retry_after_ms: Option<u64> },
+    /// Linux asked for this computer's password, and it was wrong.
+    WrongPassword,
 }
 
 impl Decline {
@@ -63,17 +65,18 @@ impl Decline {
         match self {
             Self::Now => "person",
             Self::Earlier { .. } => "backoff",
+            Self::WrongPassword => "not_authenticated",
         }
     }
 
     pub(crate) fn retry_after_ms(self) -> Option<u64> {
         match self {
-            Self::Now => None,
+            Self::Now | Self::WrongPassword => None,
             Self::Earlier { retry_after_ms } => retry_after_ms,
         }
     }
 
-    /// The service's answer, if it is a person's no.
+    /// The service's answer, if it asked and didn't get a yes.
     fn read(error: &ErrorBody) -> Option<Self> {
         if error.code != error_codes::OPERATOR_DECLINED {
             return None;
@@ -84,6 +87,7 @@ impl Decline {
             "backoff" => Some(Self::Earlier {
                 retry_after_ms: detail.get("retry_after_ms").and_then(Value::as_u64),
             }),
+            "not_authenticated" => Some(Self::WrongPassword),
             _ => None,
         }
     }

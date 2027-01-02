@@ -8,7 +8,7 @@ use crate::{
         AccountTokenError, AccountTokenResult, VerifiedMachineKey,
     },
     admin_surface::AdminSurface,
-    desktop_confirm::confirm_desktop,
+    desktop_confirm::{confirm_asked_over, AskedOver},
     error_class::ErrorClass,
     federation::{ingress::ScopedCaller, OutboundClient},
     manage_phone::{read_computer_names, sanitized, Fill, Sentence},
@@ -288,9 +288,19 @@ async fn confirm_and_mint(
     )
     .await;
     let request = OperatorConfirmRequest::new(summary, header.channel, header.epoch);
-    confirm_desktop(admin.desktop_confirmation(), request, OP_ACCOUNT_TOKEN)
-        .await
-        .map_err(|refusal| refusal.body())?;
+    // A wrong one only loses the terminal; the question is then asked as without it.
+    let asked_over = params
+        .asked_over
+        .as_ref()
+        .and_then(|value| AskedOver::deserialize(value).ok());
+    confirm_asked_over(
+        admin.desktop_confirmation(),
+        request,
+        asked_over,
+        OP_ACCOUNT_TOKEN,
+    )
+    .await
+    .map_err(|refusal| refusal.body())?;
 
     authorize(surface, caller).await.map_err(wire)?;
 

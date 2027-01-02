@@ -4503,6 +4503,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_service_gets_the_route_of_the_program_that_asked_beside_the_vaults_own() {
+        use crate::desktop_confirm::{AskedOver, OperatorConfirmation};
+        use serde_json::json;
+        use subc_protocol::{session::OperatorConfirmRequest, FrameType};
+        let r = rig(0x76);
+        let (control, mut frames) = account_confirm_control(&r, true);
+        let question = || OperatorConfirmRequest::new("A question?".to_owned(), 5, 2);
+        let today = json!({
+            "op":"operator.confirm", "summary":"A question?", "route_channel":5, "route_epoch":2,
+        });
+        let mut with_route = today.clone();
+        with_route["asked_over"] = json!({"route_channel":9, "route_epoch":70_000});
+        let asked_over = AskedOver {
+            route_channel: 9,
+            route_epoch: 70_000,
+        };
+        for (asked_over, body) in [(None, today), (Some(asked_over), with_route)] {
+            let mut request = match asked_over {
+                Some(asked_over) => control.confirm_asked_over(question(), asked_over),
+                None => control.confirm(question()),
+            };
+            let prompt = tokio::select! {
+                prompt = frames.recv() => prompt.unwrap(),
+                _ = &mut request => panic!("finished without asking"),
+            };
+            let sent: serde_json::Value = serde_json::from_slice(&prompt.body).unwrap();
+            assert_eq!(sent, body);
+            let yes = json!({"op":"operator.confirm", "outcome":"confirmed"});
+            assert!(control.dispatch(&account_answer(&prompt, FrameType::Response, yes)));
+            assert!(request.await.is_ok());
+        }
+    }
+
+    #[tokio::test]
     async fn account_approval_uses_the_service_expiry_not_the_vault_clock() {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         use ring::signature::{UnparsedPublicKey, ED25519};

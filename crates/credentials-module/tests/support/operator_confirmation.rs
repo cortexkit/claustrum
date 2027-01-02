@@ -5,10 +5,12 @@ use subc_protocol::session::{OperatorConfirmReply, OperatorConfirmRequest};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::admin_surface::AdminSurface;
-use crate::desktop_confirm::{ConfirmFailure, OperatorConfirmation};
+use crate::desktop_confirm::{AskedOver, ConfirmFailure, OperatorConfirmation};
 
 pub struct StandIn {
     pub requests: Mutex<Vec<OperatorConfirmRequest>>,
+    /// The `asked_over` of each request that had one.
+    pub asked_over: Mutex<Vec<AskedOver>>,
     reply: Mutex<Result<Value, &'static str>>,
     during_prompt: Option<Box<dyn Fn() + Send + Sync>>,
     held_prompts: Option<mpsc::UnboundedSender<oneshot::Sender<()>>>,
@@ -22,6 +24,7 @@ impl StandIn {
     ) -> Arc<Self> {
         let stand = Arc::new(Self {
             requests: Mutex::default(),
+            asked_over: Mutex::default(),
             reply: Mutex::new(reply),
             during_prompt,
             held_prompts: None,
@@ -35,6 +38,7 @@ impl StandIn {
         let (held_prompts, receiver) = mpsc::unbounded_channel();
         let stand = Arc::new(Self {
             requests: Mutex::default(),
+            asked_over: Mutex::default(),
             reply: Mutex::new(Ok(confirmed())),
             during_prompt: None,
             held_prompts: Some(held_prompts),
@@ -51,6 +55,15 @@ impl StandIn {
 
 #[async_trait::async_trait]
 impl OperatorConfirmation for StandIn {
+    async fn confirm_asked_over(
+        &self,
+        request: OperatorConfirmRequest,
+        asked_over: AskedOver,
+    ) -> Result<OperatorConfirmReply, ConfirmFailure> {
+        self.asked_over.lock().unwrap().push(asked_over);
+        self.confirm(request).await
+    }
+
     async fn confirm(
         &self,
         request: OperatorConfirmRequest,

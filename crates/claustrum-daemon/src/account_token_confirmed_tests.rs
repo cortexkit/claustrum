@@ -588,6 +588,45 @@ async fn backup_enable_prompts_and_redeems_for_each_call_even_with_minimum_ttl()
     assert!(requests.iter().all(|request| request.summary == WITH_NAME));
 }
 
+/// `ck backup` in a terminal calls Backup and Restore, which calls the vault.
+#[tokio::test]
+async fn the_route_of_the_program_that_asked_goes_to_the_service_and_a_bad_one_is_dropped() {
+    let good = json!({"route_channel": 9, "route_epoch": 70_000});
+    for (asked_over, passed) in [
+        (good, Some((9, 70_000))),
+        (json!({"route_channel": 9}), None),
+        (json!({"route_channel": 65_536, "route_epoch": 1}), None),
+        (json!("9"), None),
+        (Value::Null, None),
+    ] {
+        let mut steps = through_prompt(Some(ADDRESS));
+        steps.push(redeem(ENABLE, 300, 1));
+        let mut rig = BackupRig::new(steps);
+        rig.grant(ENABLE);
+        let stand = StandIn::attach(&rig.rig.admin, Ok(confirmed()), None);
+        let mut body = request(ENABLE);
+        body["params"]["asked_over"] = asked_over;
+        rig.send(&body, 1).await;
+        let reply: Value = serde_json::from_slice(&rig.reply(1).await.body).unwrap();
+        assert_eq!(reply["result"]["jwt"], token(ENABLE, 300, 1));
+        let seen: Vec<_> = stand.asked_over.lock().unwrap().clone();
+        let seen: Vec<_> = seen
+            .iter()
+            .map(|a| (a.route_channel, a.route_epoch))
+            .collect();
+        assert_eq!(seen, Vec::from_iter(passed));
+        // The question stays one of the vault's own route.
+        let requests = stand.requests.lock().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| (r.route_channel, r.route_epoch))
+                .collect::<Vec<_>>(),
+            [(CHANNEL, EPOCH)]
+        );
+    }
+}
+
 #[tokio::test]
 async fn backup_enable_cancel_and_close_withdraw_without_redeeming_and_release_guard() {
     for kind in [FrameType::Cancel, FrameType::Goodbye] {

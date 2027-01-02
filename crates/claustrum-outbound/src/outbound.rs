@@ -280,6 +280,30 @@ impl ClaimMinter for RegistrationClaims {
     }
 }
 
+impl RegistrationClaims {
+    async fn confirm_body(
+        &self,
+        request: &subc_protocol::session::OperatorConfirmRequest,
+        asked_over: Option<crate::desktop_confirm::AskedOver>,
+    ) -> Result<subc_protocol::session::OperatorConfirmReply, crate::desktop_confirm::ConfirmFailure>
+    {
+        use crate::desktop_confirm::ConfirmFailure;
+        let broken = || ConfirmFailure::Unavailable("provider_error");
+        let mut body = serde_json::to_value(request).map_err(|_| broken())?;
+        if let Some(asked_over) = asked_over {
+            // The pinned protocol crate has no field for it yet.
+            body["asked_over"] = serde_json::to_value(asked_over).map_err(|_| broken())?;
+        }
+        let reply = self.ask_operator(body).await?;
+        let parsed = subc_protocol::session::OperatorConfirmReply::deserialize(&reply)
+            .map_err(|_| broken())?;
+        if Some(reply) != serde_json::to_value(&parsed).ok() {
+            return Err(broken());
+        }
+        Ok(parsed)
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::desktop_confirm::OperatorConfirmation for RegistrationClaims {
     async fn confirm(
@@ -287,16 +311,16 @@ impl crate::desktop_confirm::OperatorConfirmation for RegistrationClaims {
         request: subc_protocol::session::OperatorConfirmRequest,
     ) -> Result<subc_protocol::session::OperatorConfirmReply, crate::desktop_confirm::ConfirmFailure>
     {
-        use crate::desktop_confirm::ConfirmFailure;
-        let body = serde_json::to_value(request)
-            .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
-        let reply = self.ask_operator(body).await?;
-        let parsed = subc_protocol::session::OperatorConfirmReply::deserialize(&reply)
-            .map_err(|_| ConfirmFailure::Unavailable("provider_error"))?;
-        if Some(reply) != serde_json::to_value(&parsed).ok() {
-            return Err(ConfirmFailure::Unavailable("provider_error"));
-        }
-        Ok(parsed)
+        self.confirm_body(&request, None).await
+    }
+
+    async fn confirm_asked_over(
+        &self,
+        request: subc_protocol::session::OperatorConfirmRequest,
+        asked_over: crate::desktop_confirm::AskedOver,
+    ) -> Result<subc_protocol::session::OperatorConfirmReply, crate::desktop_confirm::ConfirmFailure>
+    {
+        self.confirm_body(&request, Some(asked_over)).await
     }
 
     async fn confirm_here(

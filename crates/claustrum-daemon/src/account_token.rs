@@ -47,6 +47,10 @@ pub struct AccountTokenParams {
     pub enrollment_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_ttl_ms: Option<u64>,
+    /// Only for the token that turns on the backup: [`crate::desktop_confirm::AskedOver`],
+    /// kept as it came, because a malformed one doesn't refuse the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_over: Option<serde_json::Value>,
 }
 
 /// The vault itself, when no consumer asked for the token.

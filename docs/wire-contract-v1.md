@@ -3407,6 +3407,15 @@ from Connected Devices when available and otherwise from the machine enrollment
 label. The vault cleans and shortens the names to keep the sentence display-safe;
 no caller text is used. It never logs, persists, audits, or returns the account name.
 
+If a program in a terminal asked Backup and Restore, the request can have the optional
+member `asked_over: {"route_channel": <u16>, "route_epoch": <u32>}`: that program's route
+into Backup and Restore, numbered as on Backup and Restore's own connection. The vault passes
+it on in its `operator.confirm`, and the CortexKit service (0.25.86 or later) then asks in that
+terminal if the route is open and a local program opened it. The vault doesn't check it. A
+malformed one is dropped, and the question is asked as without it. Other audiences ignore the
+member. Send it only to a vault that advertises `backup-enable-asked-over/v1`, from 0.21.0
+on: an older one refuses the unknown member with the route error `invalid_params`.
+
 The person has up to 290 seconds to answer through `operator.confirm`. A denial
 returns `approval_declined`/`permanent` with `reason` and, for backoff, the supplied
 `retry_after_ms`. An unavailable prompt returns `approval_unavailable`/`transient`

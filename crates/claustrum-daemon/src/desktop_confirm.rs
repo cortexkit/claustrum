@@ -23,7 +23,9 @@ use subc_protocol::{
     EnvelopeHeader, ErrorBody,
 };
 
-pub(crate) use claustrum_outbound::desktop_confirm::{ConfirmFailure, OperatorConfirmation};
+pub(crate) use claustrum_outbound::desktop_confirm::{
+    AskedOver, ConfirmFailure, OperatorConfirmation,
+};
 
 pub(crate) const BATCH_OP: &str = "secret.approve_batch";
 const MAX_CONFIRM_REASON_LEN: usize = 32;
@@ -522,9 +524,21 @@ pub(crate) async fn confirm_desktop(
     request: OperatorConfirmRequest,
     method: &str,
 ) -> Result<(), DesktopConfirmRefusal> {
-    let result = match daemon {
-        Some(daemon) => daemon.confirm(request).await,
-        None => Err(ConfirmFailure::Unavailable("unsupported_platform")),
+    confirm_asked_over(daemon, request, None, method).await
+}
+
+/// Like [`confirm_desktop`], with the route of a program in a terminal that called the
+/// asking module.
+pub(crate) async fn confirm_asked_over(
+    daemon: Option<&dyn OperatorConfirmation>,
+    request: OperatorConfirmRequest,
+    asked_over: Option<AskedOver>,
+    method: &str,
+) -> Result<(), DesktopConfirmRefusal> {
+    let result = match (daemon, asked_over) {
+        (Some(daemon), Some(asked_over)) => daemon.confirm_asked_over(request, asked_over).await,
+        (Some(daemon), None) => daemon.confirm(request).await,
+        (None, _) => Err(ConfirmFailure::Unavailable("unsupported_platform")),
     };
     let result = match result {
         Ok(reply) if reply.outcome == "confirmed" => Ok(()),

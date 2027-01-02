@@ -129,6 +129,8 @@ pub(super) fn manifest(
             recovery_lock_route::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
+            // Accepts `asked_over` in the request for the token that turns on the backup.
+            "backup-enable-asked-over/v1".to_owned(),
             // Connected Devices also delivers the vault's grants and revokes that name only
             // other computers. The vault keeps them as copies for the Secrets page.
             "fleet-guard-others/v1".to_owned(),

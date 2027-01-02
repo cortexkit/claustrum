@@ -4920,6 +4920,7 @@ mod tests {
                 "recovery-lock/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
+                "backup-enable-asked-over/v1",
                 "fleet-guard-others/v1",
                 "fleet-guard-shown/v1",
                 #[cfg(feature = "record-hold")]

@@ -1291,7 +1291,9 @@ including automations and SSH signing. Both ask the running vault for the same p
 as the Secrets page in the Alfonso app. The first field of an ordinary `grants` row is the id
 for `revoke`.
 On a checked shared row, `live` means access works, `held` means it is paused, `removed` means it
-has ended and `unconfirmed` means the other computer hasn't given a recent answer.
+has ended and `unconfirmed` means the other computer hasn't given a recent answer, or that the
+permission hasn't arrived there or didn't count. If the same Fonso has a `live` one for the same
+key on that computer, a row that the computer doesn't have is left out.
 `computer=` marks another computer's permission, not access to a local key of the same
 name. Its copyable id is followed by the computer's name in parentheses when known; names
 may be shared by multiple computers, so use the id to tell them apart. `removing=true` means

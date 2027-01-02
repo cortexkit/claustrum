@@ -726,6 +726,57 @@ async fn a_copy_is_live_or_held_only_on_a_fresh_report_for_its_exact_record() {
     assert!(entry.get("local").is_none());
 }
 
+/// The other computer refused the first yes and applied the second.
+#[tokio::test]
+async fn a_refused_copy_isnt_listed_beside_the_live_one_of_the_same_holder() {
+    use ReportedGrantState::{Absent, Held, Live};
+    let (_dir, _, store) = secret_rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let refused = keep_copy(&guard, &store, copy_input(8, OTHER, "sample"), 1).await;
+    let second = keep_copy(&guard, &store, copy_input(9, OTHER, "sample"), 2).await;
+    let another_key = keep_copy(&guard, &store, copy_input(10, OTHER, "second"), 3).await;
+    let another_computer = keep_copy(&guard, &store, copy_input(11, THIRD, "sample"), 4).await;
+    let listed = |states: &[(&str, &RecordKey, ReportedGrantState)]| {
+        let entries: Vec<_> = states
+            .iter()
+            .map(|&(computer, key, state)| (computer, key, report(state, PAGE_NOW)))
+            .collect();
+        let page = page(&store, &reports(&entries));
+        let mut shown: Vec<String> = page["other_computers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|computer| computer["secrets"].as_array().unwrap())
+            .flat_map(|secret| secret["fleet_grants"].as_array().unwrap())
+            .map(|grant| grant["grant_id"].as_str().unwrap().to_owned())
+            .collect();
+        shown.sort();
+        shown
+    };
+    let all = [&refused, &second, &another_key, &another_computer].map(|key| key.id.clone());
+    let others = [&second, &another_key, &another_computer].map(|key| key.id.clone());
+    assert_eq!(
+        listed(&[(OTHER, &refused, Absent), (OTHER, &second, Live)]),
+        others
+    );
+    // Without a live one it may still be on its way, and a live one for another key or on
+    // another computer says nothing about this one.
+    for states in [
+        vec![],
+        vec![(OTHER, &refused, Absent)],
+        vec![(OTHER, &second, Live)],
+        vec![(OTHER, &refused, Absent), (OTHER, &second, Held)],
+        vec![(OTHER, &refused, Held), (OTHER, &second, Live)],
+        vec![
+            (OTHER, &refused, Absent),
+            (OTHER, &another_key, Live),
+            (THIRD, &another_computer, Live),
+        ],
+    ] {
+        assert_eq!(listed(&states), all, "{states:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_removed_copy_lists_removed_only_once_its_target_reports_it_gone() {
     let (_dir, _, store) = secret_rig();

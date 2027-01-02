@@ -313,7 +313,10 @@ fn ssh_keys(
 /// target reports that it no longer holds it. A direct absence does not age. A relayed end
 /// counts for this page only and never supplies the name's `sync` or `local` metadata.
 /// Until then it carries `removing: true` beside its state: the target may still serve it.
-/// Expired copies and saved-key (credential) rows are left out.
+/// Expired copies and saved-key (credential) rows are left out. So is a copy whose computer
+/// answered that it doesn't have it, if the same holder has a live one for the name there:
+/// that computer refused it, or the live one replaced it, and two lines would look like two
+/// permissions. Without a live one it stays, because it may still be on its way.
 fn other_computers(
     conn: &rusqlite::Connection,
     copies: &[InertSecretCopy],
@@ -323,7 +326,8 @@ fn other_computers(
 ) -> rusqlite::Result<Vec<Value>> {
     #[derive(Default)]
     struct Entry<'a> {
-        grants: Vec<Sorted>,
+        /// With each grant, whether its computer doesn't have it.
+        grants: Vec<(Sorted, bool)>,
         latest: Option<&'a GrantStateReport>,
     }
     let mut computers = BTreeMap::<String, BTreeMap<String, Entry<'_>>>::new();
@@ -418,9 +422,9 @@ fn other_computers(
                 .or_default()
                 .entry(row.subject_id.clone())
                 .or_default();
-            entry
-                .grants
-                .push(((copy.key.id.clone(), copy.key.digest.clone()), value));
+            let absent = gone && !row.removed;
+            let sort_key = (copy.key.id.clone(), copy.key.digest.clone());
+            entry.grants.push(((sort_key, value), absent));
             if let Some(report) = report {
                 if entry
                     .latest
@@ -448,7 +452,21 @@ fn other_computers(
                             value["local"] = json!(true);
                         }
                     }
-                    value["fleet_grants"] = sorted(entry.grants);
+                    let served: Vec<Value> = entry
+                        .grants
+                        .iter()
+                        .filter(|((_, grant), _)| grant["state"] == "live")
+                        .map(|((_, grant), _)| grant["holder"].clone())
+                        .collect();
+                    let shown = entry
+                        .grants
+                        .into_iter()
+                        .filter(|((_, grant), absent)| {
+                            !absent || !served.contains(&grant["holder"])
+                        })
+                        .map(|(grant, _)| grant)
+                        .collect();
+                    value["fleet_grants"] = sorted(shown);
                     value
                 })
                 .collect();

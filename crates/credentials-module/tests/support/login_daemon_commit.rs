@@ -1257,7 +1257,8 @@ async fn failing_post_deposit_metadata_read_keeps_the_receipt() {
     let record = rig.store.get(KEY_ID).unwrap();
     assert_eq!(record.identity, identity);
     assert_eq!(record.record_version, 2);
-    assert_eq!(audit_count(&rig), before + 2);
+    // The seed, its replacement, and the provider that the seed didn't have.
+    assert_eq!(audit_count(&rig), before + 3);
 }
 
 #[tokio::test]
@@ -1982,12 +1983,16 @@ async fn replay_login(inputs: &oracle::Inputs, case: &oracle::Case, mode: &str) 
     assert!(event["notes"].is_array());
     let record = rig.store.get(&case.id).unwrap();
     assert_eq!(event["identity"], json!(record.identity));
+    let notes = event["notes"].as_array().unwrap();
     if case.provider == KEY_PROVIDER {
-        assert_eq!(
-            event["notes"],
-            json!(["key_unvalidated", "no_provider_ids"])
-        );
+        assert_eq!(notes, &[json!("key_unvalidated")]);
     }
+    assert_eq!(
+        notes.contains(&json!("no_provider_ids")),
+        rig.store.provider_ids(&case.id).unwrap().is_empty(),
+        "{}",
+        case.name
+    );
     watch_end(&mut watch, 52).await;
     assert!(transport.0.lock().unwrap().is_empty());
     oracle::snapshot(&rig.store, &case.id)

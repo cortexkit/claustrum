@@ -191,3 +191,57 @@ fn the_first_key_after_fleet_begin_does_not_wait_for_the_key_book() {
     book(FLEET_B.into());
     discard(mint().unwrap());
 }
+
+/// What belongs to the former fleet ends with it, and what belongs to the unnamed one is gone
+/// after the undo.
+#[tokio::test]
+async fn nothing_waits_for_a_fleet_that_fleet_begin_or_its_undo_left() {
+    let (_root, store) = alone("fleet-begin-left-over");
+    store
+        .fenced_write(|tx| {
+            tx.execute_batch(&format!(
+                "INSERT INTO fleet_local_revoke_intents
+                   (record_id, grant_id, row_key, fleet_id, issued_at_ms, state)
+                   VALUES ('revoke', 'grant', 'row', '{FLEET_A}', 1, 'unbuilt');
+                 INSERT INTO fleet_guard_question (singleton, request, fleet_id, membership)
+                   VALUES (1, 'ask', '{FLEET_A}', 'M');"
+            ))
+        })
+        .unwrap();
+    let text = |sql: &str| {
+        store
+            .with_raw_conn(|conn| conn.query_row(sql, [], |row| row.get::<_, String>(0)))
+            .unwrap()
+    };
+    // A wake that came earlier is stored, so looking takes no time.
+    let woken = || async {
+        tokio::time::timeout(
+            std::time::Duration::ZERO,
+            store.grant_revoke_finalization_ready(),
+        )
+        .await
+        .is_ok()
+    };
+    while woken().await {}
+
+    assert!(store.fleet_begin(FLEET_A, RUN).unwrap().begun);
+    assert!(woken().await);
+    assert_eq!(
+        text("SELECT state FROM fleet_local_revoke_intents"),
+        "refused"
+    );
+    assert_eq!(
+        text("SELECT CAST(count(*) AS TEXT) FROM fleet_guard_question"),
+        "0"
+    );
+
+    let removal = FleetRemoval {
+        member_id: id(9),
+        removal_id: "while-unnamed".into(),
+    };
+    store.fleet_record_removals(&[removal], 1).unwrap();
+    let unnamed = "SELECT CAST(count(*) AS TEXT) FROM fleet_removals WHERE fleet = ''";
+    assert_eq!(text(unnamed), "1");
+    assert!(store.fleet_adopt(FLEET_A).unwrap().adopted);
+    assert_eq!(text(unnamed), "0");
+}

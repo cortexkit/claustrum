@@ -503,6 +503,37 @@ fn api_key(payload: &str, account_id: Option<Value>) -> Value {
 }
 
 #[test]
+fn first_synced_version_of_an_admin_create_carries_provider_defaults() {
+    use crate::admin_approval::ApprovalContext;
+    use crate::admin_ops::{apply, AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1};
+
+    let (a, b) = pair();
+    settle(&a, &b);
+    apply(
+        &a.store,
+        AdminOpBody::Store {
+            v: ADMIN_OP_SCHEMA_V1,
+            id: OTHER.into(),
+            record: Box::new(record("key", None)),
+            audit_op: AdminAuditOp::Put,
+            mode: StoreMode::Create,
+            items: None,
+            this_computer_only: None,
+        },
+        "operator",
+        ApprovalContext::Exempt,
+    )
+    .unwrap();
+    let list = a.send(&b).unwrap();
+    assert_eq!(
+        value(&list, OTHER)["provider_ids"],
+        json!(["openai-platform"])
+    );
+    assert_eq!(list["items"][0]["version"], 1);
+    assert_eq!(b.store.provider_ids(OTHER).unwrap(), ["openai-platform"]);
+}
+
+#[test]
 fn a_synced_cloudflare_key_has_its_account_id_on_the_second_vault() {
     let (a, b) = pair();
     a.create(ID, "key", Some(ACCOUNT));

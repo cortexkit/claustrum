@@ -686,6 +686,51 @@ impl EncryptedStore {
         approval: super::admin_approval::ApprovalGuard<'_>,
         this_computer_only: bool,
     ) -> Result<(RecordIdentity, bool), StoreOpError> {
+        self.create_audited_with_identity_and_defaults(
+            credential_id,
+            record,
+            ctx,
+            media,
+            approval,
+            this_computer_only,
+            false,
+        )
+    }
+
+    pub(crate) fn create_admin_audited_with_identity(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        ctx: AuditCtx<'_>,
+        media: Option<bool>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
+        this_computer_only: bool,
+    ) -> Result<(RecordIdentity, bool), StoreOpError> {
+        // Imports use only catalog defaults. Put and login can also use the
+        // defaults the operator registered for a service.
+        self.create_audited_with_identity_and_defaults(
+            credential_id,
+            record,
+            ctx,
+            media,
+            approval,
+            this_computer_only,
+            matches!(ctx.op, AuditOp::Put | AuditOp::Login)
+                || (ctx.op == AuditOp::Import && crate::catalog::provider(credential_id).is_some()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_audited_with_identity_and_defaults(
+        &self,
+        credential_id: &str,
+        record: &VaultRecord,
+        ctx: AuditCtx<'_>,
+        media: Option<bool>,
+        approval: super::admin_approval::ApprovalGuard<'_>,
+        this_computer_only: bool,
+        provider_defaults: bool,
+    ) -> Result<(RecordIdentity, bool), StoreOpError> {
         self.create_with_category_selection_audited(
             credential_id,
             record,
@@ -693,6 +738,13 @@ impl EncryptedStore {
             CreateCategories::Defaults(media),
             approval,
             |tx, identity| {
+                if provider_defaults {
+                    if let Err(error) =
+                        self.set_create_provider_defaults_in_tx(tx, credential_id, ctx)?
+                    {
+                        return Ok(Err(error));
+                    }
+                }
                 if this_computer_only {
                     if let Err(error) =
                         self.mark_credential_write_tx(tx, credential_id, record, ctx)?
@@ -722,25 +774,10 @@ impl EncryptedStore {
             CreateCategories::Defaults(media),
             approval,
             |tx, _| {
-                let registered = registered_providers::from_conn(tx)?;
-                if let Some(provider) =
-                    registered_providers::RegisteredProvider::for_id(&registered, credential_id)
+                if let Err(error) =
+                    self.set_create_provider_defaults_in_tx(tx, credential_id, ctx)?
                 {
-                    let ids = &provider.provider_ids;
-                    if !ids.is_empty() {
-                        if let Err(error) = crate::provider_ids::check_provider_ids(ids) {
-                            return Ok(Err(error));
-                        }
-                        if let Err(error) = self.set_providers_in_tx(
-                            tx,
-                            credential_id,
-                            SetProvidersMode::Add,
-                            ids,
-                            AuditCtx::route_admin(AuditOp::SetProviders, ctx.actor),
-                        )? {
-                            return Ok(Err(error));
-                        }
-                    }
+                    return Ok(Err(error));
                 }
                 let incarnation = tx.query_row(
                     "SELECT incarnation FROM credentials WHERE credential_id = ?1",
@@ -753,7 +790,7 @@ impl EncryptedStore {
     }
 
     /// Deposit a static credential with an explicit category set instead of defaults.
-    /// The credential, its categories, and both audit rows commit together.
+    /// The credential, its categories and provider ids, and the audit rows commit together.
     pub(crate) fn create_with_categories_audited(
         &self,
         credential_id: &str,
@@ -793,6 +830,11 @@ impl EncryptedStore {
             CreateCategories::Explicit(&categories),
             approval,
             |tx, _| {
+                if let Err(error) =
+                    self.set_create_provider_defaults_in_tx(tx, credential_id, ctx)?
+                {
+                    return Ok(Err(error));
+                }
                 if this_computer_only {
                     self.mark_credential_write_tx(tx, credential_id, record, ctx)
                 } else {
@@ -801,6 +843,31 @@ impl EncryptedStore {
             },
         )
         .map(|((), _)| ())
+    }
+
+    fn set_create_provider_defaults_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        ctx: AuditCtx<'_>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let ids = registered_providers::RegisteredProvider::deposit_provider_defaults(id, || {
+            registered_providers::from_conn(tx)
+        })?;
+        if ids.is_empty() {
+            return Ok(Ok(()));
+        }
+        if let Err(error) = crate::provider_ids::check_provider_ids(&ids) {
+            return Ok(Err(error));
+        }
+        self.set_providers_in_tx(
+            tx,
+            id,
+            SetProvidersMode::Add,
+            &ids,
+            AuditCtx::route_admin(AuditOp::SetProviders, ctx.actor),
+        )
+        .map(|result| result.map(|_| ()))
     }
 
     fn create_with_category_selection_audited<T>(

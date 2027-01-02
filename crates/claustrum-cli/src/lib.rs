@@ -2873,19 +2873,31 @@ fn commit_login_admin(
         | AdminOpBody::StoreWithMediaChoice { id, .. } => id.clone(),
         _ => return Err(CliError::Usage("login requires a deposit op".into())),
     };
-    // A catalog deposit stores its default provider ids when the operator
-    // passes no `--provider-id`, through the same audited admin path an explicit
-    // flag takes (so the recovery below for a deposit whose provider-id write
-    // fails still applies). An explicit flag always wins; a `--replace` that
-    // already carries provider ids keeps
-    // them, and the default lands only on a credential that holds none.
+    let mode = if !explicit.is_empty()
+        && matches!(
+            &op,
+            AdminOpBody::Store {
+                mode: StoreMode::Create,
+                ..
+            } | AdminOpBody::StoreWithMediaChoice {
+                mode: StoreMode::Create,
+                ..
+            }
+        ) {
+        SetProvidersMode::Set
+    } else {
+        SetProvidersMode::Add
+    };
     let ids = deposit_provider_ids(global, &id, explicit)?;
     let result = commit_login_deposit(
         global,
         op,
         preflighted_key,
-        &id,
-        &ids,
+        LoginProviderDeposit {
+            id: &id,
+            mode,
+            ids: &ids,
+        },
         AccountSwitch::from_args(args),
     )?;
     if !has_flag(args, "--json") {
@@ -3050,16 +3062,22 @@ fn commit_import_replacement(
     commit_admin(global, op)
 }
 
+struct LoginProviderDeposit<'a> {
+    id: &'a str,
+    mode: SetProvidersMode,
+    ids: &'a [String],
+}
+
 /// Keep the preflighted key and offline lease for both writes: a successful login
 /// must not ask for the master key again merely to attach non-secret metadata.
 fn commit_login_deposit(
     global: &GlobalArgs,
     mut op: AdminOpBody,
     key: MasterKey,
-    id: &str,
-    ids: &[String],
+    providers: LoginProviderDeposit<'_>,
     accounts: AccountSwitch,
 ) -> Result<serde_json::Value, CliError> {
+    let LoginProviderDeposit { id, mode, ids } = providers;
     if matches!(accounts, AccountSwitch::Replace) {
         login_shared::replace_account(&mut op);
     }
@@ -3074,7 +3092,7 @@ fn commit_login_deposit(
 
         // Keep both writes on the same route. Falling back after the deposit
         // would attempt to acquire the running daemon's writer lease.
-        let result = login_shared::commit_deposit(op, id, ids, |mut op| {
+        let result = login_shared::commit_deposit(op, id, mode, ids, |mut op| {
             attach_cli_sync_review(&mut op, &mut warned, |domain, id| {
                 let db = store_path(global);
                 if db.exists() {
@@ -3125,7 +3143,7 @@ fn commit_login_deposit(
                     return Err(CliError::LocalFailure(m));
                 }
                 eprintln!("(no live module: {m}; using the offline lease path)");
-                commit_offline_login_deposit(global, key, *op, id, ids, warned, accounts)
+                commit_offline_login_deposit(global, key, *op, providers, warned, accounts)
             }
             Err(DepositError::Store(RouteDepositFailure::Other(error))) => Err(error),
             Err(DepositError::SetProviders(error)) => {
@@ -3135,24 +3153,23 @@ fn commit_login_deposit(
                     }
                     RouteDepositFailure::Other(error) => error,
                 };
-                Err(provider_deposit_error(id, ids, error))
+                Err(provider_deposit_error(id, mode, ids, error))
             }
         };
     }
-    commit_offline_login_deposit(global, key, op, id, ids, warned, accounts)
+    commit_offline_login_deposit(global, key, op, providers, warned, accounts)
 }
 
 fn commit_offline_login_deposit(
     global: &GlobalArgs,
     key: MasterKey,
     op: AdminOpBody,
-    id: &str,
-    ids: &[String],
+    LoginProviderDeposit { id, mode, ids }: LoginProviderDeposit<'_>,
     mut warned: bool,
     accounts: AccountSwitch,
 ) -> Result<serde_json::Value, CliError> {
     let store = open_for_admin_with_key(global, true, Some(key))?;
-    login_shared::commit_deposit(op, id, ids, |mut op| {
+    login_shared::commit_deposit(op, id, mode, ids, |mut op| {
         attach_cli_sync_review(&mut op, &mut warned, |domain, id| {
             store.sync_items_for(domain, id).map_err(CliError::Store)
         })?;
@@ -3177,7 +3194,7 @@ fn commit_offline_login_deposit(
     })
     .map_err(|error| match error {
         DepositError::Store(error) => error,
-        DepositError::SetProviders(error) => provider_deposit_error(id, ids, error),
+        DepositError::SetProviders(error) => provider_deposit_error(id, mode, ids, error),
     })
 }
 
@@ -3196,18 +3213,33 @@ fn provider_route_result(
     }
 }
 
-fn provider_deposit_error(id: &str, ids: &[String], error: CliError) -> CliError {
-    for line in provider_deposit_error_lines(id, ids, &error) {
+fn provider_deposit_error(
+    id: &str,
+    mode: SetProvidersMode,
+    ids: &[String],
+    error: CliError,
+) -> CliError {
+    for line in provider_deposit_error_lines(id, mode, ids, &error) {
         eprintln!("{line}");
     }
     error
 }
 
-fn provider_deposit_error_lines(id: &str, ids: &[String], error: &CliError) -> [String; 2] {
+fn provider_deposit_error_lines(
+    id: &str,
+    mode: SetProvidersMode,
+    ids: &[String],
+    error: &CliError,
+) -> [String; 2] {
+    let flag = match mode {
+        SetProvidersMode::Set => "--set",
+        SetProvidersMode::Add => "--add",
+        SetProvidersMode::Remove => "--remove",
+    };
     [
         format!("note: deposit of {id} stood; provider ids were not confirmed: {error}"),
         format!(
-            "retry: ck auth set-providers --id {id} --add {}",
+            "retry: ck auth set-providers --id {id} {flag} {}",
             ids.join(" ")
         ),
     ]

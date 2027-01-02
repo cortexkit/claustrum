@@ -1852,11 +1852,13 @@ forced run that adds reach still needs you to verify it's you. A transition writ
 
 ### Provider ids and subscription tier
 
-Provider ids are catalog mappings, not authorization categories. Without `--provider-id`,
-`ck auth login` supplies `anthropic`, `openai`, `xai`, `meta`, or `google` for the
-corresponding subscription login (Antigravity uses `google`), only when the id has no
-stored provider ids. Other logins get no defaults. Upgrade does not backfill existing
-records; operators can set the mappings and override detected plan tiers explicitly:
+Provider ids are catalog mappings, not authorization categories. When you save a new API
+key, sign in to a subscription, or import a catalogued credential, the vault saves the
+credential and its default provider ids together. A ChatGPT import, for example, defaults
+to `openai`. Replacing an import keeps its provider ids and fills in catalog defaults only
+if none are stored. On a new deposit, `--provider-id` values take precedence. An upgrade
+does not fill in missing ids on existing records; you can set the mappings and override
+detected plan tiers explicitly:
 
 ```sh
 ck auth set-providers --id oauth:anthropic --set anthropic claude-code

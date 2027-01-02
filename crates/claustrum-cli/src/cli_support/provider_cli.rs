@@ -235,13 +235,12 @@ pub(super) fn cmd_set_providers(global: &GlobalArgs, args: &[String]) -> Result<
 pub(super) fn finish_provider_deposit(
     global: &GlobalArgs,
     id: &str,
+    mode: SetProvidersMode,
     ids: &[String],
 ) -> Result<(), CliError> {
-    if ids.is_empty() {
-        print_missing_provider_note(global, id);
-    } else {
-        commit_admin(global, set_providers_op(id, SetProvidersMode::Add, ids))
-            .map_err(|error| provider_deposit_error(id, ids, error))?;
+    if !ids.is_empty() {
+        commit_admin(global, set_providers_op(id, mode, ids))
+            .map_err(|error| provider_deposit_error(id, mode, ids, error))?;
     }
     Ok(())
 }
@@ -600,7 +599,7 @@ mod provider_cli_tests {
     }
 
     #[test]
-    fn provider_second_op_failures_preserve_the_error_and_always_retry_add() {
+    fn provider_second_op_failures_preserve_the_error_and_retry_the_same_mode() {
         let ids = vec!["aa".into(), "bb".into()];
         let failures = [
             CliError::Store(StoreOpError::InvalidProviderId {
@@ -612,8 +611,15 @@ mod provider_cli_tests {
             CliError::RouteIndeterminate("connection dropped".into()),
             CliError::Io("read failed".into()),
         ];
-        for error in failures {
-            let lines = provider_deposit_error_lines("apikey:zai", &ids, &error);
+        for (error, (mode, flag)) in failures.into_iter().zip(
+            [
+                (SetProvidersMode::Set, "--set"),
+                (SetProvidersMode::Add, "--add"),
+            ]
+            .into_iter()
+            .cycle(),
+        ) {
+            let lines = provider_deposit_error_lines("apikey:zai", mode, &ids, &error);
             assert_eq!(
                 lines[0],
                 format!(
@@ -622,10 +628,10 @@ mod provider_cli_tests {
             );
             assert_eq!(
                 lines[1],
-                "retry: ck auth set-providers --id apikey:zai --add aa bb"
+                format!("retry: ck auth set-providers --id apikey:zai {flag} aa bb")
             );
             let code = error.exit_code();
-            let returned = provider_deposit_error("apikey:zai", &ids, error);
+            let returned = provider_deposit_error("apikey:zai", mode, &ids, error);
             assert_eq!(returned.exit_code(), code);
         }
     }
@@ -647,11 +653,13 @@ mod provider_cli_tests {
                 ExitCode::FAILURE
             };
             assert_eq!(
-                provider_deposit_error_lines("oauth:cursor", &ids, &error)[1],
+                provider_deposit_error_lines("oauth:cursor", SetProvidersMode::Add, &ids, &error)
+                    [1],
                 "retry: ck auth set-providers --id oauth:cursor --add aa"
             );
             assert_eq!(
-                provider_deposit_error("oauth:cursor", &ids, error).exit_code(),
+                provider_deposit_error("oauth:cursor", SetProvidersMode::Add, &ids, error)
+                    .exit_code(),
                 expected_code
             );
         }
@@ -663,11 +671,11 @@ mod provider_cli_tests {
         ))
         .unwrap_err();
         assert_eq!(
-            provider_deposit_error_lines("oauth:cursor", &ids, &error)[1],
+            provider_deposit_error_lines("oauth:cursor", SetProvidersMode::Add, &ids, &error)[1],
             "retry: ck auth set-providers --id oauth:cursor --add aa"
         );
         assert_eq!(
-            provider_deposit_error("oauth:cursor", &ids, error).exit_code(),
+            provider_deposit_error("oauth:cursor", SetProvidersMode::Add, &ids, error).exit_code(),
             ExitCode::from(3)
         );
     }
@@ -714,8 +722,11 @@ mod provider_cli_tests {
             &global,
             store_op(id, record, AdminAuditOp::Login, StoreMode::Create),
             MasterKey::from_bytes([11; 32]),
-            id,
-            &["aa".into()],
+            crate::LoginProviderDeposit {
+                id,
+                mode: SetProvidersMode::Set,
+                ids: &["aa".into()],
+            },
             crate::AccountSwitch::Refuse,
         )
         .unwrap();
@@ -756,8 +767,11 @@ mod provider_cli_tests {
                 &global,
                 store_op(id, record, AdminAuditOp::Login, StoreMode::Create),
                 MasterKey::from_bytes([12; 32]),
-                id,
-                &ids,
+                crate::LoginProviderDeposit {
+                    id,
+                    mode: SetProvidersMode::Set,
+                    ids: &ids,
+                },
                 crate::AccountSwitch::Refuse,
             )
             .unwrap();

@@ -6,8 +6,7 @@ use credentials_core::admin_ops::{
     AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use credentials_core::catalog::{
-    default_provider_ids, ApiKeyProvider, DeviceKind, ExchangeWire, InvalidKeyEvidence,
-    KeyValidation, LoginProvider,
+    ApiKeyProvider, DeviceKind, ExchangeWire, InvalidKeyEvidence, KeyValidation, LoginProvider,
 };
 use credentials_core::credential_id::{parse_credential_id, valid_api_key_service_name};
 use credentials_core::device_flow::{
@@ -1348,15 +1347,9 @@ pub fn deposit_provider_ids(
     if !explicit.is_empty() {
         return Ok(explicit);
     }
-    let registered = registered();
-    let defaults = RegisteredProvider::for_id(&registered, id)
-        .map(|row| row.provider_ids.clone())
-        .unwrap_or_else(|| {
-            default_provider_ids(id)
-                .iter()
-                .map(|id| id.to_string())
-                .collect()
-        });
+    let defaults = RegisteredProvider::deposit_provider_defaults(id, || {
+        Ok::<_, ReservedDefaultProviderId>(registered())
+    })?;
     if defaults.is_empty() || has_stored_ids() {
         return Ok(Vec::new());
     }
@@ -1430,16 +1423,18 @@ pub enum DepositError<E> {
 pub fn commit_deposit<E>(
     op: AdminOpBody,
     id: &str,
+    mode: SetProvidersMode,
     ids: &[String],
     mut apply: impl FnMut(AdminOpBody) -> Result<serde_json::Value, E>,
 ) -> Result<serde_json::Value, DepositError<E>> {
     let result = apply(op).map_err(DepositError::Store)?;
-    set_deposit_providers(id, ids, apply)?;
+    set_deposit_providers(id, mode, ids, apply)?;
     Ok(result)
 }
 
 pub fn set_deposit_providers<E>(
     id: &str,
+    mode: SetProvidersMode,
     ids: &[String],
     mut apply: impl FnMut(AdminOpBody) -> Result<serde_json::Value, E>,
 ) -> Result<(), DepositError<E>> {
@@ -1448,7 +1443,7 @@ pub fn set_deposit_providers<E>(
             items: None,
             v: ADMIN_OP_SCHEMA_V2,
             credential_id: id.into(),
-            mode: SetProvidersMode::Add,
+            mode,
             provider_ids: ids.to_vec(),
         })
         .map_err(DepositError::SetProviders)?;
@@ -1570,7 +1565,7 @@ mod tests {
             )
         };
         let mut applied = Vec::new();
-        let result = commit_deposit(store(), id, &ids, |op| {
+        let result = commit_deposit(store(), id, SetProvidersMode::Add, &ids, |op| {
             applied.push(op);
             Err("store refused")
         });
@@ -1581,7 +1576,7 @@ mod tests {
         );
 
         applied.clear();
-        let result = commit_deposit(store(), id, &ids, |op| {
+        let result = commit_deposit(store(), id, SetProvidersMode::Add, &ids, |op| {
             applied.push(op);
             if applied.len() == 1 {
                 Ok(serde_json::Value::Null)

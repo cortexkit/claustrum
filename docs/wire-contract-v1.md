@@ -1230,12 +1230,14 @@ AI gateway rows omit the field.
 | `gmail`, `cursor`, `devin`, `snowflake`, `digitalocean` | Omitted; no confirmed mapping. |
 
 Every `credential.list_scoped` row carries its stored `provider_ids`.
-`ck auth put` and API-key or subscription `ck auth login` store the catalog row's
-defaults at creation when no `--provider-id` is given. Explicit ids win over defaults;
-replacement preserves an existing set. Existing records are never automatically
-remapped. The vault never derives these ids at read time from the credential id,
-catalog, adapter, or `serves`. `ck auth provider-report` compares stored ids with the
-current table without changing any record, taking no writer lease.
+On creation with `ck auth put`, API-key or subscription `ck auth login`, or a catalogued
+`ck auth import`, the vault saves the credential and its default provider ids together in
+one transaction. Explicit `--provider-id` values win over defaults on creation; on
+replacement they are added to the existing set. Import replaces the credential but keeps
+its provider ids, filling in catalog defaults only if the set is empty. Existing records
+are never automatically remapped. The vault never derives these ids at read time from the
+credential id, catalog, adapter, or `serves`. `ck auth provider-report` compares
+stored ids with the current table without changing any record or taking a writer lease.
 New OpenAI API keys (`apikey:openai` and `apikey:openai:<label>`) default to
 `provider_ids: ["openai-platform"]`. ChatGPT sign-ins (`chatgpt:openai` and labeled
 variants) still default to `provider_ids: ["openai"]`. The API-key row still lists

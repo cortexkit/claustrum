@@ -37,7 +37,7 @@ use credentials_core::settings::MediaKeysForNewKeys;
 use credentials_core::shared_copy::SharedCopy;
 use credentials_core::store::{
     flow_entries::valid_connect_ref, AccountChange, EncryptedStore, RecordMeta,
-    ReplacementLoginBlock, StoreOpError,
+    ReplacementLoginBlock, SetProvidersMode, StoreOpError,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
@@ -2548,13 +2548,11 @@ fn commit_locked(
             }
         }
         if key {
-            // Replacement assigned the defaults in its guarded write. A create
-            // still initializes them after the new record and any flow binding.
+            // Replacement and admin creates already saved their defaults.
+            // A new key saved for an existing connection approval is created
+            // separately and can still need this write.
             if !replace && !ids.is_empty() {
-                use credentials_core::{
-                    audit::{AuditCtx, AuditOp},
-                    store::SetProvidersMode,
-                };
+                use credentials_core::audit::{AuditCtx, AuditOp};
                 store
                     .set_providers_audited(
                         &id,
@@ -2566,7 +2564,7 @@ fn commit_locked(
             }
             return Ok(());
         }
-        login_shared::set_deposit_providers(&id, &ids, |op| {
+        login_shared::set_deposit_providers(&id, SetProvidersMode::Add, &ids, |op| {
             apply_unlocked_with_deposit_identity(store, op, actor, ApprovalContext::Exempt)
                 .map(|(result, _)| result)
         })

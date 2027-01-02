@@ -6,11 +6,11 @@ use super::{
     check_deposit_provider_flags, commit_admin, commit_import_replacement,
     created_id_is_already_reachable, decode_hash, default_refresh_adapter, deposit_provider_ids,
     finish_provider_deposit, github_apps, has_flag, hex_lower, import_picker, login_cli,
-    no_covering_grant_note, optional, parse_credential_id, print_unknown_charge_basis_note,
-    provider_id_flags, provider_id_values, put_prompt, required, shared_copy_cli, store_op,
-    AccountSwitch, AdminAuditOp, AdminOpBody, AuthMethod, CliError, CredentialKind, GlobalArgs,
-    ParsedOptions, RecordIdentity, SetCategoryMode, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1,
-    ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
+    no_covering_grant_note, optional, parse_credential_id, print_missing_provider_note,
+    print_unknown_charge_basis_note, provider_id_flags, provider_id_values, put_prompt, required,
+    shared_copy_cli, store_op, AccountSwitch, AdminAuditOp, AdminOpBody, AuthMethod, CliError,
+    CredentialKind, GlobalArgs, ParsedOptions, RecordIdentity, SetCategoryMode, SetProvidersMode,
+    StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::catalog::{field_key_provider_for_credential, FieldKeyProvider};
 use credentials_core::gateway::{
@@ -486,6 +486,11 @@ pub(super) fn cmd_put(
     let replace = options.has_flag("--replace");
     let this_computer_only = options.has_flag("--this-computer-only");
     let cas = options.optional("--expected-hash");
+    let provider_mode = if !replace && cas.is_none() && !explicit_ids.is_empty() {
+        SetProvidersMode::Set
+    } else {
+        SetProvidersMode::Add
+    };
     let media_picked = if generate_hex.is_none()
         && options
             .optional("--kind")
@@ -498,8 +503,8 @@ pub(super) fn cmd_put(
     } else {
         false
     };
-    // The provider prompt can register defaults. Resolve them after it returns,
-    // but before storing the key, so a refused metadata write leaves no key behind.
+    // The prompt can register provider defaults. Resolve them after it returns
+    // so the CLI can add them to a vault that saves only the key on creation.
     let ids = if gateway.is_some() {
         explicit_ids
     } else {
@@ -656,6 +661,7 @@ pub(super) fn cmd_put(
     // the provider console and the record_version bump invalidates every consumer's
     // cache. The two are mutually exclusive: a CAS is a targeted overwrite, --replace
     // is a deliberate blind one.
+    let finish_providers = || finish_provider_deposit(global, &id, provider_mode, &ids);
     match (cas, replace) {
         (Some(_), true) => {
             return Err(CliError::Usage(
@@ -667,10 +673,12 @@ pub(super) fn cmd_put(
             commit_put(PutWrite::ReplaceKnown {
                 expected_hash_hex: hex_lower(&expected),
             })?;
+            finish_providers()?;
             println!("overwrote {id} (CAS ok)");
         }
         (None, true) => {
             commit_put(PutWrite::ReplaceAny)?;
+            finish_providers()?;
             println!("replaced {id} (unconditional)");
         }
         (None, false) => {
@@ -679,6 +687,7 @@ pub(super) fn cmd_put(
                 Some(media) => PutWrite::CreateWithMedia(media),
                 None => PutWrite::Create,
             })?;
+            finish_providers()?;
             media.print_hint(&id, &result);
             println!("created {id}");
             // SAID ONLY ON THE CREATE ARM, and only when nothing already reaches the id.
@@ -717,7 +726,9 @@ pub(super) fn cmd_put(
             }
         }
     }
-    finish_provider_deposit(global, &id, &ids)?;
+    if ids.is_empty() {
+        print_missing_provider_note(global, &id);
+    }
     if kind == CredentialKind::ApiKey {
         print_unknown_charge_basis_note(global, &id);
     }

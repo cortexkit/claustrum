@@ -121,6 +121,32 @@ impl RegisteredProvider {
         Self::for_uncatalogued_id(rows, id)
     }
 
+    /// Defaults for a fresh operator deposit. A gateway has its own provider
+    /// settings, and only uncatalogued API keys can use a registered service.
+    pub fn deposit_provider_defaults<E>(
+        id: &str,
+        registered: impl FnOnce() -> Result<Vec<Self>, E>,
+    ) -> Result<Vec<String>, E> {
+        if crate::credential_id::parse_credential_id(id)
+            .provider
+            .contains("-gw-")
+        {
+            return Ok(Vec::new());
+        }
+        if crate::catalog::provider(id).is_none()
+            && api_key_service(id).is_some()
+            && !crate::catalog::is_mcp_remote_key(id)
+        {
+            return Ok(Self::for_uncatalogued_id(&registered()?, id)
+                .map(|row| row.provider_ids.clone())
+                .unwrap_or_default());
+        }
+        Ok(crate::catalog::default_provider_ids(id)
+            .iter()
+            .map(|id| id.to_string())
+            .collect())
+    }
+
     /// Find a registered key after the caller has already checked the catalog.
     pub fn for_uncatalogued_id<'a>(rows: &'a [Self], id: &str) -> Option<&'a Self> {
         let service = api_key_service(id)?;

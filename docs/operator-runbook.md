@@ -36,9 +36,11 @@ different key scope. On a default desktop:
 DATA_DIR=~/.local/share/cortexkit/claustrum
 ```
 
-**The daemon has no `--key-path` flag; it reads `CK_MASTER_KEY_PATH` from its
-environment**, set in `subc.jsonc`. The two must agree. In practice the recorded
-`key-source` (see [section 2](#2-bootstrap-the-master-key)) makes overrides unnecessary.
+**The vault itself also takes `--key-path <file>` and `CK_MASTER_KEY_PATH`.** Setup writes the
+first into the service's settings when you choose a key file. Both must agree with the recorded
+`key-source` (see [section 2](#2-bootstrap-the-master-key)), which makes them unnecessary. One
+exception: if the key is behind a password now and the file that `--key-path` names is gone,
+the vault starts without it and writes a warning to its log.
 
 The supervisor supplies the other environment the vault is sensitive to:
 `XDG_DATA_HOME` and `XDG_RUNTIME_DIR` (which move the data directory and the connection
@@ -482,7 +484,8 @@ new path. Make a recovery key before you move anything.
 run `ck auth key password`, and start it again. The key is sealed, read back and compared
 before the old key is deleted. If the command is stopped halfway, the vault still opens;
 run it again. If the old key can't be deleted, a warning names the place: delete it there
-yourself. Remove any `--key-path` or `CK_MASTER_KEY_PATH` that named the old key file.
+yourself. Remove any `CK_MASTER_KEY_PATH` that named the old key file; a `--key-path` that
+Setup wrote into the service's settings can stay.
 A scoped vault can change its password if it already uses one, but this command cannot
 move its key from another source.
 

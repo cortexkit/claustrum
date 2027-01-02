@@ -4772,13 +4772,45 @@ mod tests {
                 .unwrap();
         let shared = credentials_core::resolver::key_source(&data_dir, Some(&key_path)).unwrap();
         assert_eq!(daemon.source, shared);
-        assert_eq!(daemon.source, KeySource::OperatorPath { path: key_path });
+        assert_eq!(
+            daemon.source,
+            KeySource::OperatorPath {
+                path: key_path.clone()
+            }
+        );
         assert!(super::startup_frames::resolver_config_from_args(
             data_dir,
             &root,
             vec!["--key-path".into(), root.join("other.key").into_os_string()]
         )
         .is_err());
+    }
+
+    /// `ck auth key password` deletes the key file, but the service's settings still name it.
+    #[test]
+    fn a_key_file_that_moved_behind_a_password_no_longer_stops_the_start() {
+        use credentials_core::resolver::KeySource;
+        let root = credentials_core::test_support::TestTempDir::new("daemon-outdated-key-path");
+        let data_dir = root.canonicalize().unwrap().join("vault");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let key_path = data_dir.with_file_name("master.key");
+        let start = || {
+            super::startup_frames::resolver_config_from_args(
+                data_dir.clone(),
+                &root,
+                vec!["--key-path".into(), key_path.clone().into_os_string()],
+            )
+            .map(|(config, _)| config.source)
+        };
+        let record = |text: &str| std::fs::write(data_dir.join("key-source"), text).unwrap();
+        record("version:1\npassword\n");
+        assert_eq!(start().unwrap(), KeySource::Password);
+        // A file that is there, or another place for the key, still is a contradiction.
+        std::fs::write(&key_path, b"a key").unwrap();
+        assert!(start().is_err());
+        std::fs::remove_file(&key_path).unwrap();
+        record("version:1\nkeychain\n");
+        assert!(start().is_err());
     }
 
     /// This daemon declares NO consumer role, and that is a security property rather

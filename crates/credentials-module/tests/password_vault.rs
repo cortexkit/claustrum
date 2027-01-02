@@ -337,7 +337,9 @@ fn a_vault_with_a_key_file_moves_behind_a_password() {
 
     let set = ["key", "password", "--password-stdin"];
     let lease = acquire_store_lease(&vault.descriptor()).unwrap();
-    assert_eq!(vault.code(&set, &[FIRST]), 3);
+    let running = text(&vault.run(&set, &[FIRST]));
+    assert_eq!((running.0, running.1.as_str()), (3, ""));
+    assert!(running.2.contains("Stop the vault first"), "{}", running.2);
     drop(lease);
     assert_eq!(vault.code(&set, &["too short"]), 51);
     assert!(key_file.exists() && !vault.sealed_file().exists());

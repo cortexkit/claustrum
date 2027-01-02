@@ -356,7 +356,7 @@ fn explain(code: &str, detail: &Value) -> String {
             unready_app_sentence(text(&detail["kind"]), detail["name"].as_str())
         }
         "fleet_delivery_not_ready" if detail["computer"].is_string() => {
-            "Connected Devices hasn't delivered any approval to this vault yet, so the\nanswered card could not arrive. Update or restart Connected Devices, then run again."
+            "Connected Devices hasn't said yet that this vault has everything from your other\ncomputers. If one of them is off for good, run `ck callosum use-shared-permissions`."
                 .into()
         }
         "fleet_delivery_not_ready" => {

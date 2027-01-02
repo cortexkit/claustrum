@@ -318,6 +318,7 @@ enum CliError {
     /// `recover` needs the vault stopped. The sentence repeats the folder that the person
     /// named with `--data-dir`. Exit 3, like DaemonRunning.
     RecoverWhileRunning(Option<PathBuf>),
+    KeyPasswordWhileRunning,
     /// The master key could not be resolved (locked / absent / wrong).
     MasterKey(MasterKeyError),
     /// Nothing on this computer keeps a key safe without a password. Nothing was written.
@@ -610,7 +611,9 @@ impl CliError {
             CliError::DaemonRunning { .. } => ExitCode::from(3),
             // A restarting vault holds the lease like a running one, so the
             // code stays 3 — only the message changes to "try again".
-            CliError::VaultRestarting(_) | CliError::RecoverWhileRunning(_) => ExitCode::from(3),
+            CliError::VaultRestarting(_)
+            | CliError::RecoverWhileRunning(_)
+            | CliError::KeyPasswordWhileRunning => ExitCode::from(3),
             CliError::MasterKey(MasterKeyError::PasswordTooShort) => ExitCode::from(51),
             CliError::MasterKey(MasterKeyError::WrongPassword(_)) => ExitCode::from(52),
             CliError::MasterKey(_) | CliError::VaultClosed(_) => ExitCode::from(4),
@@ -681,6 +684,10 @@ impl std::fmt::Display for CliError {
             // A restarting vault holds the lease too, but "stop the daemon" is the
             // wrong remedy for a daemon that is already on its way back.
             CliError::VaultRestarting(m) | CliError::VaultClosed(m) => f.write_str(m),
+            CliError::KeyPasswordWhileRunning => f.write_str(
+                "Stop the vault first: ck module stop claustrum. Then run ck auth key password \
+                 again, and start it with ck module start claustrum.",
+            ),
             CliError::RecoverWhileRunning(folder) => {
                 f.write_str("Stop the vault first: ck module stop claustrum. Then run ck auth recover")?;
                 if let Some(folder) = folder {

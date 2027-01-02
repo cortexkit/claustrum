@@ -414,7 +414,11 @@ pub(super) fn cmd_key_password(
         .map_err(CliError::MasterKey)?;
     require_vault(global)?;
     // A rotation of the master key must not run during the move.
-    let _lease = acquire_store_lease(&descriptor(global)).map_err(lease_error)?;
+    let _lease =
+        acquire_store_lease(&descriptor(global)).map_err(|error| match lease_error(error) {
+            CliError::DaemonRunning { .. } => CliError::KeyPasswordWhileRunning,
+            other => other,
+        })?;
     let password = Input::from(options)?.new_password()?;
     let MoveOutcome { old_key_left } = store
         .move_from(&resolver_config(global), sealed_under(global)?, &password)
@@ -431,7 +435,7 @@ pub(super) fn cmd_key_password(
         );
     }
     if matches!(global.key_source, KeySource::OperatorPath { .. }) {
-        eprintln!("If you set --key-path or CK_MASTER_KEY_PATH anywhere, remove it.");
+        eprintln!("If you set CK_MASTER_KEY_PATH anywhere, remove it.");
     }
     Ok(())
 }

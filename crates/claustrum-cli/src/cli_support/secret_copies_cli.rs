@@ -84,7 +84,7 @@ fn render(reply: &Value) -> Result<String, CliError> {
         lines.push(line);
         if let Some(source) = row["id"].as_str().and_then(|id| id.strip_prefix("relay:")) {
             if matches!(source, "github" | "github-apps") {
-                lines.push(format!("    Replace it on the computer where you connected GitHub: run `ck account relay connect {source} --rotate`. If that is the computer you removed, its removal has ended it."));
+                lines.push(format!("    CortexKit ends this shared key by itself once each of your other computers has its own. To end it now, run `ck account relay connect {source} --rotate` on the computer where you connected GitHub."));
             }
         }
     }
@@ -107,7 +107,7 @@ mod tests {
         ], "more":false});
         assert_eq!(
             render(&body).unwrap(),
-            "Keys and passwords to change\n  OpenAI (apikey:openai:build)\n  GitHub connection of your CortexKit account (relay:github)\n    Replace it on the computer where you connected GitHub: run `ck account relay connect github --rotate`. If that is the computer you removed, its removal has ended it.\n  Bots (relay:github-apps)\n    Replace it on the computer where you connected GitHub: run `ck account relay connect github-apps --rotate`. If that is the computer you removed, its removal has ended it.\n  relay:other\n  opaque:own\nThis list may be incomplete. Check other computers too."
+            "Keys and passwords to change\n  OpenAI (apikey:openai:build)\n  GitHub connection of your CortexKit account (relay:github)\n    CortexKit ends this shared key by itself once each of your other computers has its own. To end it now, run `ck account relay connect github --rotate` on the computer where you connected GitHub.\n  Bots (relay:github-apps)\n    CortexKit ends this shared key by itself once each of your other computers has its own. To end it now, run `ck account relay connect github-apps --rotate` on the computer where you connected GitHub.\n  relay:other\n  opaque:own\nThis list may be incomplete. Check other computers too."
         );
     }
 

@@ -30,7 +30,7 @@ fn recovery_refuses_a_key_name_added_during_input_before_inspecting_slots() {
             fs::rename(&saved_name, &key_name).unwrap();
             assert!(vault.custody().scope().is_some());
             before.set(Some(vault.snapshot()));
-            Ok(words())
+            Ok((words(), None))
         },
         |dir, path, id, _| {
             inspected.set(true);

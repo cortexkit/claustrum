@@ -20,7 +20,7 @@ use super::{
 use std::path::PathBuf;
 
 /// The longest line that `--password-stdin` accepts, without its line ending.
-const MAX_PASSWORD_LINE_BYTES: usize = 4096;
+pub(super) const MAX_PASSWORD_LINE_BYTES: usize = 4096;
 
 pub(super) const STDIN_FLAG: &str = "--password-stdin";
 
@@ -107,6 +107,17 @@ impl Input {
             Self::Terminal => super::recovery_cli::hidden_line(prompt),
         }
     }
+}
+
+/// A new password from input that was read already. Nothing may follow its line.
+pub(super) fn new_password_line(mut input: &[u8]) -> Result<VaultPassword, CliError> {
+    let line = read_line(&mut input)?;
+    if !input.is_empty() {
+        return Err(CliError::Usage(
+            "there is more than one password line".into(),
+        ));
+    }
+    VaultPassword::new(&line).map_err(CliError::MasterKey)
 }
 
 /// Ask for a new password twice at the terminal.
@@ -447,20 +458,24 @@ fn place(source: &KeySource) -> String {
     }
 }
 
-/// Custody for a recovery when this computer has no key store of its own. It asks for a new
-/// password at the terminal, before the recovery changes anything.
-pub(super) fn recovery_custody(data_dir: &Path) -> Result<resolver::RecoveryCustody, CliError> {
+/// Custody for a recovery when this computer has no key store of its own. Without `given` it
+/// asks for a new password at the terminal, before the recovery changes anything.
+pub(super) fn recovery_custody(
+    data_dir: &Path,
+    given: Option<VaultPassword>,
+) -> Result<resolver::RecoveryCustody, CliError> {
     crate::guard_custody(data_dir, None, resolver::CustodyOperation::Recovery)
         .map_err(CliError::MasterKey)?;
-    let password = prompt_new_password()?;
+    let password = given.map_or_else(prompt_new_password, Ok)?;
     resolver::RecoveryCustody::with_new_password(data_dir, &password).map_err(CliError::MasterKey)
 }
 
 pub(super) fn set_recovery_password(
     custody: &mut resolver::RecoveryCustody,
+    given: Option<VaultPassword>,
 ) -> Result<(), CliError> {
     custody
-        .set_new_password(&prompt_new_password()?)
+        .set_new_password(&given.map_or_else(prompt_new_password, Ok)?)
         .map_err(CliError::MasterKey)
 }
 

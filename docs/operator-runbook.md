@@ -489,7 +489,8 @@ move its key from another source.
 #### A forgotten password
 
 Nobody can recover the password. While the vault is locked, run `ck auth recover` with your
-recovery words or file, in a terminal. If the computer has no other place for the key, it
+recovery words or file, in a terminal (a program sends both as
+[described below](#restore-the-vault)). If the computer has no other place for the key, it
 asks for a new password. The old sealed file is then kept beside the new one as
 `sealed-key.replaced.json` (`sealed-key-<scope>.replaced.json` for a scoped vault).
 Delete it once the vault opens.
@@ -3689,14 +3690,21 @@ A vault that serves must be stopped
 (`ck module stop claustrum`). One that is closed because its key or password is missing stays
 running, and opens by itself once `recover` has finished.
 
-For a program recovering this computer's existing, stopped vault, run exactly
-`ck-auth recover --words-stdin` with no other flags or arguments. Send the 24 words
+For a program recovering this computer's existing vault, run exactly
+`ck-auth recover --words-stdin`, with `--password-stdin` as its only other flag. A vault
+that is open must be stopped; one closed for its key or password needn't be. Send the 24 words
 through a private stdin pipe and close it. The input is capped at 4,096 UTF-8 bytes,
 including an optional final LF or CRLF. Don't put the words in arguments or a file.
 The command refuses terminal stdin, never prompts, and checks the vault before
 reading the pipe. Exit 13 (`recovery_input_invalid`) means malformed or wrong words.
 On exit 0 recheck the vault; on any other failure stop, rather than retrying the words.
-If recovery requires a new password or an explicit key path, use interactive recovery instead.
+If recovery requires an explicit key path, use interactive recovery instead.
+
+On a Linux computer where only a password can keep the key, for example after a forgotten
+one, add `--password-stdin` and send the new password on a second line, also of at most 4,096
+bytes. It is checked before anything changes: exit 51 means fewer than 12 characters. If the
+computer can keep the key itself, the password isn't used; `ck auth key status --json` says
+in `key_source` where the key is now.
 
 `recover` chooses a place for the key on this computer and records the source in
 `key-source`. A scoped vault keeps its scope and uses only its scoped slot names. It

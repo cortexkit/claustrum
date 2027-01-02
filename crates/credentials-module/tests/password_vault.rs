@@ -58,13 +58,17 @@ impl Vault {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.command_without_folder(args);
+        command.arg("--data-dir").arg(&self.data);
+        command
+    }
+
+    fn command_without_folder(&self, args: &[&str]) -> Command {
         let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
         isolated_cli::isolate_in(&mut command, &self.root.join("home"));
         command
             .env("CK_TEST_KEY_MEMORY", self.root.join("memory"))
-            .args(args)
-            .arg("--data-dir")
-            .arg(&self.data);
+            .args(args);
         command
     }
 
@@ -399,6 +403,93 @@ fn passwords_are_typed_without_echo_and_a_new_one_twice() {
         HANG,
     );
     assert_eq!(status.code(), Some(1));
+}
+
+/// The same as below for an app that asks the person itself and has no terminal.
+#[test]
+fn a_program_replaces_a_forgotten_password_through_one_pipe() {
+    let mut vault = Vault::with_password("forgotten-pipe");
+    if let Some(source) = resolver::choose_key_source(&vault.root.join("another"), None)
+        .unwrap()
+        .source
+    {
+        println!(
+            "skipped: a recovery on this computer uses {}",
+            source.name()
+        );
+        return;
+    }
+    // `--words-stdin` is only for the usual vault, and takes no folder.
+    let usual = vault.root.join("home/share/cortexkit/claustrum");
+    fs::create_dir_all(usual.parent().unwrap()).unwrap();
+    vault.data = usual;
+    let plain = |args: &[&str], input: &str| {
+        let mut command = vault.command_without_folder(args);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        assert!(!format!("{output:?}").contains(SECOND));
+        text(&output)
+    };
+    let first = format!("{FIRST}\n");
+    assert_eq!(plain(&["bootstrap", "--password-stdin"], &first).0, 0);
+    vault.put();
+    let (status, screen) = terminal_cli::run_for(
+        vault.command_without_folder(&["recovery-key", "create", "--format", "lines"]),
+        &[],
+        HANG,
+    );
+    assert_eq!(status.code(), Some(0), "{screen}");
+    let words = screen
+        .lines()
+        .find(|line| line.split_whitespace().count() == 24)
+        .unwrap();
+    vault.restart_computer();
+    let sealed = vault
+        .data
+        .with_file_name("claustrum-key")
+        .join("sealed-key.json");
+    let forgotten = fs::read(&sealed).unwrap();
+
+    let both = ["recover", "--words-stdin", "--password-stdin"];
+    let refused = |args: &[&str], input: &str, status: i32, says: &str| {
+        let (found, stdout, stderr) = plain(args, input);
+        assert_eq!((found, stdout.as_str()), (status, ""), "{stderr}");
+        assert!(stderr.contains(says), "{stderr}");
+        assert_eq!(fs::read(&sealed).unwrap(), forgotten);
+    };
+    let wrong = words.rsplit(' ').collect::<Vec<_>>().join(" ");
+    refused(&both, &format!("{words}\ntoo short\n"), 51, "12");
+    refused(
+        &both,
+        &format!("{wrong}\n{SECOND}\n"),
+        13,
+        "recovery_input_invalid",
+    );
+    refused(&both, words, 1, "password line is missing");
+    refused(&both, &format!("{words}\n"), 1, "password line is missing");
+    refused(
+        &both,
+        &format!("{words}\n{SECOND}\nmore"),
+        1,
+        "more than one",
+    );
+    // Without a password there is no place for the key here.
+    refused(&["recover", "--words-stdin"], words, 21, "needs a password");
+
+    let (status, stdout, stderr) = plain(&both, &format!("{words}\n{SECOND}"));
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stdout.starts_with("recovered "), "{stdout}");
+    assert_eq!(plain(&["verify-audit"], "").0, 0);
+    vault.restart_computer();
+    let unlock = ["unlock", "--password-stdin"];
+    assert_eq!(plain(&unlock, &first).0, 52);
+    assert_eq!(plain(&unlock, &format!("{SECOND}\n")).0, 0);
 }
 
 #[test]

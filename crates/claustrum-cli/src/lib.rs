@@ -1213,6 +1213,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--from-backup",
             "--set-aside",
             "--words-stdin",
+            "--password-stdin",
         ],
         _ => &[],
     };
@@ -1550,11 +1551,22 @@ fn scan_verb_args(
             "recovery-key" => recovery_cli::guard_args(&args, &options)?,
             "sync" => cli_support::sync_cli::guard_args(&args, &options)?,
             "recover" if options.has_flag("--words-stdin") => {
-                if args.as_slice() != ["--words-stdin"] || !globals.values.is_empty() {
+                let allowed = ["--words-stdin", password_cli::STDIN_FLAG];
+                if args.len() > 1 + usize::from(options.has_flag(password_cli::STDIN_FLAG))
+                    || args.iter().any(|arg| !allowed.contains(&arg.as_str()))
+                    || !globals.values.is_empty()
+                {
                     return Err(CliError::Usage(
-                        "--words-stdin must be used alone with `ck auth recover`".into(),
+                        "--words-stdin must be used alone with `ck auth recover`, or with \
+                         --password-stdin"
+                            .into(),
                     ));
                 }
+            }
+            "recover" if options.has_flag(password_cli::STDIN_FLAG) => {
+                return Err(CliError::Usage(
+                    "--password-stdin needs --words-stdin with `ck auth recover`".into(),
+                ));
             }
             "recover" if !options.has_flag("--from-backup") => {
                 for flag in ["--account-file", "--computer"] {
@@ -4769,6 +4781,9 @@ mod tests {
             &["--set-aside"],
             &["--words-stdin"],
             &["operand"],
+            &["--password-stdin", "operand"],
+            &["--password-stdin", "--password-stdin"],
+            &["--password-stdin", "--data-dir", "vault"],
         ] {
             let mut args = v(&["recover", "--words-stdin"]);
             args.extend(v(extra));
@@ -4782,6 +4797,20 @@ mod tests {
         assert!(
             matches!(inline, Err(CliError::Usage(message)) if message == "--words-stdin takes no value")
         );
+        // A new vault password can come with the words, but not by itself.
+        for both in [
+            ["--words-stdin", "--password-stdin"],
+            ["--password-stdin", "--words-stdin"],
+        ] {
+            let options = parse_invocation(v(&[&["recover"][..], &both].concat()))
+                .unwrap()
+                .options;
+            assert!(options.has_flag("--words-stdin") && options.has_flag("--password-stdin"));
+        }
+        assert!(matches!(
+            parse_invocation(v(&["recover", "--password-stdin"])),
+            Err(CliError::Usage(_))
+        ));
     }
 
     #[test]
@@ -4791,7 +4820,7 @@ mod tests {
         assert_eq!(flag_help.unwrap().unwrap(), page);
         assert!(page
             .lines()
-            .any(|line| line == "ck auth recover --words-stdin"));
+            .any(|line| line == "ck auth recover --words-stdin [--password-stdin]"));
         assert!(page.lines().all(|line| line.chars().count() <= 80));
     }
 

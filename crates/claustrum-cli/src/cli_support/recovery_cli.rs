@@ -21,7 +21,7 @@ use credentials_core::{
             WrongRecoveryKey,
         },
     },
-    resolver::{Custody, RecoveryCustody, RecoveryCustodyError},
+    resolver::{Custody, RecoveryCustody, RecoveryCustodyError, VaultPassword},
     secret::Secret,
     usable::open_store_read_only,
 };
@@ -301,7 +301,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
     match verb {
         "recover" => {
             "ck auth recover [--data-dir <folder>] [--key-path <file>] [flags]\n\
-            ck auth recover --words-stdin\n\
+            ck auth recover --words-stdin [--password-stdin]\n\
             ck auth recover --from-backup --account-file <file> [--computer <32 hex>]\n\
             \x20               [--recovery-file <file> [--passkey-secret-stdin]]\n\
             \x20               [--set-aside]\n\n\
@@ -343,7 +343,10 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             --words-stdin is only for this computer's existing vault. Send the 24 words\n\
             (up to 4,096 UTF-8 bytes), optionally followed by LF or CRLF, then EOF.\n\
             Terminal stdin is refused. Exit 13 (recovery_input_invalid) means the words\n\
-            are malformed or wrong. Recheck the vault on exit 0; stop on any other error.\n\n\
+            are malformed or wrong. Recheck the vault on exit 0; stop on any other error.\n\
+            Add --password-stdin to send a new vault password on a second line. It is\n\
+            used only if nothing but a password can keep the key (Linux). Exit 51 means\n\
+            that it has fewer than 12 characters; then nothing was changed.\n\n\
             On Windows, keep stderr on the console if you redirect stdout.\n\n\
             BACKUP RECOVERY EXIT STATUSES\n\
             \x20 32  backup_vault_exists\n\
@@ -664,7 +667,7 @@ pub(super) fn recover_with_held_key(
         key_path,
         records,
         Entered::Words,
-        move || Ok(held_key),
+        move || Ok((held_key, None)),
         |data_dir, key_path, key_id, records| {
             custody_with_room(data_dir, key_path, key_id, false, records)
         },
@@ -881,12 +884,13 @@ fn preflight_recover(
         records,
         entered,
         || {
-            if words_stdin {
-                read_piped_recovery_input(None, |_| {
-                    CliError::Io("could not read recovery words from stdin".into())
-                })
+            let unreadable = |_| CliError::Io("could not read recovery words from stdin".into());
+            if words_stdin && options.has_flag(super::password_cli::STDIN_FLAG) {
+                read_piped_words_and_password(unreadable)
+            } else if words_stdin {
+                read_piped_recovery_input(None, unreadable).map(|key| (key, None))
             } else {
-                read_recovery_key_with_prompt(options, prompt)
+                read_recovery_key_with_prompt(options, prompt).map(|key| (key, None))
             }
         },
         inspect_custody,
@@ -998,12 +1002,14 @@ enum Entered {
 
 /// Open the existing store before asking for the key. The caller must have
 /// checked any operator key path with `check_key_path` before taking the lease.
+/// `input` can bring a new vault password, for a computer that has no other place for the
+/// key; without one, a person at the terminal is asked for it.
 fn preflight_recover_at(
     data_dir: &Path,
     key_path: Option<&Path>,
     records: Custody,
     entered: Entered,
-    input: impl FnOnce() -> Result<RecoveryKey, CliError>,
+    input: impl FnOnce() -> Result<(RecoveryKey, Option<VaultPassword>), CliError>,
     inspect_custody: impl FnOnce(
         &Path,
         Option<&Path>,
@@ -1021,7 +1027,8 @@ fn preflight_recover_at(
     }
     .map_err(recover_error)?;
     records.recheck(data_dir).map_err(CliError::MasterKey)?;
-    let key = input()?;
+    let (key, new_password) = input()?;
+    let can_get_password = new_password.is_some() || io::stdin().is_terminal();
     let verified = preflight.authenticate(key).map_err(|error| match error {
         PreflightError::WrongKey(wrong) => wrong_key(&wrong, entered),
         error => recover_error(error),
@@ -1032,19 +1039,19 @@ fn preflight_recover_at(
             .scoped_custody(&records)
             .map_err(scoped_custody_error)?;
         if custody.needs_new_password() {
-            if !io::stdin().is_terminal() {
+            if !can_get_password {
                 return Err(make_room::key_store_unavailable(None));
             }
-            super::password_cli::set_recovery_password(&mut custody)?;
+            super::password_cli::set_recovery_password(&mut custody, new_password)?;
         }
         return Ok((verified, custody));
     }
     let mut custody = match inspect_custody(data_dir, key_path, verified.key_id(), &records) {
         // This Linux computer has no store for the key, so only a person's password is left.
         Err(RecoveryCustodyError::Unavailable)
-            if cfg!(target_os = "linux") && key_path.is_none() && io::stdin().is_terminal() =>
+            if cfg!(target_os = "linux") && key_path.is_none() && can_get_password =>
         {
-            super::password_cli::recovery_custody(data_dir)?
+            super::password_cli::recovery_custody(data_dir, new_password)?
         }
         result => result.map_err(|error| match error {
             RecoveryCustodyError::Occupied => occupied(),
@@ -1604,6 +1611,40 @@ fn read_recovery_stdin(input: &mut [u8]) -> io::Result<&[u8]> {
     Ok(&input[..len])
 }
 
+/// The recovery words on the first line and a new vault password on the second.
+fn read_piped_words_and_password(
+    unreadable: impl FnOnce(io::Error) -> CliError,
+) -> Result<(RecoveryKey, Option<VaultPassword>), CliError> {
+    const CAP: usize = MAX_RECOVERY_STDIN_BYTES + super::password_cli::MAX_PASSWORD_LINE_BYTES;
+    // One extra byte detects input over the limit.
+    let mut buffer = Secret::new([0; CAP + 1]).into_inner();
+    let input = read_recovery_stdin(&mut buffer[..]).map_err(unreadable)?;
+    let Some(end) = input.iter().position(|byte| *byte == b'\n') else {
+        return Err(CliError::Usage("a password line is missing".into()));
+    };
+    let (words, password) = input.split_at(end + 1);
+    if input.len() > CAP || words.len() > MAX_RECOVERY_STDIN_BYTES {
+        return Err(RecoveryRefusal::RecoveryInputInvalid.into());
+    }
+    let password = super::password_cli::new_password_line(password)?;
+    Ok((piped_words(words)?, Some(password)))
+}
+
+fn piped_words(input: &[u8]) -> Result<RecoveryKey, CliError> {
+    let invalid = RecoveryRefusal::RecoveryInputInvalid;
+    let text = std::str::from_utf8(crate::line_end::cut_bytes(input)).map_err(|_| invalid)?;
+    // Give the parser the full input at once so it checks for extra words
+    // even after a line that already contains all 24 recovery words.
+    let mut phrase = Some(text);
+    recovery::read_words(|line| {
+        if let Some(text) = phrase.take() {
+            line.push_str(text);
+        }
+        Ok(line.len())
+    })
+    .map_err(|_| invalid.into())
+}
+
 fn read_piped_recovery_input(
     file: Option<ExportFile>,
     unreadable: impl FnOnce(io::Error) -> CliError,
@@ -1615,24 +1656,12 @@ fn read_piped_recovery_input(
     if input.is_empty() || input.len() > MAX_RECOVERY_STDIN_BYTES {
         return Err(invalid.into());
     }
+    let Some(file) = file else {
+        return piped_words(input);
+    };
     let text = std::str::from_utf8(crate::line_end::cut_bytes(input)).map_err(|_| invalid)?;
-    match file {
-        Some(file) => file
-            .open(&Secret::new(text.to_owned()))
-            .map_err(|_| invalid.into()),
-        None => {
-            // Give the parser the full input at once so it checks for extra words
-            // even after a line that already contains all 24 recovery words.
-            let mut phrase = Some(text);
-            recovery::read_words(|line| {
-                if let Some(text) = phrase.take() {
-                    line.push_str(text);
-                }
-                Ok(line.len())
-            })
-            .map_err(|_| invalid.into())
-        }
-    }
+    file.open(&Secret::new(text.to_owned()))
+        .map_err(|_| invalid.into())
 }
 
 fn open_passkey_input(file: &PasskeyFile) -> Result<RecoveryKey, CliError> {

@@ -1177,7 +1177,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     };
     // Boolean (valueless) flags accepted per command.
     let bool_flags: &[&str] = match command {
-        "unlock" => &["--password-stdin"],
+        "unlock" => &["--password-stdin", "--json"],
         "set-providers" => &["--set", "--add", "--remove"],
         "put" => &["--replace", "--this-computer-only"],
         "this-computer-only" => &["--off"],

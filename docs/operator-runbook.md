@@ -408,6 +408,13 @@ ck auth unlock                                      # after each restart of the 
 ck auth key password                                # change the password
 ```
 
+A program that asked the person itself pipes the password to
+`ck auth unlock --password-stdin --json` and reads one JSON line: `{"v":1,"result":"opened"}`,
+`"already_open"`, or `"refused"` with a `code` (`wrong_password`, `no_password` or
+`unavailable`) and a `message`. The exit status is that of the plain command, 52 for a wrong
+password. There is no wait after wrong ones: each check is slow on purpose, and whoever can run
+the command can read the sealed file anyway.
+
 - The password needs at least 12 characters. There is no other rule.
 - `ck auth unlock` keeps the vault open until the computer restarts, also when the vault is
   updated or restarted. The password itself is stored nowhere.

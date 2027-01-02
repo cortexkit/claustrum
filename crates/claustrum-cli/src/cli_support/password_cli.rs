@@ -24,9 +24,14 @@ const MAX_PASSWORD_LINE_BYTES: usize = 4096;
 
 pub(super) const STDIN_FLAG: &str = "--password-stdin";
 
-pub(super) const UNLOCK_HELP: &str = "ck auth unlock [--password-stdin]\n\
+pub(super) const UNLOCK_HELP: &str = "ck auth unlock [--password-stdin [--json]]\n\
     \n\
     \x20 --password-stdin  read the password as one line from a pipe\n\
+    \x20 --json            answer with one JSON line, for a program that asked the\n\
+    \x20                   person. {\"v\":1,\"result\":\"opened\"} or \"already_open\", or\n\
+    \x20                   \"refused\" with code and message. The codes: wrong_password,\n\
+    \x20                   no_password (the vault keeps its key another way), and\n\
+    \x20                   unavailable for any other fault\n\
     \n\
     NOTES\n\
     Open a vault whose key is behind a password. It then stays open until this\n\
@@ -175,7 +180,62 @@ fn sealed_under(global: &GlobalArgs) -> Result<Option<KeyId>, CliError> {
     Ok(credentials_core::usable::read_db_key_id_read_only(&conn))
 }
 
+/// How a vault came to be open.
+enum Opened {
+    Now,
+    Before,
+}
+
 pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result<(), CliError> {
+    if options.has_flag("--json") {
+        return unlock_json(global, options);
+    }
+    match unlock(global, options)? {
+        Opened::Now => {
+            println!("The vault is open until this computer restarts.");
+            println!("Your Fonsos can work again in a moment. It can take up to three minutes.");
+        }
+        Opened::Before => println!("The vault is already open."),
+    }
+    Ok(())
+}
+
+/// The same for a program that asked the person for the password. Its exit status is that of
+/// the plain command.
+fn unlock_json(global: &GlobalArgs, options: &ParsedOptions) -> Result<(), CliError> {
+    if !options.has_flag(STDIN_FLAG) {
+        return Err(CliError::Usage(
+            "--json needs --password-stdin: nobody is asked here".into(),
+        ));
+    }
+    let error = match unlock(global, options) {
+        Ok(opened) => {
+            let result = match opened {
+                Opened::Now => "opened",
+                Opened::Before => "already_open",
+            };
+            super::report::requiredln!("{}", serde_json::json!({"v": 1, "result": result}))?;
+            return Ok(());
+        }
+        Err(error) => error,
+    };
+    let code = match &error {
+        CliError::MasterKey(MasterKeyError::WrongPassword(_)) => "wrong_password",
+        _ if !cfg!(target_os = "linux") || global.key_source != KeySource::Password => {
+            "no_password"
+        }
+        _ => "unavailable",
+    };
+    super::report::requiredln!(
+        "{}",
+        serde_json::json!({
+            "v": 1, "result": "refused", "code": code, "message": error.to_string()
+        })
+    )?;
+    Err(CliError::Reported(error.exit_code()))
+}
+
+fn unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result<Opened, CliError> {
     require_linux(std::env::consts::OS)?;
     if global.key_source != KeySource::Password {
         return Err(CliError::Io(format!(
@@ -194,9 +254,7 @@ pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result
         store
             .unlock(dir, &password, expected)
             .map_err(CliError::MasterKey)?;
-        println!("The vault is open until this computer restarts.");
-        println!("Your Fonsos can work again in a moment. It can take up to three minutes.");
-        return Ok(());
+        return Ok(Opened::Now);
     }
     // Open means that the key is really there: a damaged file is an error here.
     let config = resolver_config(global);
@@ -204,8 +262,7 @@ pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result
         .custody
         .resolve_read_only(&config, expected)
         .map_err(CliError::MasterKey)?;
-    println!("The vault is already open.");
-    Ok(())
+    Ok(Opened::Before)
 }
 
 /// First run with a password. Like the plain first run it needs the store lease, and an

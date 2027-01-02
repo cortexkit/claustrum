@@ -263,6 +263,55 @@ fn unlock_and_a_password_change_work_while_the_vault_runs() {
     drop(lease);
 }
 
+/// Alfonso asks the person and hands the password to this command.
+#[test]
+fn unlock_answers_a_program_in_json() {
+    let vault = Vault::with_password("json");
+    vault.put();
+    vault.restart_computer();
+    let unlock = ["unlock", "--password-stdin", "--json"];
+    let answer = |lines: &[&str]| {
+        let (status, stdout, stderr) = text(&vault.run(&unlock, lines));
+        assert_eq!(stderr, "");
+        let answer: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(stdout.lines().count(), 1);
+        (status, answer)
+    };
+    let refused = |lines: &[&str], status: i32, code: &str, says: &str| {
+        let (found, answer) = answer(lines);
+        assert_eq!(found, status, "{answer}");
+        assert_eq!(answer["result"], "refused");
+        assert_eq!(answer["code"], code);
+        assert!(
+            answer["message"].as_str().unwrap().contains(says),
+            "{answer}"
+        );
+    };
+    refused(&[SECOND], 52, "wrong_password", "wrong");
+    refused(&[], 1, "unavailable", "password line is missing");
+    assert!(!vault.is_open());
+    let opened = serde_json::json!({"v": 1, "result": "opened"});
+    assert_eq!(answer(&[FIRST]), (0, opened));
+    assert!(vault.is_open());
+    let before = serde_json::json!({"v": 1, "result": "already_open"});
+    assert_eq!(answer(&[SECOND]), (0, before));
+
+    // Without the pipe somebody would have to type it, and a program can't.
+    assert_eq!(vault.code(&["unlock", "--json"], &[]), 1);
+
+    let other = Vault::new("json-key-file");
+    let output = other
+        .command(&["bootstrap"])
+        .arg("--key-path")
+        .arg(other.root.join("master.key"))
+        .output()
+        .unwrap();
+    assert_eq!(text(&output).0, 0, "{output:?}");
+    let (status, stdout, _) = text(&other.run(&unlock, &[FIRST]));
+    let answer: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!((status, &answer["code"]), (1, &"no_password".into()));
+}
+
 #[test]
 fn a_vault_with_a_key_file_moves_behind_a_password() {
     let vault = Vault::new("move");

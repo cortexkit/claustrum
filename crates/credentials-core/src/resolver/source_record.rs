@@ -255,6 +255,25 @@ impl super::Custody {
         Ok(true)
     }
 
+    /// The key file that the service names at the start, unless it is out of date. Setup
+    /// writes that path into the service's settings, and `ck auth key password` moves the key
+    /// behind a password and deletes the file without being able to change those settings.
+    pub fn key_path_at_start<'a>(&self, named: Option<&'a Path>) -> Option<&'a Path> {
+        let path = named?;
+        let gone = path
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+        let behind_password = match (self.scope(), self.state()) {
+            (Some(_), super::CustodyState::Selected(source)) => *source == KeySource::Password,
+            (Some(_), _) => false,
+            (None, _) => matches!(
+                read_key_source(self.vault_dir()),
+                Ok(Some(KeySource::Password))
+            ),
+        };
+        (!(gone && behind_password)).then_some(path)
+    }
+
     /// Unlike commands that only need the selected source, startup distinguishes a
     /// pending record on an empty store from a store that needs in-place recovery.
     pub fn select_source_for_startup(

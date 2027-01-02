@@ -218,44 +218,23 @@ pub(crate) fn record_reconciliation_reasons(
     }
 }
 
-/// The key file that the service names at the start, unless it is out of date. Setup writes
-/// that path into the service's settings, and `ck auth key password` moves the key behind a
-/// password and deletes the file without being able to change those settings.
-fn start_key_path(
-    data_dir: &Path,
-    args: impl IntoIterator<Item = std::ffi::OsString>,
-) -> Result<Option<PathBuf>, ModuleError> {
-    let Some(path) = crate::key_path_from_args(args)? else {
-        return Ok(None);
-    };
-    let gone = path
-        .symlink_metadata()
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    if gone
-        && matches!(
-            resolver::read_key_source(data_dir),
-            Ok(Some(KeySource::Password))
-        )
-    {
-        tracing::warn!(
-            target: "claustrum",
-            "the vault's key is behind a password; the key file that --key-path names is gone and isn't used"
-        );
-        return Ok(None);
-    }
-    Ok(Some(path))
-}
-
 /// Select the recorded backend using the same custody and file-override rules as `ck auth`.
 pub(crate) fn resolver_config_from_args(
     data_dir: PathBuf,
     data_home: &Path,
     args: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> Result<(ResolverConfig, Custody), ModuleError> {
-    let key_path = start_key_path(&data_dir, args)?;
+    let named = crate::key_path_from_args(args)?;
     let custody = Custody::read(&data_dir, data_home);
+    let key_path = custody.key_path_at_start(named.as_deref());
+    if named.is_some() && key_path.is_none() {
+        tracing::warn!(
+            target: "claustrum",
+            "the vault's key is behind a password; the key file that --key-path names is gone and isn't used"
+        );
+    }
     let source = custody
-        .select_source_for_startup(key_path.as_deref())
+        .select_source_for_startup(key_path)
         .map_err(key_error)?;
     Ok((ResolverConfig { data_dir, source }, custody))
 }
@@ -265,12 +244,15 @@ pub(crate) fn resolver_config_from_args(
 pub(crate) async fn closed(
     data_dir: &Path,
 ) -> Option<(Closed, impl Future<Output = ()> + Send + 'static)> {
-    let key_path = start_key_path(data_dir, std::env::args_os().skip(1)).ok()?;
+    let named = crate::key_path_from_args(std::env::args_os().skip(1)).ok()?;
     let data_dir = data_dir.to_owned();
     let data_home = crate::copied::effective_data_home();
     let look = {
         let data_dir = data_dir.clone();
-        move || Custody::read(&data_dir, &data_home).look_before_start(key_path.as_deref())
+        move || {
+            let custody = Custody::read(&data_dir, &data_home);
+            custody.look_before_start(custody.key_path_at_start(named.as_deref()))
+        }
     };
     let Ok(Ok(StartLook::Closed(vault, error))) = tokio::task::spawn_blocking(look.clone()).await
     else {

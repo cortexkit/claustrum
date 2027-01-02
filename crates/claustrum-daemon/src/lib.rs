@@ -4734,8 +4734,16 @@ mod tests {
             encode_key_source_v2(scope, Some(&KeySource::Password)).unwrap(),
         )
         .unwrap();
+        // A key file that is there conflicts with the record. One that is gone was moved
+        // behind the password, and the service's settings just still name it.
+        std::fs::write(&override_path, b"this file must not be opened").unwrap();
         let conflict = startup_error(args());
         assert!(conflict.contains("remove the conflicting"), "{conflict}");
+        std::fs::remove_file(&override_path).unwrap();
+        let (config, _) =
+            super::startup_frames::resolver_config_from_args(data_dir.clone(), &root, args())
+                .unwrap();
+        assert_eq!(config.source, KeySource::Password);
         let (config, custody) =
             super::startup_frames::resolver_config_from_args(data_dir.clone(), &root, []).unwrap();
         assert_eq!(config.source, KeySource::Password);

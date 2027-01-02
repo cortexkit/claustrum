@@ -9,13 +9,24 @@
         "op": "put",
         "payload_hash": "f82e9dc328aee45b446c6cdae1da4b51f3604490a70b61d4028ff07e0dacad4c",
         "seq": 1
+      },
+      {
+        "actor": "offline-cli",
+        "alarm": true,
+        "alarm_reason": "admin_write",
+        "credential_id": "providers:apikey:cline-pass|cline-pass",
+        "op": "set_providers",
+        "payload_hash": null,
+        "seq": 2
       }
     ],
     "metadata": {
       "categories": [
         "llm-provider"
       ],
-      "provider_ids": []
+      "provider_ids": [
+        "cline-pass"
+      ]
     },
     "record": {
       "expires_at_ms": null,

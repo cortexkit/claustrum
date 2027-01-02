@@ -1856,7 +1856,10 @@ Provider ids are catalog mappings, not authorization categories. Without `--prov
 `ck auth login` supplies `anthropic`, `openai`, `xai`, `meta`, or `google` for the
 corresponding subscription login (Antigravity uses `google`), only when the id has no
 stored provider ids. Other logins get no defaults. Upgrade does not backfill existing
-records; operators can set the mappings and override detected plan tiers explicitly:
+records. Model Runner uses a model key or login only through its provider ids, so
+`ck auth status` and `ck auth list` name each one that has none, with the command that adds
+the catalog's id, or say that Model Runner has no models for that service. Operators can set
+the mappings and override detected plan tiers explicitly:
 
 ```sh
 ck auth set-providers --id oauth:anthropic --set anthropic claude-code

@@ -1347,6 +1347,16 @@ fn usable_says_when_a_login_that_cannot_be_renewed_ends() {
         );
         store.create(id, &record).unwrap();
     }
+    store
+        .set_providers_audited(
+            "oauth:anthropic:year",
+            credentials_core::store::SetProvidersMode::Set,
+            &["anthropic".into()],
+            credentials_core::audit::AuditCtx::admin(
+                credentials_core::audit::AuditOp::SetProviders,
+            ),
+        )
+        .unwrap();
     drop(store);
     let date = credentials_core::health::token_end_date_utc(end);
 
@@ -8693,7 +8703,8 @@ fn provider_cli_round_trip_deposits_union_clear_inventory_and_advisories() {
         "{}",
         String::from_utf8_lossy(&put.stderr)
     );
-    assert!(String::from_utf8_lossy(&put.stderr).contains("ck auth set-providers"));
+    assert!(String::from_utf8_lossy(&put.stderr)
+        .contains("note: apikey:kiro: Model Runner has no models for it"));
     let kimi = vault.run(&[
         "put",
         "--id",

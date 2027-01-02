@@ -251,17 +251,31 @@ fn missing_provider_note(result: &serde_json::Value, id: &str) -> Option<String>
         .as_array()?
         .iter()
         .find(|row| row["id"].as_str() == Some(id))?;
-    let categories = row["categories"].as_array()?;
-    let providers = row["provider_ids"].as_array()?;
-    if categories
+    Some(format!("note: {id}: {}", no_model_reason(id, row)?))
+}
+
+/// Why Model Runner runs no model with this key or sign-in, for a row that names no provider. It
+/// goes only by the stored provider ids, so without one the key looks saved and never works. A
+/// provider that the catalog knows is missing after an update from an old vault or when somebody
+/// emptied the list. A service that the catalog knows without a provider can't be helped.
+pub(super) fn no_model_reason(id: &str, row: &serde_json::Value) -> Option<String> {
+    let is_model_key = row["categories"]
+        .as_array()?
         .iter()
-        .any(|value| value.as_str() == Some("llm-provider"))
-        && providers.is_empty()
-    {
-        Some(format!("note: {id} has no catalog provider ids; attach them with ck auth set-providers --id {id} --add <provider-id>"))
-    } else {
-        None
+        .any(|value| value.as_str() == Some("llm-provider"));
+    if !is_model_key || !row["provider_ids"].as_array()?.is_empty() {
+        return None;
     }
+    let missing = match catalog_default_provider_ids(id) {
+        [] if credentials_core::catalog::provider(id).is_some() => {
+            return Some("Model Runner has no models for it".into())
+        }
+        [] => "<provider-id>".to_owned(),
+        known => known.join(" "),
+    };
+    Some(format!(
+        "Model Runner can't use it until you name its provider: ck auth set-providers --id {id} --add {missing}"
+    ))
 }
 
 pub(super) fn print_missing_provider_note(global: &GlobalArgs, id: &str) {
@@ -684,6 +698,19 @@ mod provider_cli_tests {
         assert!(missing_provider_note(&status, "apikey:zai")
             .unwrap()
             .contains("ck auth set-providers"));
+        let row = serde_json::json!({"categories":["llm-provider"], "provider_ids":[]});
+        for (id, added) in [
+            ("oauth:anthropic:work", Some("anthropic")),
+            ("apikey:meta", Some("meta")),
+            ("apikey:cline-pass", Some("cline-pass")),
+            ("apikey:own-service", Some("<provider-id>")),
+            ("oauth:kimi", None),
+            ("apikey:kiro", None),
+        ] {
+            let command = format!("ck auth set-providers --id {id} --add ");
+            let reason = no_model_reason(id, &row).unwrap();
+            assert_eq!(reason.split_once(&command).map(|(_, id)| id), added, "{id}");
+        }
         for id in [
             "apikey:kimi-code",
             "apikey:bound",

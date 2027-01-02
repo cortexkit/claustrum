@@ -466,7 +466,12 @@ pub(super) fn render_inventory_row(
     } else {
         ""
     };
-    format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}{token_end}{install_note}{local_note}")
+    let no_model = entry
+        .filter(|_| state != "retired")
+        .and_then(|row| super::provider_cli::no_model_reason(id, row))
+        .map(|reason| format!("  {reason}"))
+        .unwrap_or_default();
+    format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}{token_end}{install_note}{local_note}{no_model}")
 }
 
 /// When a login's token ends. Once a login that the vault can't renew is over, the note says
@@ -2300,6 +2305,16 @@ mod tests {
                     ),
                 )
                 .unwrap();
+            store
+                .set_providers_audited(
+                    id,
+                    credentials_core::store::SetProvidersMode::Set,
+                    &["anthropic".into()],
+                    credentials_core::audit::AuditCtx::admin(
+                        credentials_core::audit::AuditOp::SetProviders,
+                    ),
+                )
+                .unwrap();
         }
 
         let (report, _) = request_admin_status_with_schema(&global).unwrap();
@@ -3140,6 +3155,29 @@ mod tests {
             None,
             "one migration behind, but categories already exist"
         );
+    }
+
+    #[test]
+    fn a_model_key_without_a_provider_says_so_in_the_list_unless_it_is_retired() {
+        let listed = |state: &str, providers: serde_json::Value| {
+            let inventory = serde_json::json!({"credentials": [
+                {"id":"chatgpt:openai", "state":state, "record_version":1,
+                 "categories":["llm-provider"], "provider_ids":providers}
+            ]});
+            render_inventory_row(&parse_inventory(&inventory).unwrap()[0], &inventory)
+        };
+        let command = "ck auth set-providers --id chatgpt:openai --add openai";
+        for state in ["active", "needs_reauth"] {
+            assert!(listed(state, serde_json::json!([])).ends_with(command));
+        }
+        for row in [
+            listed("retired", serde_json::json!([])),
+            listed("active", serde_json::json!(["openai"])),
+            // An older vault doesn't say.
+            listed("active", serde_json::Value::Null),
+        ] {
+            assert!(!row.contains("Model Runner"), "{row}");
+        }
     }
 
     #[test]

@@ -473,7 +473,8 @@ fn other_computers(
         .collect())
 }
 
-/// The holder without the choice about its workers, which two answers can differ in.
+/// The holder without `workers`: two permissions of one Fonso can differ in whether its workers
+/// may use them, too.
 fn who(grant: &Value) -> Value {
     let mut holder = grant["holder"].clone();
     if let Some(holder) = holder.as_object_mut() {

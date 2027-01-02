@@ -726,7 +726,7 @@ async fn a_copy_is_live_or_held_only_on_a_fresh_report_for_its_exact_record() {
     assert!(entry.get("local").is_none());
 }
 
-/// The other computer refused the first yes and applied the second.
+/// The other computer refused the first permission and applied the second.
 #[tokio::test]
 async fn a_refused_copy_isnt_listed_beside_the_live_one_of_the_same_holder() {
     use ReportedGrantState::{Absent, Held, Live};

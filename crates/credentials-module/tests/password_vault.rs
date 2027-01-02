@@ -405,7 +405,7 @@ fn passwords_are_typed_without_echo_and_a_new_one_twice() {
     assert_eq!(status.code(), Some(1));
 }
 
-/// The same as below for an app that asks the person itself and has no terminal.
+/// An app asks the person itself and sends the recovery words and a new password in one pipe.
 #[test]
 fn a_program_replaces_a_forgotten_password_through_one_pipe() {
     let mut vault = Vault::with_password("forgotten-pipe");

@@ -211,8 +211,8 @@ pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result
     Ok(())
 }
 
-/// The same for a program that asked the person for the password. Its exit status is that of
-/// the plain command.
+/// Unlock for a program that asked the person for the password, with the exit status of the
+/// plain command.
 fn unlock_json(global: &GlobalArgs, options: &ParsedOptions) -> Result<(), CliError> {
     if !options.has_flag(STDIN_FLAG) {
         return Err(CliError::Usage(

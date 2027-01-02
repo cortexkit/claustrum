@@ -310,7 +310,8 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             \x20 --computer <32 hex>   select the computer whose backup to restore\n\
             \x20 --recovery-file <file> use a password or passkey file instead of words\n\
             \x20 --passkey-secret-stdin read the passkey secret from stdin\n\
-            \x20 --words-stdin         read 24 recovery words from a pipe (no other flags)\n\
+            \x20 --words-stdin         read 24 recovery words from a pipe (see NOTES)\n\
+            \x20 --password-stdin      with --words-stdin: a new vault password on line 2\n\
             \x20 --set-aside           move the vault or key that is in the place aside\n\n\
             NOTES\n\
             Stop the vault module before recovering. A vault that is closed\n\
@@ -1615,15 +1616,20 @@ fn read_recovery_stdin(input: &mut [u8]) -> io::Result<&[u8]> {
 fn read_piped_words_and_password(
     unreadable: impl FnOnce(io::Error) -> CliError,
 ) -> Result<(RecoveryKey, Option<VaultPassword>), CliError> {
-    const CAP: usize = MAX_RECOVERY_STDIN_BYTES + super::password_cli::MAX_PASSWORD_LINE_BYTES;
-    // One extra byte detects input over the limit.
-    let mut buffer = Secret::new([0; CAP + 1]).into_inner();
-    let input = read_recovery_stdin(&mut buffer[..]).map_err(unreadable)?;
+    // Room for two full lines with their endings and one byte more, which detects longer input.
+    let mut buffer = Secret::new(
+        [0; MAX_RECOVERY_STDIN_BYTES + super::password_cli::MAX_PASSWORD_LINE_BYTES + 3],
+    )
+    .into_inner();
+    words_and_password(read_recovery_stdin(&mut buffer[..]).map_err(unreadable)?)
+}
+
+fn words_and_password(input: &[u8]) -> Result<(RecoveryKey, Option<VaultPassword>), CliError> {
     let Some(end) = input.iter().position(|byte| *byte == b'\n') else {
         return Err(CliError::Usage("a password line is missing".into()));
     };
     let (words, password) = input.split_at(end + 1);
-    if input.len() > CAP || words.len() > MAX_RECOVERY_STDIN_BYTES {
+    if words.len() > MAX_RECOVERY_STDIN_BYTES {
         return Err(RecoveryRefusal::RecoveryInputInvalid.into());
     }
     let password = super::password_cli::new_password_line(password)?;
@@ -2155,6 +2161,38 @@ mod guard_tests;
 mod tests {
     use super::{CliError, MasterKeyError, RecoveryRefusal::*};
     use std::process::ExitCode;
+
+    #[test]
+    fn piped_words_and_password_are_two_lines_of_at_most_4096_bytes() {
+        use super::{recovery, words_and_password};
+
+        let key = recovery::RecoveryKey::new([0x42; 32]);
+        let words = recovery::encode_words(&key);
+        let input = |words_len: usize, password_len: usize| {
+            format!(
+                "{:<width$}\n{}\r\n",
+                words.expose(),
+                "a".repeat(password_len),
+                width = words_len - 1
+            )
+        };
+        let (read, password) = words_and_password(input(4096, 4096).as_bytes()).unwrap();
+        assert_eq!(
+            recovery::recovery_key_id(&read),
+            recovery::recovery_key_id(&key)
+        );
+        assert!(password.is_some());
+        for (words_len, password_len, says) in [
+            (4097, 12, "recovery_input_invalid"),
+            (4096, 4097, "too long"),
+            (4096, 11, "12 characters"),
+        ] {
+            let Err(error) = words_and_password(input(words_len, password_len).as_bytes()) else {
+                panic!("{words_len} {password_len}");
+            };
+            assert!(error.to_string().contains(says), "{error}");
+        }
+    }
 
     #[test]
     fn recover_preflight_does_not_consult_custody_before_hidden_input() {

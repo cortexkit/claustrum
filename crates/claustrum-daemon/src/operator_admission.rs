@@ -363,6 +363,7 @@ fn secret_edit_refusal_samples() {
             Confirm::Declined {
                 reason: "person".into(),
                 retry_after_ms: None,
+                wrong_password: false,
             }
             .body(),
         ),

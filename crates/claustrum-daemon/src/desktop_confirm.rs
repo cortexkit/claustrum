@@ -48,6 +48,9 @@ pub(crate) async fn confirm_admin(
     }
 }
 
+/// The service's word for a wrong password on Linux.
+const WRONG_PASSWORD: &str = "not_authenticated";
+
 /// How a question ended in a no.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Decline {
@@ -65,7 +68,7 @@ impl Decline {
         match self {
             Self::Now => "person",
             Self::Earlier { .. } => "backoff",
-            Self::WrongPassword => "not_authenticated",
+            Self::WrongPassword => WRONG_PASSWORD,
         }
     }
 
@@ -87,7 +90,7 @@ impl Decline {
             "backoff" => Some(Self::Earlier {
                 retry_after_ms: detail.get("retry_after_ms").and_then(Value::as_u64),
             }),
-            "not_authenticated" => Some(Self::WrongPassword),
+            WRONG_PASSWORD => Some(Self::WrongPassword),
             _ => None,
         }
     }
@@ -206,6 +209,7 @@ pub(crate) async fn confirm_here(
             DesktopConfirmRefusal::Declined {
                 reason,
                 retry_after_ms,
+                ..
             } => HereRefusal::Declined(if reason == "backoff" {
                 Decline::Earlier { retry_after_ms }
             } else {
@@ -473,6 +477,9 @@ pub(crate) enum DesktopConfirmRefusal {
     Declined {
         reason: String,
         retry_after_ms: Option<u64>,
+        /// Linux asked for this computer's password, and it was wrong. Alfonso up to 0.7.0
+        /// can't read a reply whose `reason` it doesn't know, so this stands beside it.
+        wrong_password: bool,
     },
     Unavailable(String),
     Store,
@@ -494,11 +501,17 @@ impl DesktopConfirmRefusal {
             reply["error"]["reason"] = json!(reason);
         }
         if let Self::Declined {
-            retry_after_ms: Some(delay),
+            retry_after_ms,
+            wrong_password,
             ..
         } = self
         {
-            reply["error"]["retry_after_ms"] = json!(delay);
+            if let Some(delay) = retry_after_ms {
+                reply["error"]["retry_after_ms"] = json!(delay);
+            }
+            if wrong_password {
+                reply["error"]["check"] = json!(WRONG_PASSWORD);
+            }
         }
         reply
     }
@@ -548,8 +561,14 @@ fn confirmation_refusal(method: &str, failure: ConfirmFailure) -> DesktopConfirm
             DesktopConfirmRefusal::Declined {
                 reason: reason.into(),
                 retry_after_ms,
+                wrong_password: false,
             }
         }
+        (error_codes::OPERATOR_DECLINED, Some(WRONG_PASSWORD)) => DesktopConfirmRefusal::Declined {
+            reason: Decline::Now.reason().into(),
+            retry_after_ms: None,
+            wrong_password: true,
+        },
         (error_codes::OPERATOR_PRESENCE_UNAVAILABLE, Some(reason))
             if valid_presence_reason(reason) =>
         {

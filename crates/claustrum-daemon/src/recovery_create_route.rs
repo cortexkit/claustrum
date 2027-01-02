@@ -144,6 +144,7 @@ impl RecoveryRoute for AdminRoute<'_> {
                     AdminConfirmRefusal::Declined(decline) => DesktopConfirmRefusal::Declined {
                         reason: decline.reason().into(),
                         retry_after_ms: decline.retry_after_ms(),
+                        wrong_password: false,
                     },
                     AdminConfirmRefusal::Unavailable(reason) => {
                         DesktopConfirmRefusal::Unavailable(reason)
@@ -214,6 +215,7 @@ pub(crate) async fn serve_admin(
             if let Refusal::Approval(DesktopConfirmRefusal::Declined {
                 reason,
                 retry_after_ms,
+                ..
             }) = &error
             {
                 if reason == "backoff" {

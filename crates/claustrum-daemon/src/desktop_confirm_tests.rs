@@ -1700,6 +1700,19 @@ async fn desktop_confirm_declined_person_writes_nothing() {
     .await;
 }
 
+/// Alfonso up to 0.7.0 can't read a reply with a `reason` that it doesn't know.
+#[tokio::test]
+async fn desktop_confirm_wrong_password_is_a_decline_with_the_truth_beside_it() {
+    assert_daemon_refusal(
+        refused("operator_declined", json!({"reason":"not_authenticated"})),
+        json!({"code":"approval_declined","class":"permanent","reason":"person",
+            "check":"not_authenticated",
+            "detail":{"causes":[{"code":"approval_declined","group":"permission","started":"no"}]}}),
+        None,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn desktop_confirm_declined_backoff_preserves_retry_delay_without_writing() {
     assert_daemon_refusal(

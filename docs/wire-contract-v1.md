@@ -16480,6 +16480,7 @@ the full id.
 | Daemon refusal | Vault reply |
 | --- | --- |
 | `operator_declined` | `approval_declined`, class `permanent`, with `reason`: `person`, `backoff` (also `retry_after_ms`), `route_closed`, `caller_cancelled` or `module_closed`. |
+| `operator_declined` with `not_authenticated` (a wrong password on Linux) | `approval_declined`, class `permanent`, `reason:"person"` and `check:"not_authenticated"`. Apps up to Alfonso 0.7.0 can't read a reply with another `reason`, so the truth stands beside it; every operation of an app that asks Verify it's you answers this way. Before 0.20.0 it was `approval_unavailable` with `provider_error`. |
 | `operator_presence_unavailable` | `approval_unavailable`, class `transient`, with `reason`: `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform` or `provider_error`. |
 | `operator_summary_invalid`, `operator_request_not_permitted` | `store_error`; the vault logs a warning naming the daemon code, not the summary. |
 

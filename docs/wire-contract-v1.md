@@ -7252,6 +7252,7 @@ The same rule covers a card, a flow entry statement, and an answer read from the
 | is registered with this vault for the first time, after the request was filed | accepted, so a person can set up approvals because of a card and then answer that card |
 | was removed, or registered again, after the request was filed | `pairing_revoked` |
 | was removed earlier and counts again, but not yet when the request was filed | `pairing_revoked` |
+| the same, but it is the app on this computer, and this computer wasn't removed from the account since the filing | accepted (from 0.20.0 on): the app often registers only when somebody opens it because of the card, for example on a computer that came from another account |
 | is not confirmed by a Connected Devices read since the vault was recovered from a backup | `pairing_revoked`, and the request stays open |
 | is unknown to the vault | `approval_key_unknown`, and the request stays open |
 
@@ -7262,7 +7263,7 @@ a signature that does not verify is the whole-envelope `approval_invalid`, which
 nor ends anything.
 
 A backup lacks the registrations and removals made after it was taken. So after
-`ck auth recover`, a first-time key may answer only requests made after the recovery. For a
+`ck auth recover`, a first-time key or the app on this computer may answer only requests made after the recovery. For a
 request made before it, or in the same millisecond, the vault refuses a key with no
 registration on file for that request, as it does a returning key.
 

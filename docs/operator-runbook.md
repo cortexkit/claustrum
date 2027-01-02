@@ -1610,7 +1610,9 @@ permissions stay retired until asked for again. Run
 `ck auth secret switch status` to see the card's state and catch-up.
 
 After the switch, a device whose approval key this vault sees for the first time can answer
-requests that were already waiting. A device that was removed and paired again can't: signing
+requests that were already waiting. So can Alfonso on this computer when it registers again, for
+example after the computer came from another account. Another device that was removed and paired
+again can't: signing
 such a request gets `pairing_revoked` and ends the request, so ask for the secret again and
 answer the new card.
 

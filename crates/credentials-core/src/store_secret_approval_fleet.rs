@@ -132,7 +132,13 @@ fn end_request(conn: &Connection, resolved: &Resolved<'_>) -> rusqlite::Result<(
 /// registration it had then. A key that did not count at the filing may answer only if it was
 /// never registered here before: a person who sets up approvals because of a card must be able
 /// to answer that card, while a device that was removed and came back must not answer a
-/// request made while it was gone.
+/// request made while it was gone: whoever had it then could have signed the answer.
+///
+/// The app on this computer may, as long as this computer itself was in the account since the
+/// filing. Whoever can sign with it can also register it, both with Verify it's you here, so
+/// an answer from before the registration says no less than one from after it. And it often
+/// registers only when somebody opens it because of the card, for example on a computer that
+/// came from another account.
 pub(in crate::store) fn key_may_answer(
     conn: &Connection,
     request_id: &str,
@@ -151,10 +157,11 @@ pub(in crate::store) fn key_may_answer(
         .optional()?;
     match at_filing {
         Some(at_filing) => Ok(at_filing == current),
-        None => Ok(current == 0
-            && !removed_before(conn, fingerprint)?
+        None => Ok(((current == 0 && !removed_before(conn, fingerprint)?)
+            || (this_computers_app(conn, fingerprint)?
+                && filed_after_last(conn, request_id, AuditOp::FleetComputerRemoved)?))
             && filing_recorded_keys(conn, request_id)?
-            && filed_after_last_recovery(conn, request_id)?),
+            && filed_after_last(conn, request_id, AuditOp::RecoveryUsed)?),
     }
 }
 
@@ -170,6 +177,14 @@ pub(in crate::store) fn answering_generation(
         |r| r.get(0),
     )
     .optional()
+}
+
+fn this_computers_app(conn: &Connection, fingerprint: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT is_local FROM fleet_counted_device_keys WHERE fingerprint = ?1",
+        [fingerprint],
+        |r| r.get(0),
+    )
 }
 
 /// Whether a removal of this key is on record. The generation alone does not show a removal
@@ -194,19 +209,19 @@ fn filing_recorded_keys(conn: &Connection, request_id: &str) -> rusqlite::Result
     )
 }
 
-/// Whether the request was made after the vault was last recovered from a backup. A backup
-/// lacks the registrations and removals made after it was taken, so for a request it carries
-/// a returning key can look like a new one. The request id holds the time the request was
-/// made and the audit log the time of each recovery, both from this computer's clock; a tie
-/// or an id without a readable time counts as made before the recovery.
-fn filed_after_last_recovery(conn: &Connection, request_id: &str) -> rusqlite::Result<bool> {
-    let recovered_at_ms: Option<i64> = conn.query_row(
+/// Whether the request was made after the last `event` in the audit log. After a recovery from
+/// a backup that matters because the backup lacks the registrations and removals made after it
+/// was taken, so for a request it carries a returning key can look like a new one. The request
+/// id holds the time the request was made and the audit log the time of the event, both from
+/// this computer's clock; a tie or an id without a readable time counts as made before it.
+fn filed_after_last(conn: &Connection, request_id: &str, event: AuditOp) -> rusqlite::Result<bool> {
+    let happened_at_ms: Option<i64> = conn.query_row(
         "SELECT MAX(ts_ms) FROM audit_log WHERE op = ?1",
-        [AuditOp::RecoveryUsed.as_str()],
+        [event.as_str()],
         |r| r.get(0),
     )?;
-    Ok(recovered_at_ms.is_none_or(|recovered_at_ms| {
-        request_time_ms(request_id).is_some_and(|made_at_ms| made_at_ms > recovered_at_ms)
+    Ok(happened_at_ms.is_none_or(|happened_at_ms| {
+        request_time_ms(request_id).is_some_and(|made_at_ms| made_at_ms > happened_at_ms)
     }))
 }
 

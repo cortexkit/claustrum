@@ -5,7 +5,9 @@
 use super::super::*;
 use crate::audit::{AuditCtx, AuditOp};
 use crate::recovery::RecoveryAudit;
-use crate::store::fleet_records::{DeviceObservation, DeviceSnapshot, OwnAppObservation};
+use crate::store::fleet_records::{
+    DeviceObservation, DeviceSnapshot, LocalDeviceObservation, OwnAppObservation,
+};
 use crate::store::store_agent_secrets::{DesktopApprovalCheck, DesktopApprovalOp, PhoneOperation};
 use crate::store::{sha256_hex_of_bytes, taxonomy_tests::rig};
 use crate::test_support::TestTempDir;
@@ -291,6 +293,17 @@ fn observe_with_own_apps(
     apps: &[(&SigningKey, u64)],
     at: u64,
 ) -> std::collections::BTreeMap<String, cortexkit_fleet_records::DeviceKey> {
+    observe_all(store, devices, apps, None, at)
+}
+
+/// `here` is the app on this computer itself.
+fn observe_all(
+    store: &EncryptedStore,
+    devices: &[(&SigningKey, u64)],
+    apps: &[(&SigningKey, u64)],
+    here: Option<(&SigningKey, u64)>,
+    at: u64,
+) -> std::collections::BTreeMap<String, cortexkit_fleet_records::DeviceKey> {
     let devices = devices
         .iter()
         .map(|(key, since)| DeviceObservation {
@@ -312,7 +325,10 @@ fn observe_with_own_apps(
                 fleet_since_ms: *since,
             })
             .collect(),
-        self_app: None,
+        self_app: here.map(|(key, since)| LocalDeviceObservation {
+            approval_key_fingerprint: key_fp(key),
+            fleet_since_ms: since,
+        }),
         removed_from_account: false,
         left_out: Default::default(),
     };
@@ -765,6 +781,60 @@ fn a_key_removed_and_registered_again_answers_only_requests_filed_after_its_retu
         approve_as(&store, &second, &[&after], "once"),
         granted(&[&after])
     );
+}
+
+/// A computer came from another account, so its app's key was removed. A Fonso asks, and the
+/// person opens Alfonso there because of the card, which registers the key again.
+#[test]
+fn the_app_on_this_computer_answers_a_card_that_waited_for_it() {
+    for removed_meanwhile in [false, true] {
+        let (_root, store) = fleet_setup("fleet-approve-own-app-returned");
+        let (consent, app) = (consent(), second_device());
+        store
+            .fenced_write(|tx| {
+                tx.execute(
+                    "INSERT INTO fleet_desktop_key (singleton, public_key) VALUES (1, ?1)",
+                    [public(&app)],
+                )
+            })
+            .unwrap();
+        observe_all(&store, &[(&consent, 100)], &[], Some((&app, 150)), 160);
+        let while_listed = file_card(&store, MACHINE, None, &call("worker"));
+        observe(&store, &[(&consent, 100)], 200);
+        let card = file_card(&store, MACHINE, None, &call("worker"));
+        if removed_meanwhile {
+            // Somebody else could have had this computer until it came back.
+            store.record_removal_from_account(true).unwrap();
+            store.record_removal_from_account(false).unwrap();
+            execute(
+                &store,
+                &format!("UPDATE audit_log SET ts_ms={NOW} WHERE op='fleet_computer_removed'"),
+            );
+        }
+        observe_all(&store, &[(&consent, 100)], &[], Some((&app, 300)), 310);
+        assert_eq!(
+            forge_as(&store, &app, &while_listed).unwrap(),
+            refused(&[&while_listed], "pairing_revoked")
+        );
+        if removed_meanwhile {
+            assert_eq!(
+                approve_as(&store, &app, &[&card], "once"),
+                refused(&[&card], "pairing_revoked")
+            );
+            assert_eq!(grants(&store), 0);
+            continue;
+        }
+        assert_eq!(
+            forge_as(&store, &app, &card),
+            Err(SecretError::ApprovalInvalid)
+        );
+        assert!(card_active(&store, &card));
+        assert_eq!(
+            approve_as(&store, &app, &[&card], "once"),
+            granted(&[&card])
+        );
+        assert_eq!(grants(&store), 1);
+    }
 }
 
 #[test]
